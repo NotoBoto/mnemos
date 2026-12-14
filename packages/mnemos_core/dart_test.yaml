@@ -1,0 +1,5 @@
+# Test tags (package:test). `perf` tests measure the whole process (memory,
+# time): CI runs them apart with --concurrency=1, the rest with `-x perf`.
+tags:
+  large:
+  perf:

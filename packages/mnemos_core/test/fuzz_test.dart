@@ -72,32 +72,44 @@ Uint8List randomBytes(Random rnd, int max) => Uint8List.fromList(
   List.generate(rnd.nextInt(max + 1), (_) => rnd.nextInt(256)),
 );
 
-/// Runs [parse] on fuzzed inputs; only [MnemosCryptoException] may escape.
+/// Runs [parse] on fuzzed inputs; only [MnemosCryptoException] may escape,
+/// and no input may hang.
+void _fuzzLoop(
+  String name,
+  List<Uint8List> corpus,
+  void Function(Uint8List) parse,
+) {
+  final rnd = Random(seed ^ name.hashCode);
+  for (var i = 0; i < iterations; i++) {
+    final input = i % 5 == 0
+        ? randomBytes(rnd, 400)
+        : mutate(rnd, corpus[rnd.nextInt(corpus.length)]);
+    final sw = Stopwatch()..start();
+    try {
+      parse(input);
+    } on MnemosCryptoException {
+      // expected
+    } catch (e, st) {
+      fail('iteration $i: ${e.runtimeType} on input ${hexOf(input)}\n$st');
+    }
+    expect(sw.elapsedMilliseconds, lessThan(500), reason: 'iteration $i hangs');
+  }
+}
+
+/// Two tests per parser. The fuzz test itself runs everywhere. The memory
+/// check measures the RSS of the whole process, which other test suites
+/// running in parallel also move: it is tagged `perf` and CI runs it apart,
+/// with `--concurrency=1` (`dart test -t perf --concurrency=1`).
 void fuzz(String name, List<Uint8List> corpus, void Function(Uint8List) parse) {
   test('fuzz $name (seed $seed, $iterations runs)', () {
-    final rnd = Random(seed ^ name.hashCode);
+    _fuzzLoop(name, corpus, parse);
+  });
+  test('fuzz $name: memory stays bounded', () {
     final rssBefore = ProcessInfo.currentRss;
-    for (var i = 0; i < iterations; i++) {
-      final input = i % 5 == 0
-          ? randomBytes(rnd, 400)
-          : mutate(rnd, corpus[rnd.nextInt(corpus.length)]);
-      final sw = Stopwatch()..start();
-      try {
-        parse(input);
-      } on MnemosCryptoException {
-        // expected
-      } catch (e, st) {
-        fail('iteration $i: ${e.runtimeType} on input ${hexOf(input)}\n$st');
-      }
-      expect(
-        sw.elapsedMilliseconds,
-        lessThan(500),
-        reason: 'iteration $i hangs',
-      );
-    }
+    _fuzzLoop(name, corpus, parse);
     final grown = ProcessInfo.currentRss - rssBefore;
     expect(grown, lessThan(256 * 1024 * 1024), reason: 'memory grew by $grown');
-  });
+  }, tags: 'perf');
 }
 
 void main() async {
