@@ -1,0 +1,717 @@
+/// Journal engine of one profile: applies the channel in `msg_id` order
+/// (INDEX_SYNC_SPEC.md 5.1), sends own records one at a time (4.1) and shows
+/// own unsent operations on top (optimistic layer).
+///
+/// Transport-agnostic: the caller feeds channel messages in ascending order
+/// and sends the texts this engine hands out (stage 2d wires it to TDLib).
+library;
+
+import 'dart:typed_data';
+
+import 'package:sqlite3/common.dart';
+
+import '../crypto/bytes.dart';
+import '../crypto/envelope.dart';
+import '../crypto/errors.dart';
+import '../crypto/key_hierarchy.dart';
+import '../crypto/primitives.dart';
+import '../db/schema.dart';
+import '../db/sql.dart';
+import '../format/cbor.dart';
+import 'apply.dart';
+import 'journal_record.dart';
+import 'ops.dart';
+import 'seen_ops.dart';
+import 'state_hash.dart' as sh;
+
+/// A message of the storage channel, as the engine needs it.
+final class ChannelMessage {
+  const ChannelMessage({required this.id, required this.date, this.text});
+
+  /// Telegram `msg_id` (strictly increasing in the channel).
+  final int id;
+
+  /// Message date from the Telegram server, seconds (SYNC-5.7-a).
+  final int date;
+
+  /// Text of a text message (journal records start with `μj1:`); null for
+  /// documents (object parts, `keys.bin`), which apply does not read.
+  final String? text;
+}
+
+/// Loads and decrypts a journal block (type-4 object) and returns its
+/// plaintext `gzip(CBOR([op…]))` (stage 2d: download by msg ids, check
+/// `part_hash`, decrypt with `fk`).
+///
+/// Contract: a [MnemosCryptoException] means the block failed its integrity
+/// check (`part_hash`, decryption): the record is skipped as not authentic.
+/// Any other exception is treated as transient (network, cache): it escapes
+/// [SyncEngine.ingest], the position does not move and the caller retries.
+typedef JournalBlockLoader = Future<Uint8List> Function(JournalBlockRef ref);
+
+/// Why apply stopped. The position stays before the message; feed the same
+/// message again once the cause is gone.
+enum StopReason {
+  /// An operation or rules version this code does not know (SYNC-4.2-u).
+  readOnly,
+
+  /// A winning `keys.rotate` to a version this device has no MK for
+  /// (CRYPTO-4.5-b): sync stops until the user enters the password.
+  needsPassword,
+
+  /// `state_hash` differs from a `checkpoint` (SYNC-6.6-a): rebuild from
+  /// the start ([SyncEngine.resetForRebuild]) and feed the channel again.
+  hashMismatch,
+}
+
+sealed class IngestResult {
+  const IngestResult();
+}
+
+/// The message was processed (applied, or nothing to apply).
+final class Ingested extends IngestResult {
+  const Ingested({this.applied = false});
+
+  /// A journal record was applied.
+  final bool applied;
+}
+
+/// The message was skipped: a duplicate `(dev, seq)`, a record of a retired
+/// device, or an integrity problem (rejected or unreadable record).
+final class Skipped extends IngestResult {
+  const Skipped(this.reason);
+  final String reason;
+}
+
+final class Stopped extends IngestResult {
+  const Stopped(this.reason, [this.detail = '']);
+  final StopReason reason;
+  final String detail;
+}
+
+/// A record ready to send. If [blockPlaintext] is set, the caller uploads it
+/// as a type-4 object, then calls [SyncEngine.attachBlock] and asks again.
+final class OutgoingRecord {
+  const OutgoingRecord._(this.seq, this.text, this.blockPlaintext);
+  final int seq;
+  final String? text;
+  final Uint8List? blockPlaintext;
+}
+
+/// States of a pending record (local table `pending_records`).
+abstract final class _Rec {
+  static const ready = 0;
+  static const sent = 1;
+  static const retry = 2;
+}
+
+/// Most operations in one record.
+const int maxOpsPerRecord = 2000;
+
+/// Most CBOR items in the operations of one record: half the decoder limit
+/// ([CborLimits.maxItems]), so every record this code writes can be read.
+const int maxItemsPerRecord = CborLimits.maxItems ~/ 2;
+
+/// Most CBOR bytes of the operations of one record: half the block limit.
+const int maxOpBytesPerRecord = maxBlockPlainBytes ~/ 2;
+
+/// Number of CBOR data items in [v] (map keys included), as the decoder
+/// counts them for [CborLimits.maxItems].
+int cborItemCount(Object? v) => switch (v) {
+  Uint8List() => 1, // a byte string is one item, not a list
+  final Map<Object?, Object?> m =>
+    1 +
+        m.entries.fold(
+          0,
+          (n, e) => n + cborItemCount(e.key) + cborItemCount(e.value),
+        ),
+  final List<Object?> l => 1 + l.fold(0, (n, e) => n + cborItemCount(e)),
+  _ => 1,
+};
+
+/// SYNC-6.6-a: an unchecked checkpoint is due after this many operations.
+const int checkpointEvery = 1000;
+
+/// SYNC-5.5-g: a gap is reported when not closed after this many seconds.
+const int gapWarningSeconds = 600;
+
+/// Missing seq numbers tracked per record: a huge jump (bug or forgery by a
+/// JK holder) must not stall ingest; the warning only needs the first ones.
+const int maxTrackedGaps = 1000;
+
+final class SyncEngine {
+  SyncEngine({
+    required CommonDatabase db,
+    required this._crypto,
+    required this._keys,
+    required this._storageId,
+    required this._deviceId,
+    this._blockLoader,
+  }) : _db = db,
+       _sql = Sql(db) {
+    createSchema(db);
+  }
+
+  final CommonDatabase _db;
+  final Sql _sql;
+  final CryptoPrimitives _crypto;
+  final KeyRing _keys;
+  final Uint8List _storageId;
+  final Uint8List _deviceId;
+  final JournalBlockLoader? _blockLoader;
+
+  Sql get sql => _sql;
+  Uint8List get deviceId => _deviceId;
+
+  // ================================================================ state
+
+  /// Last channel message processed (meta, positional, not hashed).
+  int get appliedUpto => _sql.metaInt('applied_upto_msg', 0);
+
+  int get keyVersion => _sql.metaInt('key_version', 1);
+  int get rulesVersion => _sql.metaInt('rules_version', 1);
+
+  /// Read-only after an unknown operation (SYNC-4.2-u) or a confirmed
+  /// `state_hash` mismatch (SYNC-6.6-a): nothing is sent.
+  String? get readOnlyReason => _sql.local('read_only') as String?;
+  bool get readOnly => readOnlyReason != null;
+
+  /// CRYPTO-4.5-b: the current key version is not in the key ring.
+  bool get needsPassword => !_keys.hasVersion(keyVersion);
+
+  /// Records skipped as not authentic or rejected (CRYPTO-6, 4.5-e).
+  int get integrityWarnings => (_sql.local('integrity_warnings') as int?) ?? 0;
+
+  SeenOps get seenOps => SeenOps.decode(_sql.metaRaw('seen_ops'));
+
+  Uint8List stateHash() => sh.stateHash(_sql, _crypto);
+
+  /// Clears read-only after the app was updated: apply resumes at the same
+  /// message (section 4.2).
+  void resume() => _sql.setLocal('read_only', null);
+
+  /// SYNC-6.6-a reaction: drop the synced state; the caller then feeds the
+  /// channel from the start of history. The same checkpoint failing again
+  /// after the rebuild makes the profile read-only.
+  void resetForRebuild() {
+    _tx(() {
+      // The checkpoint that failed: failing again after this rebuild is final.
+      _sql.setLocal('rebuilt_for', _sql.local('mismatch_at'));
+      clearSyncedState(_db);
+      _sql.setLocal('last_journal_msg', null);
+      _sql.setLocal('ops_since_checkpoint', null);
+      _sql.exec('UPDATE pending_records SET sent_msg_id = NULL');
+    });
+  }
+
+  // =============================================================== ingest
+
+  /// Processes the next channel message. Messages must come in strictly
+  /// increasing `msg_id` order; an id not above [appliedUpto] is ignored.
+  Future<IngestResult> ingest(ChannelMessage m) async {
+    if (m.id <= appliedUpto) return const Skipped('already processed');
+    if (readOnly) return Stopped(StopReason.readOnly, readOnlyReason!);
+    if (needsPassword) {
+      return Stopped(StopReason.needsPassword, 'key_version $keyVersion');
+    }
+    final text = m.text;
+    if (text == null || !text.startsWith(EnvelopeFormat.journalPrefix)) {
+      _tx(() => _advance(m.id));
+      return const Ingested();
+    }
+    _bumpHighWater(m.id);
+
+    // ---- open the envelope (CRYPTO-6, CRYPTO-4.5-e) -------------------
+    final int kv;
+    try {
+      kv = journalKeyVersionOf(text);
+    } on MnemosCryptoException {
+      return _skip(m, 'not a journal envelope');
+    }
+    final min = keyVersion;
+    if (kv < min) {
+      // CRYPTO-4.5-e: an old-version record after a winning rotation. If it
+      // is our own, it is not confirmed: re-seal and resend (SYNC-4.1-e).
+      _retryIfOwn(m, text, kv);
+      return _skip(m, 'key_version $kv older than $min');
+    }
+    if (kv > min || !_keys.hasVersion(kv)) {
+      // No winning rotation to this version: unreadable, skipped (CRYPTO-6).
+      return _skip(m, 'unknown key_version $kv');
+    }
+    final Uint8List payload;
+    try {
+      payload = EnvelopeCodec(
+        _crypto,
+        _keys,
+      ).openJournal(text, storageId: _storageId, minKeyVersion: min);
+    } on MnemosCryptoException {
+      return _skip(m, 'not authentic');
+    }
+
+    // ---- decode the record (SYNC-4.4-a) --------------------------------
+    final JournalRecord record;
+    try {
+      record = decodeRecordPayload(payload);
+    } on RecordFormatException catch (e) {
+      return _stopReadOnly(e.message);
+    }
+
+    // ---- duplicates and retired devices first (5.1, 5.5) --------------
+    final seen = seenOps;
+    final own = bytesEqual(record.dev, _deviceId);
+    if (seen.contains(record.dev, record.seq)) {
+      if (own) _confirmOwn(record.seq);
+      _tx(() => _advance(m.id));
+      return const Skipped('duplicate (dev, seq)');
+    }
+    if (_sql.exists(
+      'SELECT 1 FROM devices WHERE device_id = ? AND retired = 1',
+      [record.dev],
+    )) {
+      _tx(() => _advance(m.id));
+      return const Skipped('retired device');
+    }
+
+    // ---- operations; anything not understood stops (SYNC-4.2-u) -------
+    List<Op> ops;
+    final block = record.block;
+    if (block != null) {
+      final loader = _blockLoader;
+      if (loader == null) {
+        throw StateError('a journal block needs a JournalBlockLoader');
+      }
+      final Uint8List plain;
+      try {
+        plain = await loader(block);
+      } on MnemosCryptoException {
+        return _skip(m, 'journal block not authentic');
+      }
+      try {
+        if (plain.length != block.size) {
+          throw const RecordFormatException('journal block size mismatch');
+        }
+        ops = decodeBlockPlaintext(plain);
+      } on RecordFormatException catch (e) {
+        return _stopReadOnly(e.message);
+      }
+    } else {
+      ops = record.ops!;
+    }
+    final unknown = ops.whereType<UnknownOp>().firstOrNull;
+    if (unknown != null) {
+      return _stopReadOnly('unknown operation ${unknown.type}');
+    }
+
+    // ---- checkpoints (SYNC-6.6-b): compare before this record --------
+    final checks = ops.whereType<KnownOp>().where(
+      (o) => o.type == 'checkpoint',
+    );
+    for (final c in checks) {
+      final result = _verifyCheckpoint(c, m.id);
+      if (result != null) return result;
+    }
+
+    // ---- apply the whole record atomically ---------------------------
+    try {
+      _tx(() {
+        final rules = rulesFor(rulesVersion, _sql, _crypto);
+        var index = 0;
+        var rulesNow = rulesVersion;
+        var r = rules;
+        for (final op in ops.cast<KnownOp>()) {
+          final ctx = ApplyContext(
+            msgId: m.id,
+            date: m.date,
+            dev: record.dev,
+            sealedKeyVersion: kv,
+          );
+          r.apply(op, ctx);
+          _logAction(m, index++, op, record.dev);
+          if (rulesVersion != rulesNow) {
+            // rules.upgrade: later operations use the new rules (5.8).
+            rulesNow = rulesVersion;
+            r = rulesFor(rulesNow, _sql, _crypto);
+          }
+        }
+        seen.add(record.dev, record.seq);
+        _sql.setMetaRaw('seen_ops', seen.encode());
+        _trackGaps(seen, record.dev, record.seq, m.date);
+        _sql.setLocal('last_journal_msg', m.id);
+        _sql.setLocal(
+          'ops_since_checkpoint',
+          ((_sql.local('ops_since_checkpoint') as int?) ?? 0) + ops.length,
+        );
+        _advance(m.id);
+        if (own) _confirmOwn(record.seq);
+      });
+    } on StopApply catch (e) {
+      return _stopReadOnly(e.reason);
+    }
+    return const Ingested(applied: true);
+  }
+
+  IngestResult? _verifyCheckpoint(KnownOp c, int at) {
+    final upto = c.integer('upto_msg');
+    final last = (_sql.local('last_journal_msg') as int?) ?? 0;
+    // SYNC-6.6-b: only when no record was applied after upto_msg, and under
+    // the same rules version; otherwise unverifiable and skipped.
+    if (last > upto || upto > appliedUpto) return null;
+    if (c.integer('rules_version') != rulesVersion) return null;
+    _sql.setLocal('ops_since_checkpoint', 0);
+    if (bytesEqual(stateHash(), c.id('state_hash'))) {
+      _sql.setLocal('last_checkpoint_ok', upto);
+      return null;
+    }
+    if (_sql.local('mismatch_at') == at && _sql.local('rebuilt_for') == at) {
+      // Rebuilt and the same checkpoint still differs: read-only (6.6).
+      return _stopReadOnly('state_hash mismatch after rebuild');
+    }
+    _sql.setLocal('mismatch_at', at);
+    return const Stopped(StopReason.hashMismatch, 'state_hash mismatch');
+  }
+
+  /// Finds our own record among rejected old-version ones: by the message id
+  /// the transport reported or, when that id is unknown (crash before
+  /// `onSendSucceeded`, rebuild), by opening it with the old JK.
+  void _retryIfOwn(ChannelMessage m, String text, int kv) {
+    _sql.exec(
+      'UPDATE pending_records SET state = ?, sent_msg_id = NULL '
+      'WHERE sent_msg_id = ?',
+      [_Rec.retry, m.id],
+    );
+    if (_sql.changes > 0 || !_keys.hasVersion(kv)) return;
+    try {
+      final r = decodeRecordPayload(
+        EnvelopeCodec(
+          _crypto,
+          _keys,
+        ).openJournal(text, storageId: _storageId, minKeyVersion: kv),
+      );
+      if (!bytesEqual(r.dev, _deviceId)) return;
+      _sql.exec(
+        'UPDATE pending_records SET state = ?, sent_msg_id = NULL '
+        'WHERE seq = ?',
+        [_Rec.retry, r.seq],
+      );
+    } on MnemosCryptoException {
+      // Not authentic: nothing of ours.
+    } on RecordFormatException {
+      // Not readable: nothing of ours.
+    }
+  }
+
+  void _advance(int msgId) => _sql.setMeta('applied_upto_msg', msgId);
+
+  void _bumpHighWater(int msgId) {
+    final hw = (_sql.local('high_water') as int?) ?? 0;
+    if (msgId > hw) _sql.setLocal('high_water', msgId);
+  }
+
+  Skipped _skip(ChannelMessage m, String reason) {
+    _tx(() {
+      _sql.setLocal('integrity_warnings', integrityWarnings + 1);
+      _advance(m.id);
+    });
+    return Skipped(reason);
+  }
+
+  Stopped _stopReadOnly(String reason) {
+    _sql.setLocal('read_only', reason);
+    return Stopped(StopReason.readOnly, reason);
+  }
+
+  void _logAction(ChannelMessage m, int index, KnownOp op, Uint8List dev) {
+    Uint8List? subject;
+    for (final k in const ['node_id', 'object_id', 'album_id', 'share_id']) {
+      if (op.has(k) && op[k] is Uint8List) {
+        subject = op.id(k);
+        break;
+      }
+    }
+    _sql.exec(
+      'INSERT OR REPLACE INTO action_log(msg_id, op_index, type, dev, date, '
+      'subject) VALUES (?, ?, ?, ?, ?, ?)',
+      [m.id, index, op.type, dev, m.date, subject],
+    );
+  }
+
+  // ========================================================= gaps, rollback
+
+  void _trackGaps(SeenOps seen, Uint8List dev, int seq, int date) {
+    _sql.exec('DELETE FROM seq_gaps WHERE dev = ? AND seq = ?', [dev, seq]);
+    final missing = seen.gapsOf(dev, limit: maxTrackedGaps);
+    for (final s in missing) {
+      _sql.exec(
+        'INSERT OR IGNORE INTO seq_gaps(dev, seq, since_date) VALUES (?, ?, ?)',
+        [dev, s, date],
+      );
+    }
+  }
+
+  /// SYNC-5.5-g: devices with records missing for more than 10 minutes:
+  /// hex(dev) → number of missing records. [nowSeconds] is the date of the
+  /// newest channel message (or the device clock, for display only).
+  Map<String, int> gapWarnings(int nowSeconds) {
+    final out = <String, int>{};
+    for (final r in _sql.select(
+      'SELECT dev, count(*) AS n FROM seq_gaps WHERE since_date + ? <= ? '
+      'GROUP BY dev ORDER BY dev',
+      [gapWarningSeconds, nowSeconds],
+    )) {
+      out[hexOf(r['dev']! as Uint8List)] = r['n']! as int;
+    }
+    return out;
+  }
+
+  /// SYNC-5.5-r: the channel "got younger" when its newest message is below
+  /// the highest journal message this device has seen. Only a warning: the
+  /// local state is never rolled back automatically.
+  bool rollbackSuspected(int channelTopMsgId) {
+    final hw = (_sql.local('high_water') as int?) ?? 0;
+    return channelTopMsgId < hw;
+  }
+
+  // ================================================================ outbox
+
+  /// Queues own operations (plaintext in the encrypted local database,
+  /// CRYPTO-4.5-f / SYNC-4.1-e). They are sealed only when sent.
+  /// An operation too large for one record ([maxItemsPerRecord],
+  /// [maxOpBytesPerRecord]) is refused with [ArgumentError]: the caller
+  /// splits it (for example a `packs.repack` into several packs).
+  void enqueue(List<KnownOp> ops, {required int nowMs}) {
+    for (final op in ops) {
+      final c = op.toCbor();
+      if (cborItemCount(c) > maxItemsPerRecord - 16 ||
+          cborEncode(c).length > maxOpBytesPerRecord) {
+        throw ArgumentError('operation ${op.type} is too large for a record');
+      }
+    }
+    _tx(() {
+      for (final op in ops) {
+        _sql.exec('INSERT INTO pending_ops(op, queued_at) VALUES (?, ?)', [
+          cborEncode(op.toCbor()),
+          nowMs,
+        ]);
+      }
+    });
+  }
+
+  /// Own operations not yet confirmed (in queue order).
+  List<KnownOp> pendingOps() => [
+    for (final r in _sql.select('SELECT op FROM pending_ops ORDER BY local_id'))
+      Op.fromCbor(cborDecode(r['op']! as Uint8List)) as KnownOp,
+  ];
+
+  int get _lastSeq => (_sql.local('last_seq') as int?) ?? 0;
+
+  /// SYNC-4.1-c: the next record to send, or null. Only one record is in
+  /// flight: `seq + 1` waits until `seq` is confirmed (applied from the
+  /// channel, not rejected). Nothing is sent before the channel is read to
+  /// the end ([caughtUp], SYNC-4.1-e), in read-only mode or without the MK
+  /// of the current key version.
+  OutgoingRecord? nextOutgoing({required bool caughtUp, required int nowMs}) {
+    if (!caughtUp || readOnly || needsPassword) return null;
+    var rec = _sql.one('SELECT * FROM pending_records ORDER BY seq LIMIT 1');
+    if (rec == null) {
+      final candidates = _sql.select(
+        'SELECT local_id, op FROM pending_ops WHERE seq IS NULL '
+        'ORDER BY local_id LIMIT ?',
+        [maxOpsPerRecord],
+      );
+      if (candidates.isEmpty) return null;
+      // Bounded so every reader can decode it (CBOR item and size limits).
+      final pending = <Map<String, Object?>>[];
+      var items = 0, bytes = 0;
+      for (final r in candidates) {
+        final b = r['op']! as Uint8List;
+        final n = cborItemCount(cborDecode(b));
+        if (pending.isNotEmpty &&
+            (items + n > maxItemsPerRecord ||
+                bytes + b.length > maxOpBytesPerRecord)) {
+          break;
+        }
+        pending.add(r);
+        items += n;
+        bytes += b.length;
+      }
+      final seq = _lastSeq + 1;
+      _tx(() {
+        for (final r in pending) {
+          _sql.exec('UPDATE pending_ops SET seq = ? WHERE local_id = ?', [
+            seq,
+            r['local_id'],
+          ]);
+        }
+        _sql.exec('INSERT INTO pending_records(seq, state) VALUES (?, ?)', [
+          seq,
+          _Rec.ready,
+        ]);
+        _sql.setLocal('last_seq', seq);
+      });
+      rec = _sql.one('SELECT * FROM pending_records WHERE seq = ?', [seq])!;
+    }
+    final seq = rec['seq']! as int;
+    if (rec['state'] == _Rec.sent) return null; // waiting for confirmation
+    final ops = [
+      for (final r in _sql.select(
+        'SELECT op FROM pending_ops WHERE seq = ? ORDER BY local_id',
+        [seq],
+      ))
+        Op.fromCbor(cborDecode(r['op']! as Uint8List)),
+    ];
+    final blockBytes = rec['block'] as Uint8List?;
+    JournalRecord record;
+    if (blockBytes != null) {
+      record = JournalRecord(
+        dev: _deviceId,
+        seq: seq,
+        at: nowMs,
+        block: JournalBlockRef.fromCbor(cborDecode(blockBytes))!,
+      );
+    } else {
+      record = JournalRecord(dev: _deviceId, seq: seq, at: nowMs, ops: ops);
+      if (!recordFitsText(record)) {
+        return OutgoingRecord._(seq, null, encodeBlockPlaintext(ops));
+      }
+    }
+    final text = _seal(encodeRecordPayload(record));
+    _sql.exec('UPDATE pending_records SET state = ? WHERE seq = ?', [
+      _Rec.sent,
+      seq,
+    ]);
+    return OutgoingRecord._(seq, text, null);
+  }
+
+  /// Seals with JK of the current (winning) key version — never with a
+  /// version whose rotation has not won yet (CRYPTO-4.5, item 5).
+  String _seal(Uint8List payload) {
+    final kv = keyVersion;
+    final plain = padJournalPayload(payload);
+    try {
+      final env = sealEnvelope(
+        crypto: _crypto,
+        key: _keys.journalKey(kv),
+        keyVersion: kv,
+        plaintext: plain,
+        ad: EnvelopeCodec.journalAd(kv, _storageId),
+      );
+      return envelopeToText(EnvelopeFormat.journalPrefix, env);
+    } finally {
+      wipe(plain);
+    }
+  }
+
+  /// The type-4 block of record [seq] was uploaded.
+  void attachBlock(int seq, JournalBlockRef ref) {
+    _sql.exec('UPDATE pending_records SET block = ? WHERE seq = ?', [
+      cborEncode(ref.toCbor()),
+      seq,
+    ]);
+  }
+
+  /// The transport reports the message id of record [seq]
+  /// (`updateMessageSendSucceeded`). Not a confirmation yet (4.1).
+  void onSendSucceeded(int seq, int msgId) {
+    _sql.exec('UPDATE pending_records SET sent_msg_id = ? WHERE seq = ?', [
+      msgId,
+      seq,
+    ]);
+  }
+
+  /// SYNC-4.1-d: final failure (`updateMessageSendFailed`): the same seq is
+  /// sent again.
+  void onSendFailed(int seq) {
+    _sql.exec(
+      'UPDATE pending_records SET state = ?, sent_msg_id = NULL WHERE seq = ?',
+      [_Rec.retry, seq],
+    );
+  }
+
+  void _confirmOwn(int seq) {
+    _sql.exec('DELETE FROM pending_ops WHERE seq = ?', [seq]);
+    _sql.exec('DELETE FROM pending_records WHERE seq = ?', [seq]);
+  }
+
+  // ============================================================ optimistic
+
+  /// Runs [read] on the confirmed state with own pending operations applied
+  /// on top (section 5.1, "optimistic"), then discards them. [nowSeconds]
+  /// stands in for message dates (display only; never stored).
+  T optimistic<T>(T Function(Sql sql) read, {required int nowSeconds}) {
+    _db.execute('SAVEPOINT optimistic');
+    try {
+      var msg = appliedUpto;
+      final rules = rulesFor(rulesVersion, _sql, _crypto);
+      for (final op in pendingOps()) {
+        try {
+          rules.apply(
+            op,
+            ApplyContext(
+              msgId: ++msg,
+              date: nowSeconds,
+              dev: _deviceId,
+              sealedKeyVersion: keyVersion,
+            ),
+          );
+        } on StopApply {
+          // An own op this rules version cannot show: ignored in the view.
+        }
+      }
+      return read(_sql);
+    } finally {
+      _db.execute('ROLLBACK TO optimistic');
+      _db.execute('RELEASE optimistic');
+    }
+  }
+
+  // ====================================================== sender decisions
+
+  /// SYNC-6.6-a: an own checkpoint when 1000 operations passed without one.
+  KnownOp? checkpointIfDue() {
+    final n = (_sql.local('ops_since_checkpoint') as int?) ?? 0;
+    if (n < checkpointEvery) return null;
+    return makeCheckpoint();
+  }
+
+  KnownOp makeCheckpoint() => KnownOp('checkpoint', {
+    'upto_msg': appliedUpto,
+    'rules_version': rulesVersion,
+    'state_hash': stateHash(),
+  });
+
+  /// Section 5.8: `rules.upgrade` once every active device knows a newer
+  /// version this code supports.
+  KnownOp? rulesUpgradeIfDue() {
+    final current = rulesVersion;
+    final active = _sql.select(
+      'SELECT rules_max FROM devices WHERE retired = 0',
+    );
+    if (active.isEmpty) return null;
+    var common = maxRulesVersion;
+    for (final r in active) {
+      final m = (r['rules_max'] as int?) ?? 1;
+      if (m < common) common = m;
+    }
+    if (common <= current || !supportedRulesVersions.contains(common)) {
+      return null;
+    }
+    return KnownOp('rules.upgrade', {'rules_version': common});
+  }
+
+  // ================================================================ utils
+
+  void _tx(void Function() body) {
+    _db.execute('SAVEPOINT tx');
+    try {
+      body();
+      _db.execute('RELEASE tx');
+    } catch (_) {
+      _db.execute('ROLLBACK TO tx');
+      _db.execute('RELEASE tx');
+      rethrow;
+    }
+  }
+
+  void dispose() => _sql.dispose();
+}

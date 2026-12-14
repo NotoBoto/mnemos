@@ -1,6 +1,6 @@
 /// Mnemos core: crypto, formats, index, journal and sync.
 ///
-/// Pure Dart: no Flutter, and no `dart:io` in crypto and format code
+/// Pure Dart: no Flutter, no `dart:io` and no `dart:ffi` in the library
 /// (see README.md). The caller supplies a ready [SodiumSumo] instance.
 library;
 
@@ -23,8 +23,18 @@ export 'src/crypto/recovery_key.dart';
 export 'src/crypto/rotation.dart';
 export 'src/crypto/bip39_english.dart';
 export 'src/crypto/self_check.dart';
+export 'src/db/schema.dart';
+export 'src/db/sql.dart';
 export 'src/format/caption.dart';
 export 'src/format/cbor.dart';
 export 'src/format/part_header.dart';
+export 'src/sync/apply.dart';
+export 'src/sync/engine.dart';
+export 'src/sync/journal_record.dart';
+export 'src/sync/names.dart';
+export 'src/sync/ops.dart';
+export 'src/sync/seen_ops.dart';
+export 'src/sync/state_hash.dart';
+export 'src/text/case_folding.dart';
 export 'src/text/unicode_normalization.dart';
 export 'src/third_party_notices.dart';

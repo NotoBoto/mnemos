@@ -2,8 +2,10 @@
 // (plan/STAGE_02.md; INDEX_SYNC_SPEC.md 5.6; CRYPTO_SPEC.md 4.1):
 // packages/mnemos_core/lib/src/text/unicode_tables.g.dart.
 //
-// Input: a folder with the UCD 15.1.0 files UnicodeData.txt and
-// DerivedNormalizationProps.txt (https://www.unicode.org/Public/15.1.0/ucd/).
+// Input: a folder with the UCD 15.1.0 files UnicodeData.txt,
+// DerivedNormalizationProps.txt and CaseFolding.txt
+// (https://www.unicode.org/Public/15.1.0/ucd/). CaseFolding.txt gives the
+// full case folding of name_key (statuses C and F, SYNC-5.6-a; stage 2b).
 // The UCD files are not committed; their SHA-256 are checked below so the
 // tables cannot silently come from another Unicode version.
 //
@@ -18,6 +20,8 @@ const expectedSha256 = {
       '2fc713e6a31a87c4850a37fe2caffa4218180fadb5de86b43a143ddb4581fb86',
   'DerivedNormalizationProps.txt':
       '8875dccee2bc1a7c1fe568a3b502a9e78c9e0495afd96b6568b4294d0ed1f7e1',
+  'CaseFolding.txt':
+      '4e55acfdc32825a22e87670e9056a3bf94ad7c5400065778e9e10f8314372bcf',
 };
 
 void main(List<String> args) {
@@ -82,6 +86,24 @@ void main(List<String> args) {
     }
   }
 
+  final foldingText = File('$dir/CaseFolding.txt').readAsStringSync();
+  if (!foldingText.contains('CaseFolding-15.1.0.txt')) {
+    stderr.writeln('not the Unicode 15.1.0 CaseFolding.txt');
+    exit(1);
+  }
+  final folding = <int, List<int>>{};
+  for (final line in foldingText.split('\n')) {
+    final t = line.split('#').first.trim();
+    if (t.isEmpty) continue;
+    final f = t.split(';').map((s) => s.trim()).toList();
+    if (f[1] != 'C' && f[1] != 'F') continue; // full folding: C + F
+    folding[int.parse(f[0], radix: 16)] = f[2]
+        .split(' ')
+        .where((s) => s.isNotEmpty)
+        .map((s) => int.parse(s, radix: 16))
+        .toList();
+  }
+
   String encodeMap(Map<int, List<int>> m) {
     final keys = m.keys.toList()..sort();
     return keys
@@ -108,6 +130,7 @@ void main(List<String> args) {
     ..writeln(
       '// DerivedNormalizationProps.txt SHA-256: ${hashes['DerivedNormalizationProps.txt']}',
     )
+    ..writeln('// CaseFolding.txt SHA-256: ${hashes['CaseFolding.txt']}')
     ..writeln('// ignore_for_file: lines_longer_than_80_chars')
     ..writeln()
     ..writeln("const unicodeTablesVersion = '15.1.0';")
@@ -127,11 +150,15 @@ void main(List<String> args) {
     ..writeln('/// Full_Composition_Exclusion code points (hex).')
     ..writeln(
       "const compositionExclusionsTable = '${(exclusions.toList()..sort()).map((e) => e.toRadixString(16)).join(' ')}';",
-    );
+    )
+    ..writeln()
+    ..writeln('/// Full case folding, statuses C and F: `cp:m1 m2;…` (hex).')
+    ..writeln("const caseFoldingTable = '${encodeMap(folding)}';");
   const target = 'lib/src/text/unicode_tables.g.dart';
   File(target).writeAsStringSync(out.toString());
   stdout.writeln(
     'wrote $target (${ccc.length} ccc, ${canonical.length} canonical, '
-    '${compat.length} compat, ${exclusions.length} exclusions)',
+    '${compat.length} compat, ${exclusions.length} exclusions, '
+    '${folding.length} case foldings)',
   );
 }

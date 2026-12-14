@@ -1,0 +1,342 @@
+{
+ "comment": "INDEX_SYNC_SPEC.md 5.6 (rules v1, Unicode 15.1). Strings are JSON; \\u escapes keep NFD and invisible characters visible.",
+ "name_key": [
+  [
+   "Документы",
+   "документы"
+  ],
+  [
+   "ДОКУМЕНТЫ",
+   "документы"
+  ],
+  [
+   "Ёлка",
+   "ёлка"
+  ],
+  [
+   "Straße",
+   "strasse"
+  ],
+  [
+   "STRASSE",
+   "strasse"
+  ],
+  [
+   "ΣΊΣΥΦΟΣ",
+   "σίσυφοσ"
+  ],
+  [
+   "ﬁle.txt",
+   "file.txt"
+  ],
+  [
+   "İstanbul",
+   "i̇stanbul"
+  ],
+  [
+   "Café",
+   "café"
+  ],
+  [
+   "Café",
+   "café"
+  ],
+  [
+   "ǅ",
+   "ǆ"
+  ],
+  [
+   "Ω",
+   "ω"
+  ],
+  [
+   "K",
+   "k"
+  ],
+  [
+   "ᏸ",
+   "Ᏸ"
+  ],
+  [
+   "𐐀",
+   "𐐨"
+  ],
+  [
+   "already lower",
+   "already lower"
+  ]
+ ],
+ "sanitize": [
+  {
+   "raw": "a/b",
+   "file": true,
+   "name": "a_b"
+  },
+  {
+   "raw": "a\u0000b",
+   "file": true,
+   "name": "a_b"
+  },
+  {
+   "raw": "",
+   "file": false,
+   "name": "без имени"
+  },
+  {
+   "raw": ".",
+   "file": false,
+   "name": "_"
+  },
+  {
+   "raw": "..",
+   "file": false,
+   "name": "__"
+  },
+  {
+   "raw": "Café",
+   "file": false,
+   "name": "Café"
+  },
+  {
+   "raw": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.pdf",
+   "file": true,
+   "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.pdf"
+  },
+  {
+   "raw": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.pdf",
+   "file": false,
+   "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "raw": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀",
+   "file": false,
+   "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+ ],
+ "extension": [
+  [
+   "archive.tar.gz",
+   "archive.tar",
+   "gz"
+  ],
+  [
+   ".bashrc",
+   ".bashrc",
+   null
+  ],
+  [
+   "Отчёт.",
+   "Отчёт.",
+   null
+  ],
+  [
+   "photo.JPG",
+   "photo",
+   "JPG"
+  ],
+  [
+   "a.b c",
+   "a.b c",
+   null
+  ],
+  [
+   "x.abcdefghijklmnop",
+   "x",
+   "abcdefghijklmnop"
+  ],
+  [
+   "x.abcdefghijklmnopq",
+   "x.abcdefghijklmnopq",
+   null
+  ],
+  [
+   "noext",
+   "noext",
+   null
+  ],
+  [
+   "файл.док",
+   "файл",
+   "док"
+  ]
+ ],
+ "unique": [
+  {
+   "name": "Отчёт.pdf",
+   "file": true,
+   "taken": [
+    "отчёт.pdf"
+   ],
+   "result": "Отчёт (2).pdf"
+  },
+  {
+   "name": "Отчёт (2).pdf",
+   "file": true,
+   "taken": [
+    "отчёт (2).pdf"
+   ],
+   "result": "Отчёт (2) (2).pdf"
+  },
+  {
+   "name": "a.txt",
+   "file": true,
+   "taken": [
+    "a.txt",
+    "a (2).txt",
+    "a (3).txt"
+   ],
+   "result": "a (4).txt"
+  },
+  {
+   "name": "Папка.2024",
+   "file": false,
+   "taken": [
+    "папка.2024"
+   ],
+   "result": "Папка.2024 (2)"
+  },
+  {
+   "name": "free.txt",
+   "file": true,
+   "taken": [
+    "other.txt"
+   ],
+   "result": "free.txt"
+  },
+  {
+   "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.pdf",
+   "file": true,
+   "taken": [
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.pdf"
+   ],
+   "result": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (2).pdf"
+  }
+ ],
+ "conflict_copy": [
+  {
+   "name": "Отчёт.docx",
+   "device": "Ноутбук",
+   "date": 1765700000,
+   "result": "Отчёт (Ноутбук, 14.12).docx"
+  },
+  {
+   "name": "notes",
+   "device": "Phone",
+   "date": 1767225599,
+   "result": "notes (Phone, 31.12)"
+  }
+ ],
+ "file_system": [
+  {
+   "name": "a:b?.txt",
+   "windows": true,
+   "result": "a_b_.txt"
+  },
+  {
+   "name": "trailing. ",
+   "windows": true,
+   "result": "trailing"
+  },
+  {
+   "name": "CON",
+   "windows": true,
+   "result": "CON_"
+  },
+  {
+   "name": "con.txt",
+   "windows": true,
+   "result": "con_.txt"
+  },
+  {
+   "name": "LPT9.tar.gz",
+   "windows": true,
+   "result": "LPT9_.tar.gz"
+  },
+  {
+   "name": "CONSOLE.txt",
+   "windows": true,
+   "result": "CONSOLE.txt"
+  },
+  {
+   "name": "tab\there",
+   "windows": true,
+   "result": "tab_here"
+  },
+  {
+   "name": "...",
+   "windows": true,
+   "result": "_"
+  },
+  {
+   "name": "a:b?.txt",
+   "windows": false,
+   "result": "a:b?.txt"
+  }
+ ],
+ "file_system_folder": [
+  {
+   "entries": [
+    [
+     "a.txt",
+     true
+    ],
+    [
+     "A.txt",
+     true
+    ],
+    [
+     "a?.txt",
+     true
+    ],
+    [
+     "a_.txt",
+     true
+    ]
+   ],
+   "windows": true,
+   "case_insensitive": true,
+   "result": [
+    "a.txt",
+    "A (2).txt",
+    "a_.txt",
+    "a_ (2).txt"
+   ]
+  },
+  {
+   "entries": [
+    [
+     "a.txt",
+     true
+    ],
+    [
+     "A.txt",
+     true
+    ]
+   ],
+   "windows": false,
+   "case_insensitive": false,
+   "result": [
+    "a.txt",
+    "A.txt"
+   ]
+  },
+  {
+   "entries": [
+    [
+     "Straße",
+     false
+    ],
+    [
+     "STRASSE",
+     false
+    ]
+   ],
+   "windows": false,
+   "case_insensitive": true,
+   "result": [
+    "Straße",
+    "STRASSE (2)"
+   ]
+  }
+ ]
+}
