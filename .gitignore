@@ -1,0 +1,84 @@
+# ── Secrets: never commit ─────────────────────────────────────────────
+secrets/
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+key.properties
+.env
+.env.*
+!.env.example
+
+# ── Personal data: TDLib sessions, databases, logs ────────────────────
+tdlib-data/
+tdlib/db/
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.binlog
+*.log
+logs/
+
+# ── Dart / Flutter ────────────────────────────────────────────────────
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+coverage/
+*.g.dart.tmp
+
+# ── Android ───────────────────────────────────────────────────────────
+.gradle/
+local.properties
+**/android/app/debug/
+**/android/app/profile/
+**/android/app/release/
+*.apk
+*.aab
+.cxx/
+.externalNativeBuild/
+
+# ── iOS / macOS ───────────────────────────────────────────────────────
+**/ios/Pods/
+**/macos/Pods/
+**/ios/Flutter/Generated.xcconfig
+**/ios/Flutter/flutter_export_environment.sh
+**/macos/Flutter/ephemeral/
+xcuserdata/
+DerivedData/
+*.ipa
+*.dSYM.zip
+
+# ── Windows / Linux desktop ───────────────────────────────────────────
+**/windows/flutter/ephemeral/
+**/linux/flutter/ephemeral/
+
+# ── Native builds (TDLib, libsodium) ─────────────────────────────────
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+out/
+
+# ── Web page (TypeScript) ─────────────────────────────────────────────
+node_modules/
+web/dist/
+
+# ── IDE / OS ──────────────────────────────────────────────────────────
+.idea/
+*.iml
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Claude Code: local settings ───────────────────────────────────────
+.claude/settings.local.json
+.claude/worktrees/
