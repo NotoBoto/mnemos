@@ -23,16 +23,16 @@
   - `plan/` ← `README.md`, `PROGRESS.md`, `STAGE_*.md`;
   - `CLAUDE.md` в корень.
 - [x] Исправить ссылки между документами на новые пути (`docs/…`, `plan/…`).
-- [ ] В старой папке оставить только `README.md`: «Проект переехал в C:\dev\mnemos». Остальное удалить **после** того, как копия проверена (сравнить хэши файлов). Перед удалением спросить пользователя.
+- [x] В старой папке оставить только `README.md`: «Проект переехал в C:\dev\mnemos». Остальное удалить **после** того, как копия проверена (сравнить хэши файлов). Перед удалением спросить пользователя.
 - [x] Перенести память Claude: скопировать содержимое папки памяти старого проекта (`%USERPROFILE%\.claude\projects\<старая папка>\memory\`) в папку памяти нового проекта (`%USERPROFILE%\.claude\projects\C--dev-mnemos\memory\`), поправить пути в заметках.
-- [ ] Сказать пользователю, что дальше сессии запускаются из `C:\dev\mnemos`.
+- [x] Сказать пользователю, что дальше сессии запускаются из `C:\dev\mnemos`.
 
 ### 2. Инструменты
 
 - [x] Flutter stable: `git clone https://github.com/flutter/flutter.git -b stable C:\dev\flutter`, добавить `C:\dev\flutter\bin` в PATH пользователя. Записать версию Flutter и Dart в `PROGRESS.md`.
 - [x] `JAVA_HOME` = `C:\Program Files\Android\Android Studio\jbr` (JDK 17+; в PATH сейчас Java 8 — не годится для Gradle).
 - [x] `flutter config --android-sdk %LOCALAPPDATA%\Android\Sdk`, `flutter doctor --android-licenses`.
-- [ ] Node.js LTS (для веб-страницы получателя на TypeScript; решено 14.12.2026, вопрос В4 ревью). Записать версию в `PROGRESS.md`.
+- [x] Node.js LTS (для веб-страницы получателя на TypeScript; решено 14.12.2026, вопрос В4 ревью). Записать версию в `PROGRESS.md`.
 - [x] `flutter doctor -v`: зелёные Android toolchain, Visual Studio (Desktop development with C++), Chrome (для проверки веб-страницы). Недостающие компоненты VS доставить через установщик VS (спросить пользователя, если нужны права администратора).
 - [x] Проверить, что в Android SDK есть NDK и CMake нужных Flutter версий (Flutter скачает сам при первой сборке).
 

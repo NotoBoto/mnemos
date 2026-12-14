@@ -72,12 +72,12 @@
 - Старая папка планирования ещё не удалена: её содержимое теперь устарело, правки — только в `C:\dev\mnemos`.
 
 ### 14.12.2026 — этап 0, сессия 0a
-- Инструменты: Flutter 3.50.3 (stable, Dart 3.14.3) в `C:\dev\flutter`, `C:\dev\flutter\bin` в PATH пользователя; `JAVA_HOME` = JBR Android Studio (OpenJDK 21); `flutter doctor -v` без замечаний (Android toolchain, VS Build Tools 2022, Chrome). Доставлены NDK 28.2.13676358 (нужен Flutter), gitleaks 8.30.1, minisign, GNU make (winget). Node.js на ПК — 25.5.0 (не LTS); проект и CI закреплены на LTS 26 (`web/.nvmrc`).
+- Инструменты: Flutter 3.50.3 (stable, Dart 3.14.3) в `C:\dev\flutter`, `C:\dev\flutter\bin` в PATH пользователя; `JAVA_HOME` = JBR Android Studio (OpenJDK 21); `flutter doctor -v` без замечаний (Android toolchain, VS Build Tools 2022, Chrome). Доставлены NDK 28.2.13676358 (нужен Flutter), gitleaks 8.30.1, minisign, GNU make (winget). Node.js 25.5.0 заменён на LTS 26.15.0 (winget, с согласия пользователя); проект и CI закреплены на 26 (`web/.nvmrc`).
 - Каркас: pub workspace (`packages/mnemos_core`, `mnemos_tdlib`, `mnemos_ui`, `app`), общий `analysis_options.yaml` (строгие типы), `web/` на TypeScript 7 + esbuild + vitest + `libsodium-wrappers-sumo` 0.8.4, `test-corpus/`, `tools/`.
 - libsodium: `sodium` 4.1.5 (libsodium 1.0.22), проверка `cryptoSelfCheck` в ядре (XChaCha20-Poly1305, отказ при изменённом шифротексте, Argon2id). SQLCipher 4.21.0 через `sqlite3` 3.9.3. Экран-заглушка проверен на Windows (release exe) и на телефоне (debug APK): libsodium 1.0.22, SQLCipher 4.21.0, «Шифрование: ок».
 - `docs/INVARIANTS.md` (30 правил, все ID сверены со спецификациями), `secrets/test_accounts.json` (`user_id` пока 0), gitleaks в pre-commit и CI, `tools/verify_libsodium.sh`.
 - CI (`ci.yml`): gitleaks по всей истории, формат, анализ, тесты ядра и приложения, сборки Android (APK debug), Windows, Linux (ubuntu-22.04), Web; `apple.yml` вручную. Actions закреплены по SHA, `permissions: contents: read`.
 - Память Claude перенесена в `%USERPROFILE%\.claude\projects\C--dev-mnemos\memory\`, пути исправлены.
-- Старая папка сверена с копиями: уникального содержимого нет, все различия — более поздние правки в `C:\dev\mnemos`.
+- Старая папка сверена с копиями: уникального содержимого нет, все различия — более поздние правки в `C:\dev\mnemos`. С согласия пользователя очищена: остался только `README.md` «Проект переехал в C:\dev\mnemos».
 - Дальше сессии запускаются из `C:\dev\mnemos`.
 
