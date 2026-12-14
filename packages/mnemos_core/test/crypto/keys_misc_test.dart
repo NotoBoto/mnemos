@@ -192,6 +192,7 @@ void main() {
           ...objectId,
         ]);
         final back = unwrapObjectKey(
+          minKeyVersion: 1,
           crypto: crypto,
           keys: ring,
           type: type,
@@ -203,6 +204,7 @@ void main() {
         // Moved to another object or another type: fails.
         expect(
           () => unwrapObjectKey(
+            minKeyVersion: 1,
             crypto: crypto,
             keys: ring,
             type: type,
@@ -213,6 +215,7 @@ void main() {
         );
         expect(
           () => unwrapObjectKey(
+            minKeyVersion: 1,
             crypto: crypto,
             keys: ring,
             type: type == ObjectType.mirrorMap
@@ -228,6 +231,7 @@ void main() {
         final swapped = Uint8List.fromList(w)..[3] = 2;
         expect(
           () => unwrapObjectKey(
+            minKeyVersion: 1,
             crypto: crypto,
             keys: ring,
             type: type,

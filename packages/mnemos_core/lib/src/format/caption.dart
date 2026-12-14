@@ -22,6 +22,7 @@ final class Caption {
     required this.size,
     required this.mtime,
     required this.mime,
+    required this.partHash,
     this.fk,
     this.fkWrapped,
     this.cid,
@@ -48,6 +49,9 @@ final class Caption {
   final Uint8List? fk;
   final Uint8List? fkWrapped;
 
+  /// `part_hash` of this part (CRYPTO-5.3-c): BLAKE2b-256 of the part file.
+  final Uint8List partHash;
+
   /// Optional (CRYPTO-7-c).
   final Uint8List? cid;
   final String? path;
@@ -68,6 +72,9 @@ final class Caption {
       }
     } else if (fkWrapped != null || fk == null || fk!.length != 32) {
       throw const MalformedDataException('caption: needs fk');
+    }
+    if (partHash.length != 32) {
+      throw const MalformedDataException('caption: bad part_hash');
     }
     if (cid != null && cid!.length != 32) {
       throw const MalformedDataException('caption: bad cid');
@@ -101,6 +108,7 @@ final class Caption {
       'mi': mime,
       'p': ?p,
       if (truncated ?? pathTruncated) 'pt': true,
+      'h': partHash,
     };
   }
 
@@ -159,6 +167,7 @@ final class Caption {
       'mi',
       'p',
       'pt',
+      'h',
     };
     for (final k in v.keys) {
       if (k is! String || !known.contains(k)) {
@@ -195,6 +204,7 @@ final class Caption {
       mime: req<String>('mi'),
       path: opt<String>('p'),
       pathTruncated: pt ?? false,
+      partHash: req<Uint8List>('h'),
     );
   }
 

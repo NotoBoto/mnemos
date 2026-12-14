@@ -37,14 +37,22 @@ Uint8List keysFileHash(CryptoPrimitives crypto, Uint8List bytes) =>
     crypto.blake2b(bytes);
 
 /// Picks the main `keys.bin` among [candidates] (CRYPTO-4.3-c, items 1–2):
-/// only files of [storageId] that parse (CRYPTO-4.3-b); the highest
-/// `current_key_version`; on a tie the pinned one; among several pinned,
-/// the highest message id. Unparseable files are ignored. Returns null if
-/// none qualifies.
+/// only files of [storageId] that parse (CRYPTO-4.3-b). If one of them has
+/// the hash announced by the LAST `keys.update`/`keys.rotate` of the journal
+/// ([latestAnnouncedHash]), it is the main one: a planted file with a huge
+/// `current_key_version` cannot displace it (decision of session 2a).
+/// Otherwise (no journal yet): the highest `current_key_version`; on a tie
+/// the pinned one; among several pinned, the highest message id.
+/// Unparseable files are ignored. Returns null if none qualifies.
 (KeysCandidate, KeysFile)? chooseMainKeys(
   List<KeysCandidate> candidates,
-  Uint8List storageId,
-) {
+  Uint8List storageId, {
+  CryptoPrimitives? crypto,
+  Uint8List? latestAnnouncedHash,
+}) {
+  if (latestAnnouncedHash != null && crypto == null) {
+    throw const CryptoUsageError('latestAnnouncedHash needs crypto');
+  }
   (KeysCandidate, KeysFile)? best;
   for (final c in candidates) {
     final KeysFile f;
@@ -54,6 +62,13 @@ Uint8List keysFileHash(CryptoPrimitives crypto, Uint8List bytes) =>
       continue;
     }
     if (!bytesEqual(f.storageId, storageId)) continue; // item 1
+    if (latestAnnouncedHash != null &&
+        crypto!.constantTimeEquals(
+          keysFileHash(crypto, c.bytes),
+          latestAnnouncedHash,
+        )) {
+      return (c, f);
+    }
     if (best == null || _better(c, f, best.$1, best.$2)) best = (c, f);
   }
   return best;
@@ -79,30 +94,40 @@ enum KeysDecision {
   rejectUnannounced,
 }
 
-/// CRYPTO-4.3-c item 3: a main file with a LOWER version than accepted is a
-/// rollback; the same version with other content needs a `keys.update` with
-/// its hash; a HIGHER version needs a `keys.rotate` with its hash
-/// ([legitimateHashes] holds `keys_hash` of every applied `keys.update` and
-/// winning `keys.rotate`). A device with nothing accepted yet (first
-/// connection) accepts the main file.
+/// CRYPTO-4.3-c item 3. [latestAnnouncedHash] is the `keys_hash` of the
+/// LAST `keys.update` or winning `keys.rotate` in channel order (null if the
+/// journal has none). Only that hash is legitimate: a hash announced earlier
+/// and then replaced is a rollback to an old password or recovery key
+/// (decision of session 2a). A main file with a LOWER version than accepted
+/// is a rollback too. A device with nothing accepted and no journal yet
+/// (first connection) accepts the main file.
 KeysDecision decideKeysAcceptance({
   required CryptoPrimitives crypto,
   required Uint8List mainBytes,
   required KeysFile main,
   required AcceptedKeys? accepted,
-  required Iterable<Uint8List> legitimateHashes,
+  required Uint8List? latestAnnouncedHash,
 }) {
-  if (accepted == null) return KeysDecision.accept;
   final hash = keysFileHash(crypto, mainBytes);
-  if (main.currentKeyVersion < accepted.keyVersion) {
+  if (accepted != null && main.currentKeyVersion < accepted.keyVersion) {
     return KeysDecision.rejectRollback;
   }
-  if (main.currentKeyVersion == accepted.keyVersion &&
-      crypto.constantTimeEquals(hash, accepted.hash)) {
-    return KeysDecision.unchanged;
+  final sameAsAccepted =
+      accepted != null &&
+      main.currentKeyVersion == accepted.keyVersion &&
+      crypto.constantTimeEquals(hash, accepted.hash);
+  if (latestAnnouncedHash != null) {
+    if (crypto.constantTimeEquals(hash, latestAnnouncedHash)) {
+      return sameAsAccepted ? KeysDecision.unchanged : KeysDecision.accept;
+    }
+    // Something newer was announced: an older file (even the one accepted
+    // before) is a rollback; anything else is unannounced.
+    return sameAsAccepted
+        ? KeysDecision.rejectRollback
+        : KeysDecision.rejectUnannounced;
   }
-  for (final h in legitimateHashes) {
-    if (crypto.constantTimeEquals(hash, h)) return KeysDecision.accept;
-  }
-  return KeysDecision.rejectUnannounced;
+  if (accepted == null) return KeysDecision.accept;
+  return sameAsAccepted
+      ? KeysDecision.unchanged
+      : KeysDecision.rejectUnannounced;
 }

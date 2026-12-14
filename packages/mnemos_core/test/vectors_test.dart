@@ -120,6 +120,7 @@ void main() {
     final cap = v['caption']! as Map<String, Object?>;
     expect(
       codec.openCaption(
+        minKeyVersion: 1,
         cap['text']! as String,
         objectId: h(cap['object_id']),
         partIndex: cap['part_index']! as int,
@@ -128,7 +129,11 @@ void main() {
     );
     final j = v['journal']! as Map<String, Object?>;
     expect(
-      codec.openJournal(j['text']! as String, storageId: h(j['storage_id'])),
+      codec.openJournal(
+        minKeyVersion: 1,
+        j['text']! as String,
+        storageId: h(j['storage_id']),
+      ),
       h(j['payload']),
     );
   });
@@ -143,6 +148,7 @@ void main() {
       (ObjectType.mirrorMap, 'mmap'),
     ]) {
       final fk = unwrapObjectKey(
+        minKeyVersion: 1,
         crypto: crypto,
         keys: ring,
         type: t,

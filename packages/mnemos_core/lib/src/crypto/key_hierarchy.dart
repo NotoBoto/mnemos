@@ -15,6 +15,8 @@ abstract final class KdfContext {
   static const journal = 'mnms_jrn';
   static const caption = 'mnms_cap';
   static const dedup = 'mnms_dup';
+  static const oldKeys = 'mnms_old'; // OldK: wraps old MKs in keys.bin
+  static const keysMac = 'mnms_kbf'; // KbK: keys_mac of keys.bin
   static const content = 'mnms_fil';
   static const commit = 'mnms_cmt';
   static const share = 'mnms_shr'; // reserved, unused in v1
@@ -52,7 +54,9 @@ final class KeyRing {
 
   bool hasVersion(int version) => _masters.containsKey(version);
 
-  /// Adds a master key (takes ownership of [mk]).
+  /// Adds a master key (takes ownership of [mk]). Replacing the MK of a
+  /// version drops the keys derived from the old one, so they cannot be
+  /// used by mistake (CRYPTO-3-c).
   void addMaster(int version, SecureKey mk) {
     _checkAlive();
     if (version < 1) throw CryptoUsageError('key_version starts at 1');
@@ -60,6 +64,13 @@ final class KeyRing {
       throw CryptoUsageError('master key must be 32 bytes');
     }
     _masters.remove(version)?.dispose();
+    for (final which in MasterSubkey.values) {
+      _derived.remove((version, which))?.dispose();
+    }
+    if (version == 1) {
+      _dupK?.dispose();
+      _dupK = null;
+    }
     _masters[version] = mk;
   }
 

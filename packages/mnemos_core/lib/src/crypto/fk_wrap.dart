@@ -8,6 +8,7 @@ import 'package:sodium/sodium_sumo.dart';
 
 import '../format/part_header.dart';
 import 'bytes.dart';
+import 'envelope.dart' show checkMinKeyVersion;
 import 'errors.dart';
 import 'key_hierarchy.dart';
 import 'primitives.dart';
@@ -52,12 +53,14 @@ SecureKey unwrapObjectKey({
   required ObjectType type,
   required Uint8List objectId,
   required Uint8List fkWrapped,
+  required int minKeyVersion,
 }) {
   if (fkWrapped.length != fkWrappedSize) {
     throw const MalformedDataException('fk_wrapped has wrong length');
   }
   final kv = ByteReader(fkWrapped).u32();
   if (kv < 1) throw const MalformedDataException('key_version 0');
+  checkMinKeyVersion(kv, minKeyVersion); // CRYPTO-4.5-e
   return crypto.unwrapKey(
     kek: keys.indexKey(kv),
     wrapped: Uint8List.sublistView(fkWrapped, 4),

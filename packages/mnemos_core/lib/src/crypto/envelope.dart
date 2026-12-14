@@ -164,10 +164,15 @@ final class EnvelopeCodec {
   /// Opens the caption of part [partIndex] of [objectId] (both taken from the
   /// part header the caption is attached to). A caption moved from another
   /// part or object fails authentication.
+  ///
+  /// [minKeyVersion] (CRYPTO-4.5-e): the lowest `key_version` allowed at the
+  /// caption's position in the channel — the version of the last winning
+  /// `keys.rotate` before it (`RotationState.minKeyVersionAt`), 1 if none.
   Uint8List openCaption(
     String text, {
     required Uint8List objectId,
     required int partIndex,
+    required int minKeyVersion,
   }) {
     if (text.length > EnvelopeFormat.captionMaxChars) {
       throw const MalformedDataException('caption too long');
@@ -175,6 +180,7 @@ final class EnvelopeCodec {
     final h = EnvelopeHeader.parse(
       envelopeFromText(EnvelopeFormat.captionPrefix, text),
     );
+    checkMinKeyVersion(h.keyVersion, minKeyVersion);
     final key = _keys.captionKey(h.keyVersion);
     return _crypto.aeadDecrypt(
       key: key,
@@ -223,14 +229,22 @@ final class EnvelopeCodec {
   }
 
   /// Opens a journal record of storage [storageId]; returns the payload.
-  /// A record of another storage fails authentication.
-  Uint8List openJournal(String text, {required Uint8List storageId}) {
+  /// A record of another storage fails authentication. [minKeyVersion]: as
+  /// in [openCaption] (CRYPTO-4.5-e). After a successful open,
+  /// [keyVersionOf] gives the authenticated sealing version (needed for
+  /// `keys.rotate`, CRYPTO-4.5-d).
+  Uint8List openJournal(
+    String text, {
+    required Uint8List storageId,
+    required int minKeyVersion,
+  }) {
     if (text.length > EnvelopeFormat.textMaxChars) {
       throw const MalformedDataException('journal record too long');
     }
     final h = EnvelopeHeader.parse(
       envelopeFromText(EnvelopeFormat.journalPrefix, text),
     );
+    checkMinKeyVersion(h.keyVersion, minKeyVersion);
     final key = _keys.journalKey(h.keyVersion);
     final plain = _crypto.aeadDecrypt(
       key: key,
@@ -239,6 +253,26 @@ final class EnvelopeCodec {
       ad: journalAd(h.keyVersion, storageId),
     );
     return unpadJournalPayload(plain);
+  }
+}
+
+/// `key_version` of a journal record (`μj1:`). It is authenticated (it is in
+/// the AD) once [EnvelopeCodec.openJournal] has succeeded on the same text.
+int journalKeyVersionOf(String text) =>
+    EnvelopeHeader.parse(envelopeFromText(EnvelopeFormat.journalPrefix, text))
+        .keyVersion;
+
+/// CRYPTO-4.5-e: data positioned after a winning `keys.rotate{v}` must use
+/// key version ≥ v; an older version there is a forgery by a holder of an
+/// old MK. Checked before any decryption.
+void checkMinKeyVersion(int keyVersion, int minKeyVersion) {
+  if (minKeyVersion < 1) {
+    throw const CryptoUsageError('minKeyVersion starts at 1');
+  }
+  if (keyVersion < minKeyVersion) {
+    throw IntegrityException(
+      'key_version $keyVersion is older than $minKeyVersion at this position',
+    );
   }
 }
 

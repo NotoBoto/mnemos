@@ -117,6 +117,7 @@ void main() async {
   final header = Uint8List.fromList(parts[0].sublist(0, 96));
 
   final caption = Caption(
+    partHash: Uint8List.fromList(List.filled(32, 0xab)),
     objectId: Uint8List(16),
     type: ObjectType.file,
     partIndex: 0,
@@ -161,13 +162,18 @@ void main() async {
   fuzz('caption', [caption], (b) => Caption.decode(b));
   fuzz('caption envelope', [capEnv], (b) {
     codec.openCaption(
+      minKeyVersion: 1,
       envelopeToText('μ1:', b),
       objectId: Uint8List(16),
       partIndex: 0,
     );
   });
   fuzz('journal envelope', [jrnEnv], (b) {
-    codec.openJournal(envelopeToText('μj1:', b), storageId: storage);
+    codec.openJournal(
+      minKeyVersion: 1,
+      envelopeToText('μj1:', b),
+      storageId: storage,
+    );
   });
   fuzz('journal padding', [
     padJournalPayload(patternBytes(10)),
@@ -220,6 +226,7 @@ void main() async {
     s.keyRing.dispose();
     s.recoveryKey.dispose();
     rotated.recoveryKey.dispose();
+    rotated.newMasterKey!.dispose();
     fk.dispose();
   });
 }

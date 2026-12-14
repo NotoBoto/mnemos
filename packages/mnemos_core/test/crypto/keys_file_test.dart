@@ -16,7 +16,8 @@ void main() {
       addTearDown(s.keyRing.dispose);
       addTearDown(s.recoveryKey.dispose);
       final b = s.keysFile.encode();
-      expect(b.length, 201);
+      expect(b.length, 233, reason: '201 + 32 bytes keys_mac (CRYPTO-4.3-e)');
+      expect(b.sublist(201), s.keysFile.keysMac);
       expect(String.fromCharCodes(b.sublist(0, 8)), 'MNEMOS\x00K');
       expect(b.sublist(8, 10), [0, 1]);
       expect(b.sublist(10, 26), s.keysFile.storageId);
@@ -269,19 +270,27 @@ void main() {
       addTearDown(r2.recoveryKey.dispose);
       expect(r2.keysFile.currentKeyVersion, 2);
       expect(r2.keysFile.oldKeys.map((o) => o.keyVersion), [1]);
-      expect(ring.hasVersion(2), isTrue);
+      expect(
+        ring.hasVersion(2),
+        isFalse,
+        reason: 'CRYPTO-4.5-d: the new MK joins the ring only after winning',
+      );
       expect(ring.currentVersion, 1, reason: 'switch only after winning');
-      ring.switchCurrent(2);
+      ring
+        ..addMaster(2, r2.newMasterKey!)
+        ..switchCurrent(2);
       final r3 = svc.rotate(r2.keysFile, ring, pw('rotated passphrase 3'));
       addTearDown(r3.recoveryKey.dispose);
+      addTearDown(r3.newMasterKey!.dispose);
       final f3 = KeysFile.parse(r3.keysFile.encode());
       expect(f3.currentKeyVersion, 3);
       expect(f3.oldKeys.map((o) => o.keyVersion), [1, 2]);
       final opened = svc.openWithPassword(f3, pw('rotated passphrase 3'));
       addTearDown(opened.dispose);
-      for (final v in [1, 2, 3]) {
+      for (final v in [1, 2]) {
         expect(opened.master(v).extractBytes(), ring.master(v).extractBytes());
       }
+      expect(opened.master(3).extractBytes(), r3.newMasterKey!.extractBytes());
       expect(
         opened.master(3).extractBytes(),
         isNot(ring.master(2).extractBytes()),

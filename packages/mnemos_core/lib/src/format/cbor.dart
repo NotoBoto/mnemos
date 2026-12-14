@@ -13,6 +13,7 @@ library;
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../crypto/bytes.dart' show bytesEqual;
 import '../crypto/errors.dart';
 
 /// Encodes [value] deterministically: shortest argument encodings, map keys
@@ -126,6 +127,13 @@ Object? cborDecode(Uint8List data) {
   final v = d.value(0);
   if (d.pos != data.length) {
     throw const MalformedDataException('CBOR: trailing bytes');
+  }
+  // CRYPTO-7-a: re-encoding must give the same bytes. This also rejects
+  // what the checks above cannot see, e.g. a leading BOM in a text string,
+  // which the UTF-8 decoder drops silently (two keys "o" and BOM+"o" would
+  // otherwise collapse into one).
+  if (!bytesEqual(cborEncode(v), data)) {
+    throw const MalformedDataException('CBOR: not canonical');
   }
   return v;
 }

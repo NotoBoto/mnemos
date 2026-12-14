@@ -42,6 +42,7 @@ void main() {
       final env = envelopeFromText('μ1:', text)..[0] = 2;
       expect(
         () => codec.openCaption(
+          minKeyVersion: 1,
           envelopeToText('μ1:', env),
           objectId: objectId,
           partIndex: 0,
@@ -64,8 +65,24 @@ void main() {
         plaintext: Uint8List.fromList([8]),
       );
       expect(envelopeFromText('μ1:', fresh).sublist(1, 5), [0, 0, 0, 2]);
-      expect(codec.openCaption(old, objectId: objectId, partIndex: 0), [7]);
-      expect(codec.openCaption(fresh, objectId: objectId, partIndex: 0), [8]);
+      expect(
+        codec.openCaption(
+          minKeyVersion: 1,
+          old,
+          objectId: objectId,
+          partIndex: 0,
+        ),
+        [7],
+      );
+      expect(
+        codec.openCaption(
+          minKeyVersion: 1,
+          fresh,
+          objectId: objectId,
+          partIndex: 0,
+        ),
+        [8],
+      );
     });
 
     test('CRYPTO-4.5-b envelope of an unknown key version', () {
@@ -77,7 +94,7 @@ void main() {
         other,
       ).sealJournal(storageId: storageId, payload: Uint8List(10));
       expect(
-        () => codec.openJournal(text, storageId: storageId),
+        () => codec.openJournal(minKeyVersion: 1, text, storageId: storageId),
         throwsA(
           isA<KeyVersionUnavailableException>().having(
             (e) => e.keyVersion,
@@ -143,6 +160,7 @@ void main() {
     test('caption longer than 1024 chars is rejected before decoding', () {
       expect(
         () => codec.openCaption(
+          minKeyVersion: 1,
           'μ1:${'A' * 1022}',
           objectId: objectId,
           partIndex: 0,
@@ -171,7 +189,12 @@ void main() {
     test('wrong prefix', () {
       final j = codec.sealJournal(storageId: storageId, payload: Uint8List(1));
       expect(
-        () => codec.openCaption(j, objectId: objectId, partIndex: 0),
+        () => codec.openCaption(
+          minKeyVersion: 1,
+          j,
+          objectId: objectId,
+          partIndex: 0,
+        ),
         throwsA(isA<MalformedDataException>()),
       );
     });
@@ -200,7 +223,10 @@ void main() {
       final payload = patternBytes(2812);
       final text = codec.sealJournal(storageId: storageId, payload: payload);
       expect(text.length, lessThanOrEqualTo(4096));
-      expect(codec.openJournal(text, storageId: storageId), payload);
+      expect(
+        codec.openJournal(minKeyVersion: 1, text, storageId: storageId),
+        payload,
+      );
       expect(
         () => codec.sealJournal(storageId: storageId, payload: Uint8List(2813)),
         throwsA(isA<CryptoUsageError>()),

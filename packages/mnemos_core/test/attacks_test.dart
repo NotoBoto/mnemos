@@ -119,11 +119,13 @@ void main() {
       plaintext: Uint8List(9),
     );
     expect(
-      () => codec.openCaption(cap, objectId: idB, partIndex: 0),
+      () =>
+          codec.openCaption(minKeyVersion: 1, cap, objectId: idB, partIndex: 0),
       throwsA(isA<AuthenticationException>()),
     );
     expect(
-      () => codec.openCaption(cap, objectId: idA, partIndex: 1),
+      () =>
+          codec.openCaption(minKeyVersion: 1, cap, objectId: idA, partIndex: 1),
       throwsA(isA<AuthenticationException>()),
     );
   });
@@ -179,7 +181,11 @@ void main() {
     final text = codec.sealJournal(storageId: storage, payload: Uint8List(20));
     final env = envelopeFromText('μj1:', text)..[4] = 2;
     expect(
-      () => codec.openJournal(envelopeToText('μj1:', env), storageId: storage),
+      () => codec.openJournal(
+        minKeyVersion: 1,
+        envelopeToText('μj1:', env),
+        storageId: storage,
+      ),
       throwsA(isA<AuthenticationException>()),
     );
   });
@@ -195,6 +201,7 @@ void main() {
     );
     expect(
       () => codec.openJournal(
+        minKeyVersion: 1,
         text,
         storageId: Uint8List.fromList(List.filled(16, 2)),
       ),
@@ -210,6 +217,7 @@ void main() {
     final v1 = s.keysFile.encode();
     final rot = svc.rotate(s.keysFile, s.keyRing, pw('the real long password'));
     addTearDown(rot.recoveryKey.dispose);
+    addTearDown(rot.newMasterKey!.dispose);
     final v2 = rot.keysFile.encode();
     // The attacker deletes v2 from the channel and pins the old v1.
     final main = chooseMainKeys([
@@ -221,7 +229,7 @@ void main() {
         mainBytes: main.$1.bytes,
         main: main.$2,
         accepted: AcceptedKeys(hash: keysFileHash(crypto, v2), keyVersion: 2),
-        legitimateHashes: [keysFileHash(crypto, v1), keysFileHash(crypto, v2)],
+        latestAnnouncedHash: keysFileHash(crypto, v2),
       ),
       KeysDecision.rejectRollback,
     );
@@ -258,12 +266,24 @@ void main() {
     final a = svc.rotate(s.keysFile, s.keyRing, pw('password of device A'));
     final b = svc.rotate(s.keysFile, s.keyRing, pw('password of device B'));
     addTearDown(a.recoveryKey.dispose);
+    addTearDown(a.newMasterKey!.dispose);
     addTearDown(b.recoveryKey.dispose);
+    addTearDown(b.newMasterKey!.dispose);
     final ha = keysFileHash(crypto, a.keysFile.encode());
     final hb = keysFileHash(crypto, b.keysFile.encode());
     final st = applyRotations([
-      RotateOp(messageId: 11, newVersion: 2, keysHash: hb),
-      RotateOp(messageId: 12, newVersion: 2, keysHash: ha),
+      RotateOp(
+        messageId: 11,
+        newVersion: 2,
+        keysHash: hb,
+        sealedWithVersion: 1,
+      ),
+      RotateOp(
+        messageId: 12,
+        newVersion: 2,
+        keysHash: ha,
+        sealedWithVersion: 1,
+      ),
     ], baseVersion: 1);
     expect(st.won(2, hb), isTrue);
     expect(st.won(2, ha), isFalse);
@@ -274,7 +294,7 @@ void main() {
         mainBytes: a.keysFile.encode(),
         main: a.keysFile,
         accepted: AcceptedKeys(hash: hb, keyVersion: 2),
-        legitimateHashes: [hb],
+        latestAnnouncedHash: hb,
       ),
       KeysDecision.rejectUnannounced,
     );

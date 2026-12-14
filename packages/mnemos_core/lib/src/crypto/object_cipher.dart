@@ -138,6 +138,26 @@ Uint8List segmentAd(Uint8List objectHeader, int index, bool isFinal) =>
 
 /// `key_commit = BLAKE2b-256(key = CmK, "mnms_cmt" || object_id ||
 /// nonce_prefix)` (CRYPTO-5.3-a).
+/// `part_hash` (CRYPTO-5.3-c): BLAKE2b-256 of a whole part file. It commits
+/// to the ciphertext, which `key_commit` does not: anyone holding FK can
+/// build a different object with the same header ("twin").
+Uint8List partHash(CryptoPrimitives crypto, Uint8List partFile) =>
+    crypto.blake2b(partFile);
+
+/// CRYPTO-5.3-c: checks a fully downloaded part against the `part_hash`
+/// from the index, the caption or the share manifest. Throws
+/// [IntegrityException] on mismatch; the part must not be used.
+void verifyPartHash(
+  CryptoPrimitives crypto,
+  Uint8List partFile,
+  Uint8List expected,
+) {
+  if (expected.length != 32 ||
+      !crypto.constantTimeEquals(partHash(crypto, partFile), expected)) {
+    throw const IntegrityException('part_hash does not match');
+  }
+}
+
 Uint8List computeKeyCommit(
   CryptoPrimitives crypto,
   SecureKey commitKey,
@@ -215,6 +235,17 @@ final class ObjectEncryptor {
     }
     final layout = ObjectLayout(total);
     final keys = FileKeys.derive(crypto, fk);
+    final expectedCommit = computeKeyCommit(
+      crypto,
+      keys.commitKey,
+      header.objectId,
+      header.noncePrefix,
+    );
+    if (!crypto.constantTimeEquals(expectedCommit, header.keyCommit)) {
+      keys.dispose();
+      // A header made for another FK would give an unreadable object.
+      throw const CryptoUsageError('header key_commit does not match fk');
+    }
     final headerBytes = header.encode();
     final writer = _SegmentWriter(
       crypto,

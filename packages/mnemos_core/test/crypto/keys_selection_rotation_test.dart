@@ -27,6 +27,7 @@ void main() {
       final rot = svc.rotate(s.keysFile, s.keyRing, password);
       v2 = rot.keysFile.encode();
       rot.recoveryKey.dispose();
+      rot.newMasterKey!.dispose();
       final other = svc.create(password);
       foreign = other.keysFile.encode();
       other.keyRing.dispose();
@@ -86,7 +87,7 @@ void main() {
           mainBytes: v1,
           main: KeysFile.parse(v1),
           accepted: acc(v2, 2),
-          legitimateHashes: [keysFileHash(crypto, v1)],
+          latestAnnouncedHash: keysFileHash(crypto, v1),
         ),
         KeysDecision.rejectRollback,
       );
@@ -100,7 +101,7 @@ void main() {
           mainBytes: v1b,
           main: KeysFile.parse(v1b),
           accepted: base,
-          legitimateHashes: const [],
+          latestAnnouncedHash: null,
         ),
         KeysDecision.rejectUnannounced,
       );
@@ -110,7 +111,7 @@ void main() {
           mainBytes: v1b,
           main: KeysFile.parse(v1b),
           accepted: base,
-          legitimateHashes: [keysFileHash(crypto, v1b)],
+          latestAnnouncedHash: keysFileHash(crypto, v1b),
         ),
         KeysDecision.accept,
       );
@@ -120,7 +121,7 @@ void main() {
           mainBytes: v1,
           main: KeysFile.parse(v1),
           accepted: base,
-          legitimateHashes: const [],
+          latestAnnouncedHash: null,
         ),
         KeysDecision.unchanged,
       );
@@ -133,7 +134,7 @@ void main() {
           mainBytes: v2,
           main: KeysFile.parse(v2),
           accepted: acc(v1, 1),
-          legitimateHashes: const [],
+          latestAnnouncedHash: null,
         ),
         KeysDecision.rejectUnannounced,
       );
@@ -143,7 +144,7 @@ void main() {
           mainBytes: v2,
           main: KeysFile.parse(v2),
           accepted: acc(v1, 1),
-          legitimateHashes: [keysFileHash(crypto, v2)],
+          latestAnnouncedHash: keysFileHash(crypto, v2),
         ),
         KeysDecision.accept,
       );
@@ -156,7 +157,7 @@ void main() {
           mainBytes: v1,
           main: KeysFile.parse(v1),
           accepted: null,
-          legitimateHashes: const [],
+          latestAnnouncedHash: null,
         ),
         KeysDecision.accept,
       );
@@ -169,8 +170,18 @@ void main() {
 
     test('the first keys.rotate in channel order wins', () {
       final st = applyRotations([
-        RotateOp(messageId: 205, newVersion: 2, keysHash: hB),
-        RotateOp(messageId: 201, newVersion: 2, keysHash: hA),
+        RotateOp(
+          messageId: 205,
+          newVersion: 2,
+          keysHash: hB,
+          sealedWithVersion: 1,
+        ),
+        RotateOp(
+          messageId: 201,
+          newVersion: 2,
+          keysHash: hA,
+          sealedWithVersion: 1,
+        ),
       ], baseVersion: 1);
       expect(st.latestVersion, 2);
       expect(st.won(2, hA), isTrue);
@@ -179,10 +190,30 @@ void main() {
 
     test('skipped or repeated versions are ignored', () {
       final st = applyRotations([
-        RotateOp(messageId: 1, newVersion: 3, keysHash: hA),
-        RotateOp(messageId: 2, newVersion: 2, keysHash: hB),
-        RotateOp(messageId: 3, newVersion: 2, keysHash: hA),
-        RotateOp(messageId: 4, newVersion: 3, keysHash: hA),
+        RotateOp(
+          messageId: 1,
+          newVersion: 3,
+          keysHash: hA,
+          sealedWithVersion: 2,
+        ),
+        RotateOp(
+          messageId: 2,
+          newVersion: 2,
+          keysHash: hB,
+          sealedWithVersion: 1,
+        ),
+        RotateOp(
+          messageId: 3,
+          newVersion: 2,
+          keysHash: hA,
+          sealedWithVersion: 1,
+        ),
+        RotateOp(
+          messageId: 4,
+          newVersion: 3,
+          keysHash: hA,
+          sealedWithVersion: 2,
+        ),
       ], baseVersion: 1);
       expect(st.winners.keys, [2, 3]);
       expect(st.won(2, hB), isTrue);
@@ -191,7 +222,12 @@ void main() {
 
     test('CRYPTO-4.5-b a device without the new MK must ask the password', () {
       final st = applyRotations([
-        RotateOp(messageId: 7, newVersion: 2, keysHash: hA),
+        RotateOp(
+          messageId: 7,
+          newVersion: 2,
+          keysHash: hA,
+          sealedWithVersion: 1,
+        ),
       ], baseVersion: 1);
       expect(mustAskPasswordAfterRotation(st, [1]), isTrue);
       expect(mustAskPasswordAfterRotation(st, [1, 2]), isFalse);

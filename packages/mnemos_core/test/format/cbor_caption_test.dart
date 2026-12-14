@@ -105,6 +105,7 @@ void main() {
     final cid = Uint8List.fromList(List.generate(32, (i) => i * 3));
 
     Caption file({String? path, Uint8List? c}) => Caption(
+      partHash: Uint8List.fromList(List.filled(32, 0xab)),
       objectId: objectId,
       type: ObjectType.file,
       partIndex: 0,
@@ -131,6 +132,7 @@ void main() {
         'm',
         'mi',
         'p',
+        'h',
       });
       final back = Caption.decode(enc);
       expect(back.path, 'Фото/2026/IMG_0001.jpg');
@@ -204,6 +206,7 @@ void main() {
 
     test('snapshot caption carries fk_wrapped (CRYPTO-9-a)', () {
       final c = Caption(
+        partHash: Uint8List.fromList(List.filled(32, 0xab)),
         objectId: objectId,
         type: ObjectType.indexSnapshot,
         partIndex: 0,

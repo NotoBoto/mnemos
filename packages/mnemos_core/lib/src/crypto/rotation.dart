@@ -15,19 +15,39 @@ final class RotateOp {
     required this.messageId,
     required this.newVersion,
     required this.keysHash,
+    required this.sealedWithVersion,
   });
 
   final int messageId;
   final int newVersion;
   final Uint8List keysHash;
+
+  /// `key_version` of the journal envelope that carried this operation
+  /// (authenticated, `journalKeyVersionOf`). CRYPTO-4.5-d: only a rotation
+  /// sealed with JK of `new_version − 1` counts.
+  final int sealedWithVersion;
 }
 
 /// Outcome of applying the `keys.rotate` operations seen so far.
 final class RotationState {
-  RotationState(this.winners);
+  RotationState(this.winners, this.winnerMessageIds);
 
   /// Winning `keys_hash` per `new_version`.
   final Map<int, Uint8List> winners;
+
+  /// Message id of the winning `keys.rotate` per `new_version`.
+  final Map<int, int> winnerMessageIds;
+
+  /// CRYPTO-4.5-e: the lowest `key_version` allowed for a journal record,
+  /// snapshot or caption at [messageId]: the version of the last winning
+  /// `keys.rotate` before it, or [baseVersion] if there is none.
+  int minKeyVersionAt(int messageId, {int baseVersion = 1}) {
+    var min = baseVersion;
+    winnerMessageIds.forEach((v, id) {
+      if (id < messageId && v > min) min = v;
+    });
+    return min;
+  }
 
   int get latestVersion => winners.keys.fold(0, (a, b) => a > b ? a : b);
 
@@ -42,7 +62,10 @@ final class RotationState {
 /// CRYPTO-4.5-d: the FIRST `keys.rotate` with a given `new_version` in
 /// channel order (ascending message id) wins; later ones with the same
 /// version are empty. Only `new_version = latest + 1` can win: a skip or a
-/// repeated older version is ignored.
+/// repeated older version is ignored. A rotation not sealed with the
+/// version that was current (`new_version − 1`) is ignored too: otherwise a
+/// holder of an old MK could announce its own rotation and lock everyone
+/// out (decision of session 2a).
 RotationState applyRotations(
   Iterable<RotateOp> ops, {
   required int baseVersion,
@@ -50,13 +73,16 @@ RotationState applyRotations(
   final sorted = ops.toList()
     ..sort((a, b) => a.messageId.compareTo(b.messageId));
   final winners = <int, Uint8List>{};
+  final ids = <int, int>{};
   var latest = baseVersion;
   for (final op in sorted) {
     if (op.newVersion != latest + 1) continue;
+    if (op.sealedWithVersion != latest) continue;
     winners[op.newVersion] = op.keysHash;
+    ids[op.newVersion] = op.messageId;
     latest = op.newVersion;
   }
-  return RotationState(winners);
+  return RotationState(winners, ids);
 }
 
 /// CRYPTO-4.5-b: after a winning rotation to a version this device has no

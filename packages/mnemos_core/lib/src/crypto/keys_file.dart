@@ -21,6 +21,7 @@ abstract final class KeysFormat {
   static const headerSize = 201;
   static const wrapSize = CryptoSizes.nonce + CryptoSizes.key + CryptoSizes.mac;
   static const oldKeySize = 4 + wrapSize; // 76
+  static const macSize = 32; // keys_mac (CRYPTO-4.3-e)
   static const storageIdSize = 16;
 
   static const minMemLimitKiB = 65536; // 64 MiB
@@ -34,7 +35,7 @@ abstract final class KeysFormat {
   static const defaultOpsLimit = 3;
 }
 
-/// One entry of `old_keys`: an older MK wrapped by the current MK.
+/// One entry of `old_keys`: an older MK wrapped by OldK of the current MK.
 final class OldKeyEntry {
   OldKeyEntry(this.keyVersion, this.wrapped) {
     if (wrapped.length != KeysFormat.wrapSize) {
@@ -58,6 +59,7 @@ final class KeysFile {
     required this.wrapPw,
     required this.wrapRk,
     required List<OldKeyEntry> oldKeys,
+    required this.keysMac,
   }) : oldKeys = List.unmodifiable(oldKeys) {
     _validate();
   }
@@ -71,6 +73,10 @@ final class KeysFile {
   final Uint8List wrapRk;
   final List<OldKeyEntry> oldKeys;
 
+  /// BLAKE2b-256 keyed by KbK over every preceding byte (CRYPTO-4.3-e).
+  /// Checked only after MK is opened (`KeysService`).
+  final Uint8List keysMac;
+
   int get kdfAlg => KeysFormat.kdfArgon2id13;
 
   /// CRYPTO-4.3-b: bounds and consistency; throws [MalformedDataException].
@@ -78,7 +84,8 @@ final class KeysFile {
     if (storageId.length != KeysFormat.storageIdSize ||
         salt.length != CryptoSizes.salt ||
         wrapPw.length != KeysFormat.wrapSize ||
-        wrapRk.length != KeysFormat.wrapSize) {
+        wrapRk.length != KeysFormat.wrapSize ||
+        keysMac.length != KeysFormat.macSize) {
       throw const MalformedDataException('keys.bin: bad field length');
     }
     if (currentKeyVersion < 1) {
@@ -107,7 +114,10 @@ final class KeysFile {
   }
 
   /// Byte layout of CRYPTO_SPEC.md 4.3 (CRYPTO-4.3-a).
-  Uint8List encode() => concatBytes([
+  Uint8List encode() => concatBytes([macInput(), keysMac]);
+
+  /// Everything before `keys_mac` (CRYPTO-4.3-e).
+  Uint8List macInput() => concatBytes([
     _prefix(),
     wrapPw,
     wrapRk,
@@ -174,13 +184,17 @@ final class KeysFile {
     if (n > KeysFormat.maxOldKeys) {
       throw const MalformedDataException('keys.bin: too many old keys');
     }
-    if (bytes.length != KeysFormat.headerSize + n * KeysFormat.oldKeySize) {
+    if (bytes.length !=
+        KeysFormat.headerSize +
+            n * KeysFormat.oldKeySize +
+            KeysFormat.macSize) {
       throw const MalformedDataException('keys.bin: wrong length');
     }
     final old = <OldKeyEntry>[
       for (var i = 0; i < n; i++)
         OldKeyEntry(r.u32(), r.bytes(KeysFormat.wrapSize)),
     ];
+    final mac = r.bytes(KeysFormat.macSize);
     r.expectEnd();
     return KeysFile(
       storageId: storageId,
@@ -191,8 +205,22 @@ final class KeysFile {
       wrapPw: wrapPw,
       wrapRk: wrapRk,
       oldKeys: old,
+      keysMac: mac,
     );
   }
+
+  /// The same file with another `keys_mac`.
+  KeysFile withMac(Uint8List mac) => KeysFile(
+    storageId: storageId,
+    currentKeyVersion: currentKeyVersion,
+    opsLimit: opsLimit,
+    memLimitKiB: memLimitKiB,
+    salt: salt,
+    wrapPw: wrapPw,
+    wrapRk: wrapRk,
+    oldKeys: oldKeys,
+    keysMac: mac,
+  );
 }
 
 /// A new storage: its `keys.bin`, keys and the recovery key to show once.
@@ -208,12 +236,17 @@ final class NewStorage {
 
 /// Result of [KeysService.newRecoveryKey] and [KeysService.rotate].
 final class KeysChange {
-  KeysChange(this.keysFile, this.recoveryKey);
+  KeysChange(this.keysFile, this.recoveryKey, [this.newMasterKey]);
 
   final KeysFile keysFile;
 
   /// The new recovery key: shown once, then disposed (CRYPTO-4.2-d).
   final RecoveryKey recoveryKey;
+
+  /// [KeysService.rotate] only: the new MK. The caller adds it to the key
+  /// ring only after its `keys.rotate` won (CRYPTO-4.5-d), otherwise
+  /// disposes it.
+  final SecureKey? newMasterKey;
 }
 
 /// Operations on `keys.bin` (CRYPTO_SPEC.md, sections 4.3–4.5).
@@ -240,6 +273,26 @@ final class KeysService {
         opsLimit: ops,
         memLimitKiB: memKiB,
       );
+
+  /// `keys_mac` of [file] under KbK = KDF(MK, "mnms_kbf") (CRYPTO-4.3-e).
+  Uint8List _mac(KeysFile file, SecureKey mk) {
+    final kbk = _crypto.deriveKey(mk, KdfContext.keysMac);
+    try {
+      return _crypto.blake2b(file.macInput(), key: kbk);
+    } finally {
+      kbk.dispose();
+    }
+  }
+
+  /// CRYPTO-4.3-e: a file whose parts were spliced from other `keys.bin`
+  /// files (an old `wrap_rk` or `wrap_pw`) fails here.
+  void _checkMac(KeysFile file, SecureKey mk) {
+    if (!_crypto.constantTimeEquals(_mac(file, mk), file.keysMac)) {
+      throw const IntegrityException('keys.bin: keys_mac does not match');
+    }
+  }
+
+  KeysFile _sealed(KeysFile file, SecureKey mk) => file.withMac(_mac(file, mk));
 
   /// KEK_rk = KDF(entropy, "mnms_rk_") (CRYPTO-4.2-b).
   SecureKey _kekRk(RecoveryKey rk) =>
@@ -286,6 +339,7 @@ final class KeysService {
       wrapPw: Uint8List(KeysFormat.wrapSize),
       wrapRk: Uint8List(KeysFormat.wrapSize),
       oldKeys: oldKeys,
+      keysMac: Uint8List(KeysFormat.macSize),
     );
     final kekPw = _kekPw(password, salt, opsLimit, memLimitKiB);
     try {
@@ -301,15 +355,19 @@ final class KeysService {
           kekRk.dispose();
         }
       }
-      return KeysFile(
-        storageId: storageId,
-        currentKeyVersion: version,
-        opsLimit: opsLimit,
-        memLimitKiB: memLimitKiB,
-        salt: salt,
-        wrapPw: wPw,
-        wrapRk: wRk,
-        oldKeys: oldKeys,
+      return _sealed(
+        KeysFile(
+          storageId: storageId,
+          currentKeyVersion: version,
+          opsLimit: opsLimit,
+          memLimitKiB: memLimitKiB,
+          salt: salt,
+          wrapPw: wPw,
+          wrapRk: wRk,
+          oldKeys: oldKeys,
+          keysMac: Uint8List(KeysFormat.macSize),
+        ),
+        mk,
       );
     } finally {
       kekPw.dispose();
@@ -348,14 +406,21 @@ final class KeysService {
   }
 
   KeyRing _ring(KeysFile file, SecureKey mk) {
+    try {
+      _checkMac(file, mk); // CRYPTO-4.3-e, before MK is used for anything
+    } catch (_) {
+      mk.dispose();
+      rethrow;
+    }
     final ring = KeyRing(_crypto, currentVersion: file.currentKeyVersion)
       ..addMaster(file.currentKeyVersion, mk);
+    final oldK = _crypto.deriveKey(mk, KdfContext.oldKeys);
     try {
       for (final o in file.oldKeys) {
         ring.addMaster(
           o.keyVersion,
           _crypto.unwrapKey(
-            kek: mk,
+            kek: oldK,
             wrapped: o.wrapped,
             ad: file.adOld(o.keyVersion),
           ),
@@ -364,6 +429,8 @@ final class KeysService {
     } on AuthenticationException {
       ring.dispose();
       throw const MalformedDataException('keys.bin: old key does not open');
+    } finally {
+      oldK.dispose();
     }
     return ring;
   }
@@ -372,6 +439,7 @@ final class KeysService {
   /// and `old_keys` stay. The caller publishes the file with `keys.update`.
   KeysFile changePassword(KeysFile file, KeyRing ring, Uint8List newPassword) {
     final mk = ring.master(file.currentKeyVersion);
+    _checkMac(file, mk); // never carry a spliced wrap_rk forward
     return _build(
       storageId: file.storageId,
       version: file.currentKeyVersion,
@@ -388,18 +456,23 @@ final class KeysService {
   /// depend on them (CRYPTO-4.3-a).
   KeysChange newRecoveryKey(KeysFile file, KeyRing ring) {
     final mk = ring.master(file.currentKeyVersion);
+    _checkMac(file, mk); // never carry a spliced wrap_pw forward
     final rk = RecoveryKey.generate(_crypto);
     final kekRk = _kekRk(rk);
     try {
-      final next = KeysFile(
-        storageId: file.storageId,
-        currentKeyVersion: file.currentKeyVersion,
-        opsLimit: file.opsLimit,
-        memLimitKiB: file.memLimitKiB,
-        salt: file.salt,
-        wrapPw: file.wrapPw,
-        wrapRk: _crypto.wrapKey(kek: kekRk, key: mk, ad: file.adRk()),
-        oldKeys: file.oldKeys,
+      final next = _sealed(
+        KeysFile(
+          storageId: file.storageId,
+          currentKeyVersion: file.currentKeyVersion,
+          opsLimit: file.opsLimit,
+          memLimitKiB: file.memLimitKiB,
+          salt: file.salt,
+          wrapPw: file.wrapPw,
+          wrapRk: _crypto.wrapKey(kek: kekRk, key: mk, ad: file.adRk()),
+          oldKeys: file.oldKeys,
+          keysMac: Uint8List(KeysFormat.macSize),
+        ),
+        mk,
       );
       return KeysChange(next, rk);
     } catch (_) {
@@ -413,10 +486,12 @@ final class KeysService {
   /// Master-key rotation, cryptographic part (CRYPTO-4.5-a): new random MK
   /// with `key_version + 1`, wrapped by the (possibly new) password and a NEW
   /// recovery key; the previous MK goes to `old_keys` and every older entry
-  /// is re-wrapped by the new MK. The new MK is added to [ring] but
-  /// `ring.currentVersion` changes only when this device's `keys.rotate`
-  /// wins (CRYPTO-4.5-d, see `rotation.dart`).
+  /// is re-wrapped by OldK of the new MK. The new MK is returned in
+  /// [KeysChange.newMasterKey] and NOT added to [ring]: the caller adds it
+  /// (and switches the current version) only when this device's
+  /// `keys.rotate` wins (CRYPTO-4.5-d, see `rotation.dart`).
   KeysChange rotate(KeysFile file, KeyRing ring, Uint8List password) {
+    _checkMac(file, ring.master(file.currentKeyVersion));
     final oldVersion = file.currentKeyVersion;
     final newVersion = oldVersion + 1;
     final newMk = _crypto.randomKey();
@@ -431,22 +506,29 @@ final class KeysService {
         wrapPw: Uint8List(KeysFormat.wrapSize),
         wrapRk: Uint8List(KeysFormat.wrapSize),
         oldKeys: const [],
+        keysMac: Uint8List(KeysFormat.macSize),
       );
       final versions = <int>[
         oldVersion,
         ...file.oldKeys.map((o) => o.keyVersion),
       ]..sort();
-      final old = [
-        for (final v in versions)
-          OldKeyEntry(
-            v,
-            _crypto.wrapKey(
-              kek: newMk,
-              key: ring.master(v),
-              ad: draftAd.adOld(v),
+      final oldK = _crypto.deriveKey(newMk, KdfContext.oldKeys);
+      final List<OldKeyEntry> old;
+      try {
+        old = [
+          for (final v in versions)
+            OldKeyEntry(
+              v,
+              _crypto.wrapKey(
+                kek: oldK,
+                key: ring.master(v),
+                ad: draftAd.adOld(v),
+              ),
             ),
-          ),
-      ];
+        ];
+      } finally {
+        oldK.dispose();
+      }
       final next = _build(
         storageId: file.storageId,
         version: newVersion,
@@ -455,8 +537,7 @@ final class KeysService {
         rk: rk,
         oldKeys: old,
       );
-      ring.addMaster(newVersion, newMk);
-      return KeysChange(next, rk);
+      return KeysChange(next, rk, newMk);
     } catch (_) {
       newMk.dispose();
       rk.dispose();

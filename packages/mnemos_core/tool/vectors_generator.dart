@@ -133,13 +133,14 @@ Map<String, Object?> _keysBin(SodiumSumo sodium) {
         'v2_rotated': {
           'password_utf8': _hex(utf8.encode(pw2)),
           'recovery_entropy': _hex(rot.recoveryKey.entropy.extractBytes()),
-          'mk_v2': _hex(s.keyRing.master(2).extractBytes()),
+          'mk_v2': _hex(rot.newMasterKey!.extractBytes()),
           'old_keys': {'1': mk1},
           'keys_bin': _hex(rot.keysFile.encode()),
         },
       };
     } finally {
       rot.recoveryKey.dispose();
+      rot.newMasterKey!.dispose();
     }
   } finally {
     s.keyRing.dispose();
@@ -281,6 +282,7 @@ Map<String, Object?> _fkWrapped(SodiumSumo sodium) {
 Map<String, Object?> _captions() {
   final objectId = vectorPattern(16, 9);
   Caption cap(String? path, {Uint8List? cid}) => Caption(
+    partHash: Uint8List.fromList(List.filled(32, 0xab)),
     objectId: objectId,
     type: ObjectType.file,
     partIndex: 1,
@@ -305,6 +307,7 @@ Map<String, Object?> _captions() {
     },
     'snapshot': _hex(
       Caption(
+        partHash: Uint8List.fromList(List.filled(32, 0xab)),
         objectId: objectId,
         type: ObjectType.indexSnapshot,
         partIndex: 0,
