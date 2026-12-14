@@ -1,0 +1,8 @@
+# Build inputs of the archives in release tdlib-b04fce4 (tools/tdlib.sha256): <target> <id>.
+# The id is tools/tdlib/inputs.sh <target>; CI takes an archive from the release only when
+# it matches (tools/tdlib/from-release.sh). Update together with tools/tdlib.sha256.
+android 82ba4f403e8c41be332e1b25e399e07041d2d9dd1b512f5094b2cdcba993af19
+apple a8193eedae26949c8dc60cdb5243c09e0fe8eddec4f2fbec71d49ae8fe8855ce
+linux 7c8ce6718bce6a3f15b5b3c071191b94d62f9b768a422934d3d428ada68001af
+web 93d037fdc5b97bf7d5d15f2f573cc23ac0d5d54dc11dcaa884ad33f806ca539c
+windows d68e7cb4ede1ef7c6a2e8da826c848be35189bb0c49d3c9c5a614f14e4ab2f5e
