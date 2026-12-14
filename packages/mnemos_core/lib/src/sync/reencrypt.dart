@@ -48,6 +48,7 @@ final class RotationStatus {
     required this.skipped,
     required this.oldAwaitingGc,
     required this.compacted,
+    this.mirrorsWaiting = const [],
   });
 
   /// Objects that needed re-encryption (done + remaining + skipped).
@@ -66,9 +67,16 @@ final class RotationStatus {
 
   bool get reencrypted => remaining == 0;
 
-  /// Mirrors (stage 2e) add their own `mirror.seen` condition.
+  /// Enabled mirrors that have not copied the last `object.gc` of old
+  /// objects and the compaction yet (SYNC-12.1-c): «ждёт зеркало <имя>».
+  final List<Uint8List> mirrorsWaiting;
+
   bool get complete =>
-      remaining == 0 && skipped.isEmpty && oldAwaitingGc == 0 && compacted;
+      remaining == 0 &&
+      skipped.isEmpty &&
+      oldAwaitingGc == 0 &&
+      compacted &&
+      mirrorsWaiting.isEmpty;
 }
 
 final class Reencryptor {
@@ -357,6 +365,7 @@ final class Reencryptor {
             as int;
     final compactMsg = (_sql.meta('history_compact_msg') as int?) ?? 0;
     return RotationStatus(
+      mirrorsWaiting: _mirrorsWaiting(date, compactMsg > msg ? compactMsg : 0),
       total: remaining + skip.length + reencrypted,
       remaining: remaining,
       skipped: skip,
@@ -364,5 +373,33 @@ final class Reencryptor {
       compacted:
           compactMsg > msg && _sql.local('compaction_done') == compactMsg,
     );
+  }
+
+  /// SYNC-12.1-c (CRYPTO_SPEC.md 4.5, item 6): every enabled mirror must
+  /// hold the last `object.gc` of the old objects and the compaction after
+  /// the rotation. A position this device does not know (collected before
+  /// the snapshot it loaded) counts as that snapshot's position.
+  List<Uint8List> _mirrorsWaiting(int rotationDate, int compactMsg) {
+    final old = _sql.one(
+      'SELECT count(*) AS n, max(g.msg_id) AS m, count(g.msg_id) AS k FROM '
+      'objects o LEFT JOIN gc_msgs g ON g.object_id = o.object_id WHERE '
+      'o.type IN (1, 3, 6) AND o.created_at <= ? AND o.state = 3',
+      [rotationDate],
+    )!;
+    var need = (old['m'] as int?) ?? 0;
+    if ((old['k']! as int) < (old['n']! as int)) {
+      final base = engine.loadedSnapshotUpto ?? engine.appliedUpto;
+      if (base > need) need = base;
+    }
+    if (compactMsg > need) need = compactMsg;
+    if (need == 0) return const [];
+    return [
+      for (final r in _sql.select(
+        'SELECT mirror_id FROM mirrors WHERE enabled = 1 AND '
+        '(seen_upto_msg IS NULL OR seen_upto_msg < ?) ORDER BY mirror_id',
+        [need],
+      ))
+        r['mirror_id']! as Uint8List,
+    ];
   }
 }

@@ -10,6 +10,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 import 'disk_channel.dart';
 import 'file_io.dart';
+import 'mirror_dir.dart';
 
 const usage = '''
 Mnemos command-line tool (developer tool, docs/ARCHITECTURE.md section 8).
@@ -34,8 +35,14 @@ Commands:
   sync                  read the channel and send own operations
   fsck                  integrity check
   snapshot              publish an index snapshot
+  mirror <dir>          copy the channel into a mirror folder (12.3); the
+                        first run enables the mirror for this device
+  restore <dir>         restore the storage from a mirror folder into the
+                        given channel (empty), a new epoch (12.6); then
+                        use this data folder as usual
 
-The storage password comes from MNEMOS_PASSWORD or is asked for.
+The storage password comes from MNEMOS_PASSWORD or is asked for; restore
+also takes the 24 recovery words from MNEMOS_RECOVERY_KEY.
 ''';
 
 /// Wrong arguments or state; printed without a stack.
@@ -122,6 +129,7 @@ final class _State {
   Uint8List? storageId;
   Uint8List? deviceId;
   int? chatId;
+  Uint8List? mirrorId;
 
   bool get initialised => storageId != null;
 
@@ -131,6 +139,8 @@ final class _State {
     storageId = hexDecode(j['storage_id'] as String);
     deviceId = hexDecode(j['device_id'] as String);
     chatId = j['chat_id'] as int?;
+    final m = j['mirror_id'] as String?;
+    mirrorId = m == null ? null : hexDecode(m);
   }
 
   void save() {
@@ -140,6 +150,7 @@ final class _State {
         'storage_id': hexOf(storageId!),
         'device_id': hexOf(deviceId!),
         'chat_id': ?chatId,
+        if (mirrorId != null) 'mirror_id': hexOf(mirrorId!),
       }),
       flush: true,
     );
@@ -241,6 +252,8 @@ final class _Run {
       'sync',
       'fsck',
       'snapshot',
+      'mirror',
+      'restore',
     };
     if (!known.contains(opts.command)) {
       throw CliError('unknown command ${opts.command}\n\n$usage');
@@ -250,12 +263,17 @@ final class _Run {
     state.load();
     // Without state.json, any command but init joins the storage of the
     // channel as a new device.
-    if (opts.command == 'init' && state.initialised) {
+    if ((opts.command == 'init' || opts.command == 'restore') &&
+        state.initialised) {
       throw const CliError('this data folder already has a storage');
     }
     final backend = await _openBackend();
     try {
-      await _withProfile(backend);
+      if (opts.command == 'restore') {
+        await _restore(backend);
+      } else {
+        await _withProfile(backend);
+      }
     } finally {
       await backend.close();
       await _td?.dispose();
@@ -300,7 +318,7 @@ final class _Run {
     }
     final client = await _tdClient();
     var chatId = state.chatId ?? opts.chatId;
-    if (opts.command == 'init') {
+    if (opts.command == 'init' || opts.command == 'restore') {
       chatId = await createStorageChannel(client, 'Mnemos');
       state.chatId = chatId;
     }
@@ -309,6 +327,106 @@ final class _Run {
     final temp = Directory('${opts.dataDir}${_sep}upload-tmp');
     await TdlibChannelBackend.clearTemp(temp);
     return TdlibChannelBackend.open(client, chatId: chatId, tempDir: temp);
+  }
+
+  /// Which channel this is (SYNC-12.6-a): the chat id, or for a channel
+  /// folder a number derived from its path.
+  int _channelRef() {
+    final dir = opts.channelDir;
+    if (dir == null) return state.chatId!;
+    final h = crypto.blake2b(
+      Uint8List.fromList(utf8.encode(Directory(dir).absolute.path)),
+    );
+    var v = 0;
+    for (var i = 0; i < 6; i++) {
+      v = (v << 8) | h[i];
+    }
+    return v;
+  }
+
+  // ------------------------------------------------------------- restore
+
+  /// 12.6: the state from the mirror folder, then the switch into
+  /// [backend] (an empty channel). The new epoch starts there.
+  Future<void> _restore(ChannelBackend backend) async {
+    if (opts.rest.length != 1) throw const CliError('restore <mirror dir>');
+    final dir = Directory(opts.rest.first);
+    if (!dir.existsSync()) throw const CliError('no such mirror folder');
+    if ((await backend.history(limit: 1)).isNotEmpty) {
+      throw const CliError('the channel is not empty');
+    }
+    final ks = keysServiceOf?.call(crypto) ?? KeysService(crypto);
+    final store = DiskMirrorStore(DirMirrorFileSystem(dir));
+    final words = env['MNEMOS_RECOVERY_KEY'];
+    final RecoveryKey? rk = (words != null && words.trim().isNotEmpty)
+        ? RecoveryKey.fromWords(crypto, words.trim().split(RegExp(r'\s+')))
+        : null;
+    final password = rk == null ? await _password() : null;
+    final (OpenedStorage, Uint8List) opened;
+    try {
+      opened = await openMirrorStorage(
+        crypto: crypto,
+        store: store,
+        password: password,
+        recoveryKey: rk,
+        keysService: ks,
+      );
+    } on StateError {
+      throw const CliError('no readable keys.bin in the mirror folder');
+    } finally {
+      password?.fillRange(0, password.length, 0);
+      rk?.dispose();
+    }
+    final (st, keysBin) = opened;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final contents = await readMirror(
+      crypto: crypto,
+      keys: st.keys,
+      store: store,
+      lastKnownDate: nowMs ~/ 1000,
+    );
+    final view = MirrorView(store, contents);
+    state
+      ..storageId = st.storageId
+      ..deviceId = crypto.randomBytes(16);
+    Directory(opts.dataDir).createSync(recursive: true);
+    final db = _openDb();
+    SyncEngine? engine;
+    try {
+      engine = SyncEngine(
+        db: db,
+        crypto: crypto,
+        keys: st.keys,
+        storageId: st.storageId,
+        deviceId: state.deviceId!,
+        blockLoader: mirrorBlockLoader(crypto, view),
+      );
+      await restoreFromMirror(engine: engine, view: view, sqlite: sqlite3);
+      final r = await ChannelSwitch(
+        engine: engine,
+        view: view,
+        sqlite: sqlite3,
+        newChannel: backend,
+        newChannelRef: _channelRef(),
+        keysBin: keysBin,
+        fromMirrorChannel: false,
+        appVersion: '0.0.1',
+        nowMs: () => DateTime.now().millisecondsSinceEpoch,
+      ).run();
+      state.save();
+      out
+        ..writeln(
+          'restored from the mirror'
+          '${contents.emergency ? ' (emergency map)' : ''}',
+        )
+        ..writeln('new epoch: ${r.epoch}')
+        ..writeln('parts uploaded: ${r.uploadedParts}')
+        ..writeln('objects missing from the mirror: ${r.outsideMirror}');
+    } finally {
+      engine?.dispose(); // its prepared statements keep the file open
+      st.keys.dispose();
+      db.close();
+    }
   }
 
   // ------------------------------------------------------------- profile
@@ -395,6 +513,15 @@ final class _Run {
     final sub = host.events.listen((ev) {
       if (ev is HostError) errors.add(ev.kind);
       if (ev is SyncStopped) errors.add('sync stopped: ${ev.reason}');
+      if (ev is ChannelOutdated) {
+        errors.add('the storage moved to a newer channel; use that one');
+      }
+      if (ev is ChannelMoved) {
+        out.writeln('moved to the channel of epoch ${ev.epoch}');
+        for (final f in ev.notMoved) {
+          out.writeln('not moved (no local file): ${f.name ?? '?'}');
+        }
+      }
     });
     try {
       final profile = await host.openProfile(
@@ -407,6 +534,7 @@ final class _Run {
           storageId: opened.storageId,
           deviceId: state.deviceId!,
           deviceName: 'mnemos_cli',
+          channelRef: _channelRef(),
           platform: Platform.operatingSystem,
           appVersion: '0.0.1',
           sources: (key) {
@@ -499,6 +627,28 @@ final class _Run {
       case 'snapshot':
         await p.snapshotNow();
         out.writeln('snapshot published');
+      case 'mirror':
+        if (args.length != 1) throw const CliError('mirror <dir>');
+        final dir = Directory(args.first)..createSync(recursive: true);
+        await p.sync();
+        var mid = state.mirrorId;
+        if (mid == null) {
+          mid = await p.setMirror(kind: MirrorKinds.disk, enabled: true);
+          state
+            ..mirrorId = mid
+            ..save();
+        }
+        final run = await p.runMirror(
+          mid,
+          DiskMirrorStore(DirMirrorFileSystem(dir), source: p.backend),
+          forceSeen: true,
+        );
+        out
+          ..writeln('copied ${run.copied} messages up to ${run.upto}')
+          ..writeln(
+            'removed ${run.removed} copies'
+            '${run.removeFailed > 0 ? ', ${run.removeFailed} failed' : ''}',
+          );
     }
   }
 

@@ -411,6 +411,13 @@ final class SnapshotService {
         _markBad(c.objectId);
         continue;
       }
+      if (snap.info.channelEpoch < engine.knownEpoch) {
+        // SYNC-12.6-a: a copy of an older epoch (a mirror that became the
+        // main channel holds the old snapshots too).
+        snap.close();
+        _markBad(c.objectId);
+        continue;
+      }
       try {
         engine.loadSnapshot(snap);
         engine.sql.setLocal('loaded_snapshot', c.objectId);

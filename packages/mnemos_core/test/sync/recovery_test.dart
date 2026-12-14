@@ -262,6 +262,76 @@ void main() {
       expect(a.hash, b.hash);
     });
 
+    test('an enabled mirror holds the rotation open until its mirror.seen '
+        'covers the GC of the old copies (SYNC-12.1-c)', () async {
+      final mid = net.bytes(16);
+      final off = net.bytes(16);
+      await a.run([
+        MirrorCopier.setOp(
+          mirrorId: mid,
+          kind: MirrorKinds.disk,
+          enabled: true,
+        ),
+        MirrorCopier.setOp(
+          mirrorId: off,
+          kind: MirrorKinds.disk,
+          enabled: false,
+        ),
+      ]);
+      for (var i = 0; i < 2; i++) {
+        await a.uploadFile('m$i.bin', patternBytes(500 + i, 60 + i));
+      }
+      await a.settle();
+      await b.pull();
+      await rotate();
+      final ra = Reencryptor(engine: a.engine, channel: net);
+      await ra.run();
+      await a.settle();
+      if (!await comp(a).start()) {
+        await a.settle();
+        expect(await comp(a).start(), isTrue);
+      }
+      await a.settle();
+      await allSeen([a, b]);
+      await comp(a).finish();
+      net.clock += 31 * day;
+      await allSeen([a, b]);
+      m(a).noteFreshMessage(date: net.clock, nowSeconds: net.clock);
+      await m(a).run(net.clock);
+      await a.settle();
+      await m(a).runDeletions();
+      var st = ra.status();
+      expect(st.oldAwaitingGc, 0);
+      expect(st.mirrorsWaiting.map(hexOf), [
+        hexOf(mid),
+      ], reason: 'the disabled mirror is not waited for');
+      expect(st.complete, isFalse);
+
+      // The mirror copied up to before the last object.gc: still waiting.
+      final lastGc =
+          a.engine.sql.one('SELECT max(msg_id) AS m FROM gc_msgs')!['m']!
+              as int;
+      await a.run([
+        KnownOp('mirror.seen', {'mirror_id': mid, 'upto_msg': lastGc - 1}),
+      ]);
+      expect(ra.status().complete, isFalse);
+      await a.run([
+        KnownOp('mirror.seen', {
+          'mirror_id': mid,
+          'upto_msg': a.engine.appliedUpto,
+        }),
+      ]);
+      st = ra.status();
+      expect(st.mirrorsWaiting, isEmpty);
+      expect(st.complete, isTrue);
+      await b.pull();
+      // Every device reads the same mirror.seen.
+      expect(
+        Reencryptor(engine: b.engine, channel: net).status().mirrorsWaiting,
+        isEmpty,
+      );
+    });
+
     test('own part captions sealed with the old key after the rotation are '
         're-sealed', () async {
       // B uploads a file without having read the rotation yet.

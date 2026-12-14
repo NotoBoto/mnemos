@@ -1,0 +1,414 @@
+/// Where a mirror keeps its copies (INDEX_SYNC_SPEC.md 12.3, 12.4): a folder
+/// on a disk or NAS ([DiskMirrorStore], through the host's file system —
+/// the core has no `dart:io`) or a channel of a second Telegram account
+/// ([ChannelMirrorStore], copies by `send_copy`).
+///
+/// Copies are the channel's bytes and caption texts as they are: nothing is
+/// decrypted (SYNC-12.1-a, INVARIANTS.md #36).
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import '../backend/channel_backend.dart';
+import '../backend/channel_errors.dart';
+import '../backend/storage_channel.dart';
+import '../crypto/envelope.dart' show EnvelopeFormat;
+import 'mirror_map.dart';
+
+/// A copy as read back from a mirror.
+final class MirrorCopy {
+  const MirrorCopy({
+    required this.loc,
+    this.text,
+    this.fileName,
+    this.caption,
+    this.date,
+    this.origMsg,
+  });
+
+  final Object loc;
+
+  /// Text of a journal record or service text.
+  final String? text;
+
+  /// Document name and caption, as in the channel.
+  final String? fileName;
+  final String? caption;
+
+  /// Date of the copy (a mirror channel), if known.
+  final int? date;
+
+  /// Original message id when the store keeps it in the name (disk
+  /// journal and service files), for the emergency map (SYNC-12.2-b).
+  final int? origMsg;
+
+  bool get isDocument => fileName != null;
+}
+
+abstract interface class MirrorStore {
+  /// Copies [entries] of the source channel (ascending). Returns, for each
+  /// of them, where the copy lies.
+  Future<List<Object>> copy(List<ChannelEntry> entries);
+
+  /// Stores the part files of one map batch.
+  Future<void> putMap(List<PartFile> parts);
+
+  /// Removes copies (GC of the mirror, SYNC-12.1-b). Returns the ones that
+  /// could not be removed (kept; tried again on the next run). A copy that
+  /// is already gone counts as removed.
+  Future<List<Object>> remove(List<Object> locs);
+
+  /// Part files of map batches: (file name, caption, loader).
+  Future<List<(String, String, Future<Uint8List> Function())>> mapParts();
+
+  /// What a copy is, or null if it is gone.
+  Future<MirrorCopy?> read(Object loc);
+
+  /// Bytes of a copied document.
+  Future<Uint8List> bytes(Object loc);
+  Future<int> length(Object loc);
+  Stream<List<int>> stream(Object loc);
+
+  /// Every copy except map parts, in copy order (SYNC-12.2-b).
+  Future<List<MirrorCopy>> enumerate();
+}
+
+// ================================================================== disk
+
+/// The host's view of the mirror folder: paths are relative and use `/`.
+abstract interface class MirrorFileSystem {
+  /// Writes a whole file atomically (a temporary `*.tmp`, then rename):
+  /// a half-written file never counts as a copy (SYNC-12.3-a).
+  Future<void> write(String path, Stream<List<int>> data);
+  Future<Uint8List> read(String path);
+  Stream<List<int>> openRead(String path);
+  Future<int> length(String path);
+  Future<bool> exists(String path);
+  Future<void> delete(String path);
+
+  /// Every file below [dir] (relative to the mirror folder), any order;
+  /// temporary files are not listed.
+  Future<List<String>> list(String dir);
+}
+
+/// A mirror folder in memory (tests, demonstration).
+final class MemoryMirrorFileSystem implements MirrorFileSystem {
+  final Map<String, Uint8List> files = {};
+
+  @override
+  Future<void> write(String path, Stream<List<int>> data) async {
+    final b = BytesBuilder(copy: false);
+    await for (final c in data) {
+      b.add(c);
+    }
+    files[path] = b.takeBytes();
+  }
+
+  Uint8List _get(String path) =>
+      files[path] ?? (throw StateError('no file in the mirror'));
+
+  @override
+  Future<Uint8List> read(String path) async => _get(path);
+
+  @override
+  Stream<List<int>> openRead(String path) => Stream.value(_get(path));
+
+  @override
+  Future<int> length(String path) async => _get(path).length;
+
+  @override
+  Future<bool> exists(String path) async => files.containsKey(path);
+
+  @override
+  Future<void> delete(String path) async => files.remove(path);
+
+  @override
+  Future<List<String>> list(String dir) async => [
+    for (final k in files.keys)
+      if (k.startsWith('$dir/')) k,
+  ];
+}
+
+/// Chunk of a part read from the channel while copying to disk: big parts
+/// (up to ~2 GB) are never held in memory.
+const int mirrorChunk = 8 << 20;
+
+/// Mirror in a folder (INDEX_SYNC_SPEC.md 12.3, SYNC-12.3-a).
+final class DiskMirrorStore implements MirrorStore {
+  DiskMirrorStore(this.fs, {this.source});
+
+  final MirrorFileSystem fs;
+
+  /// The storage channel, to read documents while copying (not needed to
+  /// read the mirror back).
+  final ChannelBackend? source;
+
+  static final _safeName = RegExp(r'^[A-Za-z0-9._-]{1,100}$');
+
+  /// Path of a copy of [e] (by its id and name only).
+  static String pathFor(ChannelEntry e) {
+    final text = e.text;
+    if (text != null) {
+      return text.startsWith(EnvelopeFormat.journalPrefix)
+          ? 'journal/${e.id}.mnj'
+          : 'meta/${e.id}.txt';
+    }
+    final part = parsePartFileName(e.fileName);
+    if (part != null) return 'objects/${part.$1}/${part.$2}.mnm';
+    final name = e.fileName ?? 'doc';
+    return 'meta/${e.id}-${_safeName.hasMatch(name) && name != '.' && name != '..' ? name : 'doc'}';
+  }
+
+  @override
+  Future<List<Object>> copy(List<ChannelEntry> entries) async {
+    final out = <Object>[];
+    for (final e in entries) {
+      final path = pathFor(e);
+      final text = e.text;
+      if (text != null) {
+        await fs.write(path, Stream.value(utf8.encode(text)));
+      } else {
+        final src = source ?? (throw StateError('no source channel'));
+        final size = await src.documentSize(e.id);
+        await fs.write(path, _readDocument(src, e.id, size));
+        if (path.endsWith('.mnm')) {
+          await fs.write(
+            '$path.cap',
+            Stream.value(utf8.encode(e.caption ?? '')),
+          );
+        }
+      }
+      out.add(path);
+    }
+    return out;
+  }
+
+  static Stream<List<int>> _readDocument(
+    ChannelBackend src,
+    int id,
+    int size,
+  ) async* {
+    for (var at = 0; at < size; at += mirrorChunk) {
+      final n = size - at < mirrorChunk ? size - at : mirrorChunk;
+      yield await src.readRange(id, at, n);
+    }
+  }
+
+  @override
+  Future<void> putMap(List<PartFile> parts) async {
+    for (final p in parts) {
+      final name = parsePartFileName(p.fileName)!;
+      final path = 'meta/map/${name.$1}/${name.$2}.mnm';
+      await fs.write(path, Stream.value(p.bytes));
+      await fs.write('$path.cap', Stream.value(utf8.encode(p.caption)));
+    }
+  }
+
+  @override
+  Future<List<Object>> remove(List<Object> locs) async {
+    final failed = <Object>[];
+    for (final l in locs) {
+      final path = l as String;
+      try {
+        if (await fs.exists(path)) await fs.delete(path);
+        if (path.endsWith('.mnm') && await fs.exists('$path.cap')) {
+          await fs.delete('$path.cap');
+        }
+      } on Object {
+        failed.add(l);
+      }
+    }
+    return failed;
+  }
+
+  @override
+  Future<List<(String, String, Future<Uint8List> Function())>>
+  mapParts() async {
+    final out = <(String, String, Future<Uint8List> Function())>[];
+    for (final p in await fs.list('meta/map')) {
+      final m = RegExp(r'^meta/map/([0-9a-f]{32})/(\d{1,6})\.mnm$')
+          .firstMatch(p);
+      if (m == null || !await fs.exists('$p.cap')) continue;
+      final caption = utf8.decode(
+        await fs.read('$p.cap'),
+        allowMalformed: true,
+      );
+      out.add(('${m[1]}.${m[2]}.mnm', caption, () => fs.read(p)));
+    }
+    return out;
+  }
+
+  @override
+  Future<MirrorCopy?> read(Object loc) async {
+    final path = loc as String;
+    if (!isSafeMirrorPath(path) || !await fs.exists(path)) return null;
+    final j = RegExp(r'^journal/(\d{1,19})\.mnj$').firstMatch(path);
+    if (j != null) {
+      return MirrorCopy(
+        loc: path,
+        text: utf8.decode(await fs.read(path), allowMalformed: true),
+        origMsg: int.tryParse(j[1]!),
+      );
+    }
+    final t = RegExp(r'^meta/(\d{1,19})\.txt$').firstMatch(path);
+    if (t != null) {
+      return MirrorCopy(
+        loc: path,
+        text: utf8.decode(await fs.read(path), allowMalformed: true),
+        origMsg: int.tryParse(t[1]!),
+      );
+    }
+    final o = RegExp(r'^objects/([0-9a-f]{32})/(\d{1,6})\.mnm$')
+        .firstMatch(path);
+    if (o != null) {
+      final cap = await fs.exists('$path.cap')
+          ? utf8.decode(await fs.read('$path.cap'), allowMalformed: true)
+          : null;
+      return MirrorCopy(
+        loc: path,
+        fileName: '${o[1]}.${o[2]}.mnm',
+        caption: cap == null || cap.isEmpty ? null : cap,
+      );
+    }
+    final d = RegExp(r'^meta/(\d{1,19})-([A-Za-z0-9._-]{1,100})$')
+        .firstMatch(path);
+    if (d != null) {
+      return MirrorCopy(
+        loc: path,
+        fileName: d[2],
+        origMsg: int.tryParse(d[1]!),
+      );
+    }
+    return null;
+  }
+
+  @override
+  Future<Uint8List> bytes(Object loc) => fs.read(loc as String);
+
+  @override
+  Future<int> length(Object loc) => fs.length(loc as String);
+
+  @override
+  Stream<List<int>> stream(Object loc) => fs.openRead(loc as String);
+
+  @override
+  Future<List<MirrorCopy>> enumerate() async {
+    final out = <MirrorCopy>[];
+    for (final dir in const ['meta', 'journal', 'objects']) {
+      final paths = (await fs.list(dir))
+        ..removeWhere((p) => p.startsWith('meta/map/') || p.endsWith('.cap'))
+        ..sort();
+      for (final p in paths) {
+        final c = await read(p);
+        if (c != null) out.add(c);
+      }
+    }
+    return out;
+  }
+}
+
+// ======================================================= second account
+
+/// Mirror in a channel of a second Telegram account (12.4): the main
+/// account copies there with `send_copy` and posts map batches; reading
+/// back (restore) goes through a backend of the mirror channel itself.
+final class ChannelMirrorStore implements MirrorStore {
+  ChannelMirrorStore({required this.mirror, this.source, this.mirrorChatId});
+
+  /// The mirror channel (as the main account while copying, as the second
+  /// account while restoring).
+  final ChannelBackend mirror;
+
+  /// The storage channel, for copying.
+  final ChannelBackend? source;
+  final int? mirrorChatId;
+
+  @override
+  Future<List<Object>> copy(List<ChannelEntry> entries) async {
+    final src = source ?? (throw StateError('no source channel'));
+    final ids = await src.copyMessages([
+      for (final e in entries) e.id,
+    ], mirrorChatId ?? (throw StateError('no mirror chat')));
+    if (ids.length != entries.length) {
+      throw const ChannelError(0, 'copy returned a different count');
+    }
+    return ids;
+  }
+
+  @override
+  Future<void> putMap(List<PartFile> parts) async {
+    for (final p in parts) {
+      await mirror.sendDocument(p.fileName, p.bytes, caption: p.caption);
+    }
+  }
+
+  @override
+  Future<List<Object>> remove(List<Object> locs) async {
+    final failed = <Object>[];
+    final ids = locs.cast<int>();
+    for (var i = 0; i < ids.length; i += StorageChannel.batch) {
+      final end = i + StorageChannel.batch < ids.length
+          ? i + StorageChannel.batch
+          : ids.length;
+      try {
+        await mirror.deleteMessages(ids.sublist(i, end));
+      } on ChannelException {
+        // The main account may lack the right to delete (check 20 of
+        // stage 1): the copies stay, which is the safe side.
+        failed.addAll(ids.sublist(i, end));
+      }
+    }
+    return failed;
+  }
+
+  @override
+  Future<List<(String, String, Future<Uint8List> Function())>>
+  mapParts() async => [
+    await for (final e in readWholeChannel(mirror))
+      if (e.caption != null && parsePartFileName(e.fileName) != null)
+        (e.fileName!, e.caption!, () => mirror.downloadDocument(e.id)),
+  ];
+
+  @override
+  Future<MirrorCopy?> read(Object loc) async {
+    final e = (await mirror.getMessages([loc as int])).first;
+    if (e == null) return null;
+    return MirrorCopy(
+      loc: loc,
+      text: e.text,
+      fileName: e.fileName,
+      caption: e.caption,
+      date: e.date,
+    );
+  }
+
+  @override
+  Future<Uint8List> bytes(Object loc) => mirror.downloadDocument(loc as int);
+
+  @override
+  Future<int> length(Object loc) => mirror.documentSize(loc as int);
+
+  @override
+  Stream<List<int>> stream(Object loc) async* {
+    final id = loc as int;
+    final size = await mirror.documentSize(id);
+    for (var at = 0; at < size; at += mirrorChunk) {
+      final n = size - at < mirrorChunk ? size - at : mirrorChunk;
+      yield await mirror.readRange(id, at, n);
+    }
+  }
+
+  @override
+  Future<List<MirrorCopy>> enumerate() async => [
+    await for (final e in readWholeChannel(mirror))
+      MirrorCopy(
+        loc: e.id,
+        text: e.text,
+        fileName: e.fileName,
+        caption: e.caption,
+        date: e.date,
+      ),
+  ];
+}

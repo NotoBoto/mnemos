@@ -326,6 +326,25 @@ CREATE TABLE IF NOT EXISTS traffic_stats (
 );
 ''';
 
+/// Local tables added in stage 2e (INDEX_SYNC_SPEC.md 3.2, 12): the local
+/// copy of mirror maps, own confirmed records kept for a channel switch
+/// (SYNC-12.6-e) and the positions of applied `object.gc` (SYNC-12.1-c).
+const _localDdl2e = '''
+CREATE TABLE IF NOT EXISTS mirror_entries (
+  mirror_id BLOB NOT NULL, orig_msg INTEGER NOT NULL, orig_date INTEGER NOT NULL,
+  kind INTEGER NOT NULL, loc BLOB, object_id BLOB, part_index INTEGER,
+  removed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (mirror_id, orig_msg)
+);
+CREATE INDEX IF NOT EXISTS mirror_entries_object
+  ON mirror_entries(mirror_id, object_id);
+CREATE TABLE IF NOT EXISTS own_records (
+  seq INTEGER PRIMARY KEY, msg_id INTEGER NOT NULL, ops BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gc_msgs (
+  object_id BLOB PRIMARY KEY, msg_id INTEGER NOT NULL
+);
+''';
+
 /// Creates the synchronised tables of section 3.1 in [db] (a profile
 /// database or the separate file of a snapshot, SYNC-6.1-a).
 void createSyncedTables(CommonDatabase db) => db.execute(_syncedDdl);
@@ -339,6 +358,7 @@ void createSchema(CommonDatabase db) {
   if (existing.isNotEmpty) {
     db.execute(_localDdl2c);
     db.execute(_localDdl2d);
+    db.execute(_localDdl2e);
     return;
   }
   db.execute('BEGIN');
@@ -347,6 +367,7 @@ void createSchema(CommonDatabase db) {
     db.execute(_localDdl);
     db.execute(_localDdl2c);
     db.execute(_localDdl2d);
+    db.execute(_localDdl2e);
     db.execute(
       "INSERT INTO sync_state(key, value) VALUES ('schema_version', ?)",
       [schemaVersion],
@@ -371,3 +392,22 @@ void clearSyncedState(CommonDatabase db) {
   // (dates, winning rotations, which records use which block parts) that a
   // snapshot cannot give back: they survive loads and rebuilds.
 }
+
+/// Local tables that hold message ids of the bound channel. They are
+/// cleared when the profile moves to a channel of a new epoch (SYNC-12.6-e):
+/// the ids mean nothing there.
+const List<String> channelPositionTables = [
+  'msg_dates',
+  'key_rotations',
+  'journal_blocks',
+  'channel_snapshots',
+  'part_deletions',
+  'own_parts',
+  'verified_objects',
+  'seq_gaps',
+  'action_log',
+  'gc_msgs',
+  'own_records',
+  'mirror_entries',
+  'mirror_state',
+];

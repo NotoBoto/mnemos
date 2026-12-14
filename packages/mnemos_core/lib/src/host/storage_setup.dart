@@ -61,15 +61,21 @@ Future<OpenedStorage> createStorage({
   );
 }
 
-/// Opens an existing storage with the password: the main pinned
-/// `keys.bin` (CRYPTO-4.3-c). Throws [WrongPasswordException] for a wrong
-/// password and [StateError] when the channel holds no storage.
+/// Opens an existing storage with the [password] or the [recoveryKey]
+/// (exactly one): the main pinned `keys.bin` (CRYPTO-4.3-c). Throws
+/// [WrongPasswordException] for a wrong password, [WrongRecoveryKeyException]
+/// for a wrong recovery key and [StateError]
+/// when the channel holds no storage.
 Future<OpenedStorage> openStorage({
   required CryptoPrimitives crypto,
   required ChannelBackend channel,
-  required Uint8List password,
+  Uint8List? password,
+  RecoveryKey? recoveryKey,
   KeysService? keysService,
 }) async {
+  if ((password == null) == (recoveryKey == null)) {
+    throw ArgumentError('either a password or a recovery key');
+  }
   final candidates = <KeysCandidate>[];
   final pinned = await channel.pinnedMessages();
   for (var i = 0; i < pinned.length; i += StorageChannel.batch) {
@@ -105,6 +111,8 @@ Future<OpenedStorage> openStorage({
   final main = chooseMainKeys(candidates, storageId);
   if (main == null) throw StateError('no readable keys.bin');
   final ks = keysService ?? KeysService(crypto);
-  final ring = ks.openWithPassword(main.$2, password);
+  final ring = password != null
+      ? ks.openWithPassword(main.$2, password)
+      : ks.openWithRecoveryKey(main.$2, recoveryKey!);
   return OpenedStorage(storageId, ring, keysFileHash(crypto, main.$1.bytes));
 }

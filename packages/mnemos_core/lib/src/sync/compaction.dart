@@ -225,7 +225,8 @@ void queueLeftoverParts(SyncEngine engine) {
   )) {
     ids.addAll((cborDecode(r['part_msg_ids']! as Uint8List)! as List).cast());
   }
-  engine.queuePartDeletions(ids);
+  // 0: a part a channel switch did not find in the mirror (SYNC-12.1-d).
+  engine.queuePartDeletions(ids.where((id) => id > 0));
 }
 
 /// SYNC-10-d / 7.4-b: `keys.bin` copies whose hash differs from

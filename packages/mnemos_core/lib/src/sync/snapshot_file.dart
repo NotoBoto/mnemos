@@ -157,6 +157,7 @@ final class SnapshotInfo {
     required this.createdAt,
     required this.appVersion,
     required this.stateHash,
+    this.channelEpoch = 0,
   });
 
   final int schemaVersion;
@@ -167,6 +168,9 @@ final class SnapshotInfo {
   final int createdAt;
   final String appVersion;
   final Uint8List stateHash;
+
+  /// `meta.channel_epoch` of the state (INDEX_SYNC_SPEC.md 12.6).
+  final int channelEpoch;
 }
 
 /// An opened, checked snapshot file. Call [close] when done.
@@ -263,6 +267,7 @@ OpenedSnapshot openSnapshotFile({
           createdAt: at,
           appVersion: app,
           stateHash: recorded,
+          channelEpoch: (meta('channel_epoch') as int?) ?? 0,
         ),
       );
     } finally {

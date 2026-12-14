@@ -1,5 +1,5 @@
 // Convergence (plan/STAGE_02.md, session 2b): 2–10 simulated devices do
-// random operations with random offline periods (also longer than the GC
+// random operations (mirror ones included, 12.1) with random offline periods (also longer than the GC
 // delay), failed sends and duplicates, a key rotation while some are offline
 // (SYNC-4.1-e, CRYPTO-4.5-f) and, in some runs, a record from a newer
 // version (SYNC-4.2-u). After everyone syncs:
@@ -281,6 +281,21 @@ void _queueRandomOps(_Sim s, int i) {
               if (s.chance(0.3)) 'color': s.chance(0.5) ? null : s.r.nextInt(8),
             }),
           );
+        case 11 when s.chance(0.3):
+          // Mirrors (12.1): any device may change, take over or report one.
+          final mid = Uint8List(16)..[0] = 1 + s.r.nextInt(2);
+          ops.add(switch (s.r.nextInt(3)) {
+            0 => op('mirror.set', {
+              'mirror_id': mid,
+              'kind': s.r.nextInt(2),
+              'enabled': s.chance(0.7),
+            }),
+            1 => op('mirror.take', {'mirror_id': mid}),
+            _ => op('mirror.seen', {
+              'mirror_id': mid,
+              'upto_msg': sql.metaInt('applied_upto_msg', 0),
+            }),
+          });
         default:
           final album = s.net.id();
           ops
@@ -436,6 +451,7 @@ void _check(_Sim s) {
       'unref=${q('SELECT count(*) FROM objects WHERE state = 2')} '
       'conflicts=${q('SELECT count(*) FROM versions')} '
       'tomb=${q('SELECT count(*) FROM nodes WHERE purged = 1')} '
+      'mirrors=${q('SELECT count(*) FROM mirrors')} '
       'lost=${q('SELECT count(*) FROM nodes WHERE parent_id = x\'4c4f5354000000000000000000000000\'')} '
       'kv=${ref.engine.keyVersion} ro=${ref.engine.readOnly} raced=${s.racedRecords} '
       'warn=${s.devices.map((d) => d.engine.integrityWarnings).reduce((a, b) => a + b)}',

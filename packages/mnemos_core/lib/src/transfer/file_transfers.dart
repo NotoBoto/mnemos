@@ -94,12 +94,14 @@ final class FileTransfers {
   /// Queues an upload of local file [assetKey] as a new file [name] in
   /// [parentId] (null = root), or — with [replaceNodeId] and
   /// [baseObjectId] — as a new version of an existing file. Returns the
-  /// queue id. The node id is chosen now, so a resumed task creates the
-  /// same node.
+  /// queue id. The node id is chosen now ([nodeId]: a given one, for a
+  /// file re-uploaded after a channel switch, SYNC-12.6-e), so a resumed
+  /// task creates the same node.
   int enqueueUpload({
     required String assetKey,
     required String name,
     Uint8List? parentId,
+    Uint8List? nodeId,
     Uint8List? replaceNodeId,
     Uint8List? baseObjectId,
     int mtimeMs = 0,
@@ -111,7 +113,7 @@ final class FileTransfers {
       'asset': assetKey,
       'name': name,
       'parent': ?parentId,
-      'node': replaceNodeId ?? newUuidV7(engine.crypto, nowMs()),
+      'node': replaceNodeId ?? nodeId ?? newUuidV7(engine.crypto, nowMs()),
       'replace': replaceNodeId != null,
       'base': ?baseObjectId,
       'mtime': mtimeMs < 0 ? 0 : mtimeMs,

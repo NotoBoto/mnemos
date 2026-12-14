@@ -1,0 +1,422 @@
+/// Restoring from a mirror and moving the storage to a new channel
+/// (INDEX_SYNC_SPEC.md 12.6): the state is rebuilt from the mirror through
+/// its map (old epoch, original ids and dates), positions are translated to
+/// the new channel, and the new epoch begins with `keys.bin`, the notice,
+/// snapshot S' and one record `[checkpoint, channel.switch,
+/// history.compact]` (SYNC-12.6-d).
+library;
+
+import 'dart:typed_data';
+
+import 'package:sqlite3/common.dart';
+
+import '../backend/channel_backend.dart';
+import '../backend/storage_channel.dart';
+import '../crypto/bytes.dart';
+import '../crypto/primitives.dart';
+import '../db/sql.dart';
+import '../format/cbor.dart';
+import '../format/part_header.dart';
+import '../host/storage_setup.dart';
+import '../sync/engine.dart';
+import '../sync/journal_record.dart';
+import '../sync/object_io.dart';
+import '../sync/ops.dart';
+import '../sync/snapshots.dart';
+import 'mirror_map.dart';
+import 'mirror_view.dart';
+
+/// The restore could not be done (the user sees why).
+final class MirrorRestoreFailed implements Exception {
+  const MirrorRestoreFailed(this.reason);
+  final String reason;
+  @override
+  String toString() => 'MirrorRestoreFailed: $reason';
+}
+
+/// SYNC-12.6-c: the old main account is still an administrator of the
+/// mirror channel that is to become the main channel.
+final class OldAdminNotRemoved implements Exception {
+  const OldAdminNotRemoved();
+  @override
+  String toString() =>
+      'OldAdminNotRemoved: remove the old account from the administrators '
+      'of the mirror channel first';
+}
+
+/// Loads journal blocks from the mirror by object and part number, so they
+/// are found on the emergency path too, where ids are stand-ins.
+JournalBlockLoader mirrorBlockLoader(
+  CryptoPrimitives crypto,
+  MirrorView view,
+) =>
+    (JournalBlockRef ref) => downloadObjectWithRawKey(
+      crypto: crypto,
+      channel: _PartsByIndex(view, hexOf(ref.objectId)),
+      fk: ref.fk,
+      objectId: ref.objectId,
+      type: ObjectType.journalBlock,
+      size: ref.size,
+      msgIds: [for (var i = 0; i < ref.partMsgIds.length; i++) i],
+      partHashes: ref.partHashes,
+    );
+
+/// Result of step 1.
+final class RestoredState {
+  const RestoredState({
+    required this.snapshot,
+    required this.emergency,
+    required this.appliedUpto,
+  });
+
+  /// The snapshot the state started from, if any.
+  final SnapshotCandidate? snapshot;
+
+  /// Accepted with a warning, without checkpoints (SYNC-12.2-b).
+  final bool emergency;
+
+  /// Last applied message of the old epoch (`from_upto_msg`).
+  final int appliedUpto;
+}
+
+/// Step 1 of 12.6: connects [engine] (a fresh database whose
+/// `blockLoader` is [mirrorBlockLoader]) to the mirror like a new device
+/// (6.4) — the newest usable snapshot, then the journal after it; a
+/// snapshot that disagrees with a checkpoint is rejected and the next one
+/// tried. On an emergency map the journal is applied from the first copy
+/// without checkpoints; duplicates of the snapshot fall out by `seen_ops`.
+Future<RestoredState> restoreFromMirror({
+  required SyncEngine engine,
+  required MirrorView view,
+  required CommonSqlite3 sqlite,
+}) async {
+  final snapshots = SnapshotService(
+    engine: engine,
+    channel: view,
+    sqlite: sqlite,
+  );
+  final emergency = view.contents.emergency;
+  for (var attempt = 0; attempt < 20; attempt++) {
+    final c = await snapshots.loadBest(scanAll: true);
+    if (emergency) engine.rewindForEmergency();
+    final stop = await _pullAll(engine, view);
+    if (stop == null) {
+      return RestoredState(
+        snapshot: c,
+        emergency: emergency,
+        appliedUpto: engine.appliedUpto,
+      );
+    }
+    if (stop.reason != StopReason.hashMismatch) {
+      throw MirrorRestoreFailed('${stop.reason.name}: ${stop.detail}');
+    }
+    snapshots.rejectLoaded();
+  }
+  throw const MirrorRestoreFailed('no usable snapshot');
+}
+
+Future<Stopped?> _pullAll(SyncEngine engine, StorageChannel channel) async {
+  while (true) {
+    final page = await channel.history(afterId: engine.appliedUpto);
+    if (page.isEmpty) return null;
+    for (final e in page) {
+      final r = await engine.ingest(ChannelMessage.of(e));
+      if (r is Stopped) return r;
+    }
+  }
+}
+
+/// Result of the switch.
+final class SwitchResult {
+  const SwitchResult({
+    required this.epoch,
+    required this.snapshotObject,
+    required this.outsideMirror,
+    required this.uploadedParts,
+  });
+
+  final int epoch;
+  final Uint8List snapshotObject;
+
+  /// Objects without all parts in the mirror: `state = 4` (SYNC-12.1-d).
+  final int outsideMirror;
+
+  /// Parts uploaded into the new channel (a mirror on disk).
+  final int uploadedParts;
+}
+
+/// Steps 2–5 of 12.6 for [engine] restored by [restoreFromMirror].
+final class ChannelSwitch {
+  ChannelSwitch({
+    required this.engine,
+    required this.view,
+    required this.sqlite,
+    required this.newChannel,
+    required this.newChannelRef,
+    required this.keysBin,
+    required this.fromMirrorChannel,
+    this.oldAdminRemoved = false,
+    this.oldAccountAvailable = false,
+    this.appVersion = '0',
+    this.nowMs = _zero,
+  });
+
+  final SyncEngine engine;
+  final MirrorView view;
+  final CommonSqlite3 sqlite;
+
+  /// The channel of the new epoch: the mirror channel itself (second
+  /// account) or an empty channel (restore from a mirror on disk).
+  final ChannelBackend newChannel;
+  final Object newChannelRef;
+
+  /// The legitimate `keys.bin` (its hash is `meta.keys_hash`).
+  final Uint8List keysBin;
+
+  /// The new channel is the mirror channel of a second account.
+  final bool fromMirrorChannel;
+
+  /// SYNC-12.6-c: whoever removed the old account from the administrators
+  /// of the mirror channel checked it (`getChatMember`).
+  final bool oldAdminRemoved;
+
+  /// The old account still works: shares can be revoked for real before
+  /// the move (`SHARING_SPEC.md`), so they are not marked lost.
+  final bool oldAccountAvailable;
+  final String appVersion;
+  final int Function() nowMs;
+
+  static int _zero() => 0;
+
+  Sql get _sql => engine.sql;
+
+  Future<SwitchResult> run() async {
+    // SYNC-12.6-c: nothing is written before the old account is removed.
+    if (fromMirrorChannel && !oldAdminRemoved) throw const OldAdminNotRemoved();
+    if (engine.readOnly || engine.needsPassword) {
+      throw const MirrorRestoreFailed('the restored state is not usable');
+    }
+    final fromUpto = engine.appliedUpto;
+    final epoch = engine.channelEpoch + 1;
+
+    // ---- parts in the new channel (SYNC-12.6-b) ------------------------
+    final (translation, uploaded) = await _partsInNewChannel();
+
+    // ---- step 4, first: keys.bin and the notice, pinned ----------------
+    final keys = await newChannel.sendDocumentMessage(keysFileName, keysBin);
+    await newChannel.setPinned(keys.id, pinned: true);
+    final notice = await newChannel.sendText(storageNotice);
+    await newChannel.setPinned(notice.id, pinned: true);
+    final epochStart = keys.id;
+
+    // ---- step 2: translate into the new numbering ----------------------
+    var outside = 0;
+    engine.transaction(() {
+      outside = _translate(translation, epochStart, notice.id, epoch);
+    });
+
+    // ---- step 4: S', then [checkpoint, channel.switch, history.compact] -
+    final snapshots = SnapshotService(
+      engine: engine,
+      channel: newChannel,
+      sqlite: sqlite,
+      appVersion: appVersion,
+    );
+    final hash = engine.stateHash();
+    final s = await snapshots.publish(); // pins S', queues the checkpoint
+    engine.enqueue([
+      KnownOp('channel.switch', {
+        'epoch': epoch,
+        'storage_id': engine.storageId,
+        'from_upto_msg': fromUpto,
+        'snapshot_object': s.objectId,
+        'state_hash': hash,
+      }),
+      KnownOp('history.compact', {
+        'snapshot_object': s.objectId,
+        'upto_msg': notice.id,
+        'state_hash': hash,
+      }),
+    ], nowMs: nowMs());
+    final out = engine.nextOutgoing(caughtUp: true, nowMs: nowMs());
+    if (out == null || out.text == null) {
+      throw const MirrorRestoreFailed('the switch record was not built');
+    }
+    final sent = await newChannel.sendText(out.text!);
+    engine.onSendSucceeded(out.seq, sent.id);
+    // The own record arrives like any other: confirmed by applying it.
+    final stop = await _pullAll(engine, newChannel);
+    if (stop != null) {
+      throw MirrorRestoreFailed('${stop.reason.name}: ${stop.detail}');
+    }
+    return SwitchResult(
+      epoch: epoch,
+      snapshotObject: s.objectId,
+      outsideMirror: outside,
+      uploadedParts: uploaded,
+    );
+  }
+
+  /// `(object hex, part) → msg_id` in the new channel: the copies in the
+  /// mirror channel, or parts uploaded from the mirror on disk.
+  Future<(Map<String, int>, int)> _partsInNewChannel() async {
+    final out = <String, int>{};
+    var uploaded = 0;
+    for (final r in _sql.select(
+      'SELECT object_id, part_msg_ids FROM objects WHERE type IN (1, 3, 6) '
+      'AND state IN (0, 1, 2) ORDER BY object_id',
+    )) {
+      final hex = hexOf(r['object_id']! as Uint8List);
+      final count =
+          (cborDecode(r['part_msg_ids']! as Uint8List)! as List).length;
+      for (var i = 0; i < count; i++) {
+        final loc = await view.partLoc(hex, i);
+        if (loc == null) continue;
+        if (fromMirrorChannel) {
+          if (loc is int) out['$hex.$i'] = loc;
+          continue;
+        }
+        final copy = await view.store.read(loc);
+        final caption = copy?.caption;
+        if (copy == null || caption == null) continue;
+        final length = await view.store.length(loc);
+        final sent = await newChannel.sendPart(
+          copy.fileName!,
+          length,
+          view.store.stream(loc),
+          caption: () async => caption,
+        );
+        out['$hex.$i'] = sent.id;
+        uploaded++;
+      }
+    }
+    return (out, uploaded);
+  }
+
+  int _translate(
+    Map<String, int> parts,
+    int epochStart,
+    int noticeId,
+    int epoch,
+  ) {
+    // Journal records of the old epoch that lie in the new channel (a
+    // mirror channel): their copies keep the positions.
+    final records = <int, int>{
+      if (fromMirrorChannel)
+        for (final e in view.entries)
+          if (e.kind == MirrorKind.journal &&
+              e.loc is int &&
+              !view.contents.emergency)
+            e.id: e.loc as int,
+    };
+    int pos(int? old) => records[old] ?? epochStart;
+
+    var outside = 0;
+    for (final r in _sql.select(
+      'SELECT object_id, part_msg_ids, state FROM objects WHERE type IN '
+      '(1, 3, 6)',
+    )) {
+      final id = r['object_id']! as Uint8List;
+      final hex = hexOf(id);
+      final old = (cborDecode(r['part_msg_ids']! as Uint8List)! as List);
+      final collected = r['state'] == 3;
+      // A collected object has no parts anywhere: zeros, so nothing in the
+      // new channel is ever deleted for it (SYNC-10-c).
+      final ids = [
+        for (var i = 0; i < old.length; i++)
+          collected ? 0 : parts['$hex.$i'] ?? 0,
+      ];
+      if (collected) {
+        _sql.exec('UPDATE objects SET part_msg_ids = ? WHERE object_id = ?', [
+          cborEncode(ids),
+          id,
+        ]);
+        continue;
+      }
+      final missing = ids.contains(0);
+      if (missing) outside++;
+      _sql.exec(
+        'UPDATE objects SET part_msg_ids = ?, state = ? WHERE object_id = ?',
+        [cborEncode(ids), missing ? 4 : r['state'], id],
+      );
+    }
+    for (final r in _sql.select(
+      'SELECT object_id, unref_since_msg FROM objects WHERE unref_since_msg '
+      'IS NOT NULL',
+    )) {
+      _sql.exec('UPDATE objects SET unref_since_msg = ? WHERE object_id = ?', [
+        pos(r['unref_since_msg'] as int?),
+        r['object_id'],
+      ]);
+    }
+    for (final r in _sql.select(
+      'SELECT node_id, object_id, detected_at FROM conflicts',
+    )) {
+      _sql.exec(
+        'UPDATE conflicts SET detected_at = ? WHERE node_id = ? AND '
+        'object_id = ?',
+        [pos(r['detected_at'] as int?), r['node_id'], r['object_id']],
+      );
+    }
+    for (final r in _sql.select(
+      'SELECT mirror_id, seen_upto_msg FROM mirrors',
+    )) {
+      final seen = r['seen_upto_msg'] as int?;
+      _sql.exec(
+        'UPDATE mirrors SET enabled = 0, seen_upto_msg = ? WHERE mirror_id = ?',
+        [seen == null ? null : pos(seen), r['mirror_id']],
+      );
+    }
+    _sql.exec('UPDATE devices SET last_seen_msg = NULL, last_seen_at = NULL');
+    if (!oldAccountAvailable) {
+      _sql.exec('UPDATE shares SET lost = 1 WHERE revoked_at IS NULL');
+    }
+    final start = _sql.meta('history_start_msg') as int?;
+    if (start != null) _sql.setMeta('history_start_msg', pos(start));
+    _sql.exec("DELETE FROM meta WHERE key = 'history_compact_msg'");
+    _sql.setMeta('channel_epoch', epoch);
+    _sql.setMeta('applied_upto_msg', noticeId);
+
+    // Local facts about the old channel mean nothing in the new one.
+    engine.forgetChannelPositions();
+    _sql.setLocal('last_journal_msg', noticeId);
+    _sql.setLocal('ops_since_checkpoint', 0);
+    _sql.setLocal('snapshot_upto', noticeId);
+    _sql.setLocal('snapshot_key_version', engine.keyVersion);
+    engine.noteKnownEpoch(epoch);
+    engine.channelRef = newChannelRef;
+    engine.adoptSeqFromSeen();
+    return outside;
+  }
+}
+
+/// Serves the parts of one object from the mirror by their number.
+final class _PartsByIndex implements StorageChannel {
+  _PartsByIndex(this.view, this.objectHex);
+  final MirrorView view;
+  final String objectHex;
+
+  @override
+  Future<Uint8List> downloadDocument(int msgId) =>
+      view.partBytes(objectHex, msgId);
+
+  @override
+  Future<int> sendDocument(String n, Uint8List b, {String? caption}) =>
+      throw UnsupportedError('');
+  @override
+  Future<void> editCaption(int msgId, String caption) =>
+      throw UnsupportedError('');
+  @override
+  Future<void> setPinned(int msgId, {required bool pinned}) =>
+      throw UnsupportedError('');
+  @override
+  Future<List<int>> pinnedMessages() => throw UnsupportedError('');
+  @override
+  Future<List<ChannelEntry?>> getMessages(List<int> ids) =>
+      throw UnsupportedError('');
+  @override
+  Future<List<ChannelEntry>> history({int afterId = 0, int limit = 100}) =>
+      throw UnsupportedError('');
+  @override
+  Future<void> deleteMessages(List<int> ids) => throw UnsupportedError('');
+}

@@ -40,6 +40,20 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   /// Send outcomes come before the answer to `sendMessage`.
   var updatesFirst = false;
 
+  /// The account has a cloud password (`getPasswordState`).
+  var hasPassword = true;
+
+  /// Member statuses by chat and user (`setChatMemberStatus`).
+  final members = <int, Map<int, Map<String, dynamic>>>{};
+
+  /// Chats made by `createNewSupergroupChat`.
+  final createdChats = <int>[];
+  var loggedOut = false;
+
+  /// `setChatMemberStatus` keeps only these rights (a server that grants
+  /// less than asked); null keeps everything.
+  Set<String>? grantedRights;
+
   @override
   int createClientId() => 1;
 
@@ -315,6 +329,38 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
         };
       case 'terminateSession':
         if (r['session_id'] != 502) throw _Err(400, 'SESSION_NOT_FOUND');
+        return {'@type': 'ok'};
+      case 'getPasswordState':
+        return {'@type': 'passwordState', 'has_password': hasPassword};
+      case 'createNewSupergroupChat':
+        final id = -1000000 - createdChats.length - 1;
+        createdChats.add(id);
+        return {'@type': 'chat', 'id': id};
+      case 'setChatMemberStatus':
+        final user = (r['member_id'] as Map)['user_id'] as int;
+        final status = Map<String, dynamic>.of(
+          r['status'] as Map<String, dynamic>,
+        );
+        final keep = grantedRights;
+        if (keep != null && status['rights'] is Map) {
+          status['rights'] = <String, dynamic>{
+            for (final e in (status['rights'] as Map).entries)
+              e.key as String: e.key == '@type' || keep.contains(e.key)
+                  ? e.value
+                  : false,
+          };
+        }
+        members.putIfAbsent(r['chat_id'] as int, () => {})[user] = status;
+        return {'@type': 'ok'};
+      case 'getChatMember':
+        final user = (r['member_id'] as Map)['user_id'] as int;
+        return {
+          '@type': 'chatMember',
+          'status':
+              members[r['chat_id']]?[user] ?? {'@type': 'chatMemberStatusLeft'},
+        };
+      case 'logOut':
+        loggedOut = true;
         return {'@type': 'ok'};
       case 'getChat':
         final ids = messages.keys.toList()..sort();
