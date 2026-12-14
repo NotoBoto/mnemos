@@ -270,7 +270,7 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB);
 | `device.register` | device_id, name, platform, app_version, rules_max | Добавить или обновить устройство |
 | `device.seen` | upto_msg | Устройство дочитало канал до `upto_msg` (раз в сутки и после долгого перерыва). Нужно для сборки мусора (раздел 7.2) |
 | `device.retire` | device_id | «Устройство больше не используется»: его не ждёт сборка мусора, его новые записи игнорируются (сценарий «потерял телефон», раздел 7.5) |
-| `object.add` | object_id, type, fk, size, cid?, mime, padded, parts[], media{…}? | Зарегистрировать объект (и его метаданные медиа) |
+| `object.add` | object_id, type, fk, size, cid?, mime, padded, parts[] (msg_id и `part_hash`, `CRYPTO_SPEC.md` 5.3), media{…}? | Зарегистрировать объект (и его метаданные медиа) |
 | `object.set_cid` | object_id, cid | Досчитанный `cid` (например, после «Сохранить в мой Mnemos») |
 | `object.reencrypt` | old_object_id, new_object_id, fk, parts[] | Перенести все ссылки (узлы, версии, превью, тексты, альбомы) со старого объекта на перешифрованный (`CRYPTO_SPEC.md`, раздел 4.5) |
 | `node.create` | node_id, parent_id, kind, name, object_id?, target_id?, created_at, modified_at | Создать папку, файл или ярлык |
@@ -292,8 +292,8 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB);
 | `share.update` | share_id, revision | Заявка на обновление живой папки (`SHARING_SPEC.md`, раздел 6.1) |
 | `setting.set` | scope, key, value | Синхронизируемая настройка |
 | `object.gc` | object_id | Удалить части объекта из канала (раздел 7.2) |
-| `keys.update` | key_version, keys_hash | `keys.bin` изменён законно (смена пароля, ключа восстановления), `CRYPTO_SPEC.md`, раздел 4.3 |
-| `keys.rotate` | new_version, keys_hash | Смена главного ключа (`CRYPTO_SPEC.md`, раздел 4.5) |
+| `keys.update` | key_version, keys_hash | `keys.bin` изменён законно (смена пароля, ключа восстановления), `CRYPTO_SPEC.md`, раздел 4.3. Законен только хэш последней такой операции (или `keys.rotate`) |
+| `keys.rotate` | new_version, keys_hash | Смена главного ключа (`CRYPTO_SPEC.md`, раздел 4.5). Учитывается, только если запечатана JK версии `new_version − 1`; записи после неё со старым `key_version` отвергаются (`CRYPTO-4.5-e`) |
 | `keys.reencrypt_progress` | upto_object | Прогресс перешифровки |
 | `checkpoint` | upto_msg, rules_version, state_hash | Контрольный хэш состояния (раздел 6.6) |
 | `rules.upgrade` | rules_version | Переход на новую версию правил применения (раздел 5.8) |
