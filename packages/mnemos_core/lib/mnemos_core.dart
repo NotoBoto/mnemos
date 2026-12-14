@@ -33,6 +33,8 @@ export 'src/db/sql.dart';
 export 'src/format/caption.dart';
 export 'src/format/cbor.dart';
 export 'src/format/part_header.dart';
+export 'src/host/core_host.dart';
+export 'src/host/storage_setup.dart';
 export 'src/sync/apply.dart';
 export 'src/sync/engine.dart';
 export 'src/sync/journal_record.dart';

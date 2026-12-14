@@ -1,0 +1,289 @@
+// The core host (docs/ARCHITECTURE.md 3): storage creation and opening,
+// profiles, commands and queries, sync on events, journal blocks, fresh
+// messages for the clock check (SYNC-5.7-c, carried over from 2c), errors
+// caught into the diagnostic log, and the bait test of the log
+// (MNEMOS_REQUIREMENTS.md 8.6).
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:sqlite3/sqlite3.dart';
+import 'package:test/test.dart';
+
+import '../support/baits.dart';
+import '../support/crypto_env.dart';
+
+const day = 24 * 3600;
+
+void main() {
+  setUpAll(initCrypto);
+
+  late InMemoryChannelBackend channel;
+  late CoreHost host;
+  late int nowMs;
+  late Map<String, LocalSource> files;
+  late Map<String, MemorySink> sinks;
+  final dbs = <Database>[];
+  final events = <HostEvent>[];
+  StreamSubscription<HostEvent>? sub;
+
+  setUp(() {
+    channel = InMemoryChannelBackend(random: null);
+    nowMs = channel.clock * 1000;
+    host = CoreHost(crypto: crypto, nowMs: () => nowMs, sleep: (_) async {});
+    files = {};
+    sinks = {};
+    events.clear();
+    sub = host.events.listen(events.add);
+  });
+
+  tearDown(() async {
+    await sub?.cancel();
+    await host.dispose();
+    for (final d in dbs) {
+      d.close();
+    }
+    dbs.clear();
+  });
+
+  Future<OpenedStorage> create() => createStorage(
+    crypto: crypto,
+    channel: channel,
+    password: pw('correct horse battery'),
+    keysService: fastKeys(),
+  );
+
+  Future<Profile> open(
+    String id,
+    OpenedStorage s, {
+    InMemoryChannelBackend? on,
+    DiagLog? log,
+  }) {
+    final db = sqlite3.openInMemory();
+    dbs.add(db);
+    return host.openProfile(
+      ProfileConfig(
+        id: id,
+        db: db,
+        sqlite: sqlite3,
+        backend: on ?? channel,
+        keys: s.keys,
+        storageId: s.storageId,
+        deviceId: crypto.randomBytes(16),
+        deviceName: id,
+        sources: (k) => files[k],
+        sinks: (k, {required resumeAt}) async =>
+            sinks.putIfAbsent(k, MemorySink.new),
+        batchDelay: Duration.zero,
+        log: log,
+      ),
+    );
+  }
+
+  Future<OpenedStorage> join() => openStorage(
+    crypto: crypto,
+    channel: channel,
+    password: pw('correct horse battery'),
+    keysService: fastKeys(),
+  );
+
+  test('one host per process', () {
+    expect(() => CoreHost(crypto: crypto), throwsStateError);
+  });
+
+  test('a storage is created in an empty channel and opened with the '
+      'password', () async {
+    final s = await create();
+    expect(s.recoveryKey, isNotNull);
+    expect(channel.pinned, hasLength(2)); // notice and keys.bin
+    final j = await join();
+    expect(j.storageId, s.storageId);
+    expect(j.keysHash, s.keysHash);
+    await expectLater(
+      openStorage(
+        crypto: crypto,
+        channel: channel,
+        password: pw('wrong password here'),
+        keysService: fastKeys(),
+      ),
+      throwsA(isA<WrongPasswordException>()),
+    );
+    await expectLater(create(), throwsStateError); // not empty
+    s.keys.dispose();
+    j.keys.dispose();
+    s.recoveryKey!.dispose();
+  });
+
+  test('two devices: folders, upload, download, rename, trash', () async {
+    final s = await create();
+    final a = await open('A', s);
+    await a.flush();
+    final b = await open('B', await join());
+    await b.flush();
+    final data = patternBytes(2 * 1024 * 1024 + 3, 4);
+    files['k1'] = MemorySource(data);
+    a.putFile('k1', 'Photos/2026/img.jpg');
+    expect(await a.runTransfers(), 1);
+    await b.sync();
+    expect(b.list('Photos/2026').single.name, 'img.jpg');
+    expect(b.stat('Photos/2026/img.jpg')!.size, data.length);
+    b.download('Photos/2026/img.jpg', 'out');
+    await b.runTransfers();
+    expect(Uint8List.fromList(sinks['out']!.bytes), data);
+
+    b.rename('Photos/2026/img.jpg', 'beach.jpg');
+    b.trash('Photos/2026');
+    await b.flush();
+    await a.sync();
+    expect(a.list('Photos'), isEmpty);
+    expect(a.stat('Photos/2026/beach.jpg', includeTrashed: true), isNotNull);
+    expect(a.engine.stateHash(), b.engine.stateHash());
+    expect(events.whereType<SyncProgress>(), isNotEmpty);
+  });
+
+  test('profiles are independent (own channel, database, keys)', () async {
+    final s1 = await create();
+    final other = InMemoryChannelBackend(random: null, chatId: -1002);
+    final s2 = await createStorage(
+      crypto: crypto,
+      channel: other,
+      password: pw('another long password'),
+      keysService: fastKeys(),
+    );
+    final p1 = await open('one', s1);
+    final p2 = await open('two', s2, on: other);
+    p1.mkdirs('only-in-one');
+    p2.mkdirs('only-in-two');
+    await p1.flush();
+    await p2.flush();
+    expect(p1.list('').map((n) => n.name), ['only-in-one']);
+    expect(p2.list('').map((n) => n.name), ['only-in-two']);
+    expect(host.profiles, hasLength(2));
+    await host.closeProfile('one');
+    expect(host.profile('one'), isNull);
+  });
+
+  test('a big burst of operations goes as a journal block', () async {
+    final s = await create();
+    final a = await open('A', s);
+    for (var i = 0; i < 120; i++) {
+      a.mkdirs('folder number $i with a rather long name to fill the record');
+    }
+    await a.flush();
+    final b = await open('B', await join());
+    await b.flush();
+    expect(b.list(''), hasLength(120));
+    expect(b.engine.stateHash(), a.engine.stateHash());
+  });
+
+  group('fresh messages and the clock (SYNC-5.7-c, SYNC-5.7-b)', () {
+    test('history alone does not trust the clock; a live message and an '
+        'own confirmed send do', () async {
+      final s = await create();
+      // Old history: the device joins a week later.
+      channel.clock += 7 * day;
+      nowMs = channel.clock * 1000;
+      final a = await open('A', s);
+      await a.sync();
+      // Its own device.register went out: the confirmed send is fresh.
+      expect(a.maintenance.clockTrusted(nowMs ~/ 1000), isTrue);
+
+      final b = await open('B', await join());
+      b.engine.sql.setLocal('fresh_msg', null);
+      expect(b.maintenance.clockTrusted(nowMs ~/ 1000), isFalse);
+      // Another device writes: the message arrives live.
+      a.mkdirs('x');
+      await a.flush();
+      expect(b.maintenance.clockTrusted(nowMs ~/ 1000), isTrue);
+      // An hour later without news the clock is not trusted any more.
+      nowMs += 2 * 3600 * 1000;
+      expect(b.maintenance.clockTrusted(nowMs ~/ 1000), isFalse);
+    });
+
+    test('the trash is emptied by its term only with fresh messages', () async {
+      final s = await create();
+      final a = await open('A', s);
+      a.mkdirs('old');
+      await a.flush();
+      a.trash('old');
+      await a.flush();
+      // 31 days later; the channel was silent meanwhile.
+      channel.clock += 31 * day;
+      nowMs = channel.clock * 1000;
+      a.engine.sql.setLocal('fresh_msg', null);
+      expect(
+        await a.runMaintenance(unmeteredOrPc: true),
+        isNot(contains('node.purge')),
+      );
+      // Any confirmed own send (here: device.seen of this run) or live
+      // message makes the clock trusted: the next run purges.
+      channel.post(null); // someone posts: arrives live
+      final ops = await a.runMaintenance(unmeteredOrPc: true);
+      expect(ops, contains('node.purge'));
+      expect(a.stat('old', includeTrashed: true), isNull);
+    });
+  });
+
+  test('a failing background sync is logged (scrubbed) and reported', () async {
+    final store = MemoryDiagStore();
+    final log = DiagLog(
+      crypto: crypto,
+      key: crypto.randomKey(),
+      store: store,
+      nowMs: () => nowMs,
+    );
+    final s = await create();
+    final a = await open('A', s, log: log);
+    await a.flush();
+    channel.injectFailure(
+      const ChannelError(400, r'CHANNEL_INVALID at C:\Users\alice\x.db'),
+      op: 'history',
+    );
+    channel.post(null); // live message → sync → fails
+    await Future<void>.delayed(Duration.zero);
+    await a.sync().catchError((_) {});
+    expect(
+      events.whereType<HostError>().map((e) => e.kind),
+      contains('channel'),
+    );
+    final r = log.report();
+    expect(r, contains('task failed'));
+    expect(r, isNot(contains('alice')));
+    log.dispose();
+  });
+
+  test('bait test: the log of upload, sharing link, login and a crash with '
+      'a path holds none of the known strings (INVARIANTS.md #25)', () async {
+    final store = MemoryDiagStore();
+    final log = DiagLog(
+      crypto: crypto,
+      key: crypto.randomKey(),
+      store: store,
+      nowMs: () => nowMs,
+    );
+    final s = await create();
+    final a = await open('A', s, log: log);
+    files[baits[2]] = MemorySource(patternBytes(1000));
+    a.putFile(baits[2], '${baits[1]}/${baits[0]}');
+    await a.runTransfers();
+    // Login and sharing code of the app log through the wrappers.
+    log.info('login', {
+      'phone': Redact.phone(baits[6]),
+      'chat': Redact.chat(baits[7]),
+    });
+    log.info('share link created', {'link': Redact.link(baits[8])});
+    // A crash whose message carries a path and a file name.
+    try {
+      throw StateError(
+        'cannot read ${baits[3]} (${baits[4]}) for ${baits[0]} '
+        'token ${baits[11]} key ${baits[10]}',
+      );
+    } on StateError catch (e, st) {
+      log.error('crash', e, st);
+    }
+    final report = log.report();
+    expect(report, contains('upload queued'));
+    expectNoBaits(report);
+    log.dispose();
+  });
+}

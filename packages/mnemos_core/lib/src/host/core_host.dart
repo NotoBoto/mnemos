@@ -1,0 +1,779 @@
+/// The core host (docs/ARCHITECTURE.md, section 3): one per process, the
+/// only owner of the profile databases. The app and background tasks reach
+/// the core only through it: commands, queries and a stream of events.
+///
+/// Sync runs on events, never by polling (INVARIANTS.md #32): when a
+/// profile opens, for every new channel message, after own sends and on
+/// «Синхронизировать сейчас». Fresh messages are noted for the clock check
+/// (SYNC-5.7-c).
+library;
+
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:sqlite3/common.dart';
+
+import '../backend/channel_backend.dart';
+import '../backend/channel_errors.dart';
+import '../backend/storage_channel.dart';
+import '../crypto/errors.dart';
+import '../crypto/key_hierarchy.dart';
+import '../crypto/primitives.dart';
+import '../diag/diag_log.dart';
+import '../format/part_header.dart';
+import '../sync/apply.dart' show maxRulesVersion;
+import '../sync/engine.dart';
+import '../sync/ids.dart';
+import '../sync/integrity.dart';
+import '../sync/journal_record.dart';
+import '../sync/maintenance.dart';
+import '../sync/names.dart';
+import '../sync/object_io.dart';
+import '../sync/ops.dart';
+import '../sync/snapshots.dart';
+import '../transfer/file_transfers.dart';
+import '../transfer/local_io.dart';
+import '../transfer/scheduler.dart';
+
+// ================================================================ events
+
+/// Something the UI may show. [profile] is the profile id.
+sealed class HostEvent {
+  const HostEvent(this.profile);
+  final String profile;
+}
+
+/// The channel was read up to [appliedUpto]; nothing of ours is waiting
+/// when [pendingOps] is 0.
+final class SyncProgress extends HostEvent {
+  const SyncProgress(super.profile, this.appliedUpto, this.pendingOps);
+  final int appliedUpto;
+  final int pendingOps;
+}
+
+/// Apply stopped (read-only, password needed, state hash mismatch).
+final class SyncStopped extends HostEvent {
+  const SyncStopped(super.profile, this.reason, this.detail);
+  final StopReason reason;
+  final String detail;
+}
+
+final class TransferProgress extends HostEvent {
+  const TransferProgress(super.profile, this.info);
+  final TransferInfo info;
+}
+
+/// Records were skipped as not authentic (CRYPTO-6).
+final class IntegrityWarning extends HostEvent {
+  const IntegrityWarning(super.profile, this.count);
+  final int count;
+}
+
+/// An error the UI should show; [kind] is a short machine word, never
+/// personal data (the details are in the diagnostic log).
+final class HostError extends HostEvent {
+  const HostError(super.profile, this.kind);
+  final String kind;
+}
+
+// ================================================================ config
+
+/// Everything a profile needs from the app.
+final class ProfileConfig {
+  ProfileConfig({
+    required this.id,
+    required this.db,
+    required this.sqlite,
+    required this.backend,
+    required this.keys,
+    required this.storageId,
+    required this.deviceId,
+    required this.deviceName,
+    required this.sources,
+    required this.sinks,
+    this.platform = 'unknown',
+    this.appVersion = '0',
+    this.policy = const TransferPolicy(),
+    this.log,
+    this.batchDelay = const Duration(seconds: 2),
+  });
+
+  /// Local profile id (folder name), never shown to Telegram.
+  final String id;
+
+  /// The profile database, opened by the app (SQLCipher).
+  final CommonDatabase db;
+
+  /// For snapshot files (in-memory SQLite, SYNC-6.1-a).
+  final CommonSqlite3 sqlite;
+  final ChannelBackend backend;
+
+  /// Unlocked keys; the profile owns them from now on.
+  final KeyRing keys;
+  final Uint8List storageId;
+  final Uint8List deviceId;
+  final String deviceName;
+  final String platform;
+  final String appVersion;
+  final SourceResolver sources;
+  final SinkOpener sinks;
+  final TransferPolicy policy;
+  final DiagLog? log;
+
+  /// Own operations wait this long to go out in one record (4.1).
+  final Duration batchDelay;
+}
+
+/// A node as queries return it.
+final class NodeInfo {
+  const NodeInfo({
+    required this.nodeId,
+    required this.name,
+    required this.isFolder,
+    this.size,
+    this.objectId,
+    this.trashed = false,
+  });
+  final Uint8List nodeId;
+  final String name;
+  final bool isFolder;
+  final int? size;
+  final Uint8List? objectId;
+  final bool trashed;
+}
+
+// ================================================================== host
+
+final class CoreHost {
+  /// One host per process (docs/ARCHITECTURE.md 3; review finding 54).
+  CoreHost({
+    required this.crypto,
+    int Function()? nowMs,
+    Future<void> Function(Duration)? sleep,
+  }) : nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch),
+       sleep = sleep ?? Future<void>.delayed {
+    if (_alive) throw StateError('one CoreHost per process');
+    _alive = true;
+  }
+
+  static bool _alive = false;
+
+  final CryptoPrimitives crypto;
+  final int Function() nowMs;
+  final Future<void> Function(Duration) sleep;
+
+  final Map<String, Profile> _profiles = {};
+  final StreamController<HostEvent> _events = StreamController.broadcast();
+  bool _disposed = false;
+
+  Stream<HostEvent> get events => _events.stream;
+
+  Iterable<Profile> get profiles => _profiles.values;
+  Profile? profile(String id) => _profiles[id];
+
+  /// Opens a profile and starts reading its channel.
+  Future<Profile> openProfile(ProfileConfig config) async {
+    if (_disposed) throw StateError('host disposed');
+    if (_profiles.containsKey(config.id)) {
+      throw StateError('profile ${config.id} is open');
+    }
+    final p = Profile._(this, config);
+    _profiles[config.id] = p;
+    p._start();
+    return p;
+  }
+
+  Future<void> closeProfile(String id) async {
+    final p = _profiles.remove(id);
+    await p?._close();
+  }
+
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    for (final id in _profiles.keys.toList()) {
+      await closeProfile(id);
+    }
+    await _events.close();
+    _alive = false;
+  }
+
+  void _emit(HostEvent e) {
+    if (!_events.isClosed) _events.add(e);
+  }
+}
+
+// =============================================================== profile
+
+final class Profile {
+  Profile._(this.host, this.config)
+    : engine = SyncEngine(
+        db: config.db,
+        crypto: host.crypto,
+        keys: config.keys,
+        storageId: config.storageId,
+        deviceId: config.deviceId,
+        blockLoader: (ref) => _loadBlock(host.crypto, config.backend, ref),
+      ),
+      scheduler = TransferScheduler(
+        policy: config.policy,
+        sleep: host.sleep,
+        nowMs: host.nowMs,
+      ) {
+    maintenance = Maintenance(engine: engine, channel: config.backend);
+    snapshots = SnapshotService(
+      engine: engine,
+      channel: config.backend,
+      sqlite: config.sqlite,
+      appVersion: config.appVersion,
+    );
+    transfers = FileTransfers(
+      engine: engine,
+      backend: config.backend,
+      scheduler: scheduler,
+      sources: config.sources,
+      sinks: config.sinks,
+      nowMs: host.nowMs,
+      onProgress: (i) => host._emit(TransferProgress(id, i)),
+    );
+  }
+
+  final CoreHost host;
+  final ProfileConfig config;
+  final SyncEngine engine;
+  final TransferScheduler scheduler;
+  late final Maintenance maintenance;
+  late final SnapshotService snapshots;
+  late final FileTransfers transfers;
+
+  String get id => config.id;
+  ChannelBackend get backend => config.backend;
+  DiagLog? get log => config.log;
+
+  StreamSubscription<ChannelEntry>? _live;
+  Future<void>? _syncing;
+  bool _again = false;
+  Timer? _flushTimer;
+  bool _closed = false;
+  int _lastWarnings = 0;
+  int _activeTasks = 0;
+
+  int get _nowSeconds => host.nowMs() ~/ 1000;
+
+  /// No sync, transfer or queued operation: the app may close the backend
+  /// (INVARIANTS.md #31).
+  bool get isIdle =>
+      _syncing == null &&
+      _activeTasks == 0 &&
+      engine.pendingOps().isEmpty &&
+      transfers.list().isEmpty;
+
+  void _start() {
+    _ensureRegistered();
+    _live = backend.newMessages.listen((e) {
+      // SYNC-5.7-c: a message from the live stream is fresh.
+      maintenance.noteFreshMessage(date: e.date, nowSeconds: _nowSeconds);
+      _spawn('live', sync);
+    });
+    _spawn('open', sync);
+  }
+
+  void _ensureRegistered() {
+    final known = engine.sql.exists(
+      'SELECT 1 FROM devices WHERE device_id = ?',
+      [config.deviceId],
+    );
+    final queued = engine.pendingOps().any((o) => o.type == 'device.register');
+    if (known || queued) return;
+    engine.enqueue([
+      KnownOp('device.register', {
+        'device_id': config.deviceId,
+        'name': config.deviceName,
+        'platform': config.platform,
+        'app_version': config.appVersion,
+        'rules_max': maxRulesVersion,
+      }),
+    ], nowMs: host.nowMs());
+  }
+
+  /// Runs background work in a guarded zone: an uncaught error goes to the
+  /// diagnostic log (scrubbed) and out as [HostError], never silently lost
+  /// (MNEMOS_REQUIREMENTS.md 8.6).
+  void _spawn(String what, Future<void> Function() body) {
+    runZonedGuarded(
+      () async {
+        _activeTasks++;
+        try {
+          await body();
+        } finally {
+          _activeTasks--;
+        }
+      },
+      (e, s) {
+        log?.error('task failed', e, s, {'task': SafeText(what)});
+        host._emit(HostError(id, _errorKind(e)));
+      },
+    );
+  }
+
+  static String _errorKind(Object e) => switch (e) {
+    FloodWait() => 'flood_wait',
+    NetworkError() => 'network',
+    ChannelNotFound() => 'not_found',
+    ChannelException() => 'channel',
+    MnemosCryptoException() => 'crypto',
+    SourceUnavailable() => 'source',
+    _ => 'internal',
+  };
+
+  // ================================================================== sync
+
+  /// Reads the channel to the end and sends own records, one in flight
+  /// (SYNC-4.1-c), until nothing is left. Concurrent calls join the
+  /// running one (which then runs once more).
+  Future<void> sync() {
+    if (_closed) return Future.value();
+    final running = _syncing;
+    if (running != null) {
+      _again = true;
+      return running;
+    }
+    final f = _syncLoop().whenComplete(() => _syncing = null);
+    _syncing = f;
+    return f;
+  }
+
+  Future<void> _syncLoop() async {
+    do {
+      _again = false;
+      await _syncOnce();
+    } while (_again && !_closed);
+  }
+
+  Future<void> _syncOnce() async {
+    if (engine.appliedUpto == 0 && engine.loadedSnapshotUpto == null) {
+      // A new device: the newest usable snapshot first (6.4).
+      try {
+        await snapshots.loadBest();
+      } on MnemosCryptoException {
+        // No usable snapshot: the journal from the start.
+      }
+    }
+    for (var round = 0; round < 100000 && !_closed; round++) {
+      final stop = await _pull();
+      if (stop != null) {
+        if (stop.reason == StopReason.hashMismatch) {
+          // SYNC-6.6-a: rebuild from the start once; a second mismatch of
+          // the same checkpoint makes the profile read-only.
+          snapshots.rejectLoaded();
+          engine.resetForRebuild();
+          final again = await _pull();
+          if (again != null) _stopped(again);
+        } else {
+          _stopped(stop);
+        }
+        return;
+      }
+      if (!await _pushOne()) break;
+    }
+    final w = engine.integrityWarnings;
+    if (w > _lastWarnings) {
+      _lastWarnings = w;
+      host._emit(IntegrityWarning(id, w));
+    }
+    host._emit(
+      SyncProgress(id, engine.appliedUpto, engine.pendingOps().length),
+    );
+  }
+
+  void _stopped(Stopped s) {
+    log?.warning('apply stopped', {'reason': s.reason});
+    host._emit(SyncStopped(id, s.reason, s.detail));
+  }
+
+  /// Ingests every new message; returns the stop, if apply stopped.
+  Future<Stopped?> _pull() async {
+    while (!_closed) {
+      final page = await scheduler.request(
+        () => backend.history(afterId: engine.appliedUpto),
+      );
+      if (page.isEmpty) return null;
+      for (final e in page) {
+        final r = await engine.ingest(ChannelMessage.of(e));
+        if (r is Stopped) return r;
+      }
+    }
+    return null;
+  }
+
+  /// Sends at most one record. Returns whether one was sent.
+  Future<bool> _pushOne() async {
+    var out = engine.nextOutgoing(caughtUp: true, nowMs: host.nowMs());
+    if (out == null) return false;
+    final block = out.blockPlaintext;
+    if (block != null) {
+      final up = await uploadObject(
+        crypto: host.crypto,
+        keys: engine.keys,
+        channel: _Paced(backend, scheduler),
+        type: ObjectType.journalBlock,
+        data: block,
+        mime: 'application/octet-stream',
+        mtimeMs: 0,
+      );
+      engine.attachBlock(
+        out.seq,
+        JournalBlockRef(
+          objectId: up.objectId,
+          fk: up.fk,
+          partMsgIds: [for (final p in up.parts) p.msgId],
+          partHashes: [for (final p in up.parts) p.partHash],
+          size: block.length,
+        ),
+      );
+      // Our own block documents are not news: still caught up.
+      out = engine.nextOutgoing(caughtUp: true, nowMs: host.nowMs());
+      if (out == null) return false;
+    }
+    final text = out.text!;
+    try {
+      final sent = await scheduler.request(() => backend.sendText(text));
+      engine.onSendSucceeded(out.seq, sent.id);
+      // SYNC-5.7-c: the server date of our confirmed send is fresh.
+      maintenance.noteFreshMessage(date: sent.date, nowSeconds: _nowSeconds);
+      return true;
+    } on ChannelException {
+      // SYNC-4.1-d: the send failed for good (the TDLib backend reports
+      // only final failures; its own retries happen inside TDLib): the
+      // same seq goes again on the next sync. A duplicate, if the message
+      // did arrive, is skipped (5.5).
+      engine.onSendFailed(out.seq);
+      rethrow;
+    }
+  }
+
+  // ============================================================= commands
+
+  /// Queues operations and sends them after [ProfileConfig.batchDelay]
+  /// (one record for a burst of commands, 4.1).
+  void _queue(List<KnownOp> ops) {
+    if (engine.readOnly) throw StateError('profile is read-only');
+    engine.enqueue(ops, nowMs: host.nowMs());
+    _scheduleFlush();
+  }
+
+  void _scheduleFlush() {
+    if (config.batchDelay == Duration.zero) {
+      _spawn('flush', sync);
+      return;
+    }
+    // A one-shot timer inside an active command, not a background wake-up.
+    _flushTimer ??= Timer(config.batchDelay, () {
+      _flushTimer = null;
+      _spawn('flush', sync);
+    });
+  }
+
+  /// Sends queued operations now and waits until they are confirmed.
+  Future<void> flush() async {
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    await sync();
+  }
+
+  Uint8List _newId() => newUuidV7(host.crypto, host.nowMs());
+
+  /// Creates the folders of [path] that are missing; returns the last one
+  /// (null for the root).
+  Uint8List? mkdirs(String path) {
+    Uint8List? parent;
+    for (final name in _split(path)) {
+      final existing = _child(parent, name);
+      if (existing != null) {
+        if (!existing.isFolder) throw StateError('not a folder');
+        parent = existing.nodeId;
+        continue;
+      }
+      final id = _newId();
+      _queue([
+        KnownOp('node.create', {
+          'node_id': id,
+          'parent_id': parent,
+          'kind': 1,
+          'name': sanitizeName(name, isFile: false),
+          'modified_at': host.nowMs(),
+        }),
+      ]);
+      parent = id;
+    }
+    return parent;
+  }
+
+  /// Queues an upload of local file [assetKey] to [path] (folders are
+  /// created). Returns the queue id; [runTransfers] or the scheduler runs it.
+  int putFile(
+    String assetKey,
+    String path, {
+    int mtimeMs = 0,
+    String mime = 'application/octet-stream',
+    TransferPriority priority = TransferPriority.interactive,
+  }) {
+    final parts = _split(path);
+    if (parts.isEmpty) throw ArgumentError('empty path');
+    final parent = mkdirs(parts.sublist(0, parts.length - 1).join('/'));
+    final name = sanitizeName(parts.last, isFile: true);
+    final existing = _child(parent, name);
+    log?.info('upload queued', {'name': Redact.name(name)});
+    if (existing != null && !existing.isFolder) {
+      return transfers.enqueueUpload(
+        assetKey: assetKey,
+        name: name,
+        replaceNodeId: existing.nodeId,
+        baseObjectId: existing.objectId,
+        mtimeMs: mtimeMs,
+        mime: mime,
+        path: parts.join('/'),
+        priority: priority,
+      );
+    }
+    return transfers.enqueueUpload(
+      assetKey: assetKey,
+      name: name,
+      parentId: parent,
+      mtimeMs: mtimeMs,
+      mime: mime,
+      path: parts.join('/'),
+      priority: priority,
+    );
+  }
+
+  /// Runs queued transfers, then sends the resulting operations.
+  Future<int> runTransfers() async {
+    _activeTasks++;
+    try {
+      final n = await transfers.runAll();
+      await flush();
+      return n;
+    } finally {
+      _activeTasks--;
+    }
+  }
+
+  /// Queues a download of the file at [path] to the host's [destKey].
+  int download(String path, String destKey) {
+    final n = stat(path);
+    if (n == null || n.isFolder) throw ArgumentError('no such file');
+    return transfers.enqueueDownload(nodeId: n.nodeId, destKey: destKey);
+  }
+
+  void rename(String path, String newName) {
+    final n = _require(path);
+    _queue([
+      KnownOp('node.rename', {
+        'node_id': n.nodeId,
+        'name': sanitizeName(newName, isFile: !n.isFolder),
+      }),
+    ]);
+  }
+
+  void move(String path, String toFolder) {
+    final n = _require(path);
+    _queue([
+      KnownOp('node.move', {
+        'node_id': n.nodeId,
+        'parent_id': mkdirs(toFolder),
+      }),
+    ]);
+  }
+
+  void trash(String path) => _queue([
+    KnownOp('node.trash', {'node_id': _require(path).nodeId}),
+  ]);
+
+  void purge(String path) => _queue([
+    KnownOp('node.purge', {'node_id': _require(path, trashed: true).nodeId}),
+  ]);
+
+  NodeInfo _require(String path, {bool trashed = false}) {
+    final n = stat(path, includeTrashed: trashed);
+    if (n == null) throw ArgumentError('no such node');
+    return n;
+  }
+
+  // ============================================================== queries
+
+  static List<String> _split(String path) => [
+    for (final p in path.replaceAll('\\', '/').split('/'))
+      if (p.isNotEmpty && p != '.') p,
+  ];
+
+  /// Children of folder [parent] (null = root), with own pending
+  /// operations on top (optimistic view).
+  List<NodeInfo> children(Uint8List? parent, {bool includeTrashed = false}) =>
+      engine.optimistic(
+        (sql) => [
+          for (final r in sql.select(
+            'SELECT n.node_id, n.name, n.kind, n.object_id, n.trashed_at, '
+            'o.size FROM nodes n LEFT JOIN objects o '
+            'ON o.object_id = n.object_id WHERE n.purged = 0 AND '
+            '${parent == null ? 'n.parent_id IS NULL' : 'n.parent_id = ?'} '
+            'ORDER BY n.name_key, n.node_id',
+            [?parent],
+          ))
+            if (includeTrashed || r['trashed_at'] == null)
+              NodeInfo(
+                nodeId: r['node_id']! as Uint8List,
+                name: r['name']! as String,
+                isFolder: r['kind'] == 1,
+                size: r['size'] as int?,
+                objectId: r['object_id'] as Uint8List?,
+                trashed: r['trashed_at'] != null,
+              ),
+        ],
+        nowSeconds: _nowSeconds,
+      );
+
+  NodeInfo? _child(Uint8List? parent, String name, {bool trashed = false}) {
+    final key = nameKey(name);
+    for (final c in children(parent, includeTrashed: trashed)) {
+      if (nameKey(c.name) == key) return c;
+    }
+    return null;
+  }
+
+  /// The node at [path], or null.
+  NodeInfo? stat(String path, {bool includeTrashed = false}) {
+    final parts = _split(path);
+    if (parts.isEmpty) return null;
+    Uint8List? parent;
+    NodeInfo? n;
+    for (final name in parts) {
+      n = _child(parent, name, trashed: includeTrashed);
+      if (n == null) return null;
+      parent = n.nodeId;
+    }
+    return n;
+  }
+
+  /// Contents of the folder at [path] ('' or '/' = root).
+  List<NodeInfo> list(String path) {
+    if (_split(path).isEmpty) return children(null);
+    final n = stat(path);
+    if (n == null || !n.isFolder) throw ArgumentError('no such folder');
+    return children(n.nodeId);
+  }
+
+  // ========================================================== maintenance
+
+  /// Maintenance window (INVARIANTS.md #33): the app calls this only in
+  /// the window or on a user action. Automatic operations, deletions after
+  /// own `object.gc`, snapshot by 6.2, retention, re-upload of lost files.
+  Future<List<String>> runMaintenance({required bool unmeteredOrPc}) async {
+    _activeTasks++;
+    try {
+      await sync();
+      final ops = await maintenance.run(_nowSeconds);
+      await flush();
+      await maintenance.runDeletions();
+      if (snapshots.shouldCreate(
+        unmeteredOrPc: unmeteredOrPc,
+        dueForSeconds: 0,
+      )) {
+        await snapshotNow();
+      }
+      transfers.requeueLost();
+      return [for (final o in ops) o.type];
+    } finally {
+      _activeTasks--;
+    }
+  }
+
+  /// Builds, uploads and pins a snapshot now (SYNC-6.1-a); queues its
+  /// checkpoint and sends it.
+  Future<void> snapshotNow() async {
+    await sync();
+    await snapshots.publish();
+    await flush();
+  }
+
+  /// Integrity check (section 10).
+  Future<IntegrityReport> fsck() async {
+    await sync();
+    final r =
+        await IntegrityChecker(
+          engine: engine,
+          channel: _Paced(backend, scheduler),
+        ).scan(
+          nowSeconds: _nowSeconds,
+          channelTopMsgId: await scheduler.request(backend.topMessageId),
+        );
+    return r;
+  }
+
+  /// Closes the backend while idle (INVARIANTS.md #31).
+  Future<void> suspend() async {
+    await _live?.cancel();
+    _live = null;
+    await backend.close();
+  }
+
+  Future<void> _close() async {
+    _closed = true;
+    _flushTimer?.cancel();
+    await _syncing?.catchError((_) {});
+    await _live?.cancel();
+    engine.dispose();
+    config.keys.dispose();
+  }
+}
+
+/// Loads a journal block (type-4 object): parts checked against their
+/// `part_hash`, decrypted with `fk` (SYNC-4.4-a).
+Future<Uint8List> _loadBlock(
+  CryptoPrimitives crypto,
+  ChannelBackend backend,
+  JournalBlockRef ref,
+) => downloadObjectWithRawKey(
+  crypto: crypto,
+  channel: backend,
+  fk: ref.fk,
+  objectId: ref.objectId,
+  type: ObjectType.journalBlock,
+  size: ref.size,
+  msgIds: ref.partMsgIds,
+  partHashes: ref.partHashes,
+);
+
+/// A [StorageChannel] whose requests go through the scheduler (flood
+/// pauses, retries) — for the 2c services that talk to the channel.
+final class _Paced implements StorageChannel {
+  _Paced(this.b, this.s);
+  final ChannelBackend b;
+  final TransferScheduler s;
+
+  @override
+  Future<int> sendDocument(String n, Uint8List bytes, {String? caption}) =>
+      s.request(() => b.sendDocument(n, bytes, caption: caption));
+  @override
+  Future<Uint8List> downloadDocument(int id) =>
+      s.request(() => b.downloadDocument(id));
+  @override
+  Future<void> editCaption(int id, String c) =>
+      s.request(() => b.editCaption(id, c));
+  @override
+  Future<void> setPinned(int id, {required bool pinned}) =>
+      s.request(() => b.setPinned(id, pinned: pinned));
+  @override
+  Future<List<int>> pinnedMessages() => s.request(b.pinnedMessages);
+  @override
+  Future<List<ChannelEntry?>> getMessages(List<int> ids) =>
+      s.request(() => b.getMessages(ids));
+  @override
+  Future<List<ChannelEntry>> history({
+    int afterId = 0,
+    int limit = StorageChannel.batch,
+  }) => s.request(() => b.history(afterId: afterId, limit: limit));
+  @override
+  Future<void> deleteMessages(List<int> ids) =>
+      s.request(() => b.deleteMessages(ids));
+}
