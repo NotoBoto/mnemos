@@ -41,6 +41,7 @@ final class UploadedObject {
     required this.parts,
     required this.mime,
     this.cid,
+    this.fkWrapped,
   });
 
   final Uint8List objectId;
@@ -53,6 +54,9 @@ final class UploadedObject {
   final String mime;
   final Uint8List? cid;
   final List<UploadedPart> parts;
+
+  /// `fk_wrapped` of its captions (types 2 and 8), else null.
+  final Uint8List? fkWrapped;
 
   List<Map<String, Object?>> get partFields => [
     for (final p in parts) {'msg_id': p.msgId, 'part_hash': p.partHash},
@@ -104,7 +108,6 @@ Future<UploadedObject> uploadObject({
     }
     final files = [for (final b in builders) b.takeBytes()];
     final objectId = header.objectId;
-    final kv = keys.currentVersion;
     final fkWrapped = type.hasWrappedKey
         ? wrapObjectKey(
             crypto: crypto,
@@ -115,36 +118,21 @@ Future<UploadedObject> uploadObject({
           )
         : null;
     final rawFk = fk.extractBytes();
-    final codec = EnvelopeCodec(crypto, keys);
-    final parts = <UploadedPart>[];
-    for (var i = 0; i < files.length; i++) {
-      final h = partHash(crypto, files[i]);
-      final caption = Caption(
-        objectId: objectId,
-        type: type,
-        partIndex: i,
-        partCount: files.length,
-        size: data.length,
-        mtime: mtimeMs < 0 ? 0 : mtimeMs,
-        mime: mime,
-        partHash: h,
-        fk: fkWrapped == null ? rawFk : null,
-        fkWrapped: fkWrapped,
-        cid: cid,
-        path: path,
-      );
-      final text = codec.sealCaption(
-        objectId: objectId,
-        partIndex: i,
-        plaintext: caption.encode(),
-      );
-      final id = await channel.sendDocument(
-        partFileName(objectId, i),
-        files[i],
-        caption: text,
-      );
-      parts.add(UploadedPart(id, h, kv));
-    }
+    final parts = await sendObjectParts(
+      crypto: crypto,
+      keys: keys,
+      channel: channel,
+      objectId: objectId,
+      type: type,
+      files: files,
+      size: data.length,
+      mtimeMs: mtimeMs,
+      mime: mime,
+      fk: fkWrapped == null ? rawFk : null,
+      fkWrapped: fkWrapped,
+      cid: cid,
+      path: path,
+    );
     return UploadedObject(
       objectId: objectId,
       type: type,
@@ -154,10 +142,62 @@ Future<UploadedObject> uploadObject({
       parts: parts,
       mime: mime,
       cid: cid,
+      fkWrapped: fkWrapped,
     );
   } finally {
     fk.dispose();
   }
+}
+
+/// Sends encrypted part files with sealed captions of the current key
+/// version (CRYPTO-7-a/b). Returns the parts in order.
+Future<List<UploadedPart>> sendObjectParts({
+  required CryptoPrimitives crypto,
+  required KeyRing keys,
+  required StorageChannel channel,
+  required Uint8List objectId,
+  required ObjectType type,
+  required List<Uint8List> files,
+  required int size,
+  required int mtimeMs,
+  required String mime,
+  Uint8List? fk,
+  Uint8List? fkWrapped,
+  Uint8List? cid,
+  String? path,
+}) async {
+  final kv = keys.currentVersion;
+  final codec = EnvelopeCodec(crypto, keys);
+  final parts = <UploadedPart>[];
+  for (var i = 0; i < files.length; i++) {
+    final h = partHash(crypto, files[i]);
+    final caption = Caption(
+      objectId: objectId,
+      type: type,
+      partIndex: i,
+      partCount: files.length,
+      size: size,
+      mtime: mtimeMs < 0 ? 0 : mtimeMs,
+      mime: mime,
+      partHash: h,
+      fk: fk,
+      fkWrapped: fkWrapped,
+      cid: cid,
+      path: path,
+    );
+    final text = codec.sealCaption(
+      objectId: objectId,
+      partIndex: i,
+      plaintext: caption.encode(),
+    );
+    final id = await channel.sendDocument(
+      partFileName(objectId, i),
+      files[i],
+      caption: text,
+    );
+    parts.add(UploadedPart(id, h, kv));
+  }
+  return parts;
 }
 
 /// Downloads and decrypts a whole object. Each part is checked against

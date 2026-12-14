@@ -147,31 +147,36 @@ void main() {
   });
 
   group('publish and join (SYNC-6.2-b, SYNC-6.4-a, SYNC-6.5-a)', () {
-    test('a new device joins from the pinned snapshot and the journal after it',
-        () async {
-      final up = await a.snapshots.publish();
-      await a.settle(); // the checkpoint goes out
-      await b.run([folder(net.id(), null, 'после снапшота')]);
-      await a.pull();
-      expect(net.pinned, contains(up.parts.first.msgId));
-      final c = device('C');
-      final used = await c.join(scanAll: false);
-      expect(used, isNotNull);
-      expect(used!.objectId, up.objectId);
-      expect(c.engine.loadedSnapshotUpto, isNotNull);
-      expect(c.hash, a.hash);
-      // The checkpoint right after the snapshot was verified (6.4 step 2).
-      expect(c.engine.sql.local('last_checkpoint_ok'), c.engine.loadedSnapshotUpto);
-      // Own pending operations of a device survive a snapshot load.
-      final d = device('D');
-      final mine = net.id();
-      d.enqueue([register(d), folder(mine, null, 'моё')]);
-      await d.join();
-      await d.settle();
-      await a.pull();
-      expect(nodeRow(a.engine.sql, mine), isNotNull);
-      expect(d.hash, a.hash);
-    });
+    test(
+      'a new device joins from the pinned snapshot and the journal after it',
+      () async {
+        final up = await a.snapshots.publish();
+        await a.settle(); // the checkpoint goes out
+        await b.run([folder(net.id(), null, 'после снапшота')]);
+        await a.pull();
+        expect(net.pinned, contains(up.parts.first.msgId));
+        final c = device('C');
+        final used = await c.join(scanAll: false);
+        expect(used, isNotNull);
+        expect(used!.objectId, up.objectId);
+        expect(c.engine.loadedSnapshotUpto, isNotNull);
+        expect(c.hash, a.hash);
+        // The checkpoint right after the snapshot was verified (6.4 step 2).
+        expect(
+          c.engine.sql.local('last_checkpoint_ok'),
+          c.engine.loadedSnapshotUpto,
+        );
+        // Own pending operations of a device survive a snapshot load.
+        final d = device('D');
+        final mine = net.id();
+        d.enqueue([register(d), folder(mine, null, 'моё')]);
+        await d.join();
+        await d.settle();
+        await a.pull();
+        expect(nodeRow(a.engine.sql, mine), isNotNull);
+        expect(d.hash, a.hash);
+      },
+    );
 
     test('only the last five snapshots stay (SYNC-6.2-b)', () async {
       final made = <Uint8List>[];
@@ -191,58 +196,62 @@ void main() {
       expect(net.pinned.length, 1, reason: 'only the newest is pinned');
     });
 
-    test('all snapshots deleted: the journal from the start (SYNC-6.5-a)',
-        () async {
-      await a.snapshots.publish();
-      await a.settle();
-      for (final c in await a.snapshots.findSnapshots(scanAll: true)) {
-        await net.deleteMessages(c.msgIds);
-      }
-      final c = device('C');
-      expect(await c.join(), isNull);
-      expect(c.hash, a.hash);
-      expect(c.engine.loadedSnapshotUpto, isNull);
-    });
+    test(
+      'all snapshots deleted: the journal from the start (SYNC-6.5-a)',
+      () async {
+        await a.snapshots.publish();
+        await a.settle();
+        for (final c in await a.snapshots.findSnapshots(scanAll: true)) {
+          await net.deleteMessages(c.msgIds);
+        }
+        final c = device('C');
+        expect(await c.join(), isNull);
+        expect(c.hash, a.hash);
+        expect(c.engine.loadedSnapshotUpto, isNull);
+      },
+    );
 
-    test('a snapshot that disagrees with its checkpoint is rejected (SYNC-6.4-a)',
-        () async {
-      final good = await a.snapshots.publish();
-      await a.settle();
-      await b.run([folder(net.id(), null, 'ещё')]);
-      await a.pull();
-      // A forged snapshot of the same position: consistent inside (its own
-      // hash matches its tables), but not the state the journal gives.
-      final upto = a.engine.appliedUpto;
-      a.db.execute('SAVEPOINT forge');
-      a.db.execute("UPDATE nodes SET name = 'подделка' WHERE kind = 1");
-      final gz = a.engine.buildSnapshot(sqlite3, appVersion: 'forged');
-      a.db.execute('ROLLBACK TO forge');
-      a.db.execute('RELEASE forge');
-      final bad = await uploadObject(
-        crypto: crypto,
-        keys: a.ring,
-        channel: net,
-        type: ObjectType.indexSnapshot,
-        data: gz,
-        mime: 'application/octet-stream',
-        mtimeMs: 0,
-      );
-      await a.run([
-        op('checkpoint', {
-          'upto_msg': upto,
-          'rules_version': 1,
-          'state_hash': a.hash,
-        }),
-      ]);
-      // The checkpoint lies after the forged snapshot: still verifiable
-      // because no record was applied in between.
-      final c = device('C');
-      final used = await c.join();
-      expect(hexOf(used!.objectId), isNot(hexOf(bad.objectId)));
-      expect(hexOf(used.objectId), hexOf(good.objectId));
-      expect(c.hash, a.hash);
-      expect(c.engine.readOnly, isFalse);
-    });
+    test(
+      'a snapshot that disagrees with its checkpoint is rejected (SYNC-6.4-a)',
+      () async {
+        final good = await a.snapshots.publish();
+        await a.settle();
+        await b.run([folder(net.id(), null, 'ещё')]);
+        await a.pull();
+        // A forged snapshot of the same position: consistent inside (its own
+        // hash matches its tables), but not the state the journal gives.
+        final upto = a.engine.appliedUpto;
+        a.db.execute('SAVEPOINT forge');
+        a.db.execute("UPDATE nodes SET name = 'подделка' WHERE kind = 1");
+        final gz = a.engine.buildSnapshot(sqlite3, appVersion: 'forged');
+        a.db.execute('ROLLBACK TO forge');
+        a.db.execute('RELEASE forge');
+        final bad = await uploadObject(
+          crypto: crypto,
+          keys: a.ring,
+          channel: net,
+          type: ObjectType.indexSnapshot,
+          data: gz,
+          mime: 'application/octet-stream',
+          mtimeMs: 0,
+        );
+        await a.run([
+          op('checkpoint', {
+            'upto_msg': upto,
+            'rules_version': 1,
+            'state_hash': a.hash,
+          }),
+        ]);
+        // The checkpoint lies after the forged snapshot: still verifiable
+        // because no record was applied in between.
+        final c = device('C');
+        final used = await c.join();
+        expect(hexOf(used!.objectId), isNot(hexOf(bad.objectId)));
+        expect(hexOf(used.objectId), hexOf(good.objectId));
+        expect(c.hash, a.hash);
+        expect(c.engine.readOnly, isFalse);
+      },
+    );
   });
 
   group('when and who (SYNC-6.2-a)', () {
@@ -260,19 +269,47 @@ void main() {
       expect(a.snapshots.isDue, isTrue);
     });
 
-    test('the smallest active device id creates; others wait 6 hours', () async {
-      final ids = [a, b]..sort((x, y) => hexOf(x.deviceId).compareTo(hexOf(y.deviceId)));
-      final first = ids.first, second = ids.last;
-      await first.pull();
-      await second.pull();
-      expect(first.snapshots.shouldCreate(unmeteredOrPc: true, dueForSeconds: 0), isTrue);
-      expect(first.snapshots.shouldCreate(unmeteredOrPc: false, dueForSeconds: 0), isFalse);
-      expect(second.snapshots.shouldCreate(unmeteredOrPc: true, dueForSeconds: 3600), isFalse);
-      expect(second.snapshots.shouldCreate(unmeteredOrPc: true, dueForSeconds: 6 * 3600 + 1), isTrue);
-      // A read-only device never creates one.
-      second.engine.sql.setLocal('read_only', 'test');
-      expect(second.snapshots.shouldCreate(unmeteredOrPc: true, dueForSeconds: 1 << 30), isFalse);
-    });
+    test(
+      'the smallest active device id creates; others wait 6 hours',
+      () async {
+        final ids = [a, b]
+          ..sort((x, y) => hexOf(x.deviceId).compareTo(hexOf(y.deviceId)));
+        final first = ids.first, second = ids.last;
+        await first.pull();
+        await second.pull();
+        expect(
+          first.snapshots.shouldCreate(unmeteredOrPc: true, dueForSeconds: 0),
+          isTrue,
+        );
+        expect(
+          first.snapshots.shouldCreate(unmeteredOrPc: false, dueForSeconds: 0),
+          isFalse,
+        );
+        expect(
+          second.snapshots.shouldCreate(
+            unmeteredOrPc: true,
+            dueForSeconds: 3600,
+          ),
+          isFalse,
+        );
+        expect(
+          second.snapshots.shouldCreate(
+            unmeteredOrPc: true,
+            dueForSeconds: 6 * 3600 + 1,
+          ),
+          isTrue,
+        );
+        // A read-only device never creates one.
+        second.engine.sql.setLocal('read_only', 'test');
+        expect(
+          second.snapshots.shouldCreate(
+            unmeteredOrPc: true,
+            dueForSeconds: 1 << 30,
+          ),
+          isFalse,
+        );
+      },
+    );
   });
 
   test('own snapshot sealed with the old key after a rotation is rebuilt '
@@ -294,7 +331,10 @@ void main() {
     // Readers that know the rotation reject the old-key snapshot at that
     // position (CRYPTO-4.5-e).
     final found = await b.snapshots.findSnapshots(scanAll: true);
-    expect(found.map((x) => hexOf(x.objectId)), isNot(contains(hexOf(stale.objectId))));
+    expect(
+      found.map((x) => hexOf(x.objectId)),
+      isNot(contains(hexOf(stale.objectId))),
+    );
     expect(a.snapshots.ownSnapshotsToRebuild(), hasLength(1));
     expect(await a.snapshots.rebuildAfterRotation(), isTrue);
     await a.settle();
@@ -309,4 +349,3 @@ void main() {
     expect(d.hash, a.hash);
   });
 }
-

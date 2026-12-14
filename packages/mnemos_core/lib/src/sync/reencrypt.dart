@@ -1,0 +1,352 @@
+/// Master key rotation, the part after the winning `keys.rotate`
+/// (CRYPTO_SPEC.md 4.5, CRYPTO-4.5-c/f; INDEX_SYNC_SPEC.md SYNC-4.1-e):
+/// re-encrypting objects with resumable progress, re-sealing captions of
+/// own parts uploaded with the old key after the rotation, and the status
+/// shown to the user.
+library;
+
+import 'dart:typed_data';
+
+import '../backend/storage_channel.dart';
+import '../crypto/bytes.dart';
+import '../crypto/envelope.dart';
+import '../crypto/errors.dart';
+import '../crypto/object_cipher.dart';
+import '../db/sql.dart';
+import '../format/cbor.dart';
+import '../format/part_header.dart';
+import 'engine.dart';
+import 'object_io.dart';
+import 'ops.dart';
+
+/// CRYPTO-4.5-c item 4: progress is written every this many objects.
+const int reencryptProgressEvery = 100;
+
+/// Current path of a node, folders joined by `/` (null for a node that is
+/// gone or lies in «Потерянные»-less limbo).
+String? nodePath(Sql sql, Uint8List nodeId) {
+  final names = <String>[];
+  Uint8List? id = nodeId;
+  for (var depth = 0; id != null; depth++) {
+    if (depth > 10000) return null;
+    final n = sql.one('SELECT parent_id, name FROM nodes WHERE node_id = ?', [
+      id,
+    ]);
+    if (n == null) return null;
+    names.add(n['name']! as String);
+    id = n['parent_id'] as Uint8List?;
+  }
+  return names.reversed.join('/');
+}
+
+/// What the rotation looks like now (CRYPTO-4.5-c item 6).
+final class RotationStatus {
+  const RotationStatus({
+    required this.total,
+    required this.remaining,
+    required this.skipped,
+    required this.oldAwaitingGc,
+    required this.compacted,
+  });
+
+  /// Objects that needed re-encryption (done + remaining + skipped).
+  final int total;
+  final int remaining;
+
+  /// Objects without parts (`state = 4`) or with missing parts: they keep
+  /// the rotation from completing (warning to the user).
+  final List<Uint8List> skipped;
+
+  /// Old objects (re-encrypted or not) still waiting for GC.
+  final int oldAwaitingGc;
+
+  /// «Сжать историю» ran after the rotation.
+  final bool compacted;
+
+  bool get reencrypted => remaining == 0;
+
+  /// Mirrors (stage 2e) add their own `mirror.seen` condition.
+  bool get complete =>
+      remaining == 0 && skipped.isEmpty && oldAwaitingGc == 0 && compacted;
+}
+
+final class Reencryptor {
+  Reencryptor({required this.engine, required this.channel});
+
+  final SyncEngine engine;
+  final StorageChannel channel;
+
+  Sql get _sql => engine.sql;
+
+  /// CRYPTO-4.5-c item 4 (session 2c): type 1, 3 or 6 objects in
+  /// `state = 0` registered no later than the winning rotation's message
+  /// date, after `meta.reencrypt_progress`, by ascending `object_id`.
+  /// Objects already re-encrypted by an own pending `object.reencrypt` are
+  /// left out, and so are the ones skipped with a warning ([skipped]).
+  List<Uint8List> candidates({bool fromStart = false}) {
+    final rot = engine.lastRotation();
+    if (rot == null) return const [];
+    final (_, date) = rot;
+    final after = fromStart
+        ? Uint8List(0)
+        : (_sql.meta('reencrypt_progress') as Uint8List?) ?? Uint8List(0);
+    final pending = {
+      for (final op in engine.pendingOps())
+        if (op.type == 'object.reencrypt') hexOf(op.id('old_object_id')),
+    };
+    return [
+      for (final r in _sql.select(
+        'SELECT object_id FROM objects WHERE type IN (1, 3, 6) AND state = 0 '
+        'AND created_at <= ? AND object_id > ? AND object_id NOT IN '
+        '(SELECT object_id FROM integrity_marks) ORDER BY object_id',
+        [date, after],
+      ))
+        if (!pending.contains(hexOf(r['object_id']! as Uint8List)))
+          r['object_id']! as Uint8List,
+    ];
+  }
+
+  /// Objects the re-encryption cannot handle (warning; the rotation does
+  /// not complete with them).
+  List<Uint8List> skipped() {
+    final rot = engine.lastRotation();
+    if (rot == null) return const [];
+    final (_, date) = rot;
+    return [
+      for (final r in _sql.select(
+        'SELECT object_id FROM objects WHERE type IN (1, 3, 6) AND '
+        'created_at <= ? AND (state = 4 OR (state = 0 AND object_id IN '
+        '(SELECT object_id FROM integrity_marks))) ORDER BY object_id',
+        [date],
+      ))
+        r['object_id']! as Uint8List,
+    ];
+  }
+
+  /// Re-encrypts up to [limit] objects (CRYPTO-4.5-c steps 1–2, item 4):
+  /// each gets a new FK, `object_id` and `nonce_prefix`, is uploaded with
+  /// captions of the current version and an `object.reencrypt` is queued;
+  /// every [reencryptProgressEvery] objects (and after the last one) a
+  /// `keys.reencrypt_progress` follows. Returns the number done.
+  Future<int> run({int limit = 1 << 30}) async {
+    if (engine.needsPassword || engine.readOnly) return 0;
+    if (engine.keys.currentVersion != engine.keyVersion) return 0;
+    var done = 0;
+    Uint8List? last;
+    final list = candidates();
+    for (final id in list) {
+      if (done >= limit) break;
+      final ok = await _reencryptOne(id);
+      if (!ok) continue; // a part is gone: the integrity check marks it
+      done++;
+      last = id;
+      final counter = ((_sql.local('reencrypt_counter') as int?) ?? 0) + 1;
+      _sql.setLocal('reencrypt_counter', counter);
+      if (counter % reencryptProgressEvery == 0) _progress(id);
+    }
+    if (last != null && done < limit) _progress(last);
+    return done;
+  }
+
+  void _progress(Uint8List upto) => engine.enqueue([
+    KnownOp('keys.reencrypt_progress', {'upto_object': upto}),
+  ], nowMs: 0);
+
+  Future<bool> _reencryptOne(Uint8List oldId) async {
+    final o = _sql.one('SELECT * FROM objects WHERE object_id = ?', [oldId])!;
+    final type = ObjectType.fromCode(o['type']! as int);
+    final size = o['size']! as int;
+    final msgIds = (cborDecode(o['part_msg_ids']! as Uint8List)! as List)
+        .cast<int>();
+    final hashes = (cborDecode(o['part_hashes']! as Uint8List)! as List)
+        .cast<Uint8List>();
+    final files = <Uint8List>[];
+    try {
+      for (var i = 0; i < msgIds.length; i++) {
+        final f = await channel.downloadDocument(msgIds[i]);
+        verifyPartHash(engine.crypto, f, hashes[i]);
+        files.add(f);
+      }
+    } on StateError {
+      return false;
+    } on MnemosCryptoException {
+      return false;
+    }
+    // Caption fields of the original first part (mtime), path of the node.
+    final first = (await channel.getMessages([msgIds.first])).first;
+    final cap = first == null
+        ? null
+        : openPartCaption(
+            crypto: engine.crypto,
+            keys: engine.keys,
+            entry: first,
+          );
+    final node = _sql.one(
+      'SELECT node_id FROM nodes WHERE object_id = ? AND purged = 0 '
+      'ORDER BY node_id LIMIT 1',
+      [oldId],
+    );
+    final path = node == null
+        ? cap?.caption.path
+        : nodePath(_sql, node['node_id']! as Uint8List);
+    final oldFk = engine.crypto.secureCopy(
+      Uint8List.fromList(o['fk']! as Uint8List),
+    );
+    try {
+      final reader = await ObjectReader.open(
+        crypto: engine.crypto,
+        fk: oldFk,
+        source: MemoryPartSource(files),
+        dataLength: size,
+        partCount: files.length,
+        expectedObjectId: oldId,
+        expectedType: type,
+      );
+      try {
+        final re = reencryptObject(engine.crypto, reader);
+        try {
+          final builders = <BytesBuilder>[];
+          await for (final piece in re.parts) {
+            while (builders.length <= piece.partIndex) {
+              builders.add(BytesBuilder(copy: false));
+            }
+            builders[piece.partIndex].add(piece.bytes);
+          }
+          final newFiles = [for (final b in builders) b.takeBytes()];
+          final rawFk = re.fk.extractBytes();
+          final parts = await sendObjectParts(
+            crypto: engine.crypto,
+            keys: engine.keys,
+            channel: channel,
+            objectId: re.header.objectId,
+            type: type,
+            files: newFiles,
+            size: size,
+            mtimeMs: cap?.caption.mtime ?? 0,
+            mime: (o['mime'] as String?) ?? 'application/octet-stream',
+            fk: rawFk,
+            cid: o['cid'] as Uint8List?,
+            path: path,
+          );
+          engine.recordOwnParts(re.header.objectId, [
+            for (final p in parts) (p.msgId, p.keyVersion),
+          ]);
+          engine.enqueue([
+            KnownOp('object.reencrypt', {
+              'old_object_id': oldId,
+              'new_object_id': re.header.objectId,
+              'fk': rawFk,
+              'parts': [
+                for (final p in parts)
+                  {'msg_id': p.msgId, 'part_hash': p.partHash},
+              ],
+            }),
+          ], nowMs: 0);
+          return true;
+        } finally {
+          re.fk.dispose();
+        }
+      } finally {
+        reader.close();
+      }
+    } on MnemosCryptoException {
+      return false;
+    } finally {
+      oldFk.dispose();
+    }
+  }
+
+  // ================================================ SYNC-4.1-e point 3
+
+  /// Own parts placed after the last winning rotation with captions of an
+  /// older key version: readers reject them (CRYPTO-4.5-e).
+  List<int> partsToReseal() {
+    final rot = engine.lastRotation();
+    if (rot == null) return const [];
+    final (msg, _) = rot;
+    return [
+      for (final r in _sql.select(
+        'SELECT msg_id FROM own_parts WHERE msg_id > ? AND key_version < ? '
+        'ORDER BY msg_id',
+        [msg, engine.keyVersion],
+      ))
+        r['msg_id']! as int,
+    ];
+  }
+
+  /// Re-seals the captions of [partsToReseal] with the current key version
+  /// (the caption is edited, the file stays). Returns how many.
+  Future<int> resealCaptions() async {
+    if (engine.keys.currentVersion != engine.keyVersion) return 0;
+    final ids = partsToReseal();
+    final codec = EnvelopeCodec(engine.crypto, engine.keys);
+    var done = 0;
+    for (var i = 0; i < ids.length; i += StorageChannel.batch) {
+      final end = i + StorageChannel.batch < ids.length
+          ? i + StorageChannel.batch
+          : ids.length;
+      final entries = await channel.getMessages(ids.sublist(i, end));
+      for (final e in entries.nonNulls) {
+        final c = openPartCaption(
+          crypto: engine.crypto,
+          keys: engine.keys,
+          entry: e,
+        );
+        if (c == null) continue;
+        final text = codec.sealCaption(
+          objectId: c.caption.objectId,
+          partIndex: c.caption.partIndex,
+          plaintext: c.caption.encode(),
+        );
+        await channel.editCaption(e.id, text);
+        _sql.exec('UPDATE own_parts SET key_version = ? WHERE msg_id = ?', [
+          engine.keys.currentVersion,
+          e.id,
+        ]);
+        done++;
+      }
+    }
+    return done;
+  }
+
+  // ========================================================== status
+
+  RotationStatus status() {
+    final rot = engine.lastRotation();
+    if (rot == null) {
+      return const RotationStatus(
+        total: 0,
+        remaining: 0,
+        skipped: [],
+        oldAwaitingGc: 0,
+        compacted: true,
+      );
+    }
+    final (msg, date) = rot;
+    final remaining = candidates().length;
+    final skip = skipped();
+    final awaiting =
+        _sql.one(
+              'SELECT count(*) AS n FROM objects WHERE type IN (1, 3, 6) '
+              'AND created_at <= ? AND state = 2',
+              [date],
+            )!['n']!
+            as int;
+    final reencrypted =
+        _sql.one(
+              'SELECT count(*) AS n FROM objects WHERE type IN (1, 3, 6) '
+              'AND created_at <= ? AND state IN (2, 3)',
+              [date],
+            )!['n']!
+            as int;
+    final compactMsg = (_sql.meta('history_compact_msg') as int?) ?? 0;
+    return RotationStatus(
+      total: remaining + skip.length + reencrypted,
+      remaining: remaining,
+      skipped: skip,
+      oldAwaitingGc: awaiting,
+      compacted:
+          compactMsg > msg && _sql.local('compaction_done') == compactMsg,
+    );
+  }
+}

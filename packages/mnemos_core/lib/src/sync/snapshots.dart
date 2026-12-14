@@ -128,10 +128,6 @@ final class SnapshotService {
       }),
     ], nowMs: 0);
     engine.noteSnapshotMade();
-    engine.sql.exec(
-      'UPDATE channel_snapshots SET applied_upto = ? WHERE object_id = ?',
-      [upto, up.objectId],
-    );
     return up;
   }
 
@@ -363,7 +359,30 @@ final class SnapshotService {
       snap.close();
       throw const SnapshotRejected('state key version above its wrapping');
     }
+    // Opened and checked by this device (SYNC-7.3-c).
+    engine.sql.exec(
+      'UPDATE channel_snapshots SET applied_upto = ? WHERE object_id = ?',
+      [snap.info.appliedUpto, c.objectId],
+    );
     return snap;
+  }
+
+  /// Downloads and checks the newest snapshot again without loading it
+  /// (SYNC-7.3-c, 7.4-a). Returns it with its info, or null.
+  Future<(SnapshotCandidate, SnapshotInfo)?> confirmLatest() async {
+    for (final c in await findSnapshots(scanAll: true)) {
+      try {
+        final snap = await open(c);
+        final info = snap.info;
+        snap.close();
+        return (c, info);
+      } on SnapshotRejected {
+        _markBad(c.objectId);
+      } on MnemosCryptoException {
+        _markBad(c.objectId);
+      }
+    }
+    return null;
   }
 
   /// SYNC-6.4-a: loads the newest usable snapshot that was not rejected
