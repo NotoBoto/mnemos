@@ -8,6 +8,7 @@ environment:
   sdk: ^3.14.0
 
 dependencies:
+  crypto: ^3.0.7 # SHA-256 for the BIP39 checksum (libsodium's is not exposed)
   sodium: ^4.1.5
 
 dev_dependencies:

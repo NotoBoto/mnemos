@@ -1,0 +1,476 @@
+/// `keys.bin` (CRYPTO_SPEC.md, sections 4.3–4.5): byte format, parameter
+/// checks before Argon2id, opening by password or recovery key, password
+/// change, new recovery key and master-key rotation.
+library;
+
+import 'dart:typed_data';
+
+import 'package:sodium/sodium_sumo.dart';
+
+import 'bytes.dart';
+import 'errors.dart';
+import 'key_hierarchy.dart';
+import 'primitives.dart';
+import 'recovery_key.dart';
+
+/// Format constants and parameter bounds (CRYPTO-4.3-a, CRYPTO-4.3-b).
+abstract final class KeysFormat {
+  static final magic = Uint8List.fromList('MNEMOS\x00K'.codeUnits);
+  static const formatVersion = 1;
+  static const kdfArgon2id13 = 1;
+  static const headerSize = 201;
+  static const wrapSize = CryptoSizes.nonce + CryptoSizes.key + CryptoSizes.mac;
+  static const oldKeySize = 4 + wrapSize; // 76
+  static const storageIdSize = 16;
+
+  static const minMemLimitKiB = 65536; // 64 MiB
+  static const maxMemLimitKiB = 1048576; // 1 GiB
+  static const minOpsLimit = 2;
+  static const maxOpsLimit = 10;
+  static const maxOldKeys = 1000;
+
+  /// Defaults (CRYPTO-4.1-b): 128 MiB, 3 passes.
+  static const defaultMemLimitKiB = 131072;
+  static const defaultOpsLimit = 3;
+}
+
+/// One entry of `old_keys`: an older MK wrapped by the current MK.
+final class OldKeyEntry {
+  OldKeyEntry(this.keyVersion, this.wrapped) {
+    if (wrapped.length != KeysFormat.wrapSize) {
+      throw const CryptoUsageError('old key wrap must be 72 bytes');
+    }
+  }
+
+  final int keyVersion;
+  final Uint8List wrapped;
+}
+
+/// Parsed `keys.bin`. Construction through [parse] validates every field
+/// BEFORE any Argon2id call (CRYPTO-4.3-b).
+final class KeysFile {
+  KeysFile({
+    required this.storageId,
+    required this.currentKeyVersion,
+    required this.opsLimit,
+    required this.memLimitKiB,
+    required this.salt,
+    required this.wrapPw,
+    required this.wrapRk,
+    required List<OldKeyEntry> oldKeys,
+  }) : oldKeys = List.unmodifiable(oldKeys) {
+    _validate();
+  }
+
+  final Uint8List storageId;
+  final int currentKeyVersion;
+  final int opsLimit;
+  final int memLimitKiB;
+  final Uint8List salt;
+  final Uint8List wrapPw;
+  final Uint8List wrapRk;
+  final List<OldKeyEntry> oldKeys;
+
+  int get kdfAlg => KeysFormat.kdfArgon2id13;
+
+  /// CRYPTO-4.3-b: bounds and consistency; throws [MalformedDataException].
+  void _validate() {
+    if (storageId.length != KeysFormat.storageIdSize ||
+        salt.length != CryptoSizes.salt ||
+        wrapPw.length != KeysFormat.wrapSize ||
+        wrapRk.length != KeysFormat.wrapSize) {
+      throw const MalformedDataException('keys.bin: bad field length');
+    }
+    if (currentKeyVersion < 1) {
+      throw const MalformedDataException('keys.bin: key_version 0');
+    }
+    if (memLimitKiB < KeysFormat.minMemLimitKiB ||
+        memLimitKiB > KeysFormat.maxMemLimitKiB) {
+      throw const MalformedDataException('keys.bin: memlimit out of bounds');
+    }
+    if (opsLimit < KeysFormat.minOpsLimit || opsLimit > KeysFormat.maxOpsLimit) {
+      throw const MalformedDataException('keys.bin: opslimit out of bounds');
+    }
+    if (oldKeys.length > KeysFormat.maxOldKeys) {
+      throw const MalformedDataException('keys.bin: too many old keys');
+    }
+    final seen = <int>{};
+    for (final o in oldKeys) {
+      if (o.keyVersion < 1 || o.keyVersion >= currentKeyVersion) {
+        throw const MalformedDataException('keys.bin: bad old key version');
+      }
+      if (!seen.add(o.keyVersion)) {
+        throw const MalformedDataException('keys.bin: duplicate old key');
+      }
+    }
+  }
+
+  /// Byte layout of CRYPTO_SPEC.md 4.3 (CRYPTO-4.3-a).
+  Uint8List encode() => concatBytes([
+    _prefix(),
+    wrapPw,
+    wrapRk,
+    u16(oldKeys.length),
+    for (final o in oldKeys) ...[u32(o.keyVersion), o.wrapped],
+  ]);
+
+  /// Bytes 0..55: magic … salt.
+  Uint8List _prefix() => concatBytes([
+    KeysFormat.magic,
+    u16(KeysFormat.formatVersion),
+    storageId,
+    u32(currentKeyVersion),
+    u8(kdfAlg),
+    u32(opsLimit),
+    u32(memLimitKiB),
+    salt,
+  ]);
+
+  Uint8List _commonAd() => concatBytes([
+    KeysFormat.magic,
+    u16(KeysFormat.formatVersion),
+    storageId,
+    u32(currentKeyVersion),
+  ]);
+
+  /// AD of `wrap_pw`: with the KDF parameters (CRYPTO-4.3-a).
+  Uint8List adPw() => concatBytes([_prefix(), label('pw')]);
+
+  /// AD of `wrap_rk`: without the KDF parameters (CRYPTO-4.3-a).
+  Uint8List adRk() => concatBytes([_commonAd(), label('rk')]);
+
+  /// AD of `old_keys[i]` (CRYPTO-4.3-a).
+  Uint8List adOld(int keyVersion) =>
+      concatBytes([_commonAd(), label('old'), u32(keyVersion)]);
+
+  /// Parses `keys.bin` and validates it without running Argon2id
+  /// (CRYPTO-4.3-b). Any problem is a [MalformedDataException] (or
+  /// [NeedsNewerVersionException] for an unknown format version).
+  static KeysFile parse(Uint8List bytes) {
+    if (bytes.length < KeysFormat.headerSize) {
+      throw const MalformedDataException('keys.bin too short');
+    }
+    final r = ByteReader(bytes);
+    if (!bytesEqual(r.bytes(8), KeysFormat.magic)) {
+      throw const MalformedDataException('not a keys.bin (magic)');
+    }
+    final version = r.u16();
+    if (version != KeysFormat.formatVersion) {
+      throw NeedsNewerVersionException('keys.bin format version $version');
+    }
+    final storageId = r.bytes(16);
+    final current = r.u32();
+    final kdf = r.u8();
+    if (kdf != KeysFormat.kdfArgon2id13) {
+      throw const MalformedDataException('keys.bin: unknown kdf_alg');
+    }
+    final ops = r.u32();
+    final mem = r.u32();
+    final salt = r.bytes(16);
+    final wrapPw = r.bytes(KeysFormat.wrapSize);
+    final wrapRk = r.bytes(KeysFormat.wrapSize);
+    final n = r.u16();
+    if (n > KeysFormat.maxOldKeys) {
+      throw const MalformedDataException('keys.bin: too many old keys');
+    }
+    if (bytes.length != KeysFormat.headerSize + n * KeysFormat.oldKeySize) {
+      throw const MalformedDataException('keys.bin: wrong length');
+    }
+    final old = <OldKeyEntry>[
+      for (var i = 0; i < n; i++)
+        OldKeyEntry(r.u32(), r.bytes(KeysFormat.wrapSize)),
+    ];
+    r.expectEnd();
+    return KeysFile(
+      storageId: storageId,
+      currentKeyVersion: current,
+      opsLimit: ops,
+      memLimitKiB: mem,
+      salt: salt,
+      wrapPw: wrapPw,
+      wrapRk: wrapRk,
+      oldKeys: old,
+    );
+  }
+}
+
+/// A new storage: its `keys.bin`, keys and the recovery key to show once.
+final class NewStorage {
+  NewStorage(this.keysFile, this.keyRing, this.recoveryKey);
+
+  final KeysFile keysFile;
+  final KeyRing keyRing;
+
+  /// Shown to the user once and then disposed; never stored (CRYPTO-4.2-d).
+  final RecoveryKey recoveryKey;
+}
+
+/// Result of [KeysService.newRecoveryKey] and [KeysService.rotate].
+final class KeysChange {
+  KeysChange(this.keysFile, this.recoveryKey);
+
+  final KeysFile keysFile;
+
+  /// The new recovery key: shown once, then disposed (CRYPTO-4.2-d).
+  final RecoveryKey recoveryKey;
+}
+
+/// Operations on `keys.bin` (CRYPTO_SPEC.md, sections 4.3–4.5).
+///
+/// [password] arguments are the password bytes AFTER NFKC normalisation
+/// and UTF-8 encoding (CRYPTO-4.1-a, see `password.dart`).
+final class KeysService {
+  KeysService(
+    this._crypto, {
+    this.opsLimit = KeysFormat.defaultOpsLimit,
+    this.memLimitKiB = KeysFormat.defaultMemLimitKiB,
+  });
+
+  final CryptoPrimitives _crypto;
+
+  /// Argon2id parameters for NEW `keys.bin` files (CRYPTO-4.1-b).
+  final int opsLimit;
+  final int memLimitKiB;
+
+  SecureKey _kekPw(Uint8List password, Uint8List salt, int ops, int memKiB) =>
+      _crypto.argon2id(
+        password: password,
+        salt: salt,
+        opsLimit: ops,
+        memLimitKiB: memKiB,
+      );
+
+  /// KEK_rk = KDF(entropy, "mnms_rk_") (CRYPTO-4.2-b).
+  SecureKey _kekRk(RecoveryKey rk) =>
+      _crypto.deriveKey(rk.entropy, KdfContext.recovery);
+
+  /// Creates a new storage: random `storage_id`, MK version 1 and a recovery
+  /// key.
+  NewStorage create(Uint8List password) {
+    final storageId = _crypto.randomBytes(KeysFormat.storageIdSize);
+    final mk = _crypto.randomKey();
+    final rk = RecoveryKey.generate(_crypto);
+    final file = _build(
+      storageId: storageId,
+      version: 1,
+      mk: mk,
+      password: password,
+      rk: rk,
+      oldKeys: const [],
+    );
+    final ring = KeyRing(_crypto, currentVersion: 1)..addMaster(1, mk);
+    return NewStorage(file, ring, rk);
+  }
+
+  KeysFile _build({
+    required Uint8List storageId,
+    required int version,
+    required SecureKey mk,
+    required Uint8List password,
+    required List<OldKeyEntry> oldKeys,
+    RecoveryKey? rk,
+    Uint8List? wrapRk,
+  }) {
+    if ((rk == null) == (wrapRk == null)) {
+      throw const CryptoUsageError('give exactly one of rk and wrapRk');
+    }
+    final salt = _crypto.randomBytes(CryptoSizes.salt);
+    // A placeholder file gives the ADs (they do not depend on the wraps).
+    final draft = KeysFile(
+      storageId: storageId,
+      currentKeyVersion: version,
+      opsLimit: opsLimit,
+      memLimitKiB: memLimitKiB,
+      salt: salt,
+      wrapPw: Uint8List(KeysFormat.wrapSize),
+      wrapRk: Uint8List(KeysFormat.wrapSize),
+      oldKeys: oldKeys,
+    );
+    final kekPw = _kekPw(password, salt, opsLimit, memLimitKiB);
+    try {
+      final wPw = _crypto.wrapKey(kek: kekPw, key: mk, ad: draft.adPw());
+      final Uint8List wRk;
+      if (wrapRk != null) {
+        wRk = wrapRk;
+      } else {
+        final kekRk = _kekRk(rk!);
+        try {
+          wRk = _crypto.wrapKey(kek: kekRk, key: mk, ad: draft.adRk());
+        } finally {
+          kekRk.dispose();
+        }
+      }
+      return KeysFile(
+        storageId: storageId,
+        currentKeyVersion: version,
+        opsLimit: opsLimit,
+        memLimitKiB: memLimitKiB,
+        salt: salt,
+        wrapPw: wPw,
+        wrapRk: wRk,
+        oldKeys: oldKeys,
+      );
+    } finally {
+      kekPw.dispose();
+    }
+  }
+
+  /// Opens `keys.bin` with a password. The file must already be parsed
+  /// (parameters checked, CRYPTO-4.3-b). A failed `wrap_pw` means a wrong
+  /// password (CRYPTO-4.3-d).
+  KeyRing openWithPassword(KeysFile file, Uint8List password) {
+    final kek = _kekPw(password, file.salt, file.opsLimit, file.memLimitKiB);
+    final SecureKey mk;
+    try {
+      mk = _crypto.unwrapKey(kek: kek, wrapped: file.wrapPw, ad: file.adPw());
+    } on AuthenticationException {
+      throw const WrongPasswordException();
+    } finally {
+      kek.dispose();
+    }
+    return _ring(file, mk);
+  }
+
+  /// Opens `keys.bin` with the recovery key (CRYPTO-4.4-d). The caller must
+  /// then ask for a new password and call [changePassword].
+  KeyRing openWithRecoveryKey(KeysFile file, RecoveryKey rk) {
+    final kek = _kekRk(rk);
+    final SecureKey mk;
+    try {
+      mk = _crypto.unwrapKey(kek: kek, wrapped: file.wrapRk, ad: file.adRk());
+    } on AuthenticationException {
+      throw const WrongRecoveryKeyException();
+    } finally {
+      kek.dispose();
+    }
+    return _ring(file, mk);
+  }
+
+  KeyRing _ring(KeysFile file, SecureKey mk) {
+    final ring = KeyRing(_crypto, currentVersion: file.currentKeyVersion)
+      ..addMaster(file.currentKeyVersion, mk);
+    try {
+      for (final o in file.oldKeys) {
+        ring.addMaster(
+          o.keyVersion,
+          _crypto.unwrapKey(
+            kek: mk,
+            wrapped: o.wrapped,
+            ad: file.adOld(o.keyVersion),
+          ),
+        );
+      }
+    } on AuthenticationException {
+      ring.dispose();
+      throw const MalformedDataException('keys.bin: old key does not open');
+    }
+    return ring;
+  }
+
+  /// Password change (CRYPTO-4.4-b): new salt and `wrap_pw`; MK, `wrap_rk`
+  /// and `old_keys` stay. The caller publishes the file with `keys.update`.
+  KeysFile changePassword(KeysFile file, KeyRing ring, Uint8List newPassword) {
+    final mk = ring.master(file.currentKeyVersion);
+    return _build(
+      storageId: file.storageId,
+      version: file.currentKeyVersion,
+      mk: mk,
+      password: newPassword,
+      oldKeys: file.oldKeys,
+      wrapRk: file.wrapRk,
+    );
+  }
+
+  /// New recovery key (CRYPTO-4.4-c): new entropy and `wrap_rk`; the old
+  /// recovery key stops working once old copies of `keys.bin` are deleted.
+  /// `wrap_pw`, salt and `old_keys` stay: the AD of `wrap_rk` does not
+  /// depend on them (CRYPTO-4.3-a).
+  KeysChange newRecoveryKey(KeysFile file, KeyRing ring) {
+    final mk = ring.master(file.currentKeyVersion);
+    final rk = RecoveryKey.generate(_crypto);
+    final kekRk = _kekRk(rk);
+    try {
+      final next = KeysFile(
+        storageId: file.storageId,
+        currentKeyVersion: file.currentKeyVersion,
+        opsLimit: file.opsLimit,
+        memLimitKiB: file.memLimitKiB,
+        salt: file.salt,
+        wrapPw: file.wrapPw,
+        wrapRk: _crypto.wrapKey(kek: kekRk, key: mk, ad: file.adRk()),
+        oldKeys: file.oldKeys,
+      );
+      return KeysChange(next, rk);
+    } catch (_) {
+      rk.dispose();
+      rethrow;
+    } finally {
+      kekRk.dispose();
+    }
+  }
+
+  /// Master-key rotation, cryptographic part (CRYPTO-4.5-a): new random MK
+  /// with `key_version + 1`, wrapped by the (possibly new) password and a NEW
+  /// recovery key; the previous MK goes to `old_keys` and every older entry
+  /// is re-wrapped by the new MK. The new MK is added to [ring] but
+  /// `ring.currentVersion` changes only when this device's `keys.rotate`
+  /// wins (CRYPTO-4.5-d, see `rotation.dart`).
+  KeysChange rotate(KeysFile file, KeyRing ring, Uint8List password) {
+    final oldVersion = file.currentKeyVersion;
+    final newVersion = oldVersion + 1;
+    final newMk = _crypto.randomKey();
+    final rk = RecoveryKey.generate(_crypto);
+    try {
+      final draftAd = KeysFile(
+        storageId: file.storageId,
+        currentKeyVersion: newVersion,
+        opsLimit: opsLimit,
+        memLimitKiB: memLimitKiB,
+        salt: Uint8List(CryptoSizes.salt),
+        wrapPw: Uint8List(KeysFormat.wrapSize),
+        wrapRk: Uint8List(KeysFormat.wrapSize),
+        oldKeys: const [],
+      );
+      final versions = <int>[oldVersion, ...file.oldKeys.map((o) => o.keyVersion)]
+        ..sort();
+      final old = [
+        for (final v in versions)
+          OldKeyEntry(
+            v,
+            _crypto.wrapKey(kek: newMk, key: ring.master(v), ad: draftAd.adOld(v)),
+          ),
+      ];
+      final next = _build(
+        storageId: file.storageId,
+        version: newVersion,
+        mk: newMk,
+        password: password,
+        rk: rk,
+        oldKeys: old,
+      );
+      ring.addMaster(newVersion, newMk);
+      return KeysChange(next, rk);
+    } catch (_) {
+      newMk.dispose();
+      rk.dispose();
+      rethrow;
+    }
+  }
+
+  /// CRYPTO-4.4-a: after publishing a new `keys.bin`, the device downloads it
+  /// again from the channel and opens it with the new password. Only if this
+  /// returns true may the previous copy be deleted.
+  bool verifyPublished(
+    Uint8List downloaded,
+    Uint8List published,
+    Uint8List password,
+  ) {
+    if (!bytesEqual(downloaded, published)) return false;
+    try {
+      openWithPassword(KeysFile.parse(downloaded), password).dispose();
+      return true;
+    } on MnemosCryptoException {
+      return false;
+    }
+  }
+}
