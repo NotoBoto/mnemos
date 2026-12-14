@@ -960,6 +960,24 @@ final class Profile {
     );
   }
 
+  /// SYNC-12.6-f: before the user confirms a move to [newBackend] (a
+  /// channel of a newer epoch): the files that would stay behind — no
+  /// local file to upload again. Nothing is written. Throws
+  /// [NoNewerEpoch] when [newBackend] is not a newer home of the storage.
+  Future<List<NotMovedFile>> previewChannelMove(
+    ChannelBackend newBackend,
+  ) async {
+    final report = await previewRelocation(
+      engine: engine,
+      channel: _Paced(newBackend, scheduler),
+      sqlite: config.sqlite,
+    );
+    return [
+      for (final f in report.files)
+        if (f.assetKey == null || config.sources(f.assetKey!) == null) f,
+    ];
+  }
+
   // ============================================================= mirrors
 
   /// Enables, changes or disables a mirror led by this device (12.1):

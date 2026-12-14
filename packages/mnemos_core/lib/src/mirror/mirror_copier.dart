@@ -31,6 +31,14 @@ const int mirrorSeenEvery = 24 * 3600;
 
 /// The filter of a mirror (`mirrors.filter`, CBOR, SYNC-12.1-a): it acts on
 /// parts of files (type 1) only.
+/// The store holds a mirror of an older epoch (SYNC-12.6-f): it stays the
+/// last backup of the move; a new epoch needs a new folder or channel.
+final class MirrorOfOlderEpoch implements Exception {
+  const MirrorOfOlderEpoch();
+  @override
+  String toString() => 'MirrorOfOlderEpoch';
+}
+
 final class MirrorFilter {
   const MirrorFilter({this.photosOnly = false, this.folders, this.limit});
 
@@ -144,7 +152,10 @@ final class MirrorCopier {
 
   /// Copies blocks of up to [StorageChannel.batch] messages, at most
   /// [maxBlocks] of them, then removes what the copied operations allow.
+  /// Throws [MirrorOfOlderEpoch] when a mirror is started in a store that
+  /// holds a map of an older epoch (SYNC-12.6-f).
   Future<MirrorRun> run({int maxBlocks = 1 << 30}) async {
+    if (upto == 0 && _state('batch') == null) await _checkStoreEpoch();
     var copied = 0, filtered = 0;
     var caughtUp = false;
     final limitTo = engine.appliedUpto;
@@ -326,6 +337,29 @@ final class MirrorCopier {
       }
     }
     return false;
+  }
+
+  /// SYNC-12.6-f: a mirror of an older epoch is never written again (its
+  /// file names would be reused and its copies removed): the first map
+  /// batch that opens tells the epoch of the store.
+  Future<void> _checkStoreEpoch() async {
+    final byObject =
+        <String, List<(String, String, Future<Uint8List> Function())>>{};
+    for (final p in await store.mapParts()) {
+      final name = parsePartFileName(p.$1);
+      if (name == null) continue;
+      byObject.putIfAbsent(name.$1, () => []).add(p);
+    }
+    for (final parts in byObject.values) {
+      final b = await openMapObject(
+        crypto: engine.crypto,
+        keys: engine.keys,
+        parts: parts,
+      );
+      if (b == null) continue;
+      if (b.epoch < engine.channelEpoch) throw const MirrorOfOlderEpoch();
+      return;
+    }
   }
 
   /// SYNC-12.1-b: once caught up, the mirror removes copies of collected

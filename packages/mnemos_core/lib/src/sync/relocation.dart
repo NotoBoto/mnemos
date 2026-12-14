@@ -94,12 +94,14 @@ const Set<String> _epochBound = {
 };
 
 /// Moves [engine] to [channel] of a newer epoch. [channelRef] is the new
-/// channel's identity (`sync_state.channel_ref`).
+/// channel's identity (`sync_state.channel_ref`). With [dryRun] nothing is
+/// written: the report is what the move would do.
 Future<RelocationReport> relocate({
   required SyncEngine engine,
   required StorageChannel channel,
   required CommonSqlite3 sqlite,
   required Object channelRef,
+  bool dryRun = false,
 }) async {
   final snapshots = SnapshotService(
     engine: engine,
@@ -171,8 +173,31 @@ Future<RelocationReport> relocate({
       if (f != null) files.add(f);
     }
 
-    // ---- replace the state ---------------------------------------------
     final epoch = snap.info.channelEpoch;
+    final report = RelocationReport(
+      epoch: epoch,
+      resentOps: keep.length,
+      files: [
+        for (final f in files)
+          NotMovedFile(
+            nodeId: f.nodeId,
+            objectId: f.objectId,
+            parentId: f.parentId,
+            name: f.name,
+            baseObjectId: f.baseObjectId,
+            modifiedAt: f.modifiedAt,
+            assetKey:
+                sql.one(
+                      'SELECT asset_key FROM local_assets WHERE node_id = ?',
+                      [f.nodeId],
+                    )?['asset_key']
+                    as String?,
+          ),
+      ],
+    );
+    if (dryRun) return report;
+
+    // ---- replace the state ---------------------------------------------
     final opened = snap;
     engine.transaction(() {
       sql.exec('DELETE FROM pending_ops');
@@ -200,27 +225,7 @@ Future<RelocationReport> relocate({
         ]);
       }
     });
-    return RelocationReport(
-      epoch: epoch,
-      resentOps: keep.length,
-      files: [
-        for (final f in files)
-          NotMovedFile(
-            nodeId: f.nodeId,
-            objectId: f.objectId,
-            parentId: f.parentId,
-            name: f.name,
-            baseObjectId: f.baseObjectId,
-            modifiedAt: f.modifiedAt,
-            assetKey:
-                sql.one(
-                      'SELECT asset_key FROM local_assets WHERE node_id = ?',
-                      [f.nodeId],
-                    )?['asset_key']
-                    as String?,
-          ),
-      ],
-    );
+    return report;
   } finally {
     snap.close();
   }
@@ -269,3 +274,19 @@ NotMovedFile? _fileOf(KnownOp o, OpenedSnapshot snap) {
   }
   return null;
 }
+
+/// SYNC-12.6-f: what a move to [channel] would do, without writing: the
+/// list «не перенесено» is shown before the user confirms the move
+/// (files with an asset key are re-uploaded only if the local file is
+/// still there; the host checks that).
+Future<RelocationReport> previewRelocation({
+  required SyncEngine engine,
+  required StorageChannel channel,
+  required CommonSqlite3 sqlite,
+}) => relocate(
+  engine: engine,
+  channel: channel,
+  sqlite: sqlite,
+  channelRef: 0,
+  dryRun: true,
+);

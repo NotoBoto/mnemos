@@ -610,6 +610,52 @@ void main() {
       }
     });
 
+    test('an old-epoch mirror stays untouched; it is never written again '
+        '(SYNC-12.6-f)', () async {
+      final fs = await before();
+      final snapshot = Map.of(fs.files);
+      final (engine, db, dev, view, keysBin) = await restore(
+        DiskMirrorStore(fs),
+      );
+      final fresh = InMemoryChannelBackend(random: null, chatId: -1002);
+      await ChannelSwitch(
+        engine: engine,
+        view: view,
+        sqlite: sqlite3,
+        newChannel: fresh,
+        newChannelRef: 2,
+        keysBin: keysBin,
+        fromMirrorChannel: false,
+        nowMs: () => nowMs,
+      ).run();
+      final rp = await open(
+        'R',
+        s,
+        on: fresh,
+        db: db,
+        deviceId: dev,
+        channelRef: 2,
+      );
+      await rp.flush();
+      await rp.runMaintenance(unmeteredOrPc: true);
+      // A new mirror of the new epoch into the old folder: refused.
+      final mid = await rp.setMirror(kind: MirrorKinds.disk, enabled: true);
+      await expectLater(
+        rp.runMirror(mid, DiskMirrorStore(fs, source: fresh)),
+        throwsA(isA<MirrorOfOlderEpoch>()),
+      );
+      expect(fs.files.keys.toSet(), snapshot.keys.toSet());
+      for (final e in snapshot.entries) {
+        expect(_same(fs.files[e.key]!, e.value), isTrue, reason: e.key);
+      }
+      // A new folder works.
+      final run = await rp.runMirror(
+        mid,
+        DiskMirrorStore(MemoryMirrorFileSystem(), source: fresh),
+      );
+      expect(run.caughtUp, isTrue);
+    });
+
     test('the same drill with the recovery key', () async {
       final fs = await before();
       final (engine, _, _, _, _) = await restore(
@@ -707,6 +753,16 @@ void main() {
           isNot(contains('object.gc')),
         );
       }
+
+      // SYNC-12.6-f: the list is known before the move, nothing written.
+      final pending = b.engine.pendingOps().length;
+      final hashB = b.engine.stateHash();
+      final preview = await b.previewChannelMove(fresh);
+      expect(preview.map((f) => f.name), ['без источника.txt']);
+      expect(await a.previewChannelMove(fresh), isEmpty);
+      expect(b.engine.stateHash(), hashB);
+      expect(b.engine.pendingOps(), hasLength(pending));
+      expect(b.engine.channelEpoch, 0);
 
       // A and B move to the new channel (closing a profile closes its
       // client and wipes its keys).
