@@ -94,61 +94,62 @@ tools/                       # служебные скрипты
 
 ### 8. Сборка TDLib в CI (`.github/workflows/tdlib.yml`)
 
-- [ ] Файл `tools/tdlib.version` с **закреплённым коммитом** TDLib (последний стабильный тег на момент работы; проверить на github.com/tdlib/td). Изменение файла запускает пересборку.
-- [ ] Задания (по официальной инструкции tdlib.github.io/td/build.html и примерам в `example/`):
+- [x] Файл `tools/tdlib.version` с **закреплённым коммитом** TDLib (последний стабильный тег на момент работы; проверить на github.com/tdlib/td). Изменение файла запускает пересборку. *Сделано: 1.8.71, `b04fce4`.*
+- [x] Задания (по официальной инструкции tdlib.github.io/td/build.html и примерам в `example/`):
 
 | Платформа | Машина | Как | Результат |
 |---|---|---|---|
 | Android arm64-v8a, armeabi-v7a, x86_64 | ubuntu-latest | `example/android/` (сборка OpenSSL + TDLib с NDK) | `libtdjson.so` по ABI |
-| Windows x64 | windows-latest | vcpkg (openssl, zlib, gperf), CMake, MSVC | `tdjson.dll` + зависимые DLL (libcrypto, libssl, zlib) |
+| Windows x64 | windows-latest | vcpkg (openssl, zlib, gperf), CMake, MSVC | `tdjson.dll` + зависимые DLL (libcrypto, libssl, zlib) — *сделано иначе: триплет `x64-windows-static-md`, одна `tdjson.dll` без зависимых DLL* |
 | Linux x64 | ubuntu-22.04 (минимальная glibc из требований) | apt (libssl-dev, zlib1g-dev, gperf), CMake, clang | `libtdjson.so` |
-| macOS universal | macos-latest | `example/ios/` (Python-Apple-support OpenSSL) | `libtdjson.dylib` |
+| macOS universal | macos-latest | `example/ios/` (Python-Apple-support OpenSSL) | `libtdjson.dylib` — *сделано иначе: фреймворк в том же `tdjson.xcframework`, что и iOS* |
 | iOS device + simulator | macos-latest | то же | `tdjson.xcframework` |
 | Web (tdweb) | ubuntu-latest | `example/web/` (emsdk той версии, что требует TDLib) | `tdweb` (js + wasm) |
 
-- [ ] Кэш по хэшу `tdlib.version`: повторно не собирать.
-- [ ] Результат публикуется как **пре-релиз GitHub** `tdlib-<коммит>` с архивами по платформам и `SHA256SUMS`. Создание релиза — после «да» пользователя (это публикация).
-- [ ] Время сборок записать в `PROGRESS.md` (это важно для лимитов и терпения).
+- [x] Кэш по хэшу `tdlib.version`: повторно не собирать. *Ключ кэша — id входов сборки цели (`tools/tdlib/inputs.sh`: `tdlib.version`, `common.sh`, `build-<цель>.sh`, `deps.sh`, `package.sh`, `runners.txt`, тексты лицензий). Кэш ветки `stage-*` не виден `main` и PR, поэтому при промахе кэша цель берётся из пре-релиза (`tools/tdlib/from-release.sh`), если её входы совпадают с `tools/tdlib.inputs` и SHA-256 — с `tools/tdlib.sha256`; иначе собирается. Полная сборка — одна на изменение входов цели.*
+- [x] Результат публикуется как **пре-релиз GitHub** `tdlib-<коммит>` с архивами по платформам и `SHA256SUMS`. Создание релиза — после «да» пользователя (это публикация). *Сделано: `tdlib-b04fce4`, суммы закоммичены в `tools/tdlib.sha256`, входы — в `tools/tdlib.inputs`.*
+- [x] **Порядок перевыпуска TDLib** (шапка `tdlib.yml`): новый коммит TDLib или новые скрипты при том же коммите дают новые id входов → сборка → **новый** пре-релиз (`tdlib-<коммит>` или `tdlib-<коммит>-r<N>`) после «да» пользователя → коммит сумм, id и строки `release <тег>` в `tools/tdlib.inputs`. Существующий релиз никогда не перезаписывается. Образ раннера и версии пакетов в id не входят: для них — ручной запуск с `ignore_cache` и `force_build`.
+- [x] Время сборок записать в `PROGRESS.md` (это важно для лимитов и терпения).
 
 ### 9. Плагин `mnemos_tdlib`
 
-- [ ] `tools/fetch_tdlib.ps1` / `.sh`: скачать архивы из релиза `tdlib-<коммит>`, проверить SHA256, разложить:
+- [x] ~~`tools/fetch_tdlib.ps1` /~~ `.sh` (на Windows — из Git Bash, отдельный `.ps1` не нужен): скачать архивы из релиза `tdlib-<коммит>`, проверить SHA256, разложить:
   - Android: `packages/mnemos_tdlib/android/src/main/jniLibs/<abi>/libtdjson.so`;
-  - Windows: `packages/mnemos_tdlib/windows/bin/*.dll`, установка в папку приложения через `CMakeLists.txt` плагина (`bundled_libraries`);
+  - Windows: `packages/mnemos_tdlib/windows/bin/tdjson.dll`, установка в папку приложения через `CMakeLists.txt` плагина (`bundled_libraries`);
   - Linux: `packages/mnemos_tdlib/linux/lib/libtdjson.so`, аналогично;
-  - macOS/iOS: `.xcframework`/`.dylib` через podspec (`vendored_frameworks`).
+  - macOS/iOS: `tdjson.xcframework` через podspec (`vendored_frameworks`); цель `apple` распаковывается только на macOS.
   - Бинарники в git **не коммитятся**.
-- [ ] FFI-обвязка `tdjson`: `td_create_client_id`, `td_send`, `td_receive`, `td_execute`. Получение событий в отдельном изоляте (`td_receive` блокирующий), доставка в основной изолят через `SendPort`.
-- [ ] JSON-слой: отправка запроса с `@extra`, сопоставление ответа, поток обновлений. Типизированные модели — позже (этап 2), сейчас достаточно `Map<String, dynamic>`.
-- [ ] `td_execute({"@type":"setLogVerbosityLevel","new_verbosity_level":1})` по умолчанию.
+- [x] FFI-обвязка `tdjson`: `td_create_client_id`, `td_send`, `td_receive`, `td_execute`. Получение событий в отдельном изоляте (`td_receive` блокирующий), доставка в основной изолят через `SendPort`.
+- [x] JSON-слой: отправка запроса с `@extra`, сопоставление ответа, поток обновлений. Типизированные модели — позже (этап 2), сейчас достаточно `Map<String, dynamic>`.
+- [x] `td_execute({"@type":"setLogVerbosityLevel","new_verbosity_level":1})` по умолчанию.
 
 ### 10. Проверка в приложении
 
-- [ ] Экран-заглушка показывает `getOption("version")` из `td_execute`.
-- [ ] Windows: `flutter build windows` → запустить exe → версия TDLib видна.
-- [ ] Android: `flutter build apk --debug` → установить на телефон (`adb install`) → версия видна. Скриншот в `PROGRESS.md` не нужен, достаточно описания.
+- [x] Экран-заглушка показывает `getOption("version")` из `td_execute`.
+- [x] Windows: `flutter build windows` → запустить exe → версия TDLib видна.
+- [x] Android: `flutter build apk --debug` → установить на телефон (`adb install`) → версия видна. Скриншот в `PROGRESS.md` не нужен, достаточно описания.
 
 ### 11. Основной CI (`.github/workflows/ci.yml`)
 
 Базовый CI без TDLib сделан в 0a (gitleaks, формат, анализ, тесты, сборки Android/Windows/Linux/Web, ручной `apple.yml`). В 0b добавить скачивание TDLib в сборки.
 
 
-- [ ] На каждый push и PR:
+- [x] На каждый push и PR:
   - `dart format --set-exit-if-changed`, `flutter analyze`;
   - тесты `mnemos_core` (Linux, libsodium из apt);
   - сборка APK (debug), Windows (release), Linux (release) — со скачиванием TDLib из релиза; веб-страница — `npm ci`, сборка, тесты.
-- [ ] **Безопасность workflow** (добавлено 14.12.2026 по ревью): все сторонние actions закреплены по SHA коммита; `permissions: contents: read` по умолчанию; никогда `pull_request_target`; секреты (`api_id`/`api_hash`, позже ключ подписи) — только в environments с ручным одобрением; запуски из форков секретов не получают.
-- [ ] `apple.yml` — **только вручную** (`workflow_dispatch`): сборка macOS и iOS (`--no-codesign`). Экономия не нужна (репозиторий публичный), но сборки долгие.
-- [ ] Значок статуса CI в README.
+- [x] **Безопасность workflow** (добавлено 14.12.2026 по ревью): все сторонние actions закреплены по SHA коммита; `permissions: contents: read` по умолчанию; никогда `pull_request_target`; секреты (`api_id`/`api_hash`, позже ключ подписи) — только в environments с ручным одобрением; запуски из форков секретов не получают.
+- [x] `apple.yml` — **только вручную** (`workflow_dispatch`): сборка macOS и iOS (`--no-codesign`). Экономия не нужна (репозиторий публичный), но сборки долгие. *Скачивание TDLib добавлено; **запуск — после слияния** в `main`.*
+- [x] Значок статуса CI в README.
 
 ---
 
 ## Критерии готовности
 
-- [ ] Репозиторий `NotoBoto/mnemos` существует, `main` зелёный в CI.
-- [ ] Приложение на Windows и на телефоне показывает версии TDLib, libsodium, SQLCipher и «шифрование: ок».
-- [ ] CI собирает Android, Windows, Linux, Web; ручной workflow собирает macOS и iOS.
-- [ ] `PROGRESS.md` обновлён: версии инструментов, коммит TDLib, время сборок.
+- [ ] Репозиторий `NotoBoto/mnemos` существует, `main` зелёный в CI. *Проверить после слияния PR #4.*
+- [x] Приложение на Windows и на телефоне показывает версии TDLib, libsodium, SQLCipher и «шифрование: ок».
+- [ ] CI собирает Android, Windows, Linux, Web; ручной workflow собирает macOS и iOS. *Android, Windows, Linux, Web — зелёные на ветке; `apple.yml` — после слияния.*
+- [x] `PROGRESS.md` обновлён: версии инструментов, коммит TDLib, время сборок.
 
 ## Риски
 

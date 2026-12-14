@@ -1,0 +1,8 @@
+# CI runner of each TDLib target. Part of the build inputs (tools/tdlib/inputs.sh);
+# .github/workflows/tdlib.yml checks that its matrix matches this file.
+# linux: oldest supported glibc (MNEMOS_REQUIREMENTS.md §2: Ubuntu 22.04).
+android ubuntu-24.04
+linux ubuntu-22.04
+windows windows-2025
+apple macos-26
+web ubuntu-24.04

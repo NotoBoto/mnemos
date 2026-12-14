@@ -1,4 +1,5 @@
 import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_tdlib/mnemos_tdlib.dart';
 import 'package:sodium/sodium_sumo.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -10,6 +11,7 @@ final class Diagnostics {
     required this.sqliteVersion,
     required this.sqlcipherVersion,
     required this.tdlibVersion,
+    required this.tdlibClient,
   });
 
   final String sodiumVersion;
@@ -20,19 +22,52 @@ final class Diagnostics {
   /// SQLCipher, which must never go unnoticed.
   final String? sqlcipherVersion;
 
-  /// TDLib arrives in session 0b.
+  /// `getOption("version")` via `td_execute` plus the short commit; null if
+  /// TDLib could not be loaded.
   final String? tdlibVersion;
+
+  /// Result of a client round trip through the receiver isolate:
+  /// `ok`, or the error.
+  final String tdlibClient;
 
   static Future<Diagnostics> run() async {
     final sodium = await SodiumSumoInit.init();
     final crypto = cryptoSelfCheck(sodium);
+    final tdlib = await checkTdlib();
     return Diagnostics(
       sodiumVersion: crypto.sodiumVersion,
       cryptoOk: crypto.ok,
       sqliteVersion: sqlite3.version.libVersion,
       sqlcipherVersion: readSqlcipherVersion(),
-      tdlibVersion: null,
+      tdlibVersion: tdlib.version,
+      tdlibClient: tdlib.client,
     );
+  }
+}
+
+/// Loads TDLib, reads its version and checks that a client answers through the
+/// receiver isolate. Sends no TDLib parameters, so nothing touches the network
+/// or the disk.
+Future<({String? version, String client})> checkTdlib() async {
+  final TdJson td;
+  final String version;
+  try {
+    td = TdJson.open();
+    version = '${td.version()} (${td.commitHash().substring(0, 7)})';
+  } on Object catch (e) {
+    return (version: null, client: 'ОШИБКА: $e');
+  }
+  try {
+    final client = await td.createClient();
+    final answer = await client
+        .send({'@type': 'getOption', 'name': 'version'})
+        .timeout(const Duration(seconds: 20));
+    await client.close().timeout(const Duration(seconds: 20));
+    await td.dispose();
+    final ok = answer['value'] == td.version();
+    return (version: version, client: ok ? 'ок' : 'ОШИБКА: $answer');
+  } on Object catch (e) {
+    return (version: version, client: 'ОШИБКА: $e');
   }
 }
 

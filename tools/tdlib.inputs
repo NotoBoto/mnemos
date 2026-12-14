@@ -1,0 +1,13 @@
+# Build inputs of the archives in release tdlib-b04fce4 (tools/tdlib.sha256): <target> <id>.
+# The id is tools/tdlib/inputs.sh <target>; CI takes an archive from the release only when
+# it matches (tools/tdlib/from-release.sh). Update together with tools/tdlib.sha256.
+# The ids were recomputed when inputs.sh began to cover deps.sh, package.sh, runners.txt and
+# the licenses: those files hold the same commands, runners and license texts that built the
+# release at cee9aeb (moved out of the workflow unchanged), so the archives still match.
+# "release <tag>" names the pre-release; a new release always gets a new tag.
+release tdlib-b04fce4
+android d0a4f2590f139e1d24de5355933e4a3ec6e6436e2084d797f7bd3e32aa2a17f0
+apple cd9ad26d1a4849fd1e6fc8043df21b0f400bd648fad6e3e8e43e307631b2637a
+linux 1c5fcd232fc159ca90390a181c8d5ad63503c68d0c00c5ec12118ee2533f4318
+web 473faca6c669e19862b7993abc60a20f842c4065dcc2745e0d7fb6df33ded761
+windows 0a803cd1f18481494eb2a53500c41710f89214defa16a55f14ef5cd94cb0814d
