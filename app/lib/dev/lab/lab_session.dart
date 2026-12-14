@@ -148,6 +148,16 @@ final class LabSession {
   }
 
   Future<void> _onAuth(TdObject state) async {
+    // State names only: never the phone, code or password.
+    log('auth: ${state['@type']}');
+    try {
+      await _handleAuth(state);
+    } on Object catch (e) {
+      log('auth step failed: $e');
+    }
+  }
+
+  Future<void> _handleAuth(TdObject state) async {
     switch (state['@type']) {
       case 'authorizationStateWaitTdlibParameters':
         await _sendParameters();
@@ -158,7 +168,7 @@ final class LabSession {
       case 'authorizationStateWaitCode':
         askedForLogin = true;
         _setStep(AuthStep.code);
-        if (testDc) await _testDcCode();
+        if (testDc) await _testDcCode(state);
       case 'authorizationStateWaitRegistration' when testDc:
         await client.send({
           '@type': 'registerUser',
@@ -238,7 +248,8 @@ final class LabSession {
     var data = await _loadTestDc();
     if (data['phone'] == null) {
       final r = Random.secure();
-      final dc = 1 + r.nextInt(3);
+      // DC 2: test numbers of DC 1 and 3 did not accept their codes (stage 1a).
+      const dc = 2;
       final tail = r.nextInt(10000).toString().padLeft(4, '0');
       data = {'phone': '99966$dc$tail', 'dc': dc, 'registered': false};
       await _saveTestDc(data);
@@ -250,9 +261,27 @@ final class LabSession {
     });
   }
 
-  Future<void> _testDcCode() async {
+  /// The code of a test number is its DC digit repeated; the length comes
+  /// from the sent code type (5 by default).
+  Future<void> _testDcCode(TdObject state) async {
     final dc = (await _loadTestDc())['dc'] as int;
-    await client.send({'@type': 'checkAuthenticationCode', 'code': '$dc' * 5});
+    final type = (state['code_info'] as TdObject?)?['type'] as TdObject?;
+    final length = (type?['length'] as int?) ?? 5;
+    log('test DC: code type ${type?['@type']}, length $length');
+    // Telegram has changed the length of these codes before: if the stated
+    // length is refused, the other usual length is tried once.
+    for (final n in {length, 6, 5}) {
+      try {
+        await client.send({
+          '@type': 'checkAuthenticationCode',
+          'code': '$dc' * n,
+        });
+        log('test DC: code of length $n accepted');
+        return;
+      } on TdError catch (e) {
+        log('test DC: code of length $n refused: ${e.message}');
+      }
+    }
   }
 
   /// The random number belongs to someone else's test account: forget it and
