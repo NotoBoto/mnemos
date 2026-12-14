@@ -10,8 +10,10 @@ library;
 
 import 'dart:typed_data';
 
+import '../backend/channel_errors.dart';
 import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
+import '../crypto/object_cipher.dart';
 import '../crypto/dedup.dart';
 import '../crypto/errors.dart';
 import '../format/cbor.dart';
@@ -99,10 +101,16 @@ final class LostFile {
 }
 
 final class Maintenance {
-  Maintenance({required this.engine, required this.channel});
+  Maintenance({required this.engine, required this.channel, this.partsOf});
 
   final SyncEngine engine;
   final StorageChannel channel;
+
+  /// Range reads of an object's part files (`ChannelBackend.readRange`,
+  /// given by the host). With it «Освободить место» reads only the first
+  /// and the last segment of each part; without it (2c channels) it
+  /// downloads the parts whole.
+  final PartSource Function(List<int> msgIds)? partsOf;
 
   late final SyncedSettings settings = SyncedSettings(engine);
 
@@ -299,16 +307,21 @@ final class Maintenance {
 
   // ===================================================== SYNC-7.3-c
 
-  /// Downloads and decrypts every part of [objectId] (all segments, which
-  /// includes the first and the last) and, for files below 50 MB, compares
-  /// the `cid`. Records the check with the current position. Returns
-  /// whether it passed.
+  /// Downloads and decrypts at least the first and the last segment of
+  /// every part of [objectId] and, for files below 50 MB, compares the
+  /// `cid` (which needs every byte). Records the check with the current
+  /// position. Returns whether it passed.
   Future<bool> verifyForFreeSpace(Uint8List objectId) async {
     final o = engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
       objectId,
     ]);
     if (o == null || o['state'] != 0) return false;
     final size = o['size']! as int;
+    if (partsOf != null) {
+      if (!await _probeByRanges(o, objectId, size)) return false;
+      _recordVerified(objectId);
+      return true;
+    }
     final Uint8List data;
     try {
       data = await downloadObjectWithRawKey(
@@ -325,7 +338,7 @@ final class Maintenance {
       );
     } on MnemosCryptoException {
       return false;
-    } on StateError {
+    } on ChannelNotFound {
       return false; // a part is gone
     }
     var cidOk = true;
@@ -339,12 +352,66 @@ final class Maintenance {
       cidOk = bytesEqual(got, cid);
     }
     if (!cidOk) return false;
-    engine.sql.exec(
-      'INSERT OR REPLACE INTO verified_objects(object_id, at_msg, cid_ok) '
-      'VALUES (?, ?, 1)',
-      [objectId, engine.appliedUpto],
-    );
+    _recordVerified(objectId);
     return true;
+  }
+
+  void _recordVerified(Uint8List objectId) => engine.sql.exec(
+    'INSERT OR REPLACE INTO verified_objects(object_id, at_msg, cid_ok) '
+    'VALUES (?, ?, 1)',
+    [objectId, engine.appliedUpto],
+  );
+
+  /// SYNC-7.3-c by range reads: the header of every part, its first and
+  /// last segment; below 50 MB the whole content streams into the `cid`.
+  Future<bool> _probeByRanges(
+    Map<String, Object?> o,
+    Uint8List objectId,
+    int size,
+  ) async {
+    final msgIds = (cborDecode(o['part_msg_ids']! as Uint8List)! as List)
+        .cast<int>();
+    final fk = engine.crypto.secureCopy(
+      Uint8List.fromList(o['fk']! as Uint8List),
+    );
+    ObjectReader? reader;
+    try {
+      reader = await ObjectReader.open(
+        crypto: engine.crypto,
+        fk: fk,
+        source: partsOf!(msgIds),
+        dataLength: size,
+        partCount: msgIds.length,
+        expectedObjectId: objectId,
+        expectedType: ObjectType.fromCode(o['type']! as int),
+      );
+      final layout = reader.layout;
+      for (var p = 0; p < layout.partCount; p++) {
+        final first = p * ObjectFormat.chunksPerPart;
+        await reader.readChunk(first);
+        final last = first + layout.chunksInPart(p) - 1;
+        if (last != first) await reader.readChunk(last);
+      }
+      final cid = o['cid'] as Uint8List?;
+      if (size < freeSpaceCidLimit && cid != null) {
+        final got = await contentId(
+          engine.crypto,
+          engine.keys,
+          reader.readAll(),
+        );
+        if (!bytesEqual(got, cid)) return false;
+      } else {
+        await reader.verifyTail();
+      }
+      return true;
+    } on MnemosCryptoException {
+      return false;
+    } on ChannelNotFound {
+      return false; // a part is gone
+    } finally {
+      reader?.close();
+      fk.dispose();
+    }
   }
 
   /// SYNC-7.3-c: the local original of [objectId] may be deleted: its

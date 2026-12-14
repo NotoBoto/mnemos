@@ -4,8 +4,12 @@
 /// (see README.md). The caller supplies a ready [SodiumSumo] instance.
 library;
 
+export 'src/backend/channel_backend.dart';
+export 'src/backend/channel_errors.dart';
+export 'src/backend/in_memory_backend.dart';
 export 'src/backend/storage_channel.dart';
 export 'src/crypto/bytes.dart' show hexOf, hexDecode;
+export 'src/diag/diag_log.dart';
 export 'src/crypto/dedup.dart';
 export 'src/crypto/envelope.dart';
 export 'src/crypto/errors.dart';
@@ -29,6 +33,8 @@ export 'src/db/sql.dart';
 export 'src/format/caption.dart';
 export 'src/format/cbor.dart';
 export 'src/format/part_header.dart';
+export 'src/host/core_host.dart';
+export 'src/host/storage_setup.dart';
 export 'src/sync/apply.dart';
 export 'src/sync/engine.dart';
 export 'src/sync/journal_record.dart';
@@ -38,6 +44,7 @@ export 'src/sync/ops.dart';
 export 'src/sync/seen_ops.dart';
 export 'src/sync/snapshot_file.dart';
 export 'src/sync/compaction.dart';
+export 'src/sync/ids.dart';
 export 'src/sync/integrity.dart';
 export 'src/sync/maintenance.dart';
 export 'src/sync/packs.dart';
@@ -48,3 +55,6 @@ export 'src/sync/state_hash.dart';
 export 'src/text/case_folding.dart';
 export 'src/text/unicode_normalization.dart';
 export 'src/third_party_notices.dart';
+export 'src/transfer/file_transfers.dart';
+export 'src/transfer/local_io.dart';
+export 'src/transfer/scheduler.dart';

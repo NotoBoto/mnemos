@@ -8,3 +8,6 @@ export 'src/client.dart';
 export 'src/native.dart'
     show TdJsonApi, TdJsonFfi, defaultLibraryPath, tdjsonPathVariable;
 export 'src/receiver.dart' show TdEventSource, TdReceiverIsolate;
+export 'src/backend/td_errors.dart';
+export 'src/backend/tdlib_channel_backend.dart';
+export 'src/backend/tdlib_session.dart';

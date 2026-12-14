@@ -218,6 +218,10 @@ final class ObjectEncryptor {
   ///
   /// The stream fails with [CryptoUsageError] if [data] is longer or shorter
   /// than [dataLength]; the output is then incomplete and must be discarded.
+  /// With [fromPart] > 0 only parts from that one on are produced and
+  /// [data] starts at plaintext offset `fromPart × 1984 MiB`; the bytes are
+  /// the same as in a full run (resuming an upload, SYNC-4.3-d). The part
+  /// must start inside the data, not in the padding.
   /// [totalLengthOverride] exists only to build the split-tail test vector
   /// (CRYPTO-5.6-b); production code never passes it.
   Stream<PartChunk> encrypt({
@@ -226,6 +230,7 @@ final class ObjectEncryptor {
     required int dataLength,
     required Stream<List<int>> data,
     int? totalLengthOverride,
+    int fromPart = 0,
   }) async* {
     if (header.type.alwaysPadded && !header.padded) {
       // CRYPTO-5.6-e: non-file types are always padded.
@@ -239,6 +244,13 @@ final class ObjectEncryptor {
       total = totalLengthOverride;
     }
     final layout = ObjectLayout(total);
+    final startOffset =
+        fromPart * ObjectFormat.chunksPerPart * ObjectFormat.chunkSize;
+    if (fromPart < 0 ||
+        fromPart >= layout.partCount ||
+        (fromPart > 0 && startOffset > dataLength)) {
+      throw const CryptoUsageError('bad fromPart');
+    }
     final keys = FileKeys.derive(crypto, fk);
     final expectedCommit = computeKeyCommit(
       crypto,
@@ -258,10 +270,11 @@ final class ObjectEncryptor {
       header,
       headerBytes,
       layout,
+      fromPart * ObjectFormat.chunksPerPart,
     );
     try {
       yield* Stream.fromIterable(writer.start());
-      var consumed = 0;
+      var consumed = startOffset;
       await for (final piece in data) {
         consumed += piece.length;
         if (consumed > dataLength) {
@@ -297,8 +310,9 @@ final class _SegmentWriter {
     this.key,
     this.header,
     this.headerBytes,
-    this.layout,
-  ) : _buf = Uint8List(layout.chunkLength(0));
+    this.layout, [
+    this._index = 0,
+  ]) : _buf = Uint8List(layout.chunkLength(_index));
 
   final CryptoPrimitives crypto;
   final SecureKey key;
@@ -307,9 +321,9 @@ final class _SegmentWriter {
   final ObjectLayout layout;
   Uint8List _buf;
   int _fill = 0;
-  int _index = 0;
+  int _index;
 
-  List<PartChunk> start() => [_partHeader(0)];
+  List<PartChunk> start() => [_partHeader(layout.partOfChunk(_index))];
 
   PartChunk _partHeader(int part) => PartChunk(
     part,

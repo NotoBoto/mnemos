@@ -1,0 +1,335 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:mnemos_tdlib/mnemos_tdlib.dart';
+
+/// A tiny Telegram behind the tdjson interface: one channel, its messages
+/// and files, answering the requests [TdlibChannelBackend] makes the way
+/// TDLib 1.8.71 does (temporary ids, `updateMessageSendSucceeded`,
+/// `getChatHistory` offsets, file parts).
+final class FakeTelegram implements TdJsonApi, TdEventSource {
+  FakeTelegram({this.chatId = -1001});
+
+  final int chatId;
+  final _events = StreamController<Map<String, dynamic>>();
+  final requests = <Map<String, dynamic>>[];
+
+  /// Messages of the channel by id; ids grow by 1 << 20 like TDLib's.
+  final messages = <int, Map<String, dynamic>>{};
+  final files = <int, Uint8List>{};
+  final otherChats = <int, List<int>>{};
+  var _nextMsg = 1 << 20;
+  var _nextTemp = 1;
+  var _nextFile = 1;
+  var clock = 1700000000;
+
+  /// Errors to answer instead, by request type (consumed in order).
+  final faults = <String, List<Map<String, dynamic>>>{};
+
+  /// The send of these file names fails with this error.
+  final sendFailures = <String, Map<String, dynamic>>{};
+
+  /// `getChatHistory` answers with at most this many messages.
+  int historyCap = 1000;
+
+  /// Paths of files that were uploaded (TDLib reads the file).
+  final uploadedPaths = <String>[];
+
+  /// Send outcomes come before the answer to `sendMessage`.
+  var updatesFirst = false;
+
+  @override
+  int createClientId() => 1;
+
+  @override
+  String? receive(double timeout) => throw UnimplementedError();
+
+  @override
+  String? execute(String request) => jsonEncode({'@type': 'ok'});
+
+  @override
+  Stream<Map<String, dynamic>> get events => _events.stream;
+
+  @override
+  Future<void> stop() => _events.close();
+
+  void push(Map<String, dynamic> object) =>
+      _events.add({...object, '@client_id': 1});
+
+  @override
+  void send(int clientId, String request) {
+    final r = jsonDecode(request) as Map<String, dynamic>;
+    requests.add(r);
+    final extra = r['@extra'];
+    Map<String, dynamic> answer;
+    final queued = faults[r['@type']];
+    if (queued != null && queued.isNotEmpty) {
+      answer = {'@type': 'error', ...queued.removeAt(0)};
+    } else {
+      try {
+        answer = _handle(r);
+      } on _Err catch (e) {
+        answer = {'@type': 'error', 'code': e.code, 'message': e.message};
+      }
+    }
+    final after = [..._after];
+    _after.clear();
+    scheduleMicrotask(() {
+      if (!updatesFirst) push({...answer, '@extra': extra});
+      after.forEach(push);
+      if (updatesFirst) push({...answer, '@extra': extra});
+    });
+  }
+
+  final _after = <Map<String, dynamic>>[];
+
+  Map<String, dynamic> _message(int id, Map<String, dynamic> content) => {
+    '@type': 'message',
+    'id': id,
+    'chat_id': chatId,
+    'date': clock,
+    'is_pinned': false,
+    'content': content,
+  };
+
+  Map<String, dynamic> _content(Map<String, dynamic> input) {
+    switch (input['@type']) {
+      case 'inputMessageText':
+        return {'@type': 'messageText', 'text': input['text']};
+      case 'inputMessageDocument':
+        final path =
+            (input['document'] as Map<String, dynamic>)['path'] as String;
+        uploadedPaths.add(path);
+        final bytes = File(path).readAsBytesSync();
+        final fileId = _nextFile++;
+        files[fileId] = bytes;
+        return {
+          '@type': 'messageDocument',
+          'document': {
+            '@type': 'document',
+            'file_name': path.split(Platform.pathSeparator).last,
+            'document': {'@type': 'file', 'id': fileId, 'size': bytes.length},
+          },
+          'caption':
+              input['caption'] ??
+              {'@type': 'formattedText', 'text': '', 'entities': <Object>[]},
+        };
+    }
+    throw _Err(400, 'bad content');
+  }
+
+  /// A message posted by another device.
+  int postFromElsewhere(String text) {
+    final id = _nextMsg;
+    _nextMsg += 1 << 20;
+    final m = _message(id, {
+      '@type': 'messageText',
+      'text': {'@type': 'formattedText', 'text': text, 'entities': <Object>[]},
+    });
+    messages[id] = m;
+    push({'@type': 'updateNewMessage', 'message': m});
+    return id;
+  }
+
+  Map<String, dynamic> _sendTo(int chat, Map<String, dynamic> content) {
+    final temp = _nextTemp++;
+    final tempMsg = {
+      ..._message(temp, content),
+      'chat_id': chat,
+      'sending_state': {'@type': 'messageSendingStatePending'},
+    };
+    final fileName =
+        ((content['document'] as Map<String, dynamic>?)?['file_name'])
+            as String?;
+    final failure = sendFailures[fileName];
+    _after.add({'@type': 'updateNewMessage', 'message': tempMsg});
+    if (failure != null) {
+      _after.add({
+        '@type': 'updateMessageSendFailed',
+        'message': tempMsg,
+        'old_message_id': temp,
+        'error': {'@type': 'error', ...failure},
+      });
+      return tempMsg;
+    }
+    final id = _nextMsg;
+    _nextMsg += 1 << 20;
+    final m = {..._message(id, content), 'chat_id': chat};
+    if (chat == chatId) {
+      messages[id] = m;
+    } else {
+      (otherChats[chat] ??= []).add(id);
+    }
+    _after.add({
+      '@type': 'updateMessageSendSucceeded',
+      'message': m,
+      'old_message_id': temp,
+    });
+    return tempMsg;
+  }
+
+  Map<String, dynamic> _existing(Map<String, dynamic> r) {
+    final m = messages[r['message_id']];
+    if (m == null) throw _Err(404, 'Message not found');
+    return m;
+  }
+
+  Map<String, dynamic> _handle(Map<String, dynamic> r) {
+    switch (r['@type']) {
+      case 'getOption':
+        return {'@type': 'optionValueString', 'value': '1.8.71'};
+      case 'close':
+        _after.add({
+          '@type': 'updateAuthorizationState',
+          'authorization_state': {'@type': 'authorizationStateClosed'},
+        });
+        return {'@type': 'ok'};
+      case 'sendMessage':
+        final content = _content(
+          r['input_message_content'] as Map<String, dynamic>,
+        );
+        return _sendTo(r['chat_id'] as int, content);
+      case 'editMessageCaption':
+        final m = _existing(r);
+        (m['content'] as Map<String, dynamic>)['caption'] = r['caption'];
+        return m;
+      case 'editMessageMedia':
+        final m = _existing(r);
+        m['content'] = _content(
+          r['input_message_content'] as Map<String, dynamic>,
+        );
+        return m;
+      case 'pinChatMessage':
+        _existing(r)['is_pinned'] = true;
+        return {'@type': 'ok'};
+      case 'unpinChatMessage':
+        _existing(r)['is_pinned'] = false;
+        return {'@type': 'ok'};
+      case 'searchChatMessages':
+        final pinned =
+            messages.values.where((m) => m['is_pinned'] as bool).toList()
+              ..sort((a, b) => (b['id'] as int).compareTo(a['id'] as int));
+        final from = r['from_message_id'] as int;
+        final page = pinned
+            .where((m) => from == 0 || (m['id'] as int) < from)
+            .take(2) // Small pages, to test paging.
+            .toList();
+        return {
+          '@type': 'foundChatMessages',
+          'messages': page,
+          'next_from_message_id': page.length < 2 ? 0 : page.last['id'],
+        };
+      case 'getMessages':
+        return {
+          '@type': 'messages',
+          'messages': [
+            for (final id in (r['message_ids'] as List)) messages[id],
+          ],
+        };
+      case 'getMessage':
+        return _existing(r);
+      case 'getChatHistory':
+        final from = r['from_message_id'] as int;
+        final offset = r['offset'] as int;
+        final limit = r['limit'] as int;
+        final all = messages.keys.toList()..sort((a, b) => b.compareTo(a));
+        // Index of the first message not newer than `from`.
+        var start = all.indexWhere((id) => id <= from);
+        if (start < 0) start = all.length;
+        final begin = (start + offset).clamp(0, all.length);
+        final end = (begin + limit).clamp(0, all.length);
+        // A short answer keeps the messages nearest the anchor and older.
+        var ids = all.sublist(begin, end);
+        if (ids.length > historyCap) {
+          ids = ids.where((id) => id <= from).take(historyCap).toList();
+        }
+        return {
+          '@type': 'messages',
+          'messages': [for (final id in ids) messages[id]],
+        };
+      case 'deleteMessages':
+        for (final id in (r['message_ids'] as List)) {
+          messages.remove(id);
+        }
+        return {'@type': 'ok'};
+      case 'downloadFile':
+        final file = files[r['file_id']];
+        if (file == null) throw _Err(400, 'FILE_ID_INVALID');
+        return {'@type': 'file', 'id': r['file_id'], 'size': file.length};
+      case 'readFilePart':
+        final file = files[r['file_id']]!;
+        final offset = r['offset'] as int;
+        final count = r['count'] as int;
+        return {
+          '@type': 'filePart',
+          'data': base64.encode(
+            file.sublist(offset, (offset + count).clamp(0, file.length)),
+          ),
+        };
+      case 'forwardMessages':
+        final out = <Map<String, dynamic>?>[];
+        for (final id in (r['message_ids'] as List)) {
+          final m = messages[id];
+          out.add(
+            m == null
+                ? null
+                : _sendTo(
+                    r['chat_id'] as int,
+                    m['content'] as Map<String, dynamic>,
+                  ),
+          );
+        }
+        return {'@type': 'messages', 'messages': out};
+      case 'createChatInviteLink':
+        return {
+          '@type': 'chatInviteLink',
+          'invite_link': 'https://t.me/+fakeinvite',
+        };
+      case 'openChat' || 'closeChat':
+        return {'@type': 'ok'};
+      case 'getActiveSessions':
+        return {
+          '@type': 'sessions',
+          'sessions': [
+            {
+              '@type': 'session',
+              'id': '501',
+              'is_current': true,
+              'application_name': 'Mnemos',
+              'device_model': 'PC',
+              'platform': 'Windows',
+              'last_active_date': clock,
+            },
+            {
+              '@type': 'session',
+              'id': '502',
+              'is_current': false,
+              'application_name': 'Mnemos',
+              'device_model': 'Phone',
+              'platform': 'Android',
+              'last_active_date': clock - 60,
+            },
+          ],
+        };
+      case 'terminateSession':
+        if (r['session_id'] != 502) throw _Err(400, 'SESSION_NOT_FOUND');
+        return {'@type': 'ok'};
+      case 'getChat':
+        final ids = messages.keys.toList()..sort();
+        return {
+          '@type': 'chat',
+          'id': chatId,
+          'last_message': ids.isEmpty ? null : messages[ids.last],
+        };
+    }
+    throw _Err(400, 'unknown request ${r['@type']}');
+  }
+}
+
+final class _Err implements Exception {
+  _Err(this.code, this.message);
+  final int code;
+  final String message;
+}

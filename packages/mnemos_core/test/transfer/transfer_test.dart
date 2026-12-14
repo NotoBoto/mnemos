@@ -1,0 +1,294 @@
+// Transfer queues (docs/ARCHITECTURE.md 4, INDEX_SYNC_SPEC.md 3.2, 4.3):
+// streaming upload (SYNC-4.3-a), one pass for cid and encryption
+// (SYNC-4.3-c), deduplication with a re-check (SYNC-4.3-b), resuming after
+// a restart (SYNC-4.3-d), priorities, FLOOD_WAIT for the whole account,
+// network type and traffic.
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:test/test.dart';
+
+import '../support/crypto_env.dart';
+import '../support/sync_sim.dart';
+
+/// A source that counts how often it is read.
+final class CountingSource extends MemorySource {
+  CountingSource(super.bytes);
+  int opens = 0;
+  @override
+  Stream<List<int>> open([int offset = 0]) {
+    opens++;
+    return super.open(offset);
+  }
+}
+
+void main() {
+  setUpAll(initCrypto);
+
+  late SimNet net;
+  late SimDevice a, b;
+  late Map<String, LocalSource> files;
+  late Map<String, MemorySink> sinks;
+  var clockMs = 0;
+
+  setUp(() async {
+    net = SimNet(seed: 21);
+    a = SimDevice(net, 'A');
+    b = SimDevice(net, 'B');
+    await a.run([register(a)]);
+    await b.run([register(b)]);
+    await a.pull();
+    files = {};
+    sinks = {};
+    clockMs = 1765700000000;
+  });
+
+  tearDown(() {
+    a.dispose();
+    b.dispose();
+  });
+
+  TransferScheduler scheduler({
+    TransferPolicy? policy,
+    List<Duration>? slept,
+  }) => TransferScheduler(
+    policy: policy ?? const TransferPolicy(),
+    nowMs: () => clockMs,
+    sleep: (d) async {
+      slept?.add(d);
+      clockMs += d.inMilliseconds;
+    },
+  );
+
+  FileTransfers transfers(SimDevice d, {TransferScheduler? s}) => FileTransfers(
+    engine: d.engine,
+    backend: net,
+    scheduler: s ?? scheduler(),
+    sources: (k) => files[k],
+    sinks: (k, {required resumeAt}) async =>
+        sinks.putIfAbsent(k, MemorySink.new),
+    nowMs: () => clockMs,
+  );
+
+  Uint8List file(int n, [int seed = 1]) => patternBytes(n, seed);
+
+  Future<UploadResult> upload(
+    SimDevice d,
+    String key,
+    Uint8List data, {
+    String? name,
+  }) async {
+    files[key] = files[key] ?? CountingSource(data);
+    final t = transfers(d);
+    final id = t.enqueueUpload(assetKey: key, name: name ?? key);
+    final r = await t.runUpload(id);
+    await d.settle();
+    return r!;
+  }
+
+  Map<String, Object?> objectRow(SimDevice d, Uint8List id) => Map.of(
+    d.engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [id])!,
+  );
+
+  test('upload streams parts with real part hashes in captions, another '
+      'device downloads the same bytes (SYNC-4.3-a)', () async {
+    final data = file(3 * 1024 * 1024 + 17);
+    final r = await upload(a, 'f1', data, name: 'photo.jpg');
+    expect(r.deduplicated, isFalse);
+    final o = objectRow(a, r.objectId);
+    expect(o['state'], 0);
+    expect(o['cid'], isNotNull);
+    expect(o['cid'], await contentId(crypto, a.ring, Stream.value(data)));
+    // The caption of the part opens and holds the hash of its own bytes.
+    final msgIds = (cborDecode(o['part_msg_ids']! as Uint8List)! as List)
+        .cast<int>();
+    final hashes = (cborDecode(o['part_hashes']! as Uint8List)! as List)
+        .cast<Uint8List>();
+    final entry = (await net.getMessages(msgIds)).single!;
+    final cap = openPartCaption(crypto: crypto, keys: a.ring, entry: entry)!;
+    expect(cap.caption.partHash, hashes.single);
+    expect(partHash(crypto, net.documents[msgIds.single]!), hashes.single);
+    expect(cap.caption.path, 'photo.jpg');
+    // Own part recorded as soon as it was sent (orphan adoption skips it).
+    expect(
+      a.engine.sql.exists('SELECT 1 FROM own_parts WHERE msg_id = ?', [
+        msgIds.single,
+      ]),
+      isTrue,
+    );
+
+    await b.pull();
+    final tb = transfers(b);
+    final id = tb.enqueueDownload(nodeId: r.nodeId, destKey: 'out');
+    expect(await tb.runDownload(id), isTrue);
+    expect(sinks['out']!.finished, isTrue);
+    expect(Uint8List.fromList(sinks['out']!.bytes), data);
+    expect(tb.pendingDownloads(), isEmpty);
+  });
+
+  test('one pass for cid and encryption unless a live object of the same '
+      'size exists; dedup refers to the live object (SYNC-4.3-c, '
+      'SYNC-4.3-b)', () async {
+    final data = file(200000, 3);
+    await upload(a, 'x', data);
+    expect((files['x']! as CountingSource).opens, 1); // one pass
+
+    // Same size, other content: cid first (second pass), then upload.
+    final other = file(200000, 4);
+    final r2 = await upload(a, 'y', other);
+    expect(r2.deduplicated, isFalse);
+    expect((files['y']! as CountingSource).opens, 2);
+
+    // Same content on another device: no upload at all.
+    await b.pull();
+    final sendsBefore = net.calls['sendPart'] ?? 0;
+    final r3 = await upload(b, 'z', Uint8List.fromList(data), name: 'copy');
+    expect(r3.deduplicated, isTrue);
+    expect(net.calls['sendPart'] ?? 0, sendsBefore);
+    final first = liveNodes(b.engine.sql)['x']!;
+    expect(liveNodes(b.engine.sql)['copy']!['object_id'], first['object_id']);
+  });
+
+  test('a dedup reference that lost the race with GC is uploaded again '
+      '(SYNC-4.3-b)', () async {
+    final data = file(70000, 5);
+    final r = await upload(a, 'p', data);
+    // The object is lost (state 3) while the node still refers to it.
+    a.engine.sql.exec('UPDATE objects SET state = 3 WHERE object_id = ?', [
+      r.objectId,
+    ]);
+    // Re-uploads are backup work: they wait for an unmetered network.
+    final t = transfers(a, s: scheduler()..setNetwork(NetworkType.wifi));
+    final ids = t.requeueLost();
+    expect(ids, hasLength(1));
+    expect(t.requeueLost(), isEmpty); // not twice
+    final r2 = await t.runUpload(ids.single);
+    expect(r2!.deduplicated, isFalse); // no live object to refer to
+    await a.settle();
+    expect(nodeRow(a.engine.sql, r.nodeId)!['object_id'], r2.objectId);
+  });
+
+  test('an upload that failed goes on after a restart with the same object '
+      '(SYNC-4.3-d)', () async {
+    final data = file(1500000, 6);
+    files['big'] = CountingSource(data);
+    final s = scheduler(policy: const TransferPolicy(networkRetries: 1));
+    final t = transfers(a, s: s);
+    final id = t.enqueueUpload(assetKey: 'big', name: 'big.bin');
+    net.injectFailure(const NetworkError(), op: 'sendPart', times: 2);
+    await expectLater(t.runUpload(id), throwsA(isA<NetworkError>()));
+    final item1 = t.list().single;
+    expect(item1.upload, isTrue);
+    // "Restart": a new FileTransfers over the same database.
+    final t2 = transfers(a);
+    final r = await t2.runUpload(id);
+    expect(r, isNotNull);
+    await a.settle();
+    expect(liveNodes(a.engine.sql)['big.bin'], isNotNull);
+    expect(t2.list(), isEmpty);
+  });
+
+  test('a changed source starts a new object (SYNC-4.3-d)', () async {
+    final src = CountingSource(file(100000, 7));
+    files['c'] = src;
+    final t = transfers(a);
+    final id = t.enqueueUpload(assetKey: 'c', name: 'c.bin');
+    net.injectFailure(const ChannelError(400, 'X'), op: 'sendPart');
+    await expectLater(t.runUpload(id), throwsA(isA<ChannelError>()));
+    src.bytes = file(120000, 8); // edited meanwhile
+    final r = await t.runUpload(id);
+    await a.settle();
+    final o = objectRow(a, r!.objectId);
+    expect(o['size'], 120000);
+  });
+
+  test('a download goes on from the first segment not written', () async {
+    final data = file(3 * 1024 * 1024 + 5, 9);
+    final r = await upload(a, 'd', data);
+    await b.pull();
+    final s = scheduler(policy: const TransferPolicy(networkRetries: 0));
+    final tb = transfers(b, s: s);
+    final id = tb.enqueueDownload(nodeId: r.nodeId, destKey: 'dl');
+    var reads = 0;
+    net.onDownload = (msg, bytes) {
+      if (++reads == 4) throw const NetworkError('dropped');
+      return bytes;
+    };
+    await expectLater(tb.runDownload(id), throwsA(isA<NetworkError>()));
+    final written = tb.list().single.done;
+    expect(written, greaterThan(0));
+    expect(written % (1024 * 1024), 0);
+    net.onDownload = null;
+    expect(await transfers(b).runDownload(id), isTrue);
+    expect(Uint8List.fromList(sinks['dl']!.bytes), data);
+  });
+
+  test('priorities: interactive before backup before maintenance', () async {
+    final s = scheduler(policy: const TransferPolicy(maxParallel: 1))
+      ..setNetwork(NetworkType.wifi);
+    final order = <String>[];
+    final gate = Completer<void>();
+    final first = s.run(TransferPriority.maintenance, () => gate.future);
+    final fs = [
+      s.run(TransferPriority.maintenance, () async => order.add('m')),
+      s.run(TransferPriority.backup, () async => order.add('b1')),
+      s.run(TransferPriority.interactive, () async => order.add('i')),
+      s.run(TransferPriority.backup, () async => order.add('b2')),
+    ];
+    gate.complete();
+    await first;
+    await Future.wait(fs);
+    expect(order, ['i', 'b1', 'b2', 'm']);
+  });
+
+  test('backup waits for Wi-Fi; interactive goes on mobile', () async {
+    final s = scheduler()..setNetwork(NetworkType.mobile);
+    var backupRan = false, interactiveRan = false;
+    final bf = s.run(TransferPriority.backup, () async => backupRan = true);
+    await s.run(
+      TransferPriority.interactive,
+      () async => interactiveRan = true,
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(interactiveRan, isTrue);
+    expect(backupRan, isFalse);
+    s.setNetwork(NetworkType.wifi);
+    await bf;
+    expect(backupRan, isTrue);
+  });
+
+  test('FLOOD_WAIT pauses every transfer of the account', () async {
+    final slept = <Duration>[];
+    final s = scheduler(slept: slept);
+    var calls = 0;
+    final r1 = await s.request(() async {
+      if (calls++ == 0) throw const FloodWait(30);
+      return 'ok';
+    });
+    expect(r1, 'ok');
+    expect(slept.single, const Duration(seconds: 30));
+    // Another task right after a new flood wait waits for the same pause.
+    slept.clear();
+    var c2 = 0;
+    final f = s.request(() async {
+      if (c2++ == 0) throw const FloodWait(10);
+      return 1;
+    });
+    await f;
+    final other = await s.request(() async => 2);
+    expect(other, 2);
+    expect(s.floodWaits, 2);
+    expect(slept.first, const Duration(seconds: 10));
+  });
+
+  test('traffic is counted by network type', () async {
+    final s = scheduler()..setNetwork(NetworkType.mobile);
+    files['t'] = MemorySource(file(50000, 10));
+    final t = transfers(a, s: s);
+    await t.runUpload(t.enqueueUpload(assetKey: 't', name: 't'));
+    final stats = t.trafficSince(1);
+    expect(stats[NetworkType.mobile], greaterThanOrEqualTo(50000));
+    expect(stats[NetworkType.wifi], isNull);
+  });
+}

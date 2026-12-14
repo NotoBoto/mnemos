@@ -1,0 +1,532 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:mnemos_core/mnemos_core.dart';
+
+import '../client.dart';
+import 'td_errors.dart';
+
+/// [ChannelBackend] over one TDLib client and one channel (`chat_id` of a
+/// channel supergroup), docs/ARCHITECTURE.md, section 2.
+///
+/// Translates interface calls into TDLib requests and nothing more: no
+/// storage logic lives here. Only `(chat_id, message_id)` is kept; file ids
+/// are taken from a fresh `getMessage` before every read, with one retry on
+/// `FILE_REFERENCE_EXPIRED`. Parts are written to [tempDir] before sending
+/// and removed afterwards (section 5).
+final class TdlibChannelBackend implements ChannelBackend, AccountSessions {
+  TdlibChannelBackend(
+    this.client, {
+    required this.chatId,
+    required this.tempDir,
+    this.ownsClient = true,
+    Random? random,
+  }) : _random = random ?? Random.secure() {
+    _updates = client.updates.listen(_onUpdate, onError: (_) {});
+  }
+
+  final TdClient client;
+  final int chatId;
+
+  /// `<data>/upload-tmp`: emptied by [clearTemp] when a profile opens.
+  final Directory tempDir;
+
+  /// [close] closes [client] too.
+  final bool ownsClient;
+
+  final Random _random;
+  late final StreamSubscription<TdObject> _updates;
+  final _new = StreamController<ChannelEntry>.broadcast();
+
+  /// Sends waiting for their outcome, by temporary message id.
+  final Map<int, Completer<TdObject>> _sending = {};
+
+  /// Outcomes that came before the waiter (temporary id → update).
+  final Map<int, TdObject> _early = {};
+
+  var _closed = false;
+
+  /// Creates the backend and opens the channel in TDLib (`openChat`):
+  /// TDLib sends updates of a channel only while it is open, so without it
+  /// [newMessages] stays silent. [close] closes it again.
+  static Future<TdlibChannelBackend> open(
+    TdClient client, {
+    required int chatId,
+    required Directory tempDir,
+    bool ownsClient = true,
+  }) async {
+    final b = TdlibChannelBackend(
+      client,
+      chatId: chatId,
+      tempDir: tempDir,
+      ownsClient: ownsClient,
+    );
+    await b._call({'@type': 'openChat', 'chat_id': chatId});
+    b._opened = true;
+    return b;
+  }
+
+  var _opened = false;
+
+  /// Removes what an interrupted run left in [tempDir].
+  static Future<void> clearTemp(Directory tempDir) async {
+    if (await tempDir.exists()) await tempDir.delete(recursive: true);
+  }
+
+  void _onUpdate(TdObject u) {
+    switch (u['@type']) {
+      case 'updateNewMessage':
+        final m = u['message'] as TdObject;
+        // Own sends in flight arrive here with a temporary id: skip them.
+        if (m['chat_id'] == chatId && m['sending_state'] == null) {
+          _new.add(entryOf(m));
+        }
+      case 'updateMessageSendSucceeded' || 'updateMessageSendFailed':
+        final old = u['old_message_id'] as int;
+        final waiter = _sending.remove(old);
+        if (waiter != null) {
+          waiter.complete(u);
+        } else {
+          // An outcome before its waiter; outcomes nobody waits for (a
+          // message TDLib re-sent after a restart) must not pile up: the
+          // host re-sends unconfirmed records itself (SYNC-4.1-d).
+          if (_early.length >= 256) _early.remove(_early.keys.first);
+          _early[old] = u;
+        }
+    }
+  }
+
+  Future<TdObject> _call(TdObject request) async {
+    if (_closed) throw const NetworkError('backend closed');
+    try {
+      return await client.send(request);
+    } on TdError catch (e) {
+      throw channelErrorOf(e);
+    } on StateError catch (e) {
+      throw NetworkError(e.message);
+    }
+  }
+
+  /// Waits for the server to confirm a message sent with temporary id
+  /// [tempId]; returns the final message.
+  Future<TdObject> _awaitSent(TdObject temp) async {
+    if (temp['sending_state'] == null) return temp; // Already final.
+    final tempId = temp['id'] as int;
+    final early = _early.remove(tempId);
+    final u = early ?? await (_sending[tempId] = Completer()).future;
+    if (u['@type'] == 'updateMessageSendSucceeded') {
+      return u['message'] as TdObject;
+    }
+    // 1.8.71: `error`; older builds: `error_code` / `error_message`.
+    final error = u['error'] as TdObject?;
+    final code = (error?['code'] ?? u['error_code'] ?? 0) as int;
+    final message = (error?['message'] ?? u['error_message'] ?? '') as String;
+    throw channelErrorOf(TdError(code, message, 'sendMessage'));
+  }
+
+  static TdObject _text(String text) => {
+    '@type': 'formattedText',
+    'text': text,
+    'entities': <Object>[],
+  };
+
+  Future<SentMessage> _send(TdObject content) async {
+    final temp = await _call({
+      '@type': 'sendMessage',
+      'chat_id': chatId,
+      'input_message_content': content,
+    });
+    final m = await _awaitSent(temp);
+    return SentMessage(m['id'] as int, m['date'] as int);
+  }
+
+  /// Runs [body] with a fresh folder in [tempDir] for one file named
+  /// [fileName] (TDLib takes the document name from the file name).
+  Future<T> _withTempFile<T>(
+    String fileName,
+    Future<T> Function(File file) body,
+  ) async {
+    if (fileName.contains('/') || fileName.contains(r'\')) {
+      throw ArgumentError.value(fileName, 'fileName', 'must be a plain name');
+    }
+    final dir = Directory(
+      '${tempDir.path}${Platform.pathSeparator}'
+      '${_random.nextInt(1 << 32).toRadixString(16)}'
+      '${_random.nextInt(1 << 32).toRadixString(16)}',
+    );
+    await dir.create(recursive: true);
+    try {
+      return await body(File('${dir.path}${Platform.pathSeparator}$fileName'));
+    } finally {
+      await dir.delete(recursive: true);
+    }
+  }
+
+  static TdObject _document(File file, String? caption) => {
+    '@type': 'inputMessageDocument',
+    'document': {'@type': 'inputFileLocal', 'path': file.path},
+    'disable_content_type_detection': true,
+    if (caption != null) 'caption': _text(caption),
+  };
+
+  @override
+  Future<SentMessage> sendText(String text) => _send({
+    '@type': 'inputMessageText',
+    'text': _text(text),
+    'link_preview_options': {
+      '@type': 'linkPreviewOptions',
+      'is_disabled': true,
+    },
+  });
+
+  @override
+  Future<SentMessage> sendPart(
+    String fileName,
+    int length,
+    Stream<List<int>> bytes, {
+    required Future<String> Function() caption,
+  }) => _withTempFile(fileName, (file) async {
+    final sink = file.openWrite();
+    var written = 0;
+    try {
+      await for (final chunk in bytes) {
+        written += chunk.length;
+        sink.add(chunk);
+      }
+    } finally {
+      await sink.close();
+    }
+    if (written != length) {
+      throw StateError('part stream gave $written bytes, expected $length');
+    }
+    return _send(_document(file, await caption()));
+  });
+
+  @override
+  Future<SentMessage> sendDocumentMessage(
+    String fileName,
+    Uint8List bytes, {
+    String? caption,
+  }) => _withTempFile(fileName, (file) async {
+    await file.writeAsBytes(bytes, flush: true);
+    return _send(_document(file, caption));
+  });
+
+  @override
+  Future<int> sendDocument(
+    String fileName,
+    Uint8List bytes, {
+    String? caption,
+  }) async => (await sendDocumentMessage(fileName, bytes, caption: caption)).id;
+
+  @override
+  Future<void> replaceDocument(
+    int msgId,
+    String fileName,
+    Uint8List bytes, {
+    String? caption,
+  }) => _withTempFile(fileName, (file) async {
+    await file.writeAsBytes(bytes, flush: true);
+    await _call({
+      '@type': 'editMessageMedia',
+      'chat_id': chatId,
+      'message_id': msgId,
+      'input_message_content': _document(file, caption),
+    });
+  });
+
+  @override
+  Future<void> editCaption(int msgId, String caption) => _call({
+    '@type': 'editMessageCaption',
+    'chat_id': chatId,
+    'message_id': msgId,
+    'caption': _text(caption),
+  });
+
+  @override
+  Future<void> setPinned(int msgId, {required bool pinned}) => _call(
+    pinned
+        ? {
+            '@type': 'pinChatMessage',
+            'chat_id': chatId,
+            'message_id': msgId,
+            'disable_notification': true,
+            'only_for_self': false,
+          }
+        : {'@type': 'unpinChatMessage', 'chat_id': chatId, 'message_id': msgId},
+  );
+
+  @override
+  Future<List<int>> pinnedMessages() async {
+    final ids = <int>{};
+    var from = 0;
+    while (true) {
+      final found = await _call({
+        '@type': 'searchChatMessages',
+        'chat_id': chatId,
+        'query': '',
+        'from_message_id': from,
+        'offset': 0,
+        'limit': StorageChannel.batch,
+        'filter': {'@type': 'searchMessagesFilterPinned'},
+      });
+      for (final m in (found['messages'] as List).cast<TdObject>()) {
+        ids.add(m['id'] as int);
+      }
+      final next = (found['next_from_message_id'] ?? 0) as int;
+      if (next == 0 || next == from) break;
+      from = next;
+    }
+    return ids.toList()..sort();
+  }
+
+  @override
+  Future<List<ChannelEntry?>> getMessages(List<int> ids) async {
+    _checkBatch(ids);
+    if (ids.isEmpty) return const [];
+    final r = await _call({
+      '@type': 'getMessages',
+      'chat_id': chatId,
+      'message_ids': ids,
+    });
+    return [
+      for (final m in (r['messages'] as List))
+        m == null ? null : entryOf(m as TdObject),
+    ];
+  }
+
+  @override
+  Future<List<ChannelEntry>> history({
+    int afterId = 0,
+    int limit = StorageChannel.batch,
+  }) async {
+    if (limit <= 0) return const [];
+    // getChatHistory reads backwards from `from_message_id`; a negative
+    // offset adds newer messages. From id 1 (older than any message) it
+    // gives the oldest ones. TDLib may answer with fewer messages than
+    // exist, so an empty page is retried while the channel has newer ones.
+    final newer = min(limit, StorageChannel.batch - 1);
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final r = await _call({
+        '@type': 'getChatHistory',
+        'chat_id': chatId,
+        'from_message_id': afterId == 0 ? 1 : afterId,
+        'offset': -newer,
+        'limit': newer + 1,
+        'only_local': false,
+      });
+      final page = [
+        for (final m in (r['messages'] as List).cast<TdObject>())
+          if ((m['id'] as int) > afterId) entryOf(m),
+      ]..sort((a, b) => a.id.compareTo(b.id));
+      if (page.isNotEmpty) return page.take(limit).toList();
+      if (await topMessageId() <= afterId) return const [];
+    }
+    // The channel has newer messages but TDLib gave none: an empty page
+    // would read as «caught up» and let own records go out before the
+    // channel is read (SYNC-4.1-e). Retryable instead.
+    throw const NetworkError('history page not available yet');
+  }
+
+  @override
+  Future<void> deleteMessages(List<int> ids) async {
+    _checkBatch(ids);
+    if (ids.isEmpty) return;
+    await _call({
+      '@type': 'deleteMessages',
+      'chat_id': chatId,
+      'message_ids': ids,
+      'revoke': true,
+    });
+  }
+
+  /// The document file of a fresh copy of [msgId].
+  Future<TdObject> _file(int msgId) async {
+    final m = await _call({
+      '@type': 'getMessage',
+      'chat_id': chatId,
+      'message_id': msgId,
+    });
+    final content = m['content'] as TdObject;
+    if (content['@type'] != 'messageDocument') {
+      throw const ChannelNotFound('message has no document');
+    }
+    return (content['document'] as TdObject)['document'] as TdObject;
+  }
+
+  @override
+  Future<int> documentSize(int msgId) async =>
+      (await _file(msgId))['size'] as int;
+
+  @override
+  Future<Uint8List> readRange(int msgId, int offset, int length) async {
+    if (length == 0) return Uint8List(0);
+    for (var attempt = 0; ; attempt++) {
+      final file = await _file(msgId);
+      final fileId = file['id'] as int;
+      try {
+        await client.send({
+          '@type': 'downloadFile',
+          'file_id': fileId,
+          'priority': 16,
+          'offset': offset,
+          'limit': length,
+          'synchronous': true,
+        });
+        final part = await client.send({
+          '@type': 'readFilePart',
+          'file_id': fileId,
+          'offset': offset,
+          'count': length,
+        });
+        final data = base64.decode(part['data'] as String);
+        if (data.length != length) {
+          throw NetworkError('short read: ${data.length} of $length');
+        }
+        return data;
+      } on TdError catch (e) {
+        if (attempt == 0 && isFileReferenceExpired(e)) continue;
+        throw channelErrorOf(e);
+      } on StateError catch (e) {
+        throw NetworkError(e.message);
+      }
+    }
+  }
+
+  @override
+  Future<Uint8List> downloadDocument(int msgId) async =>
+      readRange(msgId, 0, await documentSize(msgId));
+
+  @override
+  Future<List<int>> copyMessages(List<int> ids, int toChatId) async {
+    _checkBatch(ids);
+    if (ids.isEmpty) return const [];
+    final r = await _call({
+      '@type': 'forwardMessages',
+      'chat_id': toChatId,
+      'from_chat_id': chatId,
+      'message_ids': ids,
+      'send_copy': true,
+      'remove_caption': false,
+    });
+    final temps = (r['messages'] as List).cast<TdObject?>();
+    if (temps.any((m) => m == null)) {
+      throw const ChannelNotFound('a message could not be copied');
+    }
+    return [for (final m in temps) (await _awaitSent(m!))['id'] as int];
+  }
+
+  @override
+  Future<String> createInviteLink() async {
+    final r = await _call({
+      '@type': 'createChatInviteLink',
+      'chat_id': chatId,
+      'name': '',
+      'expiration_date': 0,
+      'member_limit': 0,
+      'creates_join_request': false,
+    });
+    return r['invite_link'] as String;
+  }
+
+  @override
+  Future<List<AccountSession>> activeSessions() async {
+    final r = await _call({'@type': 'getActiveSessions'});
+    return [
+      for (final s in (r['sessions'] as List).cast<TdObject>())
+        AccountSession(
+          id: int.parse('${s['id']}'),
+          applicationName: (s['application_name'] ?? '') as String,
+          deviceModel: (s['device_model'] ?? '') as String,
+          platform: (s['platform'] ?? '') as String,
+          isCurrent: (s['is_current'] ?? false) as bool,
+          lastActiveDate: (s['last_active_date'] ?? 0) as int,
+        ),
+    ];
+  }
+
+  @override
+  Future<void> terminateSession(int sessionId) =>
+      _call({'@type': 'terminateSession', 'session_id': sessionId});
+
+  @override
+  Stream<ChannelEntry> get newMessages => _new.stream;
+
+  @override
+  Future<int> topMessageId() async {
+    final chat = await _call({'@type': 'getChat', 'chat_id': chatId});
+    final last = chat['last_message'] as TdObject?;
+    return last == null ? 0 : last['id'] as int;
+  }
+
+  @override
+  Future<void> close() async {
+    if (_closed) return;
+    if (_opened && !client.isClosed) {
+      try {
+        await client.send({'@type': 'closeChat', 'chat_id': chatId});
+      } on Object {
+        // Closing anyway.
+      }
+    }
+    _closed = true;
+    await _updates.cancel();
+    for (final c in _sending.values) {
+      c.completeError(const NetworkError('backend closed'));
+    }
+    _sending.clear();
+    await _new.close();
+    if (ownsClient) await client.close();
+  }
+
+  static void _checkBatch(List<int> ids) {
+    if (ids.length > StorageChannel.batch) {
+      throw ArgumentError('at most ${StorageChannel.batch} ids at once');
+    }
+  }
+
+  /// A TDLib `message` as a [ChannelEntry].
+  static ChannelEntry entryOf(TdObject m) {
+    final content = m['content'] as TdObject;
+    String? text, fileName, caption;
+    switch (content['@type']) {
+      case 'messageText':
+        text = (content['text'] as TdObject)['text'] as String;
+      case 'messageDocument':
+        fileName = (content['document'] as TdObject)['file_name'] as String;
+        final c = content['caption'] as TdObject?;
+        final t = c?['text'] as String?;
+        caption = (t == null || t.isEmpty) ? null : t;
+    }
+    return ChannelEntry(
+      id: m['id'] as int,
+      date: m['date'] as int,
+      text: text,
+      fileName: fileName,
+      caption: caption,
+      pinned: (m['is_pinned'] ?? false) as bool,
+    );
+  }
+}
+
+/// Creates the storage channel (`createNewSupergroupChat`, `is_channel`),
+/// used only by `init`. Returns its `chat_id`.
+Future<int> createStorageChannel(TdClient client, String title) async {
+  try {
+    final chat = await client.send({
+      '@type': 'createNewSupergroupChat',
+      'title': title,
+      'is_forum': false,
+      'is_channel': true,
+      'description': '',
+      'message_auto_delete_time': 0,
+      'for_import': false,
+    });
+    return chat['id'] as int;
+  } on TdError catch (e) {
+    throw channelErrorOf(e);
+  }
+}

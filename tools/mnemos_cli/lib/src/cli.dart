@@ -1,0 +1,543 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_tdlib/mnemos_tdlib.dart';
+import 'package:sodium/sodium_sumo.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+import 'disk_channel.dart';
+import 'file_io.dart';
+
+const usage = '''
+Mnemos command-line tool (developer tool, docs/ARCHITECTURE.md section 8).
+
+  mnemos [options] <command> [arguments]
+
+Channel (one of):
+  --channel-dir <dir>   channel kept in a folder (demonstration, no network)
+  --account <label>     Telegram test-server account from test_accounts.json
+
+Options:
+  --data <dir>          this device's data (database, keys, logs)
+  --chat-id <id>        channel of an existing storage (TDLib, first run of
+                        another device)
+
+Commands:
+  init                  create a storage in an empty channel
+  login                 log the account in (TDLib); codes are typed by you
+  put <local> [folder]  upload a file or a folder into [folder]
+  ls [path]             list a folder
+  get <path> <dest>     download a file
+  sync                  read the channel and send own operations
+  fsck                  integrity check
+  snapshot              publish an index snapshot
+
+The storage password comes from MNEMOS_PASSWORD or is asked for.
+''';
+
+/// Wrong arguments or state; printed without a stack.
+final class CliError implements Exception {
+  const CliError(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+final class CliOptions {
+  CliOptions({
+    required this.command,
+    required this.rest,
+    required this.dataDir,
+    this.channelDir,
+    this.account,
+    this.chatId,
+  });
+  final String command;
+  final List<String> rest;
+  final String dataDir;
+  final String? channelDir;
+  final String? account;
+  final int? chatId;
+}
+
+String _defaultDataDir(Map<String, String> env, String name) {
+  final sep = Platform.pathSeparator;
+  final base =
+      env['LOCALAPPDATA'] ?? '${env['HOME'] ?? '.'}$sep.local${sep}share';
+  return '$base${sep}mnemos-dev${sep}cli-data$sep$name';
+}
+
+CliOptions parseArgs(List<String> args, Map<String, String> env) {
+  String? channelDir, account, data, chatId;
+  final positional = <String>[];
+  for (var i = 0; i < args.length; i++) {
+    final a = args[i];
+    String value() {
+      if (i + 1 >= args.length) throw CliError('$a needs a value');
+      return args[++i];
+    }
+
+    switch (a) {
+      case '--channel-dir':
+        channelDir = value();
+      case '--account':
+        account = value();
+      case '--data':
+        data = value();
+      case '--chat-id':
+        chatId = value();
+      case '-h' || '--help':
+        throw const CliError(usage);
+      default:
+        if (a.startsWith('--')) throw CliError('unknown option $a\n\n$usage');
+        positional.add(a);
+    }
+  }
+  if (positional.isEmpty) throw const CliError(usage);
+  if ((channelDir == null) == (account == null)) {
+    throw const CliError('give exactly one of --channel-dir and --account');
+  }
+  final name = account == null
+      ? 'demo'
+      : account.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-');
+  return CliOptions(
+    command: positional.first,
+    rest: positional.sublist(1),
+    dataDir: data ?? _defaultDataDir(env, name),
+    channelDir: channelDir,
+    account: account,
+    chatId: chatId == null
+        ? null
+        : int.tryParse(chatId) ?? (throw const CliError('bad --chat-id')),
+  );
+}
+
+/// `state.json` of a data folder: which storage, which device, which chat.
+final class _State {
+  _State(this.file);
+  final File file;
+  Uint8List? storageId;
+  Uint8List? deviceId;
+  int? chatId;
+
+  bool get initialised => storageId != null;
+
+  void load() {
+    if (!file.existsSync()) return;
+    final j = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+    storageId = hexDecode(j['storage_id'] as String);
+    deviceId = hexDecode(j['device_id'] as String);
+    chatId = j['chat_id'] as int?;
+  }
+
+  void save() {
+    file.parent.createSync(recursive: true);
+    file.writeAsStringSync(
+      jsonEncode({
+        'storage_id': hexOf(storageId!),
+        'device_id': hexOf(deviceId!),
+        'chat_id': ?chatId,
+      }),
+      flush: true,
+    );
+  }
+}
+
+/// Questions the tool asks on the terminal.
+abstract interface class CliPrompts implements LoginPrompts {
+  Future<String> storagePassword();
+}
+
+final class TerminalPrompts implements CliPrompts {
+  const TerminalPrompts();
+
+  String _read(String prompt, {bool secret = false}) {
+    stdout.write(prompt);
+    final echo = stdin.hasTerminal && secret;
+    if (echo) stdin.echoMode = false;
+    try {
+      return stdin.readLineSync(encoding: utf8)?.trim() ?? '';
+    } finally {
+      if (echo) {
+        stdin.echoMode = true;
+        stdout.writeln();
+      }
+    }
+  }
+
+  @override
+  Future<String> storagePassword() async =>
+      _read('Storage password: ', secret: true);
+
+  @override
+  Future<String> phoneNumber() async =>
+      _read('Phone number (international format): ');
+
+  @override
+  Future<String> code() async => _read('Login code: ');
+
+  @override
+  Future<String> password(String hint) async => _read(
+    hint.isEmpty ? 'Cloud password: ' : 'Cloud password (hint: $hint): ',
+    secret: true,
+  );
+}
+
+/// Runs one command. Returns the exit code.
+Future<int> runCli(
+  List<String> args, {
+  StringSink? out,
+  StringSink? err,
+  Map<String, String>? environment,
+  CliPrompts prompts = const TerminalPrompts(),
+  KeysService Function(CryptoPrimitives)? keysService,
+}) async {
+  final o = out ?? stdout;
+  final e = err ?? stderr;
+  final env = environment ?? Platform.environment;
+  try {
+    final opts = parseArgs(args, env);
+    await _Run(opts, env, o, prompts, keysService).run();
+    return 0;
+  } on CliError catch (x) {
+    e.writeln(x.message);
+    return 64;
+  } on AccountRefused catch (x) {
+    e.writeln('account refused: ${x.message}');
+    return 65;
+  } on ChannelException catch (x) {
+    e.writeln('channel error: ${scrubText(x.toString())}');
+    return 69;
+  } on WrongPasswordException {
+    e.writeln('wrong storage password');
+    return 65;
+  }
+}
+
+final class _Run {
+  _Run(this.opts, this.env, this.out, this.prompts, this.keysServiceOf);
+
+  final CliOptions opts;
+  final Map<String, String> env;
+  final StringSink out;
+  final CliPrompts prompts;
+  final KeysService Function(CryptoPrimitives)? keysServiceOf;
+  final _sep = Platform.pathSeparator;
+
+  late final CryptoPrimitives crypto;
+  late final _State state = _State(File('${opts.dataDir}${_sep}state.json'));
+  TdJson? _td;
+
+  Future<void> run() async {
+    const known = {
+      'init',
+      'login',
+      'put',
+      'ls',
+      'get',
+      'sync',
+      'fsck',
+      'snapshot',
+    };
+    if (!known.contains(opts.command)) {
+      throw CliError('unknown command ${opts.command}\n\n$usage');
+    }
+    if (opts.command == 'login') return _login();
+    crypto = CryptoPrimitives(await SodiumSumoInit.init());
+    state.load();
+    // Without state.json, any command but init joins the storage of the
+    // channel as a new device.
+    if (opts.command == 'init' && state.initialised) {
+      throw const CliError('this data folder already has a storage');
+    }
+    final backend = await _openBackend();
+    try {
+      await _withProfile(backend);
+    } finally {
+      await backend.close();
+      await _td?.dispose();
+    }
+  }
+
+  // ------------------------------------------------------------- backend
+
+  Future<TdClient> _tdClient({bool login = false}) async {
+    final config = devSessionConfig(opts.account!, environment: env);
+    final td = _td = TdJson.open(libraryPath: env[tdjsonPathVariable]);
+    final client = await td.createClient();
+    try {
+      final id = await authorize(
+        client,
+        config,
+        prompts: login ? prompts : null,
+        login: login,
+      );
+      if (login) out.writeln('logged in; user id $id');
+    } catch (_) {
+      if (!client.isClosed) await client.close();
+      await td.dispose();
+      _td = null;
+      rethrow;
+    }
+    return client;
+  }
+
+  Future<void> _login() async {
+    if (opts.account == null) {
+      throw const CliError('login needs --account');
+    }
+    final client = await _tdClient(login: true);
+    await client.close();
+    await _td?.dispose();
+  }
+
+  Future<ChannelBackend> _openBackend() async {
+    if (opts.channelDir != null) {
+      return DiskChannelBackend.open(Directory(opts.channelDir!));
+    }
+    final client = await _tdClient();
+    var chatId = state.chatId ?? opts.chatId;
+    if (opts.command == 'init') {
+      chatId = await createStorageChannel(client, 'Mnemos');
+      state.chatId = chatId;
+    }
+    if (chatId == null) throw const CliError('no channel: give --chat-id');
+    state.chatId = chatId;
+    final temp = Directory('${opts.dataDir}${_sep}upload-tmp');
+    await TdlibChannelBackend.clearTemp(temp);
+    return TdlibChannelBackend.open(client, chatId: chatId, tempDir: temp);
+  }
+
+  // ------------------------------------------------------------- profile
+
+  Future<Uint8List> _password() async {
+    final fromEnv = env['MNEMOS_PASSWORD'];
+    final p = (fromEnv != null && fromEnv.isNotEmpty)
+        ? fromEnv
+        : await prompts.storagePassword();
+    if (p.isEmpty) throw const CliError('empty password');
+    return Uint8List.fromList(utf8.encode(p));
+  }
+
+  /// A random key kept in a file of the data folder (developer tool: the
+  /// app keeps its keys in the system key store, stage 3b).
+  Uint8List _keyFile(String name) {
+    final f = File('${opts.dataDir}$_sep$name');
+    if (f.existsSync()) return hexDecode(f.readAsStringSync().trim());
+    final k = crypto.randomBytes(32);
+    f.parent.createSync(recursive: true);
+    f.writeAsStringSync(hexOf(k), flush: true);
+    return k;
+  }
+
+  Database _openDb() {
+    final db = sqlite3.open('${opts.dataDir}${_sep}profile.db');
+    db.execute('PRAGMA key = "x\'${hexOf(_keyFile('db.key'))}\'"');
+    db.select('SELECT count(*) FROM sqlite_master'); // Fails on a wrong key.
+    return db;
+  }
+
+  Future<void> _withProfile(ChannelBackend backend) async {
+    final ks = keysServiceOf?.call(crypto) ?? KeysService(crypto);
+    final password = await _password();
+    final OpenedStorage opened;
+    if (opts.command == 'init') {
+      opened = await createStorage(
+        crypto: crypto,
+        channel: backend,
+        password: password,
+        keysService: ks,
+      );
+      state
+        ..storageId = opened.storageId
+        ..deviceId = crypto.randomBytes(16)
+        ..save();
+      final words = opened.recoveryKey!.toWords();
+      opened.recoveryKey!.dispose();
+      out
+        ..writeln('storage created')
+        ..writeln('recovery key (write it down, it is shown once):')
+        ..writeln('  ${words.sublist(0, 12).join(' ')}')
+        ..writeln('  ${words.sublist(12).join(' ')}');
+    } else {
+      opened = await openStorage(
+        crypto: crypto,
+        channel: backend,
+        password: password,
+        keysService: ks,
+      );
+      if (!state.initialised) {
+        state
+          ..storageId = opened.storageId
+          ..deviceId = crypto.randomBytes(16)
+          ..save();
+        out.writeln('joined the storage as a new device');
+      } else if (hexOf(opened.storageId) != hexOf(state.storageId!)) {
+        opened.keys.dispose();
+        throw const CliError('the channel holds another storage');
+      }
+    }
+    password.fillRange(0, password.length, 0);
+
+    final db = _openDb();
+    final host = CoreHost(crypto: crypto);
+    final diagKey = crypto.secureCopy(_keyFile('diag.key'));
+    final log = DiagLog(
+      crypto: crypto,
+      key: diagKey,
+      store: FileDiagStore(File('${opts.dataDir}${_sep}diag.log')),
+      nowMs: () => DateTime.now().millisecondsSinceEpoch,
+    );
+    final errors = <String>[];
+    final sub = host.events.listen((ev) {
+      if (ev is HostError) errors.add(ev.kind);
+      if (ev is SyncStopped) errors.add('sync stopped: ${ev.reason}');
+    });
+    try {
+      final profile = await host.openProfile(
+        ProfileConfig(
+          id: 'cli',
+          db: db,
+          sqlite: sqlite3,
+          backend: backend,
+          keys: opened.keys,
+          storageId: opened.storageId,
+          deviceId: state.deviceId!,
+          deviceName: 'mnemos_cli',
+          platform: Platform.operatingSystem,
+          appVersion: '0.0.1',
+          sources: (key) {
+            final f = File(key);
+            return f.existsSync() ? FileSource(f) : null;
+          },
+          sinks: (key, {required resumeAt}) =>
+              FileSink.open(key, resumeAt: resumeAt),
+          // A one-shot command: no reason to wait for more operations.
+          batchDelay: Duration.zero,
+          // The command is the user's explicit request (INVARIANTS.md #31).
+          policy: const TransferPolicy(
+            backupWifiOnly: false,
+            maintenanceWifiOnly: false,
+          ),
+          log: log,
+        ),
+      );
+      await _command(profile);
+      await profile.flush();
+      while (!profile.isIdle) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    } finally {
+      await sub.cancel();
+      await host.dispose();
+      log.dispose();
+      diagKey.dispose();
+      db.close();
+    }
+    if (errors.isNotEmpty) {
+      throw CliError('finished with errors: ${errors.toSet().join(', ')}');
+    }
+  }
+
+  // ------------------------------------------------------------ commands
+
+  Future<void> _command(Profile p) async {
+    final args = opts.rest;
+    switch (opts.command) {
+      case 'init':
+        await p.flush();
+        out.writeln('device registered');
+      case 'sync':
+        await p.sync();
+        out.writeln('synced; ${p.list('').length} items at the top');
+      case 'ls':
+        await p.sync();
+        final path = args.isEmpty ? '' : args.first;
+        for (final n in p.list(path)) {
+          out.writeln(
+            n.isFolder ? '${n.name}/' : '${n.name}\t${n.size ?? '?'} B',
+          );
+        }
+      case 'put':
+        if (args.isEmpty) throw const CliError('put <local> [folder]');
+        await p.sync();
+        final queued = _queueUploads(
+          p,
+          args[0],
+          args.length > 1 ? args[1] : '',
+        );
+        final done = await p.runTransfers();
+        out.writeln('uploaded $done of $queued files');
+        if (done != queued) throw const CliError('some uploads failed');
+      case 'get':
+        if (args.length != 2) throw const CliError('get <path> <dest>');
+        await p.sync();
+        final node = p.stat(args[0]);
+        if (node == null || node.isFolder) {
+          throw const CliError('no such file in the storage');
+        }
+        var dest = File(args[1]).absolute.path;
+        if (Directory(dest).existsSync()) dest = '$dest$_sep${node.name}';
+        p.download(args[0], dest);
+        final done = await p.runTransfers();
+        if (done == 0) throw const CliError('download failed');
+        out.writeln('saved ${node.size} B');
+      case 'fsck':
+        final r = await p.fsck();
+        out
+          ..writeln('damaged objects: ${r.damaged}')
+          ..writeln('adopted objects: ${r.adopted}')
+          ..writeln('leftover parts: ${r.leftoverParts}')
+          ..writeln('stale keys files: ${r.staleKeys}')
+          ..writeln('keys.bin pinned: ${r.keysPinned}')
+          ..writeln('snapshot pinned: ${r.snapshotPinned}')
+          ..writeln('sequence gaps: ${r.seqGaps}')
+          ..writeln('rollback: ${r.rollback}');
+      case 'snapshot':
+        await p.snapshotNow();
+        out.writeln('snapshot published');
+    }
+  }
+
+  int _queueUploads(Profile p, String local, String folder) {
+    final type = FileSystemEntity.typeSync(local);
+    String join(String a, String b) => a.isEmpty ? b : '$a/$b';
+    if (type == FileSystemEntityType.file) {
+      final f = File(local).absolute;
+      p.putFile(
+        f.path,
+        join(folder, f.uri.pathSegments.last),
+        mtimeMs: f.lastModifiedSync().millisecondsSinceEpoch,
+      );
+      return 1;
+    }
+    if (type != FileSystemEntityType.directory) {
+      throw const CliError('no such local file or folder');
+    }
+    final root = Directory(local).absolute;
+    final rootName = root.uri.pathSegments.where((s) => s.isNotEmpty).last;
+    var n = 0;
+    final files =
+        root
+            .listSync(recursive: true, followLinks: false)
+            .whereType<File>()
+            .toList()
+          ..sort((a, b) => a.path.compareTo(b.path));
+    for (final f in files) {
+      final rel = f.path
+          .substring(root.path.length)
+          .replaceAll(r'\', '/')
+          .replaceFirst(RegExp('^/+'), '');
+      p.putFile(
+        f.path,
+        join(join(folder, rootName), rel),
+        mtimeMs: f.lastModifiedSync().millisecondsSinceEpoch,
+      );
+      n++;
+    }
+    return n;
+  }
+}

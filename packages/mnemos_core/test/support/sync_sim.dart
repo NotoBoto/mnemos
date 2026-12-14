@@ -11,154 +11,25 @@ import 'package:sqlite3/sqlite3.dart';
 
 import 'crypto_env.dart';
 
-/// A shared channel and the master keys of the storage (the "user"). It
-/// is also the [StorageChannel] of the stage-2c maintenance code.
-final class SimNet implements StorageChannel {
-  SimNet({int seed = 1}) : rnd = Random(seed) {
+/// A shared channel and the master keys of the storage (the "user"). The
+/// channel is the stage-2d [InMemoryChannelBackend]; it is also the
+/// [StorageChannel] of the stage-2c maintenance code.
+class SimNet extends InMemoryChannelBackend {
+  SimNet({int seed = 1}) : super(random: Random(seed)) {
     storageId = bytes(16);
     masters[1] = bytes(32);
   }
 
-  final Random rnd;
   late final Uint8List storageId;
-  final List<ChannelMessage> messages = [];
   final Map<String, Uint8List> blocks = {};
-
-  /// Document contents by message id.
-  final Map<int, Uint8List> documents = {};
-  final Set<int> pinned = {};
-
-  /// Every deleted message id (for assertions).
-  final List<int> deleted = [];
 
   /// MK bytes by version, as the user could unlock them with the password.
   final Map<int, Uint8List> masters = {};
-
-  /// Telegram server clock (seconds). Every message gets a later date.
-  int clock = 1765700000;
 
   Uint8List bytes(int n) =>
       Uint8List.fromList(List<int>.generate(n, (_) => rnd.nextInt(256)));
 
   Uint8List id() => bytes(16);
-
-  int get top => messages.isEmpty ? 0 : messages.last.id;
-
-  int _lastId = 0;
-
-  int post(
-    String? text, {
-    int advance = 1,
-    String? fileName,
-    String? caption,
-    Uint8List? bytes,
-  }) {
-    clock += advance;
-    // Ids grow, not always by one, and are never reused after a deletion.
-    final id = (_lastId > top ? _lastId : top) + 1 + rnd.nextInt(3);
-    _lastId = id;
-    messages.add(
-      ChannelMessage(
-        id: id,
-        date: clock,
-        text: text,
-        fileName: fileName,
-        caption: caption,
-      ),
-    );
-    if (bytes != null) documents[id] = bytes;
-    return id;
-  }
-
-  ChannelEntry _entry(ChannelMessage m) => ChannelEntry(
-    id: m.id,
-    date: m.date,
-    text: m.text,
-    fileName: m.fileName,
-    caption: m.caption,
-    pinned: pinned.contains(m.id),
-  );
-
-  ChannelMessage? byId(int id) => messages.where((m) => m.id == id).firstOrNull;
-
-  // ------------------------------------------------------- StorageChannel
-
-  @override
-  Future<int> sendDocument(
-    String fileName,
-    Uint8List bytes, {
-    String? caption,
-  }) async => post(null, fileName: fileName, caption: caption, bytes: bytes);
-
-  /// Test hook: changes what a download returns (a damaged transfer).
-  Uint8List Function(int msgId, Uint8List bytes)? onDownload;
-
-  @override
-  Future<Uint8List> downloadDocument(int msgId) async {
-    final b = documents[msgId];
-    if (b == null || byId(msgId) == null) {
-      throw StateError('no document $msgId');
-    }
-    final hook = onDownload;
-    return hook == null ? b : hook(msgId, Uint8List.fromList(b));
-  }
-
-  @override
-  Future<void> editCaption(int msgId, String caption) async {
-    final i = messages.indexWhere((m) => m.id == msgId);
-    final m = messages[i];
-    messages[i] = ChannelMessage(
-      id: m.id,
-      date: m.date,
-      text: m.text,
-      fileName: m.fileName,
-      caption: caption,
-    );
-  }
-
-  @override
-  Future<void> setPinned(int msgId, {required bool pinned}) async {
-    if (pinned) {
-      this.pinned.add(msgId);
-    } else {
-      this.pinned.remove(msgId);
-    }
-  }
-
-  @override
-  Future<List<int>> pinnedMessages() async => [
-    for (final m in messages)
-      if (pinned.contains(m.id)) m.id,
-  ];
-
-  @override
-  Future<List<ChannelEntry?>> getMessages(List<int> ids) async {
-    if (ids.length > StorageChannel.batch) throw StateError('batch too big');
-    return [
-      for (final id in ids)
-        if (byId(id) case final m?) _entry(m) else null,
-    ];
-  }
-
-  @override
-  Future<List<ChannelEntry>> history({
-    int afterId = 0,
-    int limit = StorageChannel.batch,
-  }) async => [
-    for (final m in messages.where((m) => m.id > afterId).take(limit))
-      _entry(m),
-  ];
-
-  @override
-  Future<void> deleteMessages(List<int> ids) async {
-    if (ids.length > StorageChannel.batch) throw StateError('batch too big');
-    for (final id in ids) {
-      if (messages.any((m) => m.id == id)) deleted.add(id);
-      messages.removeWhere((m) => m.id == id);
-      documents.remove(id);
-      pinned.remove(id);
-    }
-  }
 
   /// A file part or other document (apply does not read it).
   int postDocument() => post(null);

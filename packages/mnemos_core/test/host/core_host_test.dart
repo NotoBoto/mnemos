@@ -1,0 +1,466 @@
+// The core host (docs/ARCHITECTURE.md 3): storage creation and opening,
+// profiles, commands and queries, sync on events, journal blocks, fresh
+// messages for the clock check (SYNC-5.7-c, carried over from 2c), errors
+// caught into the diagnostic log, and the bait test of the log
+// (MNEMOS_REQUIREMENTS.md 8.6).
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:sqlite3/sqlite3.dart';
+import 'package:test/test.dart';
+
+import '../support/baits.dart';
+import '../support/crypto_env.dart';
+
+const day = 24 * 3600;
+
+void main() {
+  setUpAll(initCrypto);
+
+  late InMemoryChannelBackend channel;
+  late CoreHost host;
+  late int nowMs;
+  late Map<String, LocalSource> files;
+  late Map<String, MemorySink> sinks;
+  final dbs = <Database>[];
+  final events = <HostEvent>[];
+  StreamSubscription<HostEvent>? sub;
+
+  setUp(() {
+    channel = InMemoryChannelBackend(random: null);
+    nowMs = channel.clock * 1000;
+    host = CoreHost(crypto: crypto, nowMs: () => nowMs, sleep: (_) async {});
+    files = {};
+    sinks = {};
+    events.clear();
+    sub = host.events.listen(events.add);
+  });
+
+  tearDown(() async {
+    await sub?.cancel();
+    await host.dispose();
+    for (final d in dbs) {
+      d.close();
+    }
+    dbs.clear();
+  });
+
+  Future<OpenedStorage> create() => createStorage(
+    crypto: crypto,
+    channel: channel,
+    password: pw('correct horse battery'),
+    keysService: fastKeys(),
+  );
+
+  Future<Profile> open(
+    String id,
+    OpenedStorage s, {
+    InMemoryChannelBackend? on,
+    DiagLog? log,
+  }) {
+    final db = sqlite3.openInMemory();
+    dbs.add(db);
+    return host.openProfile(
+      ProfileConfig(
+        id: id,
+        db: db,
+        sqlite: sqlite3,
+        backend: on ?? channel,
+        keys: s.keys,
+        storageId: s.storageId,
+        deviceId: crypto.randomBytes(16),
+        deviceName: id,
+        sources: (k) => files[k],
+        sinks: (k, {required resumeAt}) async =>
+            sinks.putIfAbsent(k, MemorySink.new),
+        batchDelay: Duration.zero,
+        log: log,
+      ),
+    );
+  }
+
+  Future<OpenedStorage> join() => openStorage(
+    crypto: crypto,
+    channel: channel,
+    password: pw('correct horse battery'),
+    keysService: fastKeys(),
+  );
+
+  test('one host per process', () {
+    expect(() => CoreHost(crypto: crypto), throwsStateError);
+  });
+
+  test('a storage is created in an empty channel and opened with the '
+      'password', () async {
+    final s = await create();
+    expect(s.recoveryKey, isNotNull);
+    expect(channel.pinned, hasLength(2)); // notice and keys.bin
+    final j = await join();
+    expect(j.storageId, s.storageId);
+    expect(j.keysHash, s.keysHash);
+    await expectLater(
+      openStorage(
+        crypto: crypto,
+        channel: channel,
+        password: pw('wrong password here'),
+        keysService: fastKeys(),
+      ),
+      throwsA(isA<WrongPasswordException>()),
+    );
+    await expectLater(create(), throwsStateError); // not empty
+    s.keys.dispose();
+    j.keys.dispose();
+    s.recoveryKey!.dispose();
+  });
+
+  test('two devices: folders, upload, download, rename, trash', () async {
+    final s = await create();
+    final a = await open('A', s);
+    await a.flush();
+    final b = await open('B', await join());
+    await b.flush();
+    final data = patternBytes(2 * 1024 * 1024 + 3, 4);
+    files['k1'] = MemorySource(data);
+    a.putFile('k1', 'Photos/2026/img.jpg');
+    expect(await a.runTransfers(), 1);
+    await b.sync();
+    expect(b.list('Photos/2026').single.name, 'img.jpg');
+    expect(b.stat('Photos/2026/img.jpg')!.size, data.length);
+    b.download('Photos/2026/img.jpg', 'out');
+    await b.runTransfers();
+    expect(Uint8List.fromList(sinks['out']!.bytes), data);
+
+    b.rename('Photos/2026/img.jpg', 'beach.jpg');
+    b.trash('Photos/2026');
+    await b.flush();
+    await a.sync();
+    expect(a.list('Photos'), isEmpty);
+    expect(a.stat('Photos/2026/beach.jpg', includeTrashed: true), isNotNull);
+    expect(a.engine.stateHash(), b.engine.stateHash());
+    expect(events.whereType<SyncProgress>(), isNotEmpty);
+  });
+
+  test('profiles are independent (own channel, database, keys)', () async {
+    final s1 = await create();
+    final other = InMemoryChannelBackend(random: null, chatId: -1002);
+    final s2 = await createStorage(
+      crypto: crypto,
+      channel: other,
+      password: pw('another long password'),
+      keysService: fastKeys(),
+    );
+    final p1 = await open('one', s1);
+    final p2 = await open('two', s2, on: other);
+    p1.mkdirs('only-in-one');
+    p2.mkdirs('only-in-two');
+    await p1.flush();
+    await p2.flush();
+    expect(p1.list('').map((n) => n.name), ['only-in-one']);
+    expect(p2.list('').map((n) => n.name), ['only-in-two']);
+    expect(host.profiles, hasLength(2));
+    await host.closeProfile('one');
+    expect(host.profile('one'), isNull);
+  });
+
+  test('a big burst of operations goes as a journal block', () async {
+    final s = await create();
+    final a = await open('A', s);
+    for (var i = 0; i < 120; i++) {
+      a.mkdirs('folder number $i with a rather long name to fill the record');
+    }
+    await a.flush();
+    final b = await open('B', await join());
+    await b.flush();
+    expect(b.list(''), hasLength(120));
+    expect(b.engine.stateHash(), a.engine.stateHash());
+  });
+
+  group('fresh messages and the clock (SYNC-5.7-c, SYNC-5.7-b)', () {
+    test('history alone does not trust the clock; a live message and an '
+        'own confirmed send do', () async {
+      final s = await create();
+      // Old history: the device joins a week later.
+      channel.clock += 7 * day;
+      nowMs = channel.clock * 1000;
+      final a = await open('A', s);
+      await a.sync();
+      // Its own device.register went out: the confirmed send is fresh.
+      expect(a.maintenance.clockTrusted(nowMs ~/ 1000), isTrue);
+
+      final b = await open('B', await join());
+      await b.flush(); // B's own device.register: fresh now
+      expect(b.maintenance.clockTrusted(nowMs ~/ 1000), isTrue);
+      // Two hours later. Messages reach the channel while B is not
+      // connected: B reads them from history only.
+      channel.clock += 2 * 3600;
+      nowMs = channel.clock * 1000;
+      channel.online = false;
+      final missed = channel.post(null);
+      channel.online = true;
+      await b.sync();
+      expect(b.engine.sql.local('fresh_msg'), isNotNull);
+      expect(b.engine.appliedUpto, greaterThanOrEqualTo(missed));
+      expect(
+        b.maintenance.clockTrusted(nowMs ~/ 1000),
+        isFalse,
+        reason: 'history alone does not refresh the clock check',
+      );
+      // Another device writes: the message arrives live.
+      a.mkdirs('x');
+      await a.flush();
+      expect(b.maintenance.clockTrusted(nowMs ~/ 1000), isTrue);
+      // An hour later without news the clock is not trusted any more.
+      nowMs += 2 * 3600 * 1000;
+      expect(b.maintenance.clockTrusted(nowMs ~/ 1000), isFalse);
+    });
+
+    test('the trash is emptied by its term only with fresh messages', () async {
+      final s = await create();
+      final a = await open('A', s);
+      a.mkdirs('old');
+      await a.flush();
+      a.trash('old');
+      await a.flush();
+      // 31 days later; the channel was silent meanwhile.
+      channel.clock += 31 * day;
+      nowMs = channel.clock * 1000;
+      a.engine.sql.setLocal('fresh_msg', null);
+      expect(
+        await a.runMaintenance(unmeteredOrPc: true),
+        isNot(contains('node.purge')),
+      );
+      // Any confirmed own send (here: device.seen of this run) or live
+      // message makes the clock trusted: the next run purges.
+      channel.post(null); // someone posts: arrives live
+      final ops = await a.runMaintenance(unmeteredOrPc: true);
+      expect(ops, contains('node.purge'));
+      expect(a.stat('old', includeTrashed: true), isNull);
+    });
+  });
+
+  test('a failing background sync is logged (scrubbed) and reported', () async {
+    final store = MemoryDiagStore();
+    final log = DiagLog(
+      crypto: crypto,
+      key: crypto.randomKey(),
+      store: store,
+      nowMs: () => nowMs,
+    );
+    final s = await create();
+    final a = await open('A', s, log: log);
+    await a.flush();
+    channel.injectFailure(
+      const ChannelError(400, r'CHANNEL_INVALID at C:\Users\alice\x.db'),
+      op: 'history',
+    );
+    channel.post(null); // live message → sync → fails
+    await Future<void>.delayed(Duration.zero);
+    await a.sync().catchError((_) {});
+    expect(
+      events.whereType<HostError>().map((e) => e.kind),
+      contains('channel'),
+    );
+    final r = log.report();
+    expect(r, contains('task failed'));
+    expect(r, isNot(contains('alice')));
+    log.dispose();
+  });
+
+  test('bait test: the log of upload, sharing link, login and a crash with '
+      'a path holds none of the known strings (INVARIANTS.md #25)', () async {
+    final store = MemoryDiagStore();
+    final log = DiagLog(
+      crypto: crypto,
+      key: crypto.randomKey(),
+      store: store,
+      nowMs: () => nowMs,
+    );
+    final s = await create();
+    final a = await open('A', s, log: log);
+    files[baits[2]] = MemorySource(patternBytes(1000));
+    a.putFile(baits[2], '${baits[1]}/${baits[0]}');
+    await a.runTransfers();
+    // Login and sharing code of the app log through the wrappers.
+    log.info('login', {
+      'phone': Redact.phone(baits[6]),
+      'chat': Redact.chat(baits[7]),
+    });
+    log.info('share link created', {'link': Redact.link(baits[8])});
+    // A crash whose message carries a path and a file name.
+    try {
+      throw StateError(
+        'cannot read ${baits[3]} (${baits[4]}) for ${baits[0]} '
+        'token ${baits[11]} key ${baits[10]}',
+      );
+    } on StateError catch (e, st) {
+      log.error('crash', e, st);
+    }
+    final report = log.report();
+    expect(report, contains('upload queued'));
+    expectNoBaits(report);
+    log.dispose();
+  });
+  test('SYNC-7.3-c by range reads: a big file is checked by the first and '
+      'last segment of each part, a small one by its cid', () async {
+    final s = await create();
+    final a = await open('A', s);
+    files['big'] = MemorySource(patternBytes(60 * 1024 * 1024, 2));
+    files['small'] = MemorySource(patternBytes(3 * 1024 * 1024 + 5, 3));
+    a.putFile('big', 'big.bin');
+    a.putFile('small', 'small.bin');
+    expect(await a.runTransfers(), 2);
+    final big = a.stat('big.bin')!.objectId!;
+    final small = a.stat('small.bin')!.objectId!;
+
+    var before = channel.bytesReceived;
+    expect(await a.maintenance.verifyForFreeSpace(big), isTrue);
+    expect(
+      channel.bytesReceived - before,
+      lessThan(3 * 1024 * 1024),
+      reason: 'header, first and last segment only',
+    );
+    expect(channel.calls['download'], isNull, reason: 'no whole-part reads');
+
+    before = channel.bytesReceived;
+    expect(await a.maintenance.verifyForFreeSpace(small), isTrue);
+    expect(channel.bytesReceived - before, greaterThan(3 * 1024 * 1024));
+
+    // A damaged last segment fails the check.
+    channel.onDownload = (id, b) {
+      if (b.length > 1000) b[b.length - 1] ^= 1;
+      return b;
+    };
+    a.engine.sql.exec('DELETE FROM verified_objects');
+    expect(await a.maintenance.verifyForFreeSpace(big), isFalse);
+    expect(await a.maintenance.verifyForFreeSpace(small), isFalse);
+    expect(a.engine.sql.exists('SELECT 1 FROM verified_objects'), isFalse);
+  });
+
+  test('maintenance schedule: integrity check weekly, compaction not on '
+      'the first run, requests paced by FLOOD_WAIT', () async {
+    final s = await create();
+    final a = await open('A', s);
+    await a.flush();
+    await a.runMaintenance(unmeteredOrPc: true);
+    final fscks = channel.calls['top'];
+    expect(fscks, isNotNull, reason: 'the first run checks integrity');
+    expect(a.engine.sql.local('compact_from_s'), nowMs ~/ 1000);
+    expect(
+      a.engine.pendingOps().where((o) => o.type == 'history.compact'),
+      isEmpty,
+    );
+
+    nowMs += 3 * day * 1000;
+    await a.runMaintenance(unmeteredOrPc: true);
+    expect(channel.calls['top'], fscks, reason: 'not again within 7 days');
+    nowMs += 5 * day * 1000;
+    await a.runMaintenance(unmeteredOrPc: true);
+    expect(channel.calls['top'], greaterThan(fscks!));
+
+    // Snapshot uploads go through the scheduler: FLOOD_WAIT is waited out.
+    channel.injectFailure(const FloodWait(3), op: 'sendDocument');
+    await a.snapshotNow();
+    expect(a.scheduler.floodWaits, 1);
+  });
+
+  test('lost or stolen (7.5): device.retire, Mnemos sessions offered for '
+      'ending, main key rotation advised', () async {
+    final s = await create();
+    final a = await open('A', s);
+    await a.flush();
+    final b = await open('B', await join());
+    await b.flush();
+    await a.sync();
+    AccountSession session(int id, String app, {bool current = false}) =>
+        AccountSession(
+          id: id,
+          applicationName: app,
+          deviceModel: 'm',
+          platform: 'p',
+          isCurrent: current,
+          lastActiveDate: 0,
+        );
+    channel.sessions.addAll([
+      session(1, 'Mnemos', current: true),
+      session(2, 'Mnemos'),
+      session(3, 'Telegram Desktop'),
+    ]);
+    expect(() => a.reportLostDevice(a.config.deviceId), throwsArgumentError);
+    final r = await a.reportLostDevice(b.config.deviceId);
+    expect(r.sessions.map((x) => x.id), [2]);
+    expect(r.rotateMainKey, isTrue);
+    await a.terminateSession(2);
+    expect(channel.terminated, [2]);
+    expect(
+      a.engine.sql.exists(
+        'SELECT 1 FROM devices WHERE device_id = ? AND retired = 1',
+        [b.config.deviceId],
+      ),
+      isTrue,
+    );
+  });
+  test('a failing open-time sync does not hang callers in another zone; '
+      'the profile goes idle', () async {
+    final s = await create();
+    channel.injectFailure(const NetworkError('down'), op: 'history', times: 50);
+    final a = await open('A', s);
+    // Joins the sync started by the background task (a guarded zone).
+    await expectLater(
+      a.flush().timeout(const Duration(seconds: 10)),
+      throwsA(isA<NetworkError>()),
+    );
+    await pumpEventQueue();
+    expect(a.isIdle, isTrue);
+    expect(events.whereType<HostError>(), isNotEmpty);
+    await host.closeProfile('A'); // must not hang either
+  });
+
+  test('a record left «sent» by an earlier run goes again after the '
+      'channel is read (SYNC-4.1-d)', () async {
+    final s = await create();
+    final db = sqlite3.openInMemory();
+    dbs.add(db);
+    final device = crypto.randomBytes(16);
+    ProfileConfig config(OpenedStorage st, InMemoryChannelBackend on) =>
+        ProfileConfig(
+          id: 'A',
+          db: db,
+          sqlite: sqlite3,
+          backend: on,
+          keys: st.keys,
+          storageId: st.storageId,
+          deviceId: device,
+          deviceName: 'A',
+          sources: (k) => files[k],
+          sinks: (k, {required resumeAt}) async =>
+              sinks.putIfAbsent(k, MemorySink.new),
+          batchDelay: Duration.zero,
+        );
+    var a = await host.openProfile(config(s, channel));
+    await a.flush();
+    // The run is cut off between marking the record sent and sending it.
+    a.engine.enqueue([
+      KnownOp('node.create', {
+        'node_id': newUuidV7(crypto, nowMs),
+        'parent_id': null,
+        'kind': 1,
+        'name': 'kept',
+        'modified_at': nowMs,
+      }),
+    ], nowMs: nowMs);
+    expect(a.engine.nextOutgoing(caughtUp: true, nowMs: nowMs), isNotNull);
+    final later = channel.reopen();
+    final keys = await join(); // before close: closing A closes channel
+    await host.closeProfile('A');
+
+    a = await host.openProfile(config(keys, later));
+    await a.flush();
+    expect(a.engine.pendingOps(), isEmpty, reason: 'sent and confirmed');
+    expect(a.list('').map((n) => n.name), contains('kept'));
+    expect(
+      later.messages.where((m) => m.text?.startsWith('μj1:') ?? false),
+      isNotEmpty,
+    );
+  });
+}
