@@ -62,12 +62,18 @@ PasswordCheck checkPassword(
 List<String> get passphraseWords => bip39English;
 
 /// Generated passphrase of [words] random English words (CRYPTO-4.1-e), e.g.
-/// «quiet orbit maple yellow harvest zone». Default 6 words = 66 bits.
+/// «quick orbit maple yellow harvest zone». Default 6 words = 66 bits.
+/// A phrase that fails [checkPassword] (e.g. one word repeated) is drawn
+/// again; that happens about once in 10^10 phrases.
 String generatePassphrase(RandomSource random, {int words = 6}) {
   if (words < 5 || words > 6) {
     throw ArgumentError.value(words, 'words', 'must be 5..6 (CRYPTO-4.1-e)');
   }
   final list = passphraseWords;
-  return [for (var i = 0; i < words; i++) list[random.uniform(list.length)]]
-      .join(' ');
+  while (true) {
+    final p = [
+      for (var i = 0; i < words; i++) list[random.uniform(list.length)],
+    ].join(' ');
+    if (checkPassword(p).ok) return p;
+  }
 }
