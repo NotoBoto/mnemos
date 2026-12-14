@@ -304,14 +304,25 @@ final class RulesV1 implements Rules {
     required Uint8List object,
     required int modifiedAt,
     required ApplyContext c,
+    Uint8List? conflictOf,
   }) {
     final existing = _node(id);
     if (existing == null) {
       final placed = _placeName(id, parent, name, true);
       _sql.exec(
         'INSERT INTO nodes(node_id, parent_id, kind, name, name_key, '
-        'object_id, created_at, modified_at) VALUES (?, ?, 2, ?, ?, ?, ?, ?)',
-        [id, parent, placed, nameKey(placed), object, c.date, modifiedAt],
+        'object_id, created_at, modified_at, conflict_of) '
+        'VALUES (?, ?, 2, ?, ?, ?, ?, ?, ?)',
+        [
+          id,
+          parent,
+          placed,
+          nameKey(placed),
+          object,
+          c.date,
+          modifiedAt,
+          conflictOf,
+        ],
       );
       _ftsSet(id, placed);
     } else if (existing.purged || !existing.isFile) {
@@ -697,6 +708,7 @@ final class RulesV1 implements Rules {
           object: object,
           modifiedAt: modifiedAt,
           c: c,
+          conflictOf: cur.id, // SYNC-5.4-c
         );
       default: // 'last' or a fresh edit
         _sql.exec(
@@ -839,6 +851,7 @@ final class RulesV1 implements Rules {
         object: o,
         modifiedAt: n.modifiedAt,
         c: c,
+        conflictOf: n.id, // SYNC-5.4-c
       );
       _sql.exec('DELETE FROM conflicts WHERE node_id = ? AND object_id = ?', [
         n.id,

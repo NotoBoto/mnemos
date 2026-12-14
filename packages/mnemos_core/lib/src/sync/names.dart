@@ -82,7 +82,8 @@ String uniqueName(
   }
 }
 
-/// SYNC-5.4-n: `stem (конфликт, <device> DD.MM).ext`, date in UTC from the
+/// SYNC-5.4-n: `stem (<device>, DD.MM).ext` (no words: user decision of
+/// 14.12.2026), date in UTC from the
 /// message date (seconds).
 String conflictCopyName(String name, String deviceName, int dateSeconds) {
   final d = DateTime.fromMillisecondsSinceEpoch(
@@ -92,7 +93,7 @@ String conflictCopyName(String name, String deviceName, int dateSeconds) {
   String two(int v) => v.toString().padLeft(2, '0');
   final (stem, ext) = splitExtension(name);
   final tail =
-      ' (конфликт, $deviceName ${two(d.day)}.${two(d.month)})'
+      ' ($deviceName, ${two(d.day)}.${two(d.month)})'
       '${ext == null ? '' : '.$ext'}';
   final room = maxNameLength - tail.length;
   if (room < 1) return _cutUtf16(stem + tail, maxNameLength);

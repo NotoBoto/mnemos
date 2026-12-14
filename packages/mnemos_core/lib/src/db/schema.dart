@@ -39,6 +39,7 @@ const List<SyncedTable> syncedTables = [
       'node_id', 'parent_id', 'kind', 'name', 'name_key', 'object_id', //
       'target_id', 'created_at', 'modified_at', 'starred', 'color',
       'description', 'hidden', 'archived', 'trashed_at', 'purged',
+      'conflict_of',
     ],
     ['node_id'],
   ),
@@ -161,7 +162,7 @@ CREATE TABLE nodes (
   created_at INTEGER NOT NULL, modified_at INTEGER NOT NULL,
   starred INTEGER NOT NULL DEFAULT 0, color INTEGER, description TEXT,
   hidden INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
-  trashed_at INTEGER, purged INTEGER NOT NULL DEFAULT 0
+  trashed_at INTEGER, purged INTEGER NOT NULL DEFAULT 0, conflict_of BLOB
 );
 CREATE INDEX nodes_parent ON nodes(parent_id, name_key);
 CREATE INDEX nodes_object ON nodes(object_id);

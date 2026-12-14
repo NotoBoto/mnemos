@@ -64,7 +64,7 @@ void main() {
     }
     final long = conflictCopyName('${'я' * 300}.txt', 'ПК', 0);
     expect(long.length, maxNameLength);
-    expect(long, endsWith(' (конфликт, ПК 01.01).txt'));
+    expect(long, endsWith(' (ПК, 01.01).txt'));
   });
 
   test('file-system names (SYNC-5.6-e)', () {

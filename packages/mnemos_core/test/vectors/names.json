@@ -217,13 +217,13 @@
    "name": "Отчёт.docx",
    "device": "Ноутбук",
    "date": 1765700000,
-   "result": "Отчёт (конфликт, Ноутбук 14.12).docx"
+   "result": "Отчёт (Ноутбук, 14.12).docx"
   },
   {
    "name": "notes",
    "device": "Phone",
    "date": 1767225599,
-   "result": "notes (конфликт, Phone 31.12)"
+   "result": "notes (Phone, 31.12)"
   }
  ],
  "file_system": [

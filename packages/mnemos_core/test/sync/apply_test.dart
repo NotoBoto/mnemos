@@ -321,7 +321,7 @@ void main() {
       expect(a.engine.sql.select('SELECT * FROM conflicts'), isEmpty);
     });
 
-    test('split makes a «(конфликт, …)» copy (SYNC-5.4-n)', () async {
+    test('split makes a «(device, DD.MM)» copy marked conflict_of (SYNC-5.4-n, SYNC-5.4-c)', () async {
       await parallelEdits();
       final copy = net.id();
       await a.run([
@@ -334,10 +334,51 @@ void main() {
       ]);
       await both();
       final name = nodeRow(a.engine.sql, copy)!['name']! as String;
-      expect(
-        name,
-        matches(RegExp(r'^doc \(конфликт, Телефон \d\d\.\d\d\)\.txt$')),
+      expect(name, matches(RegExp(r'^doc \(Телефон, \d\d\.\d\d\)\.txt$')));
+      expect(nodeRow(a.engine.sql, copy)!['conflict_of'], f);
+      expect(nodeRow(a.engine.sql, f)!['conflict_of'], isNull);
+      // A rename keeps the mark: the copy is known by data, not by name.
+      await a.run([
+        op('node.rename', {'node_id': copy, 'name': 'мой.txt'}),
+      ]);
+      expect(nodeRow(a.engine.sql, copy)!['conflict_of'], f);
+    });
+
+    test('copy names taken already get a deterministic suffix (SYNC-5.4-n, SYNC-5.6-d)', () async {
+      await a.run([
+        op('setting.set', {
+          'scope': 'profile',
+          'key': 'conflicts',
+          'value': 'copy',
+        }),
+      ]);
+      // The user named a file exactly like the copy will be named.
+      final mine = net.id(), om = net.id();
+      final copyName = conflictCopyName('doc.txt', 'Телефон', net.clock);
+      await a.run([objectAdd(net, om), fileNode(mine, null, copyName, om)]);
+      await b.pull();
+      // Two stale edits from the same device on the same day.
+      for (final _ in [1, 2]) {
+        final o = net.id();
+        await b.run([
+          objectAdd(net, o),
+          op('node.version', {
+            'node_id': f,
+            'object_id': o,
+            'base_object_id': o2, // never current: always stale
+            'modified_at': 4,
+          }),
+        ]);
+      }
+      await both();
+      final copies = a.engine.sql.select(
+        'SELECT name FROM nodes WHERE conflict_of = ? ORDER BY name',
+        [f],
       );
+      final stem = copyName.substring(0, copyName.length - 4);
+      expect(copies.map((r) => r['name']), ['$stem (2).txt', '$stem (3).txt']);
+      expect(nodeRow(a.engine.sql, mine)!['name'], copyName);
+      expect(a.hash, b.hash);
     });
 
     test('copy mode and last-wins mode come from the synced setting', () async {
@@ -352,7 +393,8 @@ void main() {
       await parallelEdits();
       expect(nodeRow(a.engine.sql, f)!['object_id'], o2);
       final copies = a.engine.sql.select(
-        "SELECT * FROM nodes WHERE name LIKE 'doc (конфликт%'",
+        'SELECT * FROM nodes WHERE conflict_of = ?',
+        [f],
       );
       expect(copies.single['object_id'], o3);
 
