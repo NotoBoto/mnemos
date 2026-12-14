@@ -111,6 +111,13 @@ jobs:
 
       - name: Package
         run: |
+          # Licenses of statically linked libraries (tools/tdlib/licenses/README.md).
+          lic=tools/tdlib/licenses
+          case "${{ matrix.target }}" in
+            android|web) cp "$lic/OpenSSL-1.1.txt" out/OPENSSL_LICENSE.txt ;;
+            windows) cp "$lic/OpenSSL-3.txt" out/OPENSSL_LICENSE.txt; cp "$lic/zlib.txt" out/ZLIB_LICENSE.txt ;;
+            apple) cp "$lic/OpenSSL-3.txt" out/OPENSSL_LICENSE.txt ;;
+          esac
           mkdir -p dist
           tar -czf "dist/tdlib-${{ matrix.target }}.tar.gz" -C out .
           tar -tzvf "dist/tdlib-${{ matrix.target }}.tar.gz"
