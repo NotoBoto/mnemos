@@ -1,0 +1,416 @@
+/// Snapshots in the channel (INDEX_SYNC_SPEC.md 6.2, 6.4, 7.4-c):
+/// when and who creates them, publishing with a checkpoint, keeping the
+/// last five, finding and choosing one for a new device, and rebuilding an
+/// own snapshot sealed with an old key after a rotation (SYNC-4.1-e).
+library;
+
+import 'dart:typed_data';
+
+import 'package:sqlite3/common.dart';
+
+import '../backend/storage_channel.dart';
+import '../crypto/bytes.dart';
+import '../crypto/errors.dart';
+import '../crypto/fk_wrap.dart';
+import '../crypto/primitives.dart' show wipe;
+import '../format/part_header.dart';
+import 'engine.dart';
+import 'object_io.dart';
+import 'ops.dart';
+import 'snapshot_file.dart';
+
+/// SYNC-6.2-a: a snapshot is due after this many operations…
+const int snapshotEveryOps = 1000;
+
+/// …or this long (seconds, by message dates) with changes.
+const int snapshotEverySeconds = 24 * 3600;
+
+/// Others than the preferred creator wait this long after it is due.
+const int snapshotFallbackSeconds = 6 * 3600;
+
+/// SYNC-6.2-b: snapshots kept in the channel.
+const int snapshotsKept = 5;
+
+/// A snapshot found in the channel: all its parts.
+final class SnapshotCandidate {
+  SnapshotCandidate({
+    required this.objectId,
+    required this.msgIds,
+    required this.partHashes,
+    required this.size,
+    required this.fkWrapped,
+  });
+
+  final Uint8List objectId;
+  final List<int> msgIds;
+  final List<Uint8List> partHashes;
+  final int size;
+  final Uint8List fkWrapped;
+
+  /// Position of the snapshot in the channel (its last part).
+  int get msgId => msgIds.last;
+
+  /// Key version of `fk_wrapped` (its first four bytes).
+  int get wrapVersion => ByteReader(fkWrapped).u32();
+}
+
+final class SnapshotService {
+  SnapshotService({
+    required this.engine,
+    required this.channel,
+    required this.sqlite,
+    this.appVersion = '0',
+  });
+
+  final SyncEngine engine;
+  final StorageChannel channel;
+  final CommonSqlite3 sqlite;
+  final String appVersion;
+
+  // ========================================================== 6.2: when
+
+  /// SYNC-6.2-a: more than 1000 operations since the last snapshot, or more
+  /// than 24 hours (by message dates) with changes.
+  bool get isDue {
+    final ops = engine.opsSinceSnapshot;
+    if (ops > snapshotEveryOps) return true;
+    final last = (engine.sql.local('last_snapshot_date') as int?) ?? 0;
+    return ops > 0 && engine.lastAppliedDate - last > snapshotEverySeconds;
+  }
+
+  /// SYNC-6.2-a: the active device with the smallest `device_id` creates
+  /// snapshots when it is on an unmetered network or a PC; the others only
+  /// when none appeared for 6 hours after it was due ([dueForSeconds]).
+  bool shouldCreate({required bool unmeteredOrPc, required int dueForSeconds}) {
+    if (!isDue || !engine.snapshotAllowed) return false;
+    final first = engine.sql.one(
+      'SELECT device_id FROM devices WHERE retired = 0 ORDER BY device_id '
+      'LIMIT 1',
+    )?['device_id'];
+    final preferred = first is Uint8List && bytesEqual(first, engine.deviceId);
+    if (preferred) return unmeteredOrPc;
+    return dueForSeconds > snapshotFallbackSeconds;
+  }
+
+  // ======================================================= 6.2: publish
+
+  /// Builds, uploads and pins a snapshot of the confirmed state, unpins the
+  /// previous one, queues its `checkpoint` and removes snapshots beyond the
+  /// last five (SYNC-6.1-a, 6.2-b). Returns the uploaded object.
+  Future<UploadedObject> publish() async {
+    final upto = engine.appliedUpto;
+    final hash = engine.stateHash();
+    final gz = engine.buildSnapshot(sqlite, appVersion: appVersion);
+    final up = await uploadObject(
+      crypto: engine.crypto,
+      keys: engine.keys,
+      channel: channel,
+      type: ObjectType.indexSnapshot,
+      data: gz,
+      mime: 'application/octet-stream',
+      mtimeMs: engine.lastAppliedDate * 1000,
+    );
+    wipe(up.fk);
+    final previous = await _pinnedSnapshotMessages();
+    await channel.setPinned(up.parts.first.msgId, pinned: true);
+    for (final id in previous) {
+      if (!_isCompactionSnapshotMsg(id)) {
+        await channel.setPinned(id, pinned: false);
+      }
+    }
+    final wrapVersion = engine.keys.currentVersion;
+    _rememberOwn(up, wrapVersion);
+    engine.enqueue([
+      KnownOp('checkpoint', {
+        'upto_msg': upto,
+        'rules_version': engine.rulesVersion,
+        'state_hash': hash,
+      }),
+    ], nowMs: 0);
+    engine.noteSnapshotMade();
+    engine.sql.exec(
+      'UPDATE channel_snapshots SET applied_upto = ? WHERE object_id = ?',
+      [upto, up.objectId],
+    );
+    return up;
+  }
+
+  void _rememberOwn(UploadedObject up, int wrapVersion) {
+    final list = _ownSnapshots();
+    list.add([up.objectId, up.parts.map((p) => p.msgId).toList(), wrapVersion]);
+    engine.sql.setLocal('own_snapshots', list);
+  }
+
+  List<List<Object?>> _ownSnapshots() => [
+    for (final e in (engine.sql.local('own_snapshots') as List?) ?? const [])
+      (e as List).cast<Object?>(),
+  ];
+
+  Future<List<int>> _pinnedSnapshotMessages() async {
+    final out = <int>[];
+    final pinned = await channel.pinnedMessages();
+    for (var i = 0; i < pinned.length; i += StorageChannel.batch) {
+      final page = await channel.getMessages(
+        pinned.sublist(
+          i,
+          i + StorageChannel.batch < pinned.length
+              ? i + StorageChannel.batch
+              : pinned.length,
+        ),
+      );
+      for (final e in page.nonNulls) {
+        final c = openPartCaption(
+          crypto: engine.crypto,
+          keys: engine.keys,
+          entry: e,
+        );
+        if (c != null && c.caption.type == ObjectType.indexSnapshot) {
+          out.add(e.id);
+        }
+      }
+    }
+    return out;
+  }
+
+  /// The snapshot S of the last `history.compact`, when this device knows
+  /// its object id (INDEX_SYNC_SPEC.md 7.4).
+  Uint8List? get compactionSnapshot =>
+      engine.sql.local('compact_snapshot') as Uint8List?;
+
+  bool _isCompactionSnapshotMsg(int msgId) {
+    final s = compactionSnapshot;
+    if (s == null) return false;
+    return engine.sql.exists(
+      'SELECT 1 FROM channel_snapshots WHERE object_id = ? AND msg_id = ?',
+      [s, msgId],
+    );
+  }
+
+  /// SYNC-6.2-b: keeps the 5 newest snapshots (by message number) and S of
+  /// the last compaction; deletes the rest. A snapshot older than the last
+  /// `history.compact` is kept when this device cannot tell whether it is S.
+  Future<int> enforceRetention() async {
+    final rows = engine.sql.select(
+      'SELECT object_id, max(msg_id) AS m FROM channel_snapshots '
+      'GROUP BY object_id ORDER BY m DESC',
+    );
+    final s = compactionSnapshot;
+    final compactMsg = (engine.sql.meta('history_compact_msg') as int?) ?? 0;
+    var kept = 0;
+    final delete = <int>[];
+    for (final r in rows) {
+      final id = r['object_id']! as Uint8List;
+      final isS = s != null && bytesEqual(s, id);
+      if (isS) continue;
+      if (kept < snapshotsKept) {
+        kept++;
+        continue;
+      }
+      if (s == null && (r['m']! as int) < compactMsg) continue;
+      for (final p in engine.sql.select(
+        'SELECT msg_id FROM channel_snapshots WHERE object_id = ?',
+        [id],
+      )) {
+        delete.add(p['msg_id']! as int);
+      }
+      engine.sql.exec('DELETE FROM channel_snapshots WHERE object_id = ?', [
+        id,
+      ]);
+    }
+    for (var i = 0; i < delete.length; i += StorageChannel.batch) {
+      await channel.deleteMessages(
+        delete.sublist(
+          i,
+          i + StorageChannel.batch < delete.length
+              ? i + StorageChannel.batch
+              : delete.length,
+        ),
+      );
+    }
+    return delete.length;
+  }
+
+  // ============================================== SYNC-4.1-e, point 4
+
+  /// Own snapshots that lie after the last winning rotation but were sealed
+  /// with an older key: readers reject them (CRYPTO-4.5-e).
+  List<List<int>> ownSnapshotsToRebuild() {
+    final rot = engine.lastRotation();
+    if (rot == null) return const [];
+    final (rotMsg, _) = rot;
+    final current = engine.keyVersion;
+    return [
+      for (final e in _ownSnapshots())
+        if ((e[2]! as int) < current &&
+            (e[1]! as List).cast<int>().any((m) => m > rotMsg))
+          (e[1]! as List).cast<int>(),
+    ];
+  }
+
+  /// Deletes own rejected snapshots and publishes a new one.
+  Future<bool> rebuildAfterRotation() async {
+    final stale = ownSnapshotsToRebuild();
+    if (stale.isEmpty || !engine.snapshotAllowed) return false;
+    for (final msgs in stale) {
+      await channel.deleteMessages(msgs);
+    }
+    final keep = [
+      for (final e in _ownSnapshots())
+        if (!stale.any((s) => s.first == ((e[1]! as List).cast<int>()).first))
+          e,
+    ];
+    engine.sql.setLocal('own_snapshots', keep);
+    await publish();
+    return true;
+  }
+
+  // ======================================================== 6.4: choose
+
+  /// Snapshots in the channel, newest first (SYNC-6.4-a): the pinned ones,
+  /// or all of them with [scanAll]. Only complete snapshots are returned.
+  Future<List<SnapshotCandidate>> findSnapshots({bool scanAll = false}) async {
+    final found = <String, Map<int, FoundCaption>>{};
+    void take(ChannelEntry e) {
+      final c = openPartCaption(
+        crypto: engine.crypto,
+        keys: engine.keys,
+        entry: e,
+        minKeyVersion: engine.minKeyVersionAt(e.id),
+      );
+      if (c == null || c.caption.type != ObjectType.indexSnapshot) return;
+      found.putIfAbsent(
+        hexOf(c.caption.objectId),
+        () => {},
+      )[c.caption.partIndex] = c;
+    }
+
+    if (scanAll) {
+      await for (final e in readWholeChannel(channel)) {
+        take(e);
+      }
+    } else {
+      final pinned = await channel.pinnedMessages();
+      final entries = await channel.getMessages(pinned);
+      for (final e in entries.nonNulls) {
+        take(e);
+      }
+      // Parts after the first one of a pinned snapshot are not pinned.
+      for (final parts in found.values.toList()) {
+        final first = parts.values.first;
+        final count = first.caption.partCount;
+        if (parts.length == count) continue;
+        final more = await channel.history(
+          afterId: first.msgId,
+          limit: StorageChannel.batch,
+        );
+        for (final e in more) {
+          take(e);
+        }
+      }
+    }
+    final out = <SnapshotCandidate>[];
+    for (final parts in found.values) {
+      final any = parts.values.first.caption;
+      if (parts.length != any.partCount) continue;
+      final ordered = [for (var i = 0; i < any.partCount; i++) parts[i]];
+      if (ordered.any((p) => p == null)) continue;
+      out.add(
+        SnapshotCandidate(
+          objectId: any.objectId,
+          msgIds: [for (final p in ordered) p!.msgId],
+          partHashes: [for (final p in ordered) p!.caption.partHash],
+          size: any.size,
+          fkWrapped: any.fkWrapped!,
+        ),
+      );
+    }
+    out.sort((a, b) => b.msgId.compareTo(a.msgId));
+    return out;
+  }
+
+  /// Downloads, decrypts and checks a candidate (SYNC-6.1-b, 6.4-a).
+  /// Throws [SnapshotRejected] or [MnemosCryptoException].
+  Future<OpenedSnapshot> open(SnapshotCandidate c) async {
+    final fk = unwrapObjectKey(
+      crypto: engine.crypto,
+      keys: engine.keys,
+      type: ObjectType.indexSnapshot,
+      objectId: c.objectId,
+      fkWrapped: c.fkWrapped,
+      minKeyVersion: engine.minKeyVersionAt(c.msgId),
+    );
+    final Uint8List gz;
+    try {
+      gz = await downloadObject(
+        crypto: engine.crypto,
+        channel: channel,
+        fk: fk,
+        objectId: c.objectId,
+        type: ObjectType.indexSnapshot,
+        size: c.size,
+        msgIds: c.msgIds,
+        partHashes: c.partHashes,
+      );
+    } finally {
+      fk.dispose();
+    }
+    final snap = openSnapshotFile(
+      sqlite: sqlite,
+      crypto: engine.crypto,
+      gz: gz,
+    );
+    if (snap.info.keyVersion > c.wrapVersion) {
+      snap.close();
+      throw const SnapshotRejected('state key version above its wrapping');
+    }
+    return snap;
+  }
+
+  /// SYNC-6.4-a: loads the newest usable snapshot that was not rejected
+  /// before. Returns its candidate, or null when none can be used (the
+  /// device then applies the journal from the start of history, 6.5-a).
+  Future<SnapshotCandidate?> loadBest({bool scanAll = true}) async {
+    final bad = _bad();
+    for (final c in await findSnapshots(scanAll: scanAll)) {
+      if (bad.contains(hexOf(c.objectId))) continue;
+      final OpenedSnapshot snap;
+      try {
+        snap = await open(c);
+      } on SnapshotRejected {
+        _markBad(c.objectId);
+        continue;
+      } on MnemosCryptoException {
+        _markBad(c.objectId);
+        continue;
+      }
+      try {
+        engine.loadSnapshot(snap);
+        engine.sql.setLocal('loaded_snapshot', c.objectId);
+      } finally {
+        snap.close();
+      }
+      return c;
+    }
+    return null;
+  }
+
+  /// SYNC-6.4-a: the loaded snapshot disagreed with a checkpoint. It is
+  /// marked bad and the synchronised state is dropped; call [loadBest]
+  /// again (or apply the journal from the start).
+  void rejectLoaded() {
+    final id = engine.sql.local('loaded_snapshot') as Uint8List?;
+    if (id != null) _markBad(id);
+    engine.sql.setLocal('loaded_snapshot', null);
+    engine.resetForRebuild();
+  }
+
+  Set<String> _bad() => {
+    for (final e in (engine.sql.local('bad_snapshots') as List?) ?? const [])
+      e as String,
+  };
+
+  void _markBad(Uint8List id) {
+    final s = _bad()..add(hexOf(id));
+    engine.sql.setLocal('bad_snapshots', s.toList()..sort());
+  }
+}

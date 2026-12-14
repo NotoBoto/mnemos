@@ -11,8 +11,9 @@ import 'package:sqlite3/sqlite3.dart';
 
 import 'crypto_env.dart';
 
-/// A shared channel and the master keys of the storage (the "user").
-final class SimNet {
+/// A shared channel and the master keys of the storage (the "user"). It
+/// is also the [StorageChannel] of the stage-2c maintenance code.
+final class SimNet implements StorageChannel {
   SimNet({int seed = 1}) : rnd = Random(seed) {
     storageId = bytes(16);
     masters[1] = bytes(32);
@@ -22,6 +23,13 @@ final class SimNet {
   late final Uint8List storageId;
   final List<ChannelMessage> messages = [];
   final Map<String, Uint8List> blocks = {};
+
+  /// Document contents by message id.
+  final Map<int, Uint8List> documents = {};
+  final Set<int> pinned = {};
+
+  /// Every deleted message id (for assertions).
+  final List<int> deleted = [];
 
   /// MK bytes by version, as the user could unlock them with the password.
   final Map<int, Uint8List> masters = {};
@@ -36,11 +44,116 @@ final class SimNet {
 
   int get top => messages.isEmpty ? 0 : messages.last.id;
 
-  int post(String? text, {int advance = 1}) {
+  int _lastId = 0;
+
+  int post(
+    String? text, {
+    int advance = 1,
+    String? fileName,
+    String? caption,
+    Uint8List? bytes,
+  }) {
     clock += advance;
-    final id = top + 1 + rnd.nextInt(3); // ids grow, not always by one
-    messages.add(ChannelMessage(id: id, date: clock, text: text));
+    // Ids grow, not always by one, and are never reused after a deletion.
+    final id = (_lastId > top ? _lastId : top) + 1 + rnd.nextInt(3);
+    _lastId = id;
+    messages.add(
+      ChannelMessage(
+        id: id,
+        date: clock,
+        text: text,
+        fileName: fileName,
+        caption: caption,
+      ),
+    );
+    if (bytes != null) documents[id] = bytes;
     return id;
+  }
+
+  ChannelEntry _entry(ChannelMessage m) => ChannelEntry(
+    id: m.id,
+    date: m.date,
+    text: m.text,
+    fileName: m.fileName,
+    caption: m.caption,
+    pinned: pinned.contains(m.id),
+  );
+
+  ChannelMessage? byId(int id) => messages.where((m) => m.id == id).firstOrNull;
+
+  // ------------------------------------------------------- StorageChannel
+
+  @override
+  Future<int> sendDocument(
+    String fileName,
+    Uint8List bytes, {
+    String? caption,
+  }) async => post(null, fileName: fileName, caption: caption, bytes: bytes);
+
+  @override
+  Future<Uint8List> downloadDocument(int msgId) async {
+    final b = documents[msgId];
+    if (b == null || byId(msgId) == null) {
+      throw StateError('no document $msgId');
+    }
+    return b;
+  }
+
+  @override
+  Future<void> editCaption(int msgId, String caption) async {
+    final i = messages.indexWhere((m) => m.id == msgId);
+    final m = messages[i];
+    messages[i] = ChannelMessage(
+      id: m.id,
+      date: m.date,
+      text: m.text,
+      fileName: m.fileName,
+      caption: caption,
+    );
+  }
+
+  @override
+  Future<void> setPinned(int msgId, {required bool pinned}) async {
+    if (pinned) {
+      this.pinned.add(msgId);
+    } else {
+      this.pinned.remove(msgId);
+    }
+  }
+
+  @override
+  Future<List<int>> pinnedMessages() async => [
+    for (final m in messages)
+      if (pinned.contains(m.id)) m.id,
+  ];
+
+  @override
+  Future<List<ChannelEntry?>> getMessages(List<int> ids) async {
+    if (ids.length > StorageChannel.batch) throw StateError('batch too big');
+    return [
+      for (final id in ids)
+        if (byId(id) case final m?) _entry(m) else null,
+    ];
+  }
+
+  @override
+  Future<List<ChannelEntry>> history({
+    int afterId = 0,
+    int limit = StorageChannel.batch,
+  }) async => [
+    for (final m in messages.where((m) => m.id > afterId).take(limit))
+      _entry(m),
+  ];
+
+  @override
+  Future<void> deleteMessages(List<int> ids) async {
+    if (ids.length > StorageChannel.batch) throw StateError('batch too big');
+    for (final id in ids) {
+      if (messages.any((m) => m.id == id)) deleted.add(id);
+      messages.removeWhere((m) => m.id == id);
+      documents.remove(id);
+      pinned.remove(id);
+    }
   }
 
   /// A file part or other document (apply does not read it).
@@ -84,22 +197,28 @@ final class SimDevice {
   late final KeyRing ring;
   late final SyncEngine engine;
 
-  /// Index of the next channel message to ingest.
-  int cursor = 0;
+  /// Last channel message processed (deleted messages are simply gone).
+  int lastId = 0;
   Stopped? stopped;
 
-  bool get caughtUp => cursor == net.messages.length;
+  /// Number of channel messages processed.
+  int get cursor => net.messages.where((m) => m.id <= lastId).length;
+  set cursor(int index) => lastId = index == 0 ? 0 : net.messages[index - 1].id;
+
+  bool get caughtUp => !net.messages.any((m) => m.id > lastId);
 
   /// Ingests every new message; stops at a [Stopped] result.
   Future<void> pull() async {
     stopped = null;
-    while (cursor < net.messages.length) {
-      final r = await engine.ingest(net.messages[cursor]);
+    while (true) {
+      final next = net.messages.where((m) => m.id > lastId).firstOrNull;
+      if (next == null) return;
+      final r = await engine.ingest(next);
       if (r is Stopped) {
         stopped = r;
         return;
       }
-      cursor++;
+      lastId = next.id;
     }
   }
 
@@ -168,6 +287,59 @@ final class SimDevice {
   }
 
   Uint8List get hash => engine.stateHash();
+
+  late final SnapshotService snapshots = SnapshotService(
+    engine: engine,
+    channel: net,
+    sqlite: sqlite3,
+    appVersion: 'test',
+  );
+
+  /// Uploads a user file and queues `object.add` + `node.create`.
+  Future<(Uint8List node, UploadedObject obj)> uploadFile(
+    String name,
+    Uint8List data, {
+    Uint8List? parent,
+    String? path,
+    int mtimeMs = 0,
+  }) async {
+    final cid = await contentId(crypto, ring, Stream.value(data));
+    final obj = await uploadObject(
+      crypto: crypto,
+      keys: ring,
+      channel: net,
+      type: ObjectType.file,
+      data: data,
+      mime: 'application/octet-stream',
+      mtimeMs: mtimeMs,
+      path: path ?? name,
+      cid: cid,
+    );
+    engine.recordOwnParts(obj.objectId, [
+      for (final p in obj.parts) (p.msgId, p.keyVersion),
+    ]);
+    final node = net.id();
+    enqueue([obj.addOp(), fileNode(node, parent, name, obj.objectId)]);
+    return (node, obj);
+  }
+
+  /// Joins like a new device (INDEX_SYNC_SPEC.md 6.4): the newest usable
+  /// snapshot, then the journal after it; a snapshot that disagrees with a
+  /// checkpoint is rejected and the next one tried.
+  Future<SnapshotCandidate?> join({bool scanAll = true}) async {
+    for (var attempt = 0; attempt < 20; attempt++) {
+      final c = await snapshots.loadBest(scanAll: scanAll);
+      lastId = c == null ? 0 : engine.appliedUpto;
+      await pull();
+      if (stopped?.reason == StopReason.hashMismatch) {
+        snapshots.rejectLoaded();
+        lastId = 0;
+        continue;
+      }
+      return c;
+    }
+    throw StateError('join did not finish');
+  }
 
   void dispose() {
     engine.dispose();

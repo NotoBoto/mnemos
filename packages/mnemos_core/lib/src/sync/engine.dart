@@ -16,17 +16,36 @@ import '../crypto/errors.dart';
 import '../crypto/key_hierarchy.dart';
 import '../crypto/primitives.dart';
 import '../db/schema.dart';
+import '../format/part_header.dart';
 import '../db/sql.dart';
 import '../format/cbor.dart';
 import 'apply.dart';
 import 'journal_record.dart';
 import 'ops.dart';
+import 'object_io.dart' show openPartCaption;
 import 'seen_ops.dart';
+import 'snapshot_file.dart';
 import 'state_hash.dart' as sh;
+import '../backend/storage_channel.dart' show ChannelEntry;
 
 /// A message of the storage channel, as the engine needs it.
 final class ChannelMessage {
-  const ChannelMessage({required this.id, required this.date, this.text});
+  const ChannelMessage({
+    required this.id,
+    required this.date,
+    this.text,
+    this.fileName,
+    this.caption,
+  });
+
+  /// The same message as the channel returns it.
+  factory ChannelMessage.of(ChannelEntry e) => ChannelMessage(
+    id: e.id,
+    date: e.date,
+    text: e.text,
+    fileName: e.fileName,
+    caption: e.caption,
+  );
 
   /// Telegram `msg_id` (strictly increasing in the channel).
   final int id;
@@ -37,6 +56,11 @@ final class ChannelMessage {
   /// Text of a text message (journal records start with `μj1:`); null for
   /// documents (object parts, `keys.bin`), which apply does not read.
   final String? text;
+
+  /// Document file name and caption: apply does not read them; the engine
+  /// only remembers snapshots it sees (INDEX_SYNC_SPEC.md 6.2, 6.4).
+  final String? fileName;
+  final String? caption;
 }
 
 /// Loads and decrypts a journal block (type-4 object) and returns its
@@ -162,6 +186,10 @@ final class SyncEngine {
 
   Sql get sql => _sql;
   Uint8List get deviceId => _deviceId;
+  CommonDatabase get db => _db;
+  CryptoPrimitives get crypto => _crypto;
+  KeyRing get keys => _keys;
+  Uint8List get storageId => _storageId;
 
   // ================================================================ state
 
@@ -200,6 +228,8 @@ final class SyncEngine {
       clearSyncedState(_db);
       _sql.setLocal('last_journal_msg', null);
       _sql.setLocal('ops_since_checkpoint', null);
+      _sql.setLocal('snapshot_upto', null);
+      _sql.setLocal('snapshot_key_version', null);
       _sql.exec('UPDATE pending_records SET sent_msg_id = NULL');
     });
   }
@@ -216,7 +246,10 @@ final class SyncEngine {
     }
     final text = m.text;
     if (text == null || !text.startsWith(EnvelopeFormat.journalPrefix)) {
-      _tx(() => _advance(m.id));
+      _tx(() {
+        _noteDocument(m);
+        _advance(m.id);
+      });
       return const Ingested();
     }
     _bumpHighWater(m.id);
@@ -256,6 +289,7 @@ final class SyncEngine {
     } on RecordFormatException catch (e) {
       return _stopReadOnly(e.message);
     }
+    final keyVersionBefore = keyVersion;
 
     // ---- duplicates and retired devices first (5.1, 5.5) --------------
     final seen = seenOps;
@@ -336,6 +370,7 @@ final class SyncEngine {
         }
         seen.add(record.dev, record.seq);
         _sql.setMetaRaw('seen_ops', seen.encode());
+        _noteApplied(m, record, ops.cast<KnownOp>(), own, keyVersionBefore);
         _trackGaps(seen, record.dev, record.seq, m.date);
         _sql.setLocal('last_journal_msg', m.id);
         _sql.setLocal(
@@ -361,8 +396,10 @@ final class SyncEngine {
     _sql.setLocal('ops_since_checkpoint', 0);
     if (bytesEqual(stateHash(), c.id('state_hash'))) {
       _sql.setLocal('last_checkpoint_ok', upto);
+      _sql.setLocal('mismatch_open', null);
       return null;
     }
+    _sql.setLocal('mismatch_open', upto);
     if (_sql.local('mismatch_at') == at && _sql.local('rebuilt_for') == at) {
       // Rebuilt and the same checkpoint still differs: read-only (6.6).
       return _stopReadOnly('state_hash mismatch after rebuild');
@@ -471,6 +508,243 @@ final class SyncEngine {
     final hw = (_sql.local('high_water') as int?) ?? 0;
     return channelTopMsgId < hw;
   }
+
+  // ======================================================= 2c bookkeeping
+
+  /// Remembers a snapshot part seen in the channel (INDEX_SYNC_SPEC.md 6.2,
+  /// `channel_snapshots`). Anything that is not an authentic type-2 part
+  /// caption is ignored: apply never reads documents.
+  void _noteDocument(ChannelMessage m) {
+    if (m.caption == null) return;
+    final found = openPartCaption(
+      crypto: _crypto,
+      keys: _keys,
+      entry: ChannelEntry(
+        id: m.id,
+        date: m.date,
+        fileName: m.fileName,
+        caption: m.caption,
+      ),
+      minKeyVersion: keyVersion, // CRYPTO-4.5-e at this position
+    );
+    final c = found?.caption;
+    if (c == null || c.type != ObjectType.indexSnapshot) return;
+    _sql.exec(
+      'INSERT OR IGNORE INTO channel_snapshots(object_id, part_index, '
+      'part_count, msg_id, size, part_hash, fk_wrapped, key_version) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [
+        c.objectId,
+        c.partIndex,
+        c.partCount,
+        m.id,
+        c.size,
+        c.partHash,
+        c.fkWrapped,
+        found!.keyVersion,
+      ],
+    );
+  }
+
+  /// Local bookkeeping after an applied record: message dates (GC and
+  /// purge senders, SYNC-7.2-a), winning rotations (CRYPTO-4.5-e
+  /// positions), journal block parts (compaction, SYNC-7.4-b) and the part
+  /// deletions an own `object.gc` allows (SYNC-7.2-c).
+  void _noteApplied(
+    ChannelMessage m,
+    JournalRecord record,
+    List<KnownOp> ops,
+    bool own,
+    int keyVersionBefore,
+  ) {
+    _sql.exec('INSERT OR REPLACE INTO msg_dates(msg_id, date) VALUES (?, ?)', [
+      m.id,
+      m.date,
+    ]);
+    if (keyVersion != keyVersionBefore) {
+      _sql.exec(
+        'INSERT OR REPLACE INTO key_rotations(msg_id, key_version, date) '
+        'VALUES (?, ?, ?)',
+        [m.id, keyVersion, m.date],
+      );
+    }
+    final block = record.block;
+    if (block != null) {
+      for (final p in block.partMsgIds) {
+        _sql.exec(
+          'INSERT OR IGNORE INTO journal_blocks(record_msg, part_msg) '
+          'VALUES (?, ?)',
+          [m.id, p],
+        );
+      }
+    }
+    for (final op in ops.where((o) => o.type == 'history.compact')) {
+      if (_sql.meta('history_compact_msg') == m.id) {
+        _sql.setLocal('compact_snapshot', op.id('snapshot_object'));
+      }
+    }
+    if (own) {
+      for (final op in ops.where((o) => o.type == 'object.gc')) {
+        final o = _sql.one(
+          'SELECT state, part_msg_ids FROM objects WHERE object_id = ?',
+          [op.id('object_id')],
+        );
+        if (o == null || o['state'] != 3) continue;
+        for (final id in cborDecode(o['part_msg_ids']! as Uint8List)! as List) {
+          _sql.exec('INSERT OR IGNORE INTO part_deletions(msg_id) VALUES (?)', [
+            id,
+          ]);
+        }
+      }
+    }
+    _sql.setLocal(
+      'ops_since_snapshot',
+      ((_sql.local('ops_since_snapshot') as int?) ?? 0) + ops.length,
+    );
+    _sql.setLocal('last_applied_date', m.date);
+  }
+
+  /// Date of an applied journal message, if this device applied it.
+  int? messageDate(int msgId) =>
+      _sql.one('SELECT date FROM msg_dates WHERE msg_id = ?', [msgId])?['date']
+          as int?;
+
+  /// CRYPTO-4.5-e: lowest key version allowed for data at [msgId], from the
+  /// winning rotations this device applied (version 1 before any).
+  int minKeyVersionAt(int msgId) {
+    final r = _sql.one(
+      'SELECT key_version FROM key_rotations WHERE msg_id < ? '
+      'ORDER BY msg_id DESC LIMIT 1',
+      [msgId],
+    );
+    if (r != null) return r['key_version']! as int;
+    // Before the first rotation this device saw: the version of the loaded
+    // snapshot covers positions after it.
+    final base = (_sql.local('snapshot_upto') as int?) ?? 0;
+    return msgId > base && base > 0
+        ? ((_sql.local('snapshot_key_version') as int?) ?? 1)
+        : 1;
+  }
+
+  /// Message id and date of the last winning `keys.rotate`, if any.
+  (int, int)? lastRotation() {
+    final r = _sql.one(
+      'SELECT msg_id, date FROM key_rotations ORDER BY msg_id DESC LIMIT 1',
+    );
+    return r == null ? null : (r['msg_id']! as int, r['date']! as int);
+  }
+
+  /// SYNC-6.6-a / 6.2: snapshots are built only from a confirmed state that
+  /// agrees with the last checkpoint, never in read-only mode or without
+  /// the current key.
+  bool get snapshotAllowed =>
+      !readOnly && !needsPassword && _sql.local('mismatch_open') == null;
+
+  /// Operations applied since the last snapshot this device made or loaded.
+  int get opsSinceSnapshot => (_sql.local('ops_since_snapshot') as int?) ?? 0;
+
+  /// Date of the last applied journal message (0 before any).
+  int get lastAppliedDate => (_sql.local('last_applied_date') as int?) ?? 0;
+
+  /// Builds the snapshot file of the confirmed state (SYNC-6.1-a).
+  Uint8List buildSnapshot(CommonSqlite3 sqlite, {required String appVersion}) {
+    if (!snapshotAllowed) {
+      throw StateError('a snapshot is not allowed in this state (6.2)');
+    }
+    return buildSnapshotFile(
+      sqlite: sqlite,
+      sql: _sql,
+      crypto: _crypto,
+      createdBy: _deviceId,
+      createdAt: lastAppliedDate,
+      appVersion: appVersion,
+    );
+  }
+
+  /// Notes that a snapshot of the current state was published.
+  void noteSnapshotMade() {
+    _sql.setLocal('ops_since_snapshot', 0);
+    _sql.setLocal('last_snapshot_date', lastAppliedDate);
+  }
+
+  /// Replaces the synchronised state by an opened snapshot (6.4, 7.4-c).
+  /// Own pending operations stay and are sent as usual; own records the
+  /// snapshot already contains are confirmed.
+  void loadSnapshot(OpenedSnapshot snap) {
+    final info = snap.info;
+    _tx(() {
+      clearSyncedState(_db);
+      copySnapshotTables(snap, _db);
+      _sql.setMeta('applied_upto_msg', info.appliedUpto);
+      _sql.setLocal('last_journal_msg', info.appliedUpto);
+      _sql.setLocal('ops_since_checkpoint', 0);
+      _sql.setLocal('ops_since_snapshot', 0);
+      _sql.setLocal('last_snapshot_date', info.createdAt);
+      _sql.setLocal('last_applied_date', info.createdAt);
+      _sql.setLocal('snapshot_upto', info.appliedUpto);
+      _sql.setLocal('snapshot_key_version', info.keyVersion);
+      _sql.setLocal('mismatch_open', null);
+      _bumpHighWater(info.appliedUpto);
+      for (final r in _sql.select(
+        'SELECT node_id, name FROM nodes WHERE purged = 0',
+      )) {
+        _sql.exec('INSERT INTO fts_names(name, node_id) VALUES (?, ?)', [
+          r['name'],
+          r['node_id'],
+        ]);
+      }
+      final seen = seenOps;
+      for (final r in _sql.select('SELECT seq FROM pending_records')) {
+        final seq = r['seq']! as int;
+        if (seen.contains(_deviceId, seq)) {
+          _confirmOwn(seq);
+        } else {
+          _sql.exec(
+            'UPDATE pending_records SET sent_msg_id = NULL WHERE seq = ?',
+            [seq],
+          );
+        }
+      }
+    });
+  }
+
+  /// The snapshot loaded last (its `applied_upto_msg`), if any.
+  int? get loadedSnapshotUpto => _sql.local('snapshot_upto') as int?;
+
+  /// Part messages to delete (SYNC-7.2-c, 7.4-b, 10-c), ascending.
+  List<int> pendingPartDeletions({int limit = 100}) => [
+    for (final r in _sql.select(
+      'SELECT msg_id FROM part_deletions ORDER BY msg_id LIMIT ?',
+      [limit],
+    ))
+      r['msg_id']! as int,
+  ];
+
+  void queuePartDeletions(Iterable<int> msgIds) => _tx(() {
+    for (final id in msgIds) {
+      _sql.exec('INSERT OR IGNORE INTO part_deletions(msg_id) VALUES (?)', [
+        id,
+      ]);
+    }
+  });
+
+  void markPartsDeleted(Iterable<int> msgIds) => _tx(() {
+    for (final id in msgIds) {
+      _sql.exec('DELETE FROM part_deletions WHERE msg_id = ?', [id]);
+    }
+  });
+
+  /// Records an own uploaded part (re-sealing after a rotation, SYNC-4.1-e).
+  void recordOwnParts(Uint8List objectId, List<(int, int)> msgIdAndKv) =>
+      _tx(() {
+        for (var i = 0; i < msgIdAndKv.length; i++) {
+          _sql.exec(
+            'INSERT OR REPLACE INTO own_parts(msg_id, object_id, part_index, '
+            'key_version) VALUES (?, ?, ?, ?)',
+            [msgIdAndKv[i].$1, objectId, i, msgIdAndKv[i].$2],
+          );
+        }
+      });
 
   // ================================================================ outbox
 

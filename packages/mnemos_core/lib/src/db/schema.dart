@@ -282,17 +282,60 @@ CREATE VIRTUAL TABLE fts_names USING fts5(
 );
 ''';
 
+/// Local tables added in stage 2c (INDEX_SYNC_SPEC.md 3.2). Created with
+/// IF NOT EXISTS, so a database made by an older build gets them too.
+const _localDdl2c = '''
+CREATE TABLE IF NOT EXISTS integrity_marks (
+  object_id BLOB PRIMARY KEY, missing_parts INTEGER NOT NULL,
+  noticed_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS msg_dates (
+  msg_id INTEGER PRIMARY KEY, date INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS key_rotations (
+  msg_id INTEGER PRIMARY KEY, key_version INTEGER NOT NULL,
+  date INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS channel_snapshots (
+  object_id BLOB NOT NULL, part_index INTEGER NOT NULL,
+  part_count INTEGER NOT NULL, msg_id INTEGER NOT NULL, size INTEGER NOT NULL,
+  part_hash BLOB NOT NULL, fk_wrapped BLOB NOT NULL,
+  key_version INTEGER NOT NULL, applied_upto INTEGER, bad INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (object_id, part_index)
+);
+CREATE TABLE IF NOT EXISTS journal_blocks (
+  record_msg INTEGER NOT NULL, part_msg INTEGER NOT NULL,
+  PRIMARY KEY (record_msg, part_msg)
+);
+CREATE TABLE IF NOT EXISTS part_deletions (msg_id INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS own_parts (
+  msg_id INTEGER PRIMARY KEY, object_id BLOB NOT NULL,
+  part_index INTEGER NOT NULL, key_version INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS verified_objects (
+  object_id BLOB PRIMARY KEY, at_msg INTEGER NOT NULL, cid_ok INTEGER NOT NULL
+);
+''';
+
+/// Creates the synchronised tables of section 3.1 in [db] (a profile
+/// database or the separate file of a snapshot, SYNC-6.1-a).
+void createSyncedTables(CommonDatabase db) => db.execute(_syncedDdl);
+
 /// Creates the schema of a new profile database (idempotent: an existing
 /// database with the current version is left as it is).
 void createSchema(CommonDatabase db) {
   final existing = db.select(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
   );
-  if (existing.isNotEmpty) return;
+  if (existing.isNotEmpty) {
+    db.execute(_localDdl2c);
+    return;
+  }
   db.execute('BEGIN');
   try {
     db.execute(_syncedDdl);
     db.execute(_localDdl);
+    db.execute(_localDdl2c);
     db.execute(
       "INSERT INTO sync_state(key, value) VALUES ('schema_version', ?)",
       [schemaVersion],
@@ -313,4 +356,7 @@ void clearSyncedState(CommonDatabase db) {
   db.execute('DELETE FROM action_log');
   db.execute('DELETE FROM seq_gaps');
   db.execute('DELETE FROM fts_names');
+  db.execute('DELETE FROM msg_dates');
+  db.execute('DELETE FROM key_rotations');
+  db.execute('DELETE FROM journal_blocks');
 }

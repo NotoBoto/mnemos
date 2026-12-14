@@ -4,6 +4,7 @@
 /// (see README.md). The caller supplies a ready [SodiumSumo] instance.
 library;
 
+export 'src/backend/storage_channel.dart';
 export 'src/crypto/bytes.dart' show hexOf, hexDecode;
 export 'src/crypto/dedup.dart';
 export 'src/crypto/envelope.dart';
@@ -32,8 +33,11 @@ export 'src/sync/apply.dart';
 export 'src/sync/engine.dart';
 export 'src/sync/journal_record.dart';
 export 'src/sync/names.dart';
+export 'src/sync/object_io.dart';
 export 'src/sync/ops.dart';
 export 'src/sync/seen_ops.dart';
+export 'src/sync/snapshot_file.dart';
+export 'src/sync/snapshots.dart';
 export 'src/sync/state_hash.dart';
 export 'src/text/case_folding.dart';
 export 'src/text/unicode_normalization.dart';
