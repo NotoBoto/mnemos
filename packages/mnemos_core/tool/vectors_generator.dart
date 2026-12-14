@@ -199,7 +199,7 @@ Future<List<Object?>> _objects(SodiumSumo sodium) async {
         'data_pattern_seed': seed,
         'total_length': layout.totalLength,
         'part_header': _hex(part.sublist(0, 96)),
-        'key_commit': _hex(header.keyCommit),
+        'commitment': _hex(header.keyCommit),
         'part_length': part.length,
         'part_blake2b': _hex(c.blake2b(part)),
         'last_segment': _hex(lastSeg),

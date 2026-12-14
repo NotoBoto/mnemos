@@ -1,0 +1,13 @@
+{
+  "description": "crypto_kdf_derive_from_key(32, 1, ctx, parent) (CRYPTO-3-a)",
+  "parent": "10362645938683f7de31d88503bc4f0855eea0f13df61ddfae75953b1fe17dc5",
+  "subkeys": {
+    "mnms_rk_": "24041ef14a888deb69dd1df12737cc1e4adc339b22736b5631040a9ad8208f21",
+    "mnms_idx": "ea98d47388f52cbf95151d39694cf4511fcb62e4fb3c9922ed0e3f2ed58b6c56",
+    "mnms_jrn": "053775b955bc78e47bc9ff3e308ea52284a6414973b20308404b899bd29ebeaa",
+    "mnms_cap": "240d6d2c8d2dbb596c72d8533dc86035ddc7c11c190c03ca0fb635f3bc168631",
+    "mnms_dup": "6ff6cc94b0e2f16e4fbf9006c234224bf94649aca476e1ee6a6f83a82adfd335",
+    "mnms_fil": "35e6fd8eb01688ddae3404b6ec1f26da3440b9a30eaaa346f761e86c17975495",
+    "mnms_cmt": "e8bede7296f772b9a650091e48d53498553f26a5c5d9a630243d4c3d7c8afc87"
+  }
+}

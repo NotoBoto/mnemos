@@ -1,0 +1,11 @@
+{
+  "description": "Password link wrap (CRYPTO-11-b)",
+  "password_utf8": "d0bfd0b0d180d0bed0bbd18c20d181d181d18bd0bbd0bad0b82032303236",
+  "salt": "fd6c13d4836378f8d864cbcdb58f06a9",
+  "opslimit": 2,
+  "memlimit_kib": 65536,
+  "invite": "invite-hash-example",
+  "msg_id": 504,
+  "mfk": "ab2ee92d0caf57034b1cfbadda382715b775be7324a75adb3822a2b7377f7569",
+  "wrapped": "8d31e1010807260aa8e58b82e4a4e223e424bf1dd3652212daf14bf4f7b199e017941557ff59bb3ed5543b0df1bea1790602a888cfe46943f40d58a1b65fb0a068f9499817a0db9e"
+}

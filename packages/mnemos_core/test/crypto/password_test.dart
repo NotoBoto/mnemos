@@ -1,0 +1,182 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:test/test.dart';
+
+import '../support/crypto_env.dart';
+
+void main() {
+  setUpAll(initCrypto);
+
+  group('CRYPTO-4.1-a NFKC + UTF-8', () {
+    test('compatibility and canonical forms are unified', () {
+      expect(nfkc('ﬁ'), 'fi');
+      expect(nfkc('Ａｂｃ１２３'), 'Abc123');
+      expect(nfkc('①'), '1');
+      expect(nfkc('Å'), 'Å'); // ANGSTROM SIGN → Å
+      expect(nfkc('é'), 'é');
+      expect(nfkc('й'), 'й');
+      expect(nfkc('й'), 'й');
+      expect(nfkc('ё'), 'ё');
+      expect(nfkc('각'), '각'); // Hangul LVT
+      expect(nfkc('각'), '각');
+      // Canonical reordering: dot below (220) before acute (230).
+      expect(nfc('ạ́'), 'ạ́');
+      expect(nfc('̈́'), '̈́'); // excluded from composition
+    });
+
+    test('password bytes: the same password typed two ways', () {
+      expect(passwordBytes('Пароль ﬁ①'), passwordBytes('Пароль fi1'));
+      expect(passwordBytes('café'), utf8.encode('café'));
+      expect(passwordBytes('café'), utf8.encode('café'));
+    });
+
+    test('tables are Unicode 15.1', () {
+      expect(normalizationUnicodeVersion, '15.1.0');
+    });
+
+    // UCD 15.1 NormalizationTest.txt is not committed (tool/DATA_SOURCES.md);
+    // set MNEMOS_NORMALIZATION_TEST to its path to run the conformance test.
+    final conformance = File(
+      Platform.environment['MNEMOS_NORMALIZATION_TEST'] ??
+          'test/data/NormalizationTest.txt',
+    );
+    test(
+      'UAX #15 conformance (NormalizationTest.txt, if present)',
+      () {
+        var lines = 0;
+        for (final line in conformance.readAsLinesSync()) {
+          final t = line.split('#').first.trim();
+          if (t.isEmpty || t.startsWith('@')) continue;
+          final cols = t
+              .split(';')
+              .take(5)
+              .map(
+                (c) => String.fromCharCodes(
+                  c.trim().split(' ').map((h) => int.parse(h, radix: 16)),
+                ),
+              )
+              .toList();
+          // NFC: c2 == NFC(c1..c3); NFKC: c4 == NFKC(c1..c5).
+          for (final k in [0, 1, 2]) {
+            expect(nfc(cols[k]), cols[1], reason: line);
+          }
+          for (final k in [3, 4]) {
+            expect(nfc(cols[k]), cols[3], reason: line);
+          }
+          for (final k in [0, 1, 2, 3, 4]) {
+            expect(nfkc(cols[k]), cols[3], reason: line);
+          }
+          lines++;
+        }
+        expect(lines, greaterThan(15000));
+      },
+      skip: conformance.existsSync()
+          ? false
+          : 'MNEMOS_NORMALIZATION_TEST not set',
+    );
+  });
+
+  group('CRYPTO-4.1-c length', () {
+    test('at least 12 code points after NFKC, any alphabet', () {
+      expect(checkPassword('коротко').problem, PasswordProblem.tooShort);
+      // 11 code points.
+      expect(checkPassword('щ9ж!ъ4ю%ф2э').problem, PasswordProblem.tooShort);
+      // 12 code points of mixed scripts, no composition rules needed.
+      final c = checkPassword('щ9ж!ъ4ю%ф2эq');
+      expect(c.length, 12);
+      expect(c.problem, isNot(PasswordProblem.tooShort));
+      // Lower-case only, long and random-looking: fine without digits or
+      // capitals.
+      expect(checkPassword('крыжовник плавает в туманной гавани').ok, isTrue);
+    });
+  });
+
+  group('CRYPTO-4.1-d weak passwords are refused', () {
+    for (final weak in [
+      'пароль123456',
+      'password1234',
+      'qwertyuiop123',
+      'йцукенгшщзхъ',
+      'ghbdtnghbdtn', // «приветпривет» typed in the English layout
+      'aaaaaaaaaaaa',
+      '123456789012',
+      'abcdefghijkl',
+      'Password2026!',
+      'iloveyou1234',
+      'мама мыла раму',
+      '01.01.2000qwe',
+      'mnemos123456',
+    ]) {
+      test('"$weak"', () {
+        final c = checkPassword(weak);
+        expect(c.ok, isFalse, reason: '${c.strength.matches}');
+      });
+    }
+
+    for (final strong in [
+      'тихий кот луна берег осень',
+      'correct horse battery staple',
+      'Xq7#vR2!pL9@wZ',
+      'зелёный трамвай поёт басом',
+    ]) {
+      test('"$strong" is accepted', () {
+        final c = checkPassword(strong);
+        expect(c.ok, isTrue, reason: '${c.strength.matches}');
+      });
+    }
+
+    test('scores follow zxcvbn thresholds', () {
+      expect(estimatePasswordStrength('password').score, 0);
+      expect(estimatePasswordStrength('').score, 0);
+      expect(
+        estimatePasswordStrength('xk3!Vq9#mT2@wZ7').score,
+        greaterThanOrEqualTo(3),
+      );
+    });
+
+    test('long input is bounded in time', () {
+      final sw = Stopwatch()..start();
+      estimatePasswordStrength('ab1!' * 500);
+      expect(sw.elapsedMilliseconds, lessThan(3000));
+    });
+  });
+
+  group('CRYPTO-4.1-e generated passphrase', () {
+    test('6 words from 2048-word lists by default', () {
+      expect(passphraseWords(PassphraseLanguage.russian), hasLength(2048));
+      expect(
+        passphraseWords(PassphraseLanguage.russian).toSet(),
+        hasLength(2048),
+      );
+      expect(passphraseWords(PassphraseLanguage.english), hasLength(2048));
+      final p = generatePassphrase(crypto.random);
+      expect(p.split(' '), hasLength(6));
+      expect(checkPassword(p).ok, isTrue, reason: p);
+      final e = generatePassphrase(
+        crypto.random,
+        language: PassphraseLanguage.english,
+        words: 5,
+      );
+      expect(e.split(' '), hasLength(5));
+      expect(
+        () => generatePassphrase(crypto.random, words: 4),
+        throwsArgumentError,
+      );
+    });
+
+    test('generated passphrases are accepted by the policy', () {
+      for (var i = 0; i < 50; i++) {
+        final p = generatePassphrase(crypto.random);
+        expect(checkPassword(p).ok, isTrue, reason: p);
+      }
+    });
+
+    test('Russian words: 4–8 lower-case Cyrillic letters', () {
+      for (final w in passphraseWords(PassphraseLanguage.russian)) {
+        expect(w, matches(RegExp(r'^[а-я]{4,8}$')));
+      }
+    });
+  });
+}

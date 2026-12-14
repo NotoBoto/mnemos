@@ -1,0 +1,21 @@
+{
+  "description": "Recovery key: 256-bit entropy <-> 24 BIP39 English words (CRYPTO-4.2-a)",
+  "cases": [
+    {
+      "entropy": "0000000000000000000000000000000000000000000000000000000000000000",
+      "words": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art"
+    },
+    {
+      "entropy": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "words": "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote"
+    },
+    {
+      "entropy": "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
+      "words": "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title"
+    },
+    {
+      "entropy": "9f9232165532c8ea2774ddbf391a036999fea43060fabf8bb01ea516863a413f",
+      "words": "panel muscle machine price clutch insect oven option sand silver liar spring paper faith screen butter sauce frown amateur enforce half brush agent yellow"
+    }
+  ]
+}

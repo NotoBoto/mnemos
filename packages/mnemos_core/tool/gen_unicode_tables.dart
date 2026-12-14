@@ -14,8 +14,10 @@ import 'package:crypto/crypto.dart';
 
 /// SHA-256 of the UCD 15.1.0 files (checked before generating).
 const expectedSha256 = {
-  'UnicodeData.txt': 'TODO',
-  'DerivedNormalizationProps.txt': 'TODO',
+  'UnicodeData.txt':
+      '2fc713e6a31a87c4850a37fe2caffa4218180fadb5de86b43a143ddb4581fb86',
+  'DerivedNormalizationProps.txt':
+      '8875dccee2bc1a7c1fe568a3b502a9e78c9e0495afd96b6568b4294d0ed1f7e1',
 };
 
 void main(List<String> args) {
