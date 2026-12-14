@@ -1,0 +1,35 @@
+# macOS and iOS builds: manual only (long builds). iOS/macOS are experimental in 1.0.
+name: Apple builds
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: Build macOS (release)
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-flutter
+      - name: Build macOS
+        working-directory: app
+        run: flutter build macos --release
+
+  ios:
+    name: Build iOS (no codesign)
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-flutter
+      - name: Build iOS
+        working-directory: app
+        run: flutter build ios --release --no-codesign

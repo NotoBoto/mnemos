@@ -1,0 +1,43 @@
+# Installs the Flutter SDK pinned in .flutter-version (no third-party actions).
+name: Setup Flutter
+description: Clone the pinned Flutter stable release and fetch workspace packages.
+runs:
+  using: composite
+  steps:
+    - name: Read Flutter version
+      id: version
+      shell: bash
+      run: echo "flutter=$(cat .flutter-version)" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Flutter SDK
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/flutter
+        key: flutter-${{ runner.os }}-${{ runner.arch }}-${{ steps.version.outputs.flutter }}
+
+    - name: Cache pub packages
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.pub-cache
+          ~/AppData/Local/Pub/Cache
+        key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+        restore-keys: pub-${{ runner.os }}-
+
+    - name: Install Flutter
+      shell: bash
+      env:
+        FLUTTER_VERSION: ${{ steps.version.outputs.flutter }}
+        FLUTTER_DIR: ${{ runner.temp }}/flutter
+      run: |
+        if [ ! -x "$FLUTTER_DIR/bin/flutter" ]; then
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$FLUTTER_DIR"
+        fi
+        echo "$FLUTTER_DIR/bin" >> "$GITHUB_PATH"
+
+    - name: Flutter version and pub get
+      shell: bash
+      run: |
+        flutter config --no-analytics
+        flutter --version
+        flutter pub get --enforce-lockfile
