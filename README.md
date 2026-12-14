@@ -43,6 +43,8 @@ Flutter version: [.flutter-version](.flutter-version). Never-break rules: [docs/
 
 [GPL-3.0](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md) before opening issues or pull requests.
 
+Exception: the poem in [app/assets/easter_egg/](app/assets/easter_egg/NOTICE) is © Noto, 2024, all rights reserved, and is not licensed under GPL-3.0.
+
 ---
 
 # Mnemos (по-русски)
