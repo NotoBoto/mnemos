@@ -66,6 +66,18 @@ final class RecoveryKey {
     }
   }
 
+  /// Recovery key from fixed entropy. ONLY for test vectors
+  /// (`tool/vectors_generator.dart`); production keys come from [generate].
+  static RecoveryKey fromEntropyForVectors(
+    CryptoPrimitives crypto,
+    Uint8List entropy,
+  ) {
+    if (entropy.length != recoveryEntropySize) {
+      throw const CryptoUsageError('entropy must be 32 bytes');
+    }
+    return RecoveryKey._(crypto.secureCopy(entropy));
+  }
+
   /// First 8 bits of SHA-256(entropy) (BIP39 for 256-bit entropy).
   static int _checksum(Uint8List entropy) =>
       dart_crypto.sha256.convert(entropy).bytes[0];

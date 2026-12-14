@@ -1,0 +1,226 @@
+/// Test vectors (CRYPTO_SPEC.md section 13): the committed JSON files are
+/// checked byte for byte against a fresh generation, and every vector is
+/// also opened through the public API.
+library;
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:test/test.dart';
+
+import '../tool/vectors_generator.dart';
+import 'support/crypto_env.dart';
+
+Map<String, Object?> load(String name) =>
+    jsonDecode(File('test/vectors/$name.json').readAsStringSync())
+        as Map<String, Object?>;
+
+Uint8List h(Object? s) => hexDecode(s! as String);
+
+void main() {
+  setUpAll(initCrypto);
+
+  test('committed vectors equal a fresh generation (byte for byte)', () async {
+    final fresh = await generateVectors(sodium);
+    for (final e in fresh.entries) {
+      final file = File('test/vectors/${e.key}.json');
+      expect(file.existsSync(), isTrue, reason: e.key);
+      expect(
+        file.readAsStringSync().replaceAll('\r\n', '\n'),
+        e.value,
+        reason: '${e.key}.json differs: run tools/gen_vectors.sh and review',
+      );
+    }
+  });
+
+  test('CRYPTO-3-a KDF vector', () {
+    final v = load('kdf');
+    final parent = crypto.secureCopy(h(v['parent']));
+    addTearDown(parent.dispose);
+    (v['subkeys']! as Map<String, Object?>).forEach((ctx, hex) {
+      final k = crypto.deriveKey(parent, ctx);
+      expect(hexOf(k.extractBytes()), hex, reason: ctx);
+      k.dispose();
+    });
+  });
+
+  test('CRYPTO-5.6-a padme vector', () {
+    final v = load('padme');
+    (v['padme']! as Map<String, Object?>).forEach((n, p) {
+      expect(padme(int.parse(n)), p);
+    });
+  });
+
+  test('CRYPTO-4.3-a keys.bin vector opens with password and recovery key', () {
+    final v = load('keys_bin');
+    for (final name in ['v1', 'v2_rotated']) {
+      final c = v[name]! as Map<String, Object?>;
+      final file = KeysFile.parse(h(c['keys_bin']));
+      final svc = fastKeys();
+      final ring = svc.openWithPassword(file, h(c['password_utf8']));
+      addTearDown(ring.dispose);
+      final mk = hexOf(ring.master(file.currentKeyVersion).extractBytes());
+      expect(mk, name == 'v1' ? c['mk'] : c['mk_v2']);
+      final rk = RecoveryKey.fromEntropyForVectors(
+        crypto,
+        h(c['recovery_entropy']),
+      );
+      addTearDown(rk.dispose);
+      final ring2 = svc.openWithRecoveryKey(file, rk);
+      addTearDown(ring2.dispose);
+      expect(hexOf(ring2.master(file.currentKeyVersion).extractBytes()), mk);
+      if (name == 'v2_rotated') {
+        expect(
+          hexOf(ring.master(1).extractBytes()),
+          (c['old_keys']! as Map<String, Object?>)['1'],
+        );
+      }
+    }
+  });
+
+  test(
+    'CRYPTO-5 object vectors decrypt (incl. CRYPTO-5.6-b split tail)',
+    () async {
+      final list = jsonDecode(
+        File('test/vectors/objects.json').readAsStringSync(),
+      ) as List<Object?>;
+      for (final o in list.cast<Map<String, Object?>>()) {
+        if (!o.containsKey('part')) continue;
+        final fk = crypto.secureCopy(h(o['fk']));
+        final data = vectorPattern(
+          o['data_length']! as int,
+          o['data_pattern_seed']! as int,
+        );
+        final r = await ObjectReader.open(
+          crypto: crypto,
+          fk: fk,
+          source: MemoryPartSource([h(o['part'])]),
+          dataLength: data.length,
+          partCount: 1,
+        );
+        expect(r.layout.totalLength, o['total_length'], reason: '${o['name']}');
+        expect(await readAllOf(r), data, reason: '${o['name']}');
+        await r.verifyTail();
+        r.close();
+        fk.dispose();
+      }
+    },
+  );
+
+  test('CRYPTO-6 envelope vectors open', () {
+    final v = load('envelopes');
+    final mk = v['mk']! as Map<String, Object?>;
+    final ring = KeyRing(crypto, currentVersion: 2)
+      ..addMaster(1, crypto.secureCopy(h(mk['1'])))
+      ..addMaster(2, crypto.secureCopy(h(mk['2'])));
+    addTearDown(ring.dispose);
+    final codec = EnvelopeCodec(crypto, ring);
+    final cap = v['caption']! as Map<String, Object?>;
+    expect(
+      codec.openCaption(
+        cap['text']! as String,
+        objectId: h(cap['object_id']),
+        partIndex: cap['part_index']! as int,
+      ),
+      h(cap['plaintext']),
+    );
+    final j = v['journal']! as Map<String, Object?>;
+    expect(
+      codec.openJournal(j['text']! as String, storageId: h(j['storage_id'])),
+      h(j['payload']),
+    );
+  });
+
+  test('CRYPTO-9 fk_wrapped vectors open', () {
+    final v = load('fk_wrapped');
+    final ring = KeyRing(crypto, currentVersion: 1)
+      ..addMaster(1, crypto.secureCopy(h(v['mk'])));
+    addTearDown(ring.dispose);
+    for (final (t, k) in [
+      (ObjectType.indexSnapshot, 'snap'),
+      (ObjectType.mirrorMap, 'mmap'),
+    ]) {
+      final fk = unwrapObjectKey(
+        crypto: crypto,
+        keys: ring,
+        type: t,
+        objectId: h(v['object_id']),
+        fkWrapped: h(v[k]),
+      );
+      expect(hexOf(fk.extractBytes()), v['fk']);
+      fk.dispose();
+    }
+  });
+
+  test('CRYPTO-7 caption vectors decode', () {
+    final v = load('captions');
+    expect(Caption.decode(h(v['with_cid'])).path, 'Видео/2026/отпуск.mp4');
+    expect(Caption.decode(h(v['without_cid'])).cid, isNull);
+    final t = v['truncated_path']! as Map<String, Object?>;
+    final c = Caption.decode(h(t['cbor']));
+    expect(c.pathTruncated, isTrue);
+    expect((t['full_path']! as String).endsWith(c.path!), isTrue);
+    expect(Caption.decode(h(v['snapshot'])).fkWrapped, isNotNull);
+  });
+
+  test('CRYPTO-8-a cid vector', () async {
+    final v = load('cid');
+    final ring = KeyRing(crypto, currentVersion: 1)
+      ..addMaster(1, crypto.secureCopy(h(v['mk_v1'])));
+    addTearDown(ring.dispose);
+    final data = vectorPattern(
+      v['data_length']! as int,
+      v['data_pattern_seed']! as int,
+    );
+    expect(hexOf(await contentId(crypto, ring, Stream.value(data))), v['cid']);
+  });
+
+  test('CRYPTO-11-b link wrap vector', () {
+    final v = load('link_wrap');
+    final k = unwrapLinkKey(
+      crypto: crypto,
+      password: h(v['password_utf8']),
+      params: LinkKdfParams(
+        salt: h(v['salt']),
+        opsLimit: v['opslimit']! as int,
+        memLimitKiB: v['memlimit_kib']! as int,
+      ),
+      invite: v['invite']! as String,
+      msgId: v['msg_id']! as int,
+      wrapped: h(v['wrapped']),
+    );
+    expect(hexOf(k.extractBytes()), v['mfk']);
+    k.dispose();
+  });
+
+  test('CRYPTO-4.2-a recovery key vectors', () {
+    final v = load('recovery_key');
+    for (final c
+        in (v['cases']! as List<Object?>).cast<Map<String, Object?>>()) {
+      final rk = RecoveryKey.fromWords(
+        crypto,
+        (c['words']! as String).split(' '),
+      );
+      expect(hexOf(rk.entropy.extractBytes()), c['entropy']);
+      rk.dispose();
+    }
+  });
+
+  test('BIP39 reference vectors (256-bit entropy)', () {
+    // From the BIP39 reference test vectors (trezor/python-mnemonic).
+    final zero = RecoveryKey.fromWords(crypto, [
+      ...List.filled(23, 'abandon'),
+      'art',
+    ]);
+    expect(zero.entropy.extractBytes(), Uint8List(32));
+    zero.dispose();
+    final ff = RecoveryKey.fromWords(crypto, [
+      ...List.filled(23, 'zoo'),
+      'vote',
+    ]);
+    expect(ff.entropy.extractBytes(), List.filled(32, 0xff));
+    ff.dispose();
+  });
+}

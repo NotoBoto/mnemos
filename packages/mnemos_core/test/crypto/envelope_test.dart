@@ -11,7 +11,6 @@ void main() {
   late KeyRing ring;
   late EnvelopeCodec codec;
   final storageId = Uint8List.fromList(List.generate(16, (i) => i));
-  final otherStorage = Uint8List.fromList(List.generate(16, (i) => 100 + i));
   final objectId = Uint8List.fromList(List.generate(16, (i) => 0x40 + i));
 
   setUp(() {
@@ -73,10 +72,10 @@ void main() {
       final other = KeyRing(crypto, currentVersion: 3)
         ..addMaster(3, crypto.randomKey());
       addTearDown(other.dispose);
-      final text = EnvelopeCodec(crypto, other).sealJournal(
-        storageId: storageId,
-        payload: Uint8List(10),
-      );
+      final text = EnvelopeCodec(
+        crypto,
+        other,
+      ).sealJournal(storageId: storageId, payload: Uint8List(10));
       expect(
         () => codec.openJournal(text, storageId: storageId),
         throwsA(
@@ -118,16 +117,25 @@ void main() {
     test('caption AD = "cap"||kv||object_id||part_index', () {
       expect(EnvelopeCodec.captionAd(1, objectId, 3), [
         ...'cap'.codeUnits,
-        0, 0, 0, 1,
+        0,
+        0,
+        0,
+        1,
         ...objectId,
-        0, 0, 0, 3,
+        0,
+        0,
+        0,
+        3,
       ]);
     });
 
     test('journal AD = "jrn"||kv||storage_id', () {
       expect(EnvelopeCodec.journalAd(2, storageId), [
         ...'jrn'.codeUnits,
-        0, 0, 0, 2,
+        0,
+        0,
+        0,
+        2,
         ...storageId,
       ]);
     });
@@ -181,7 +189,10 @@ void main() {
 
     test('envelope length does not reveal the payload length', () {
       final a = codec.sealJournal(storageId: storageId, payload: Uint8List(3));
-      final b = codec.sealJournal(storageId: storageId, payload: Uint8List(200));
+      final b = codec.sealJournal(
+        storageId: storageId,
+        payload: Uint8List(200),
+      );
       expect(a.length, b.length);
     });
 

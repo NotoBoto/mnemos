@@ -29,8 +29,7 @@ final class RotationState {
   /// Winning `keys_hash` per `new_version`.
   final Map<int, Uint8List> winners;
 
-  int get latestVersion =>
-      winners.keys.fold(0, (a, b) => a > b ? a : b);
+  int get latestVersion => winners.keys.fold(0, (a, b) => a > b ? a : b);
 
   /// Whether this device's own rotation (to [newVersion] with [keysHash])
   /// won. A loser deletes its `keys.bin` and asks the user to log in again.
@@ -44,8 +43,12 @@ final class RotationState {
 /// channel order (ascending message id) wins; later ones with the same
 /// version are empty. Only `new_version = latest + 1` can win: a skip or a
 /// repeated older version is ignored.
-RotationState applyRotations(Iterable<RotateOp> ops, {required int baseVersion}) {
-  final sorted = ops.toList()..sort((a, b) => a.messageId.compareTo(b.messageId));
+RotationState applyRotations(
+  Iterable<RotateOp> ops, {
+  required int baseVersion,
+}) {
+  final sorted = ops.toList()
+    ..sort((a, b) => a.messageId.compareTo(b.messageId));
   final winners = <int, Uint8List>{};
   var latest = baseVersion;
   for (final op in sorted) {
@@ -60,7 +63,10 @@ RotationState applyRotations(Iterable<RotateOp> ops, {required int baseVersion})
 /// MK for, the profile's sync and background tasks stop until the user
 /// enters the password («Главный ключ хранилища изменён на другом
 /// устройстве»).
-bool mustAskPasswordAfterRotation(RotationState state, Iterable<int> knownVersions) {
+bool mustAskPasswordAfterRotation(
+  RotationState state,
+  Iterable<int> knownVersions,
+) {
   final latest = state.latestVersion;
   return latest > 0 && !knownVersions.contains(latest);
 }

@@ -98,7 +98,8 @@ void main() {
     );
     // A segment of B spliced into A's part file.
     final (ha2, pa2) = await encryptToParts(fk, a);
-    final spliced = Uint8List.fromList(pa2[0])..setRange(96, pa2[0].length, pb[0], 96);
+    final spliced = Uint8List.fromList(pa2[0])
+      ..setRange(96, pa2[0].length, pb[0], 96);
     expect(
       open([spliced], 1000, objectId: ha2.objectId),
       throwsA(isA<AuthenticationException>()),
@@ -112,7 +113,11 @@ void main() {
     final codec = EnvelopeCodec(crypto, ring);
     final idA = Uint8List.fromList(List.filled(16, 1));
     final idB = Uint8List.fromList(List.filled(16, 2));
-    final cap = codec.sealCaption(objectId: idA, partIndex: 0, plaintext: Uint8List(9));
+    final cap = codec.sealCaption(
+      objectId: idA,
+      partIndex: 0,
+      plaintext: Uint8List(9),
+    );
     expect(
       () => codec.openCaption(cap, objectId: idB, partIndex: 0),
       throwsA(isA<AuthenticationException>()),
@@ -189,7 +194,10 @@ void main() {
       payload: Uint8List(20),
     );
     expect(
-      () => codec.openJournal(text, storageId: Uint8List.fromList(List.filled(16, 2))),
+      () => codec.openJournal(
+        text,
+        storageId: Uint8List.fromList(List.filled(16, 2)),
+      ),
       throwsA(isA<AuthenticationException>()),
     );
   });

@@ -110,7 +110,8 @@ final class CryptoPrimitives {
     required Uint8List wrapped,
     required Uint8List ad,
   }) {
-    if (wrapped.length != CryptoSizes.nonce + CryptoSizes.key + CryptoSizes.mac) {
+    if (wrapped.length !=
+        CryptoSizes.nonce + CryptoSizes.key + CryptoSizes.mac) {
       throw const MalformedDataException('wrapped key has wrong length');
     }
     final plain = aeadDecrypt(
@@ -178,8 +179,8 @@ final class CryptoPrimitives {
   // ---------------------------------------------------------------- BLAKE2b
 
   /// BLAKE2b-256, optionally keyed (`crypto_generichash`).
-  Uint8List blake2b(Uint8List data, {SecureKey? key}) =>
-      sodium.crypto.genericHash(message: data, outLen: CryptoSizes.hash, key: key);
+  Uint8List blake2b(Uint8List data, {SecureKey? key}) => sodium.crypto
+      .genericHash(message: data, outLen: CryptoSizes.hash, key: key);
 
   /// Streaming BLAKE2b-256, optionally keyed.
   Future<Uint8List> blake2bStream(

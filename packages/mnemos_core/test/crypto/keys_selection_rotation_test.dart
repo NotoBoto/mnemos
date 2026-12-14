@@ -21,7 +21,9 @@ void main() {
       final svc = fastKeys();
       s = svc.create(password);
       v1 = s.keysFile.encode();
-      v1b = svc.changePassword(s.keysFile, s.keyRing, pw('other long passphrase')).encode();
+      v1b = svc
+          .changePassword(s.keysFile, s.keyRing, pw('other long passphrase'))
+          .encode();
       final rot = svc.rotate(s.keysFile, s.keyRing, password);
       v2 = rot.keysFile.encode();
       rot.recoveryKey.dispose();
@@ -51,9 +53,10 @@ void main() {
 
     test('equal version: pinned wins, then highest message id', () {
       expect(
-        chooseMainKeys([c(v1, 10, pinned: true), c(v1b, 20)], s.keysFile.storageId)!
-            .$1
-            .messageId,
+        chooseMainKeys([
+          c(v1, 10, pinned: true),
+          c(v1b, 20),
+        ], s.keysFile.storageId)!.$1.messageId,
         10,
       );
       expect(
@@ -67,7 +70,10 @@ void main() {
     });
 
     test('a foreign storage_id alone gives no main file', () {
-      expect(chooseMainKeys([c(foreign, 1, pinned: true)], s.keysFile.storageId), isNull);
+      expect(
+        chooseMainKeys([c(foreign, 1, pinned: true)], s.keysFile.storageId),
+        isNull,
+      );
     });
 
     AcceptedKeys acc(Uint8List b, int v) =>
@@ -190,7 +196,9 @@ void main() {
       expect(mustAskPasswordAfterRotation(st, [1]), isTrue);
       expect(mustAskPasswordAfterRotation(st, [1, 2]), isFalse);
       expect(
-        mustAskPasswordAfterRotation(applyRotations(const [], baseVersion: 1), [1]),
+        mustAskPasswordAfterRotation(applyRotations(const [], baseVersion: 1), [
+          1,
+        ]),
         isFalse,
       );
     });

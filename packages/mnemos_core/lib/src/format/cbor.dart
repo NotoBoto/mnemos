@@ -192,7 +192,9 @@ final class _Decoder {
       case 2:
         final n = _arg(ai);
         if (n > data.length - pos) _bad('byte string longer than input');
-        final out = Uint8List.fromList(Uint8List.sublistView(data, pos, pos + n));
+        final out = Uint8List.fromList(
+          Uint8List.sublistView(data, pos, pos + n),
+        );
         pos += n;
         return out;
       case 3:

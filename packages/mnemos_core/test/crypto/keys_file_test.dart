@@ -39,7 +39,14 @@ void main() {
       final prefix = f.encode().sublist(0, 55);
       expect(f.adPw(), [...prefix, ...'pw'.codeUnits]);
       expect(f.adRk(), [...prefix.sublist(0, 30), ...'rk'.codeUnits]);
-      expect(f.adOld(1), [...prefix.sublist(0, 30), ...'old'.codeUnits, 0, 0, 0, 1]);
+      expect(f.adOld(1), [
+        ...prefix.sublist(0, 30),
+        ...'old'.codeUnits,
+        0,
+        0,
+        0,
+        1,
+      ]);
     });
 
     test('defaults are 128 MiB / 3 (CRYPTO-4.1-b)', () {
@@ -59,18 +66,19 @@ void main() {
     });
 
     Uint8List patch(int offset, List<int> bytes) =>
-        Uint8List.fromList(good)..setRange(offset, offset + bytes.length, bytes);
+        Uint8List.fromList(good)
+          ..setRange(offset, offset + bytes.length, bytes);
 
-    void rejects(Uint8List b) => expect(
-      () => KeysFile.parse(b),
-      throwsA(isA<MalformedDataException>()),
-    );
+    void rejects(Uint8List b) =>
+        expect(() => KeysFile.parse(b), throwsA(isA<MalformedDataException>()));
 
     test('kdf_alg must be 1', () => rejects(patch(30, [2])));
     test('memlimit below 64 MiB', () => rejects(patch(35, [0, 0, 0xff, 0xff])));
     test('memlimit above 1 GiB', () => rejects(patch(35, [0, 0x10, 0, 1])));
-    test('memlimit 4 GiB-1 KiB (would hang a phone)',
-        () => rejects(patch(35, [0xff, 0xff, 0xff, 0xff])));
+    test(
+      'memlimit 4 GiB-1 KiB (would hang a phone)',
+      () => rejects(patch(35, [0xff, 0xff, 0xff, 0xff])),
+    );
     test('opslimit 1', () => rejects(patch(31, [0, 0, 0, 1])));
     test('opslimit 11', () => rejects(patch(31, [0, 0, 0, 11])));
     test('opslimit huge', () => rejects(patch(31, [0xff, 0xff, 0xff, 0xff])));
@@ -96,10 +104,24 @@ void main() {
     });
     test('duplicate old key versions', () {
       final b = Uint8List.fromList([
-        ...good.sublist(0, 26), 0, 0, 0, 5, ...good.sublist(30, 199),
-        0, 2,
-        0, 0, 0, 2, ...Uint8List(72),
-        0, 0, 0, 2, ...Uint8List(72),
+        ...good.sublist(0, 26),
+        0,
+        0,
+        0,
+        5,
+        ...good.sublist(30, 199),
+        0,
+        2,
+        0,
+        0,
+        0,
+        2,
+        ...Uint8List(72),
+        0,
+        0,
+        0,
+        2,
+        ...Uint8List(72),
       ]);
       rejects(b);
     });
@@ -164,7 +186,11 @@ void main() {
       final s = svc.create(password);
       addTearDown(s.keyRing.dispose);
       addTearDown(s.recoveryKey.dispose);
-      final next = svc.changePassword(s.keysFile, s.keyRing, pw('a new long passphrase'));
+      final next = svc.changePassword(
+        s.keysFile,
+        s.keyRing,
+        pw('a new long passphrase'),
+      );
       expect(next.salt, isNot(s.keysFile.salt));
       expect(next.wrapRk, s.keysFile.wrapRk);
       expect(next.storageId, s.keysFile.storageId);
@@ -208,7 +234,11 @@ void main() {
       addTearDown(rk.dispose);
       final ring = svc.openWithRecoveryKey(s.keysFile, rk);
       addTearDown(ring.dispose);
-      final next = svc.changePassword(s.keysFile, ring, pw('brand new passphrase!'));
+      final next = svc.changePassword(
+        s.keysFile,
+        ring,
+        pw('brand new passphrase!'),
+      );
       svc.openWithPassword(next, pw('brand new passphrase!')).dispose();
     });
 
@@ -252,7 +282,10 @@ void main() {
       for (final v in [1, 2, 3]) {
         expect(opened.master(v).extractBytes(), ring.master(v).extractBytes());
       }
-      expect(opened.master(3).extractBytes(), isNot(ring.master(2).extractBytes()));
+      expect(
+        opened.master(3).extractBytes(),
+        isNot(ring.master(2).extractBytes()),
+      );
       // The old recovery key does not open the rotated file.
       expect(
         () => svc.openWithRecoveryKey(f3, s.recoveryKey),

@@ -80,10 +80,10 @@ final class KeyRing {
   /// IK, JK or CapK of [version] (CRYPTO-3-c). Cached; owned by the ring.
   SecureKey subkey(MasterSubkey which, int version) {
     _checkAlive();
-    return _derived.putIfAbsent(
-      (version, which),
-      () => _crypto.deriveKey(master(version), which.context),
-    );
+    return _derived.putIfAbsent((
+      version,
+      which,
+    ), () => _crypto.deriveKey(master(version), which.context));
   }
 
   SecureKey indexKey(int version) => subkey(MasterSubkey.ik, version);

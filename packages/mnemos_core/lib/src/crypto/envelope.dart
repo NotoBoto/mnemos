@@ -50,7 +50,12 @@ Uint8List sealEnvelope({
   Uint8List? nonce,
 }) {
   final n = nonce ?? crypto.randomBytes(CryptoSizes.nonce);
-  final ct = crypto.aeadEncrypt(key: key, nonce: n, plaintext: plaintext, ad: ad);
+  final ct = crypto.aeadEncrypt(
+    key: key,
+    nonce: n,
+    plaintext: plaintext,
+    ad: ad,
+  );
   return concatBytes([u8(EnvelopeFormat.version), u32(keyVersion), n, ct]);
 }
 
@@ -125,8 +130,11 @@ final class EnvelopeCodec {
 
   /// AD of a caption: `"cap" || key_version(u32) || object_id ||
   /// part_index(u32)` (CRYPTO-6-b table).
-  static Uint8List captionAd(int keyVersion, Uint8List objectId, int partIndex) =>
-      concatBytes([label('cap'), u32(keyVersion), objectId, u32(partIndex)]);
+  static Uint8List captionAd(
+    int keyVersion,
+    Uint8List objectId,
+    int partIndex,
+  ) => concatBytes([label('cap'), u32(keyVersion), objectId, u32(partIndex)]);
 
   /// Seals caption [plaintext] (CBOR, ≤ 700 bytes, CRYPTO-7-b) for part
   /// [partIndex] of [objectId] with CapK of the current key version.

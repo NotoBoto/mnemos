@@ -88,7 +88,8 @@ final class KeysFile {
         memLimitKiB > KeysFormat.maxMemLimitKiB) {
       throw const MalformedDataException('keys.bin: memlimit out of bounds');
     }
-    if (opsLimit < KeysFormat.minOpsLimit || opsLimit > KeysFormat.maxOpsLimit) {
+    if (opsLimit < KeysFormat.minOpsLimit ||
+        opsLimit > KeysFormat.maxOpsLimit) {
       throw const MalformedDataException('keys.bin: opslimit out of bounds');
     }
     if (oldKeys.length > KeysFormat.maxOldKeys) {
@@ -431,13 +432,19 @@ final class KeysService {
         wrapRk: Uint8List(KeysFormat.wrapSize),
         oldKeys: const [],
       );
-      final versions = <int>[oldVersion, ...file.oldKeys.map((o) => o.keyVersion)]
-        ..sort();
+      final versions = <int>[
+        oldVersion,
+        ...file.oldKeys.map((o) => o.keyVersion),
+      ]..sort();
       final old = [
         for (final v in versions)
           OldKeyEntry(
             v,
-            _crypto.wrapKey(kek: newMk, key: ring.master(v), ad: draftAd.adOld(v)),
+            _crypto.wrapKey(
+              kek: newMk,
+              key: ring.master(v),
+              ad: draftAd.adOld(v),
+            ),
           ),
       ];
       final next = _build(

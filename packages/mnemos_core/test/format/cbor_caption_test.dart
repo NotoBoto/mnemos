@@ -35,7 +35,15 @@ void main() {
         expect(cborDecode(h(hex)), v);
       });
       expect(hexOf(cborEncode(Uint8List.fromList([1, 2]))), '420102');
-      expect(hexOf(cborEncode([1, [2, 3]])), '8201820203');
+      expect(
+        hexOf(
+          cborEncode([
+            1,
+            [2, 3],
+          ]),
+        ),
+        '8201820203',
+      );
     });
 
     test('map keys sorted by encoded bytes', () {
@@ -62,7 +70,9 @@ void main() {
       'float': 'f93c00',
       'undefined': 'f7',
       'simple value': 'f0',
-      'unsorted map': 'a2616f0161610' '2',
+      'unsorted map':
+          'a2616f0161610'
+          '2',
       'duplicate key': 'a2616101616102',
       'trailing byte': '0000',
       'bytes longer than input': '43aabb',
@@ -110,7 +120,18 @@ void main() {
     test('CRYPTO-7-a short keys, strict round trip', () {
       final enc = file(path: 'Фото/2026/IMG_0001.jpg', c: cid).encode();
       final m = cborDecode(enc)! as Map<Object, Object?>;
-      expect(m.keys.toSet(), {'o', 'k', 't', 'pi', 'pc', 's', 'c', 'm', 'mi', 'p'});
+      expect(m.keys.toSet(), {
+        'o',
+        'k',
+        't',
+        'pi',
+        'pc',
+        's',
+        'c',
+        'm',
+        'mi',
+        'p',
+      });
       final back = Caption.decode(enc);
       expect(back.path, 'Фото/2026/IMG_0001.jpg');
       expect(back.cid, cid);
@@ -162,10 +183,8 @@ void main() {
       final start = longPath.length - back.path!.length;
       final longer = longPath.substring(start - 1);
       expect(
-        cborEncode({
-          ...(cborDecode(enc)! as Map<Object, Object?>),
-          'p': longer,
-        }).length,
+        cborEncode({...(cborDecode(enc)! as Map<Object, Object?>), 'p': longer})
+            .length,
         greaterThan(700),
       );
     });

@@ -49,10 +49,24 @@ void main() {
       );
       expect(linkWrapAd('é', 0x0102030405060708, p), [
         ...'mnms_lnk'.codeUnits,
-        0xc3, 0xa9,
-        1, 2, 3, 4, 5, 6, 7, 8,
-        0, 0, 0, 3,
-        0, 2, 0, 0,
+        0xc3,
+        0xa9,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        0,
+        0,
+        0,
+        3,
+        0,
+        2,
+        0,
+        0,
       ]);
     });
 
@@ -82,7 +96,10 @@ void main() {
       }
       final parent = crypto.randomKey();
       addTearDown(parent.dispose);
-      expect(() => crypto.deriveKey(parent, 'short'), throwsA(isA<CryptoUsageError>()));
+      expect(
+        () => crypto.deriveKey(parent, 'short'),
+        throwsA(isA<CryptoUsageError>()),
+      );
       final a = crypto.deriveKey(parent, 'mnms_idx');
       final b = sodium.crypto.kdf.deriveFromKey(
         masterKey: parent,
@@ -108,7 +125,10 @@ void main() {
         ring.captionKey(2),
       ].map((k) => hexOf(k.extractBytes())).toSet();
       expect(keys, hasLength(5));
-      expect(() => ring.indexKey(3), throwsA(isA<KeyVersionUnavailableException>()));
+      expect(
+        () => ring.indexKey(3),
+        throwsA(isA<KeyVersionUnavailableException>()),
+      );
     });
 
     test('CRYPTO-3-b DupK comes from MK version 1', () {
@@ -163,7 +183,14 @@ void main() {
         );
         expect(w.length, 76);
         expect(w.sublist(0, 4), [0, 0, 0, 1]);
-        expect(fkWrapAd(type, 1, objectId), [...lbl.codeUnits, 0, 0, 0, 1, ...objectId]);
+        expect(fkWrapAd(type, 1, objectId), [
+          ...lbl.codeUnits,
+          0,
+          0,
+          0,
+          1,
+          ...objectId,
+        ]);
         final back = unwrapObjectKey(
           crypto: crypto,
           keys: ring,
@@ -214,11 +241,8 @@ void main() {
   });
 
   group('CRYPTO-11-b password link', () {
-    LinkKdfParams params({int ops = 2, int mem = 65536}) => LinkKdfParams(
-      salt: Uint8List(16),
-      opsLimit: ops,
-      memLimitKiB: mem,
-    );
+    LinkKdfParams params({int ops = 2, int mem = 65536}) =>
+        LinkKdfParams(salt: Uint8List(16), opsLimit: ops, memLimitKiB: mem);
 
     test('bounds are checked before Argon2id', () {
       for (final (ops, mem) in [
@@ -263,9 +287,22 @@ void main() {
       expect(linkWrapAd('ab', 1, p), [
         ...'mnms_lnk'.codeUnits,
         ...'ab'.codeUnits,
-        0, 0, 0, 0, 0, 0, 0, 1,
-        0, 0, 0, 2,
-        0, 1, 0, 0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        2,
+        0,
+        1,
+        0,
+        0,
       ]);
       for (final (pass, inv, msg, prm) in [
         ('wrong password!!', 'invite-a', 504, p),
@@ -291,7 +328,9 @@ void main() {
   group('CRYPTO-13-a no logging in crypto code', () {
     test('crypto/ and format/ have no print, log, debugPrint or stdout', () {
       final dirs = [Directory('lib/src/crypto'), Directory('lib/src/format')];
-      final banned = RegExp(r'\b(print|debugPrint|log)\s*\(|\bstdout\b|\bstderr\b');
+      final banned = RegExp(
+        r'\b(print|debugPrint|log)\s*\(|\bstdout\b|\bstderr\b',
+      );
       for (final d in dirs) {
         for (final f in d.listSync(recursive: true).whereType<File>()) {
           if (!f.path.endsWith('.dart')) continue;
@@ -306,9 +345,16 @@ void main() {
     });
 
     test('crypto/ and format/ do not import dart:io', () {
-      for (final d in [Directory('lib/src/crypto'), Directory('lib/src/format')]) {
+      for (final d in [
+        Directory('lib/src/crypto'),
+        Directory('lib/src/format'),
+      ]) {
         for (final f in d.listSync(recursive: true).whereType<File>()) {
-          expect(f.readAsStringSync().contains("'dart:io'"), isFalse, reason: f.path);
+          expect(
+            f.readAsStringSync().contains("'dart:io'"),
+            isFalse,
+            reason: f.path,
+          );
         }
       }
     });

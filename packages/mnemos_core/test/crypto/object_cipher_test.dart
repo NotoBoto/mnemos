@@ -101,36 +101,38 @@ void main() {
   });
 
   group('CRYPTO-5.1-b nonce and AD', () {
-    test('segment i decrypts with prefix||i nonce and header||i||final AD',
-        () async {
-      final data = patternBytes(mib + 3);
-      final (h, parts) = await encryptToParts(fk, data);
-      final keys = FileKeys.derive(crypto, fk);
-      addTearDown(keys.dispose);
-      final header80 = h.encode();
-      final seg0 = Uint8List.sublistView(parts[0], 96, 96 + mib + 16);
-      final seg1 = Uint8List.sublistView(parts[0], 96 + mib + 16);
-      expect(
-        crypto.aeadDecrypt(
-          key: keys.contentKey,
-          nonce: segmentNonce(h.noncePrefix, 0),
-          ciphertext: seg0,
-          ad: segmentAd(header80, 0, false),
-        ),
-        Uint8List.sublistView(data, 0, mib),
-      );
-      expect(
-        crypto.aeadDecrypt(
-          key: keys.contentKey,
-          nonce: segmentNonce(h.noncePrefix, 1),
-          ciphertext: seg1,
-          ad: segmentAd(header80, 1, true),
-        ),
-        Uint8List.sublistView(data, mib),
-      );
-      expect(segmentNonce(h.noncePrefix, 1).length, 24);
-      expect(segmentAd(header80, 1, true).length, 80 + 8 + 1);
-    });
+    test(
+      'segment i decrypts with prefix||i nonce and header||i||final AD',
+      () async {
+        final data = patternBytes(mib + 3);
+        final (h, parts) = await encryptToParts(fk, data);
+        final keys = FileKeys.derive(crypto, fk);
+        addTearDown(keys.dispose);
+        final header80 = h.encode();
+        final seg0 = Uint8List.sublistView(parts[0], 96, 96 + mib + 16);
+        final seg1 = Uint8List.sublistView(parts[0], 96 + mib + 16);
+        expect(
+          crypto.aeadDecrypt(
+            key: keys.contentKey,
+            nonce: segmentNonce(h.noncePrefix, 0),
+            ciphertext: seg0,
+            ad: segmentAd(header80, 0, false),
+          ),
+          Uint8List.sublistView(data, 0, mib),
+        );
+        expect(
+          crypto.aeadDecrypt(
+            key: keys.contentKey,
+            nonce: segmentNonce(h.noncePrefix, 1),
+            ciphertext: seg1,
+            ad: segmentAd(header80, 1, true),
+          ),
+          Uint8List.sublistView(data, mib),
+        );
+        expect(segmentNonce(h.noncePrefix, 1).length, 24);
+        expect(segmentAd(header80, 1, true).length, 80 + 8 + 1);
+      },
+    );
 
     test('CK and CmK are FK-derived with mnms_fil / mnms_cmt (CRYPTO-3-a)', () {
       final keys = FileKeys.derive(crypto, fk);
@@ -210,21 +212,23 @@ void main() {
       );
     });
 
-    test('key_commit = BLAKE2b-256(CmK, "mnms_cmt"||object_id||prefix)',
-        () async {
-      final (h, _) = await encryptToParts(fk, patternBytes(1));
-      final cmk = crypto.deriveKey(fk, 'mnms_cmt');
-      addTearDown(cmk.dispose);
-      final expected = crypto.blake2b(
-        Uint8List.fromList([
-          ...'mnms_cmt'.codeUnits,
-          ...h.objectId,
-          ...h.noncePrefix,
-        ]),
-        key: cmk,
-      );
-      expect(h.keyCommit, expected);
-    });
+    test(
+      'key_commit = BLAKE2b-256(CmK, "mnms_cmt"||object_id||prefix)',
+      () async {
+        final (h, _) = await encryptToParts(fk, patternBytes(1));
+        final cmk = crypto.deriveKey(fk, 'mnms_cmt');
+        addTearDown(cmk.dispose);
+        final expected = crypto.blake2b(
+          Uint8List.fromList([
+            ...'mnms_cmt'.codeUnits,
+            ...h.objectId,
+            ...h.noncePrefix,
+          ]),
+          key: cmk,
+        );
+        expect(h.keyCommit, expected);
+      },
+    );
   });
 
   group('CRYPTO-5.3-b header checks', () {
@@ -298,10 +302,7 @@ void main() {
   group('CRYPTO-5.4-a part file name', () {
     test('lower-case hex object id, decimal part index', () {
       final id = Uint8List.fromList(List.generate(16, (i) => 0xa0 + i));
-      expect(
-        partFileName(id, 12),
-        'a0a1a2a3a4a5a6a7a8a9aaabacadaeaf.12.mnm',
-      );
+      expect(partFileName(id, 12), 'a0a1a2a3a4a5a6a7a8a9aaabacadaeaf.12.mnm');
     });
   });
 
@@ -338,45 +339,49 @@ void main() {
       });
     }
 
-    test('CRYPTO-5.6-b split tail: final segment shorter than 8 bytes',
-        () async {
-      final data = patternBytes(mib - 20);
-      final total = mib + 3; // tail = 5 bytes in segment 0 + 3 in segment 1
-      final (_, parts) = await encryptToParts(
-        fk,
-        data,
-        padded: true,
-        totalLengthOverride: total,
-      );
-      expect(ObjectLayout(total).chunkLength(1), 3);
-      final r = await ObjectReader.open(
-        crypto: crypto,
-        fk: fk,
-        source: MemoryPartSource(parts),
-        dataLength: data.length,
-        partCount: 1,
-      );
-      addTearDown(r.close);
-      expect(r.layout.totalLength, total);
-      await r.verifyTail();
-      expect(await readAllOf(r), data);
-    });
+    test(
+      'CRYPTO-5.6-b split tail: final segment shorter than 8 bytes',
+      () async {
+        final data = patternBytes(mib - 20);
+        final total = mib + 3; // tail = 5 bytes in segment 0 + 3 in segment 1
+        final (_, parts) = await encryptToParts(
+          fk,
+          data,
+          padded: true,
+          totalLengthOverride: total,
+        );
+        expect(ObjectLayout(total).chunkLength(1), 3);
+        final r = await ObjectReader.open(
+          crypto: crypto,
+          fk: fk,
+          source: MemoryPartSource(parts),
+          dataLength: data.length,
+          partCount: 1,
+        );
+        addTearDown(r.close);
+        expect(r.layout.totalLength, total);
+        await r.verifyTail();
+        expect(await readAllOf(r), data);
+      },
+    );
 
-    test('CRYPTO-5.6-c tail differing from the index size is an error',
-        () async {
-      final data = patternBytes(500);
-      final (_, parts) = await encryptToParts(fk, data, padded: true);
-      final r = await ObjectReader.open(
-        crypto: crypto,
-        fk: fk,
-        source: MemoryPartSource(parts),
-        dataLength: 499,
-        partCount: 1,
-      );
-      addTearDown(r.close);
-      expect(r.verifyTail(), throwsA(isA<IntegrityException>()));
-      expect(readAllOf(r), throwsA(isA<IntegrityException>()));
-    });
+    test(
+      'CRYPTO-5.6-c tail differing from the index size is an error',
+      () async {
+        final data = patternBytes(500);
+        final (_, parts) = await encryptToParts(fk, data, padded: true);
+        final r = await ObjectReader.open(
+          crypto: crypto,
+          fk: fk,
+          source: MemoryPartSource(parts),
+          dataLength: 499,
+          partCount: 1,
+        );
+        addTearDown(r.close);
+        expect(r.verifyTail(), throwsA(isA<IntegrityException>()));
+        expect(readAllOf(r), throwsA(isA<IntegrityException>()));
+      },
+    );
 
     test('CRYPTO-5.6-c non-zero padding is an integrity error', () async {
       // Index claims fewer bytes than the data: the extra data looks like
@@ -394,11 +399,13 @@ void main() {
       expect(readAllOf(r), throwsA(isA<IntegrityException>()));
     });
 
-    test('CRYPTO-5.6-d padded flag is in the header (and so in the AD)',
-        () async {
-      final (h, _) = await encryptToParts(fk, patternBytes(5), padded: true);
-      expect(h.encode()[11] & 1, 1);
-    });
+    test(
+      'CRYPTO-5.6-d padded flag is in the header (and so in the AD)',
+      () async {
+        final (h, _) = await encryptToParts(fk, patternBytes(5), padded: true);
+        expect(h.encode()[11] & 1, 1);
+      },
+    );
 
     test('CRYPTO-5.6-e every non-file type is always padded', () {
       final enc = ObjectEncryptor(crypto);
@@ -413,11 +420,9 @@ void main() {
   group('CRYPTO-5.7-a containers', () {
     test('type 7 is never written', () {
       expect(
-        () => ObjectEncryptor(crypto).newHeader(
-          fk: fk,
-          type: ObjectType.container,
-          padded: false,
-        ),
+        () =>
+            ObjectEncryptor(crypto)
+                .newHeader(fk: fk, type: ObjectType.container, padded: false),
         throwsA(isA<CryptoUsageError>()),
       );
     });
@@ -449,7 +454,10 @@ void main() {
         partCount: 1,
       );
       addTearDown(r.close);
-      expect(await r.readChunk(2), Uint8List.sublistView(data, 2 * mib, 3 * mib));
+      expect(
+        await r.readChunk(2),
+        Uint8List.sublistView(data, 2 * mib, 3 * mib),
+      );
       for (final (from, to) in [
         (0, 0),
         (0, 1),
@@ -463,7 +471,10 @@ void main() {
         }
         expect(b.takeBytes(), Uint8List.sublistView(data, from, to));
       }
-      expect(() => r.readRange(0, data.length + 1), throwsA(isA<CryptoUsageError>()));
+      expect(
+        () => r.readRange(0, data.length + 1),
+        throwsA(isA<CryptoUsageError>()),
+      );
     });
 
     test('padded object: range reads only return data', () async {

@@ -1,0 +1,395 @@
+/// Test-vector generator (CRYPTO_SPEC.md section 13). Every "random" value
+/// comes from [DeterministicRandom], so the output is byte-for-byte stable.
+///
+/// Used by `tools/gen_vectors.sh` (writes `test/vectors/*.json`) and by
+/// `test/vectors_test.dart` (regenerates and compares). The TypeScript page
+/// will check the same files (INVARIANTS.md rule 21).
+library;
+
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:sodium/sodium_sumo.dart';
+
+/// Plaintext pattern of object vectors: byte i = (i × 7 + seed) mod 256.
+Uint8List vectorPattern(int length, int seed) {
+  final out = Uint8List(length);
+  for (var i = 0; i < length; i++) {
+    out[i] = (i * 7 + seed) & 0xff;
+  }
+  return out;
+}
+
+String _hex(List<int> b) => hexOf(b);
+
+const _encoder = JsonEncoder.withIndent('  ');
+
+/// Generates every vector file: name → JSON text.
+Future<Map<String, String>> generateVectors(SodiumSumo sodium) async {
+  final out = <String, Object?>{
+    'kdf': _kdf(sodium),
+    'padme': _padme(),
+    'keys_bin': _keysBin(sodium),
+    'objects': await _objects(sodium),
+    'envelopes': _envelopes(sodium),
+    'fk_wrapped': _fkWrapped(sodium),
+    'captions': _captions(),
+    'cid': await _cid(sodium),
+    'link_wrap': _link(sodium),
+    'recovery_key': _recovery(sodium),
+  };
+  return {for (final e in out.entries) e.key: '${_encoder.convert(e.value)}\n'};
+}
+
+CryptoPrimitives _det(SodiumSumo sodium, int seed) =>
+    CryptoPrimitives(sodium, random: DeterministicRandom(seed));
+
+Map<String, Object?> _kdf(SodiumSumo sodium) {
+  final c = _det(sodium, 1);
+  final parent = c.randomKey();
+  try {
+    return {
+      'description':
+          'crypto_kdf_derive_from_key(32, 1, ctx, parent) (CRYPTO-3-a)',
+      'parent': _hex(parent.extractBytes()),
+      'subkeys': {
+        for (final ctx in [
+          KdfContext.recovery,
+          KdfContext.index,
+          KdfContext.journal,
+          KdfContext.caption,
+          KdfContext.dedup,
+          KdfContext.content,
+          KdfContext.commit,
+        ])
+          ctx: () {
+            final k = c.deriveKey(parent, ctx);
+            try {
+              return _hex(k.extractBytes());
+            } finally {
+              k.dispose();
+            }
+          }(),
+      },
+    };
+  } finally {
+    parent.dispose();
+  }
+}
+
+Map<String, Object?> _padme() => {
+  'description': 'padme(n) and padded total length padme(L + 8) (CRYPTO-5.6-a)',
+  'padme': {
+    for (final n in [
+      0,
+      1,
+      2,
+      3,
+      8,
+      9,
+      100,
+      1000,
+      65537,
+      1048576,
+      1048577,
+      123456789,
+    ])
+      '$n': padme(n),
+  },
+  'padded_total': {
+    for (final l in [0, 1, 100, 1048568, 1048569, 5000000])
+      '$l': paddedTotalLength(l),
+  },
+};
+
+Map<String, Object?> _keysBin(SodiumSumo sodium) {
+  final c = _det(sodium, 2);
+  final svc = KeysService(c, opsLimit: 2, memLimitKiB: 65536);
+  const password = 'тихий кот луна берег осень';
+  final pwBytes = Uint8List.fromList(utf8.encode(password));
+  final s = svc.create(pwBytes);
+  try {
+    final v1 = s.keysFile.encode();
+    final mk1 = _hex(s.keyRing.master(1).extractBytes());
+    final entropy1 = _hex(s.recoveryKey.entropy.extractBytes());
+    const pw2 = 'new password for rotation';
+    final rot = svc.rotate(
+      s.keysFile,
+      s.keyRing,
+      Uint8List.fromList(utf8.encode(pw2)),
+    );
+    try {
+      return {
+        'description':
+            'keys.bin (CRYPTO-4.3-a). Argon2id 64 MiB / 2 to keep tests fast; '
+            'password is NFKC + UTF-8 (already normalised here).',
+        'v1': {
+          'password_utf8': _hex(pwBytes),
+          'recovery_entropy': entropy1,
+          'mk': mk1,
+          'keys_bin': _hex(v1),
+        },
+        'v2_rotated': {
+          'password_utf8': _hex(utf8.encode(pw2)),
+          'recovery_entropy': _hex(rot.recoveryKey.entropy.extractBytes()),
+          'mk_v2': _hex(s.keyRing.master(2).extractBytes()),
+          'old_keys': {'1': mk1},
+          'keys_bin': _hex(rot.keysFile.encode()),
+        },
+      };
+    } finally {
+      rot.recoveryKey.dispose();
+    }
+  } finally {
+    s.keyRing.dispose();
+    s.recoveryKey.dispose();
+  }
+}
+
+Future<List<Object?>> _objects(SodiumSumo sodium) async {
+  const mib = 1048576;
+  final cases = <(String, ObjectType, bool, int, int?)>[
+    ('empty file', ObjectType.file, false, 0, null),
+    ('small file', ObjectType.file, false, 100, null),
+    ('small padded file', ObjectType.file, true, 100, null),
+    ('exactly 1 MiB', ObjectType.file, false, mib, null),
+    ('two segments, padded', ObjectType.file, true, mib + 5, null),
+    ('snapshot (always padded)', ObjectType.indexSnapshot, false, 3000, null),
+    // CRYPTO-5.6-b: final segment of 3 bytes, tail split 5 + 3.
+    ('split padding tail', ObjectType.file, true, mib - 20, mib + 3),
+  ];
+  final out = <Object?>[];
+  var seed = 100;
+  for (final (name, type, padded, length, override) in cases) {
+    final c = _det(sodium, seed++);
+    final fk = c.randomKey();
+    try {
+      final enc = ObjectEncryptor(c);
+      final header = enc.newHeader(fk: fk, type: type, padded: padded);
+      final data = vectorPattern(length, seed);
+      final parts = <BytesBuilder>[];
+      await for (final p in enc.encrypt(
+        fk: fk,
+        header: header,
+        dataLength: length,
+        data: Stream.value(data),
+        totalLengthOverride: override,
+      )) {
+        while (parts.length <= p.partIndex) {
+          parts.add(BytesBuilder());
+        }
+        parts[p.partIndex].add(p.bytes);
+      }
+      final part = parts.single.takeBytes();
+      final layout = ObjectLayout(
+        override ??
+            ObjectEncryptor.totalLengthFor(length, padded: header.padded),
+      );
+      final lastSeg = Uint8List.sublistView(
+        part,
+        layout.chunkOffsetInPart(layout.lastChunk),
+      );
+      out.add({
+        'name': name,
+        'fk': _hex(fk.extractBytes()),
+        'type': type.code,
+        'padded': header.padded,
+        'data_length': length,
+        'data_pattern_seed': seed,
+        'total_length': layout.totalLength,
+        'part_header': _hex(part.sublist(0, 96)),
+        'key_commit': _hex(header.keyCommit),
+        'part_length': part.length,
+        'part_blake2b': _hex(c.blake2b(part)),
+        'last_segment': _hex(lastSeg),
+        if (part.length <= 4096) 'part': _hex(part),
+      });
+    } finally {
+      fk.dispose();
+    }
+  }
+  return out;
+}
+
+Map<String, Object?> _envelopes(SodiumSumo sodium) {
+  final c = _det(sodium, 3);
+  final ring = KeyRing(c, currentVersion: 2)
+    ..addMaster(1, c.randomKey())
+    ..addMaster(2, c.randomKey());
+  try {
+    final codec = EnvelopeCodec(c, ring);
+    final objectId = c.randomBytes(16);
+    final storageId = c.randomBytes(16);
+    final capPlain = vectorPattern(40, 1);
+    final jrnPayload = vectorPattern(300, 2);
+    return {
+      'description': 'Envelopes (CRYPTO-6-a, 6-b, 6-c); current key_version 2',
+      'mk': {
+        '1': _hex(ring.master(1).extractBytes()),
+        '2': _hex(ring.master(2).extractBytes()),
+      },
+      'caption': {
+        'object_id': _hex(objectId),
+        'part_index': 3,
+        'plaintext': _hex(capPlain),
+        'text': codec.sealCaption(
+          objectId: objectId,
+          partIndex: 3,
+          plaintext: capPlain,
+        ),
+      },
+      'journal': {
+        'storage_id': _hex(storageId),
+        'payload': _hex(jrnPayload),
+        'text': codec.sealJournal(storageId: storageId, payload: jrnPayload),
+      },
+    };
+  } finally {
+    ring.dispose();
+  }
+}
+
+Map<String, Object?> _fkWrapped(SodiumSumo sodium) {
+  final c = _det(sodium, 4);
+  final ring = KeyRing(c, currentVersion: 1)..addMaster(1, c.randomKey());
+  final fk = c.randomKey();
+  try {
+    final objectId = c.randomBytes(16);
+    return {
+      'description': 'fk_wrapped (CRYPTO-9-a "snap", CRYPTO-9-b "mmap")',
+      'mk': _hex(ring.master(1).extractBytes()),
+      'fk': _hex(fk.extractBytes()),
+      'object_id': _hex(objectId),
+      for (final t in [ObjectType.indexSnapshot, ObjectType.mirrorMap])
+        t == ObjectType.indexSnapshot ? 'snap' : 'mmap': _hex(
+          wrapObjectKey(
+            crypto: c,
+            keys: ring,
+            type: t,
+            objectId: objectId,
+            fk: fk,
+          ),
+        ),
+    };
+  } finally {
+    fk.dispose();
+    ring.dispose();
+  }
+}
+
+Map<String, Object?> _captions() {
+  final objectId = vectorPattern(16, 9);
+  Caption cap(String? path, {Uint8List? cid}) => Caption(
+    objectId: objectId,
+    type: ObjectType.file,
+    partIndex: 1,
+    partCount: 2,
+    size: 3000000000,
+    mtime: 1765700000123,
+    mime: 'video/mp4',
+    fk: vectorPattern(32, 3),
+    cid: cid,
+    path: path,
+  );
+  final longPath = '${'Папка с длинным именем/' * 30}видео.mp4';
+  return {
+    'description': 'Caption CBOR (CRYPTO-7-a, 7-b, 7-c)',
+    'with_cid': _hex(
+      cap('Видео/2026/отпуск.mp4', cid: vectorPattern(32, 4)).encode(),
+    ),
+    'without_cid': _hex(cap('a.mp4').encode()),
+    'truncated_path': {
+      'full_path': longPath,
+      'cbor': _hex(cap(longPath, cid: vectorPattern(32, 4)).encode()),
+    },
+    'snapshot': _hex(
+      Caption(
+        objectId: objectId,
+        type: ObjectType.indexSnapshot,
+        partIndex: 0,
+        partCount: 1,
+        size: 4096,
+        mtime: 0,
+        mime: 'application/x-sqlite3',
+        fkWrapped: vectorPattern(76, 5),
+      ).encode(),
+    ),
+  };
+}
+
+Future<Map<String, Object?>> _cid(SodiumSumo sodium) async {
+  final c = _det(sodium, 5);
+  final ring = KeyRing(c, currentVersion: 1)..addMaster(1, c.randomKey());
+  try {
+    final data = vectorPattern(5000, 6);
+    return {
+      'description': 'cid = BLAKE2b-256(key = DupK, data) (CRYPTO-8-a)',
+      'mk_v1': _hex(ring.master(1).extractBytes()),
+      'data_length': 5000,
+      'data_pattern_seed': 6,
+      'cid': _hex(await contentId(c, ring, Stream.value(data))),
+    };
+  } finally {
+    ring.dispose();
+  }
+}
+
+Map<String, Object?> _link(SodiumSumo sodium) {
+  final c = _det(sodium, 6);
+  final mfk = c.randomKey();
+  try {
+    final params = LinkKdfParams(
+      salt: c.randomBytes(16),
+      opsLimit: 2,
+      memLimitKiB: 65536,
+    );
+    const password = 'пароль ссылки 2026';
+    return {
+      'description': 'Password link wrap (CRYPTO-11-b)',
+      'password_utf8': _hex(utf8.encode(password)),
+      'salt': _hex(params.salt),
+      'opslimit': 2,
+      'memlimit_kib': 65536,
+      'invite': 'invite-hash-example',
+      'msg_id': 504,
+      'mfk': _hex(mfk.extractBytes()),
+      'wrapped': _hex(
+        wrapLinkKey(
+          crypto: c,
+          password: Uint8List.fromList(utf8.encode(password)),
+          params: params,
+          invite: 'invite-hash-example',
+          msgId: 504,
+          manifestKey: mfk,
+        ),
+      ),
+    };
+  } finally {
+    mfk.dispose();
+  }
+}
+
+Map<String, Object?> _recovery(SodiumSumo sodium) {
+  final c = _det(sodium, 7);
+  final cases = <Uint8List>[
+    Uint8List(32),
+    Uint8List.fromList(List.filled(32, 0xff)),
+    Uint8List.fromList(List.filled(32, 0x7f)),
+    c.randomBytes(32),
+  ];
+  return {
+    'description': 'Recovery key: 256-bit entropy <-> 24 BIP39 English words (CRYPTO-4.2-a)',
+    'cases': [
+      for (final e in cases)
+        () {
+          final rk = RecoveryKey.fromEntropyForVectors(c, e);
+          try {
+            return {'entropy': _hex(e), 'words': rk.toWords().join(' ')};
+          } finally {
+            rk.dispose();
+          }
+        }(),
+    ],
+  };
+}

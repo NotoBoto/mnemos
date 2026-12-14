@@ -59,6 +59,8 @@ jobs:
       - name: Test mnemos_core
         working-directory: packages/mnemos_core
         run: dart test
+      - name: Spec trace (every CRYPTO rule ID has a test)
+        run: dart run tools/spec_trace.dart --require CRYPTO
       - name: Fetch TDLib (Linux, for the tdjson tests)
         run: bash tools/fetch_tdlib.sh linux
       - name: Test mnemos_tdlib (with the real tdjson)

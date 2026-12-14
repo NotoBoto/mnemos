@@ -216,7 +216,13 @@ final class ObjectEncryptor {
     final layout = ObjectLayout(total);
     final keys = FileKeys.derive(crypto, fk);
     final headerBytes = header.encode();
-    final writer = _SegmentWriter(crypto, keys.contentKey, header, headerBytes, layout);
+    final writer = _SegmentWriter(
+      crypto,
+      keys.contentKey,
+      header,
+      headerBytes,
+      layout,
+    );
     try {
       yield* Stream.fromIterable(writer.start());
       var consumed = 0;
@@ -234,7 +240,9 @@ final class ObjectEncryptor {
         // data || zeros || data_length(u64) (CRYPTO-5.6-a).
         var zeros = total - dataLength - paddingTailSize;
         while (zeros > 0) {
-          final n = zeros < ObjectFormat.chunkSize ? zeros : ObjectFormat.chunkSize;
+          final n = zeros < ObjectFormat.chunkSize
+              ? zeros
+              : ObjectFormat.chunkSize;
           yield* Stream.fromIterable(writer.feed(Uint8List(n)));
           zeros -= n;
         }

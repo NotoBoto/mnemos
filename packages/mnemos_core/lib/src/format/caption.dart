@@ -61,7 +61,9 @@ final class Caption {
       throw const NeedsNewerVersionException('caption of a type 7 object');
     }
     if (type.hasWrappedKey) {
-      if (fk != null || fkWrapped == null || fkWrapped!.length != fkWrappedSize) {
+      if (fk != null ||
+          fkWrapped == null ||
+          fkWrapped!.length != fkWrappedSize) {
         throw const MalformedDataException('caption: needs fk_wrapped');
       }
     } else if (fkWrapped != null || fk == null || fk!.length != 32) {
@@ -116,9 +118,7 @@ final class Caption {
     // Binary search the longest suffix that fits.
     var lo = 0; // fits (empty path)
     var hi = runes.length; // keep `hi` runes (does not fit)
-    Uint8List? best = cborEncode(
-      _toMap(pathOverride: '', truncated: true),
-    );
+    Uint8List? best = cborEncode(_toMap(pathOverride: '', truncated: true));
     if (best.length > EnvelopeFormat.captionPlaintextBudget) {
       throw const CryptoUsageError('caption over budget even without path');
     }
@@ -146,7 +146,20 @@ final class Caption {
     if (v is! Map<Object, Object?>) {
       throw const MalformedDataException('caption is not a map');
     }
-    const known = {'o', 'k', 'kw', 't', 'pi', 'pc', 's', 'c', 'm', 'mi', 'p', 'pt'};
+    const known = {
+      'o',
+      'k',
+      'kw',
+      't',
+      'pi',
+      'pc',
+      's',
+      'c',
+      'm',
+      'mi',
+      'p',
+      'pt',
+    };
     for (final k in v.keys) {
       if (k is! String || !known.contains(k)) {
         throw const MalformedDataException('caption: unknown key');
