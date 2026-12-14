@@ -11,8 +11,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-# shellcheck disable=SC1091
-source <(grep -E '^TDLIB_(VERSION|COMMIT)=' "$root/tools/tdlib.version")
+# eval, not source <(...): macOS ships bash 3.2 (apple.yml runs this there).
+eval "$(grep -E '^TDLIB_(VERSION|COMMIT)=[0-9a-f.]+$' "$root/tools/tdlib.version")"
 tag="tdlib-${TDLIB_COMMIT:0:7}"
 base_url="https://github.com/NotoBoto/mnemos/releases/download/$tag"
 sums="$root/tools/tdlib.sha256"

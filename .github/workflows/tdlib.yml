@@ -97,13 +97,16 @@ jobs:
 
       - name: Install build tools (Apple)
         if: steps.cache.outputs.cache-hit != 'true' && matrix.target == 'apple'
-        run: brew install gperf coreutils
+        # The scripts need bash >= 4; macOS ships bash 3.2.
+        run: brew install bash gperf coreutils
 
       - name: Build
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           start=$(date +%s)
-          bash tools/tdlib/build-${{ matrix.target }}.sh td out
+          bash_bin=bash
+          if [ "${{ matrix.target }}" = apple ]; then bash_bin="$(brew --prefix)/bin/bash"; fi
+          "$bash_bin" tools/tdlib/build-${{ matrix.target }}.sh td out
           echo "::notice::TDLib ${{ matrix.target }} built in $(( ($(date +%s) - start) / 60 )) min"
 
       - name: Package

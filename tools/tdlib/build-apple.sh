@@ -2,7 +2,7 @@
 # Builds tdjson.xcframework (macOS universal, iOS device, iOS simulator) with TDLib's
 # own scripts from example/ios, limited to macOS and iOS. The dylibs are wrapped into
 # frameworks, because App Store and CocoaPods expect frameworks, not bare dylibs.
-# Needs: macOS with Xcode, Homebrew gperf, coreutils, cmake.
+# Needs: macOS with Xcode, Homebrew bash (>= 4; macOS ships 3.2), gperf, coreutils, cmake.
 # Output: <out>/apple/tdjson.xcframework
 source "$(dirname "$0")/common.sh"
 usage_and_dirs "$@"
