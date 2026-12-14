@@ -69,6 +69,9 @@ jobs:
       - name: Test app
         working-directory: app
         run: flutter test
+      - name: Test Mnemos Lab
+        working-directory: tools/lab_app
+        run: flutter test
 
   web:
     name: Web page (TypeScript)
@@ -154,10 +157,62 @@ jobs:
       - name: Install Linux build deps
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libmpv-dev libsecret-1-dev
+          sudo apt-get install -y -qq clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
       - uses: ./.github/actions/setup-flutter
       - name: Fetch TDLib
         run: bash tools/fetch_tdlib.sh linux
       - name: Build Linux
         working-directory: app
         run: flutter build linux --release
+
+  # Mnemos Lab (tools/lab_app): the developer app of stage 1. Built so that it
+  # does not rot; not a required check. It downloads media_kit's libmpv at
+  # build time (Android jars, Windows binaries).
+  lab-android:
+    name: Build Mnemos Lab (Android, debug)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Cache Gradle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-lab-${{ runner.os }}-${{ hashFiles('tools/lab_app/android/**/*.gradle*', 'tools/lab_app/android/gradle/wrapper/gradle-wrapper.properties', '.flutter-version') }}
+          restore-keys: gradle-lab-${{ runner.os }}-
+      - uses: ./.github/actions/setup-flutter
+      - name: Fetch TDLib
+        run: bash tools/fetch_tdlib.sh android
+      - name: Build APK
+        working-directory: tools/lab_app
+        run: |
+          for attempt in 1 2 3; do
+            flutter build apk --debug && exit 0
+            echo "::warning::APK build attempt $attempt failed; retrying in $((attempt * 90))s"
+            sleep $((attempt * 90))
+          done
+          exit 1
+
+  lab-windows:
+    name: Build Mnemos Lab (Windows, debug)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-flutter
+      - name: Fetch TDLib
+        shell: bash
+        run: bash tools/fetch_tdlib.sh windows
+      - name: Build Windows
+        working-directory: tools/lab_app
+        run: flutter build windows --debug

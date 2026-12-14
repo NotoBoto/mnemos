@@ -17,7 +17,7 @@
 
 ## Подготовка (начало 1a)
 
-- [ ] Экран «Лаборатория» в `app/lib/dev/lab/` (доступен только в debug-сборке): список проверок, кнопка «запустить», вывод лога и цифр.
+- [x] «Лаборатория» — **отдельное приложение разработчика** `tools/lab_app` (решение пользователя 14.12.2026), пакет `io.github.notoboto.mnemos.lab`, ставится рядом с Mnemos и не трогает его данные. Список проверок, кнопка «запустить», вывод лога и цифр. Ни код, ни зависимости «Лаборатории» (media_kit, shelf, secure storage) в `app/` не попадают. Сборка и запуск — `tools/lab/run.sh`.
 - [ ] **Секреты и данные TDLib вне worktree** (решено 14.12.2026, `plan/README.md`, раздел 4): переменная окружения пользователя `MNEMOS_SECRETS` указывает на постоянную папку секретов (по умолчанию `%LOCALAPPDATA%\mnemos-dev\secrets`: `telegram.json`, `test_accounts.json`); скрипты и сборки (`--dart-define-from-file`) читают её, а не `secrets/` внутри checkout. Перенести туда текущие файлы из `C:\dev\mnemos\secrets` (с согласия пользователя). После переноса пройтись по всем упоминаниям `secrets/…` (`CLAUDE.md`, «Безопасность разработки»; `INVARIANTS.md`, правила 22 и 24; `plan/README.md`, шаг 3; `STAGE_01`, `STAGE_07`) и заменить на `MNEMOS_SECRETS` — правка `INVARIANTS.md` с «да» пользователя. Данные TDLib debug-сборок и «Лаборатории» — в `%LOCALAPPDATA%\mnemos-dev\tdlib-data\<аккаунт>` (папка по `user_id`, ключ базы TDLib — в secure storage, как раньше), чтобы новый worktree не требовал копирования секретов и повторного входа. Папка `secrets/` остаётся в `.gitignore` как запасной путь.
 - [ ] Минимальный вход в Telegram через TDLib: `setTdlibParameters` (`database_directory` в `%LOCALAPPDATA%\mnemos-dev\tdlib-data\<аккаунт>` для debug-сборок, `use_file_database`, `use_secret_chats=false`, свой `api_id`), `setAuthenticationPhoneNumber` → `checkAuthenticationCode` → `checkAuthenticationPassword`. Простые поля ввода, без красоты.
 - [ ] Ключ базы TDLib: случайный, хранится через `flutter_secure_storage` (проверяет заодно, что secure storage работает на Windows и Android).
@@ -70,7 +70,7 @@
 - [ ] Для каждой проваленной — найдено и записано обходное решение, спецификации обновлены, пользователь согласен.
 - [ ] `docs/ARCHITECTURE.md` описывает хост ядра, стриминг и границы пакетов.
 - [ ] Перед удалением канал «Mnemos Lab» выгружен в `test-corpus/` (сообщения и объекты, без личных данных). Затем канал удалён (с согласия пользователя), большие тестовые файлы на ПК удалены.
-- [ ] Код «Лаборатории» остаётся в репозитории только в debug-сборке (пригодится для отладки), либо удалён — решить с пользователем.
+- [x] Код «Лаборатории» остаётся в репозитории отдельным приложением `tools/lab_app` (решение пользователя 14.12.2026); в CI собирается для Android и Windows (debug), чтобы не устарел.
 
 ## Риски
 

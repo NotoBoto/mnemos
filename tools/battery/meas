@@ -18,19 +18,25 @@
 # unplug, so stats count as on battery even on USB), the scenario, then
 # dumpsys batterystats --checkin, gfxinfo, meminfo. The row goes to
 # docs/measurements.md with a comparison to the last row of the same scenario
-# (> ±10% is flagged). Nothing personal is written. Needs the Lab APK
-# (tools/lab/run.sh android-install profile) and, for idle-*, a logged-in
-# whitelisted test account in the Lab. Run from Git Bash.
+# (> ±10% is flagged). Nothing personal is written. cold-start and idle-app
+# need the Mnemos APK (profile); idle-connected and idle-close need the Lab APK
+# (tools/lab/run.sh android-install profile) with a logged-in whitelisted test
+# account. Run from Git Bash.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 command -v cygpath >/dev/null && root="$(cygpath -m "$root")"
 adb="${ADB:-${LOCALAPPDATA:-}/Android/Sdk/platform-tools/adb.exe}"
 [ -x "$adb" ] || adb=adb
-pkg=io.github.notoboto.mnemos
-activity="$pkg/.MainActivity"
 scenario="${1:-}"
 minutes="${2:-60}"
+# cold-start and idle-app measure the Mnemos app itself; idle-connected and
+# idle-close need a TDLib session, so they run in Mnemos Lab (tools/lab_app).
+case "$scenario" in
+  idle-connected | idle-close) pkg=io.github.notoboto.mnemos.lab ;;
+  *) pkg=io.github.notoboto.mnemos ;;
+esac
+activity="$pkg/.MainActivity"
 [ "$scenario" = cold-start ] && minutes="—"
 case "$scenario" in cold-start | idle-app | idle-connected | idle-close) ;; *)
   sed -n '2,26p' "$0"

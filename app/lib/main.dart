@@ -1,29 +1,8 @@
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:media_kit/media_kit.dart';
 
-import 'dev/lab/lab_android.dart';
-import 'dev/lab/lab_screen.dart';
 import 'src/diagnostics.dart';
 
-Future<void> main(List<String> args) async {
-  // The Lab (plan/STAGE_01.md) exists in debug and profile builds only;
-  // kReleaseMode is a constant, so release builds drop it entirely.
-  if (!kReleaseMode) {
-    WidgetsFlutterBinding.ensureInitialized();
-    final lab = LabArgs([...args, ...await androidLabArgs()]);
-    if (lab.open) {
-      MediaKit.ensureInitialized();
-      runApp(
-        MaterialApp(
-          title: 'Mnemos Lab',
-          theme: ThemeData(brightness: Brightness.dark),
-          home: LabScreen(args: lab),
-        ),
-      );
-      return;
-    }
-  }
+void main() {
   runApp(const MnemosApp());
 }
 
@@ -94,20 +73,6 @@ class _PlaceholderScreenState extends State<PlaceholderScreen> {
                 _row('TDLib', d.tdlibVersion ?? 'НЕ НАЙДЕН'),
                 _row('TDLib клиент', d.tdlibClient),
                 _row('Шифрование', d.cryptoOk ? 'ок' : 'ОШИБКА'),
-              ],
-              if (!kReleaseMode) ...[
-                const SizedBox(height: 24),
-                OutlinedButton(
-                  onPressed: () {
-                    MediaKit.ensureInitialized();
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => LabScreen(args: LabArgs(['--lab'])),
-                      ),
-                    );
-                  },
-                  child: const Text('Лаборатория'),
-                ),
               ],
             ],
           ),
