@@ -528,6 +528,33 @@ final class Profile {
     );
   }
 
+  /// In the move's transaction: files with a local source are queued for
+  /// upload into the new channel, the rest is kept for [ChannelMoved].
+  void _queueMovedFiles(RelocationReport report) {
+    final notMoved = [...report.notMoved];
+    for (final f in report.files) {
+      final asset = f.assetKey;
+      if (asset == null) continue;
+      if (config.sources(asset) == null) {
+        notMoved.add(f); // the local file is gone
+        continue;
+      }
+      transfers.enqueueUpload(
+        assetKey: asset,
+        name: f.name ?? '',
+        parentId: f.parentId,
+        nodeId: f.isVersion ? null : f.nodeId,
+        replaceNodeId: f.isVersion ? f.nodeId : null,
+        baseObjectId: f.baseObjectId,
+        mtimeMs: f.modifiedAt,
+      );
+    }
+    engine.sql.setLocal('moved_report', {
+      'epoch': report.epoch,
+      'files': [for (final f in notMoved) f.encode()],
+    });
+  }
+
   /// SYNC-12.6-a/e: the first channel is remembered; another one is a new
   /// home only with a newer epoch. Returns whether sync may go on.
   Future<bool> _bindChannel() async {
@@ -544,6 +571,7 @@ final class Profile {
             channel: _Paced(backend, scheduler),
             sqlite: config.sqlite,
             channelRef: ref,
+            inTransaction: _queueMovedFiles,
           );
         } on NoNewerEpoch {
           // Not a newer home of this storage (an old channel, or another
@@ -553,27 +581,20 @@ final class Profile {
           return false;
         }
         _resetSends = false;
-        final notMoved = [...report.notMoved];
-        for (final f in report.files) {
-          final asset = f.assetKey;
-          if (asset == null) continue;
-          if (config.sources(asset) == null) {
-            notMoved.add(f); // the local file is gone
-            continue;
-          }
-          transfers.enqueueUpload(
-            assetKey: asset,
-            name: f.name ?? '',
-            parentId: f.parentId,
-            nodeId: f.isVersion ? null : f.nodeId,
-            replaceNodeId: f.isVersion ? f.nodeId : null,
-            baseObjectId: f.baseObjectId,
-            mtimeMs: f.modifiedAt,
-          );
-        }
         log?.info('channel moved', {'epoch': report.epoch});
-        host._emit(ChannelMoved(id, report.epoch, notMoved));
       }
+    }
+    // The list of a move is kept until it is shown (a crash right after
+    // the move loses nothing).
+    final moved = engine.sql.local('moved_report') as Map?;
+    if (moved != null) {
+      host._emit(
+        ChannelMoved(id, moved['epoch']! as int, [
+          for (final f in moved['files']! as List)
+            NotMovedFile.decode(f as Map),
+        ]),
+      );
+      engine.sql.setLocal('moved_report', null);
     }
     _outdated = engine.behindEpoch;
     if (_outdated) {
@@ -1035,6 +1056,10 @@ final class Profile {
         mirrorId: mirrorId,
       );
       final run = await copier.run(maxBlocks: maxBlocks);
+      // SYNC-12.1-c: `mirror.seen` says the mirror holds the channel up to
+      // there and nothing more; sent only when every removal it allows is
+      // done (a rotation completes on it).
+      if (!run.caughtUp || run.removeFailed > 0) return run;
       final seen = copier.seenOp(
         nowSeconds: _nowSeconds,
         force: forceSeen || (run.caughtUp && _rotationWaits()),

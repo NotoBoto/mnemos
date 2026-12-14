@@ -15,7 +15,9 @@ import '../crypto/bytes.dart';
 import '../crypto/envelope.dart' show EnvelopeFormat;
 import '../db/sql.dart';
 import '../format/cbor.dart';
+import '../format/part_header.dart' show ObjectType;
 import '../sync/engine.dart';
+import '../sync/object_io.dart' show openPartCaption;
 import '../sync/ops.dart';
 import 'mirror_map.dart';
 import 'mirror_store.dart';
@@ -238,6 +240,18 @@ final class MirrorCopier {
         ),
       );
     }
+    // The object type of each copied part: the removal (12.1-b) must not
+    // depend on channel tables that compaction empties.
+    final types = [
+      for (var i = 0; i < page.length; i++)
+        parts[i] == null || !take[i]
+            ? null
+            : openPartCaption(
+                crypto: engine.crypto,
+                keys: engine.keys,
+                entry: page[i],
+              )?.caption.type.code,
+    ];
     final n = (_state('batch') as int?) ?? 0;
     final files = await sealMapBatch(
       crypto: engine.crypto,
@@ -256,8 +270,8 @@ final class MirrorCopier {
         final part = parts[i];
         _sql.exec(
           'INSERT OR REPLACE INTO mirror_entries(mirror_id, orig_msg, '
-          'orig_date, kind, loc, object_id, part_index) VALUES '
-          '(?, ?, ?, ?, ?, ?, ?)',
+          'orig_date, kind, loc, object_id, part_index, obj_type) VALUES '
+          '(?, ?, ?, ?, ?, ?, ?, ?)',
           [
             mirrorId,
             e.origMsg,
@@ -266,6 +280,7 @@ final class MirrorCopier {
             e.loc == null ? null : cborEncode(e.loc),
             part == null ? null : hexDecode(part.$1),
             part?.$2,
+            types[i],
           ],
         );
       }
@@ -377,29 +392,33 @@ final class MirrorCopier {
     ];
     final start = _sql.meta('history_start_msg') as int?;
     if (start != null) {
+      // As compaction (5.7): the journal before the history start; block
+      // parts before it unless a record at or after it still uses them.
       rows.addAll(
         _sql.select(
           'SELECT orig_msg, loc FROM mirror_entries WHERE mirror_id = ? AND '
-          'removed = 0 AND loc IS NOT NULL AND ((kind = 2 AND orig_msg <= ?) '
-          'OR orig_msg IN (SELECT part_msg FROM journal_blocks WHERE '
-          'record_msg <= ?))',
-          [mirrorId, start, start],
+          'removed = 0 AND loc IS NOT NULL AND orig_msg < ? AND (kind = 2 '
+          'OR (obj_type = ? AND orig_msg NOT IN (SELECT part_msg FROM '
+          'journal_blocks WHERE record_msg >= ?)))',
+          [mirrorId, start, ObjectType.journalBlock.code, start],
         ),
       );
+      // Snapshots older than S of the last compaction, found by the type
+      // kept in the map table (channel_snapshots is emptied by finish).
       final s = _sql.local('compact_snapshot') as List?;
       if (s != null) {
         final first = _sql.one(
-          'SELECT min(msg_id) AS m FROM channel_snapshots WHERE object_id = ?',
-          [s[1]],
+          'SELECT min(orig_msg) AS m FROM mirror_entries WHERE mirror_id = ? '
+          'AND object_id = ?',
+          [mirrorId, s[1]],
         )?['m'];
         if (first is int) {
           rows.addAll(
             _sql.select(
               'SELECT orig_msg, loc FROM mirror_entries WHERE mirror_id = ? '
-              'AND removed = 0 AND loc IS NOT NULL AND object_id IN (SELECT '
-              'object_id FROM channel_snapshots WHERE msg_id < ?) AND '
-              'object_id != ?',
-              [mirrorId, first, s[1]],
+              'AND removed = 0 AND loc IS NOT NULL AND obj_type = ? AND '
+              'orig_msg < ? AND object_id != ?',
+              [mirrorId, ObjectType.indexSnapshot.code, first, s[1]],
             ),
           );
         }

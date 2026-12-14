@@ -13,6 +13,7 @@ import 'package:sqlite3/common.dart';
 import '../backend/channel_backend.dart';
 import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
+import '../crypto/keys_selection.dart' show keysFileHash;
 import '../crypto/primitives.dart';
 import '../db/sql.dart';
 import '../format/cbor.dart';
@@ -196,23 +197,52 @@ final class ChannelSwitch {
     if (engine.readOnly || engine.needsPassword) {
       throw const MirrorRestoreFailed('the restored state is not usable');
     }
+    // The keys.bin published in the new channel is the one the restored
+    // state announces (keys.update / keys.rotate), when it announces one.
+    final announced = _sql.meta('keys_hash') as Uint8List?;
+    if (announced != null &&
+        !bytesEqual(announced, keysFileHash(engine.crypto, keysBin))) {
+      throw const MirrorRestoreFailed('keys.bin is not the announced one');
+    }
     final fromUpto = engine.appliedUpto;
     final epoch = engine.channelEpoch + 1;
 
-    // ---- parts in the new channel (SYNC-12.6-b) ------------------------
-    final (translation, uploaded) = await _partsInNewChannel();
+    // A restore from disk into a new channel resumes an interrupted run:
+    // its keys.bin, notice and uploaded parts are found and kept.
+    final earlier = <String, ChannelEntry>{};
+    int? keysId, noticeId;
+    if (!fromMirrorChannel) {
+      await for (final e in readWholeChannel(newChannel)) {
+        if (e.fileName == keysFileName) {
+          keysId ??= e.id;
+        } else if (e.text == storageNotice && keysId != null) {
+          noticeId ??= e.id;
+        } else if (e.fileName != null && e.caption != null) {
+          earlier['${e.fileName}\n${e.caption}'] = e;
+        }
+      }
+      if (noticeId == null) keysId = null;
+    }
 
     // ---- step 4, first: keys.bin and the notice, pinned ----------------
-    final keys = await newChannel.sendDocumentMessage(keysFileName, keysBin);
-    await newChannel.setPinned(keys.id, pinned: true);
-    final notice = await newChannel.sendText(storageNotice);
-    await newChannel.setPinned(notice.id, pinned: true);
-    final epochStart = keys.id;
+    if (keysId == null || noticeId == null) {
+      final keys = await newChannel.sendDocumentMessage(keysFileName, keysBin);
+      await newChannel.setPinned(keys.id, pinned: true);
+      final notice = await newChannel.sendText(storageNotice);
+      await newChannel.setPinned(notice.id, pinned: true);
+      keysId = keys.id;
+      noticeId = notice.id;
+    }
+    final int epochStart = keysId;
+    final int noticeAt = noticeId;
+
+    // ---- parts in the new channel (SYNC-12.6-b) ------------------------
+    final (translation, uploaded) = await _partsInNewChannel(earlier);
 
     // ---- step 2: translate into the new numbering ----------------------
     var outside = 0;
     engine.transaction(() {
-      outside = _translate(translation, epochStart, notice.id, epoch);
+      outside = _translate(translation, epochStart, noticeAt, epoch);
     });
 
     // ---- step 4: S', then [checkpoint, channel.switch, history.compact] -
@@ -234,7 +264,7 @@ final class ChannelSwitch {
       }),
       KnownOp('history.compact', {
         'snapshot_object': s.objectId,
-        'upto_msg': notice.id,
+        'upto_msg': noticeAt,
         'state_hash': hash,
       }),
     ], nowMs: nowMs());
@@ -259,7 +289,9 @@ final class ChannelSwitch {
 
   /// `(object hex, part) → msg_id` in the new channel: the copies in the
   /// mirror channel, or parts uploaded from the mirror on disk.
-  Future<(Map<String, int>, int)> _partsInNewChannel() async {
+  Future<(Map<String, int>, int)> _partsInNewChannel(
+    Map<String, ChannelEntry> earlier,
+  ) async {
     final out = <String, int>{};
     var uploaded = 0;
     for (final r in _sql.select(
@@ -279,6 +311,11 @@ final class ChannelSwitch {
         final copy = await view.store.read(loc);
         final caption = copy?.caption;
         if (copy == null || caption == null) continue;
+        final done = earlier['${copy.fileName}\n$caption'];
+        if (done != null) {
+          out['$hex.$i'] = done.id;
+          continue;
+        }
         final length = await view.store.length(loc);
         final sent = await newChannel.sendPart(
           copy.fileName!,

@@ -610,6 +610,54 @@ void main() {
       }
     });
 
+    test('an interrupted restore from disk goes on in the same channel: '
+        'keys.bin first, uploaded parts kept (SYNC-12.6-d)', () async {
+      final fs = await before();
+      final fresh = _FailingParts(failAfter: 1);
+      var (engine, _, _, view, keysBin) = await restore(DiskMirrorStore(fs));
+      ChannelSwitch sw() => ChannelSwitch(
+        engine: engine,
+        view: view,
+        sqlite: sqlite3,
+        newChannel: fresh,
+        newChannelRef: 2,
+        keysBin: keysBin,
+        fromMirrorChannel: false,
+        nowMs: () => nowMs,
+      );
+      await expectLater(sw().run(), throwsA(isA<NetworkError>()));
+      expect(fresh.messages.first.fileName, keysFileName);
+      final partsBefore = fresh.messages
+          .where((m) => m.fileName != null)
+          .length;
+      engine.dispose();
+      // A rerun starts from the mirror again, in the same channel.
+      fresh.failAfter = 1 << 30;
+      (engine, _, _, view, keysBin) = await restore(DiskMirrorStore(fs));
+      final r = await sw().run();
+      final names = [
+        for (final m in fresh.messages)
+          if (m.fileName != null) m.fileName!,
+      ];
+      expect(names.where((n) => n == keysFileName), hasLength(1));
+      expect(names.toSet(), hasLength(names.length)); // no part twice
+      // The part uploaded before the crash is not uploaded again.
+      expect(partsBefore, 2); // keys.bin and one part
+      final sParts = names
+          .where((n) => parsePartFileName(n)?.$1 == hexOf(r.snapshotObject))
+          .length;
+      expect(r.uploadedParts, names.length - 1 - sParts - 1);
+      final rp = await open(
+        'R',
+        s,
+        on: fresh,
+        db: (engine.db as Database),
+        deviceId: engine.deviceId,
+        channelRef: 2,
+      );
+      await sameFiles(rp);
+    });
+
     test('an old-epoch mirror stays untouched; it is never written again '
         '(SYNC-12.6-f)', () async {
       final fs = await before();
@@ -763,6 +811,21 @@ void main() {
       expect(b.engine.stateHash(), hashB);
       expect(b.engine.pendingOps(), hasLength(pending));
       expect(b.engine.channelEpoch, 0);
+      // A crash inside the move's transaction leaves nothing half done:
+      // the re-uploads and the list are written with the new state.
+      await expectLater(
+        relocate(
+          engine: b.engine,
+          channel: fresh,
+          sqlite: sqlite3,
+          channelRef: 2,
+          inTransaction: (_) => throw StateError('crash'),
+        ),
+        throwsStateError,
+      );
+      expect(b.engine.channelEpoch, 0);
+      expect(b.engine.stateHash(), hashB);
+      expect(b.engine.pendingOps(), hasLength(pending));
 
       // A and B move to the new channel (closing a profile closes its
       // client and wipes its keys).
@@ -897,6 +960,42 @@ void main() {
 
   // =================================================== GC inside the mirror
 
+  test(
+    'mirror.seen only after a run that caught up and removed all it '
+    'may: a rotation never completes on a partial run (SYNC-12.1-c)',
+    () async {
+      final s = await create();
+      final a = await open('A', s);
+      await upload(a, 'f', 'f.bin', patternBytes(3000, 1));
+      for (var i = 0; i < StorageChannel.batch + 20; i++) {
+        channel.post(null); // more than one block of messages
+      }
+      final mid = await a.setMirror(kind: MirrorKinds.disk, enabled: true);
+      final fs = MemoryMirrorFileSystem();
+      final part = await a.runMirror(
+        mid,
+        DiskMirrorStore(fs, source: channel),
+        forceSeen: true,
+        maxBlocks: 1,
+      );
+      expect(part.caughtUp, isFalse);
+      expect(
+        count(a, 'SELECT 1 FROM mirrors WHERE seen_upto_msg IS NOT NULL'),
+        0,
+      );
+      final full = await a.runMirror(
+        mid,
+        DiskMirrorStore(fs, source: channel),
+        forceSeen: true,
+      );
+      expect(full.caughtUp, isTrue);
+      expect(
+        count(a, 'SELECT 1 FROM mirrors WHERE seen_upto_msg IS NOT NULL'),
+        1,
+      );
+    },
+  );
+
   test('the mirror removes what the channel collected: parts of collected '
       'objects and the journal before the history start; keys.bin, the '
       'notice and the map stay (SYNC-12.1-b)', () async {
@@ -904,9 +1003,15 @@ void main() {
     final a = await open('A', s);
     await upload(a, 'x', 'Старое/x.bin', patternBytes(5000, 1));
     await upload(a, 'y', 'Новое/y.bin', patternBytes(6000, 2));
+    await a.snapshotNow(); // an older snapshot: removed after compaction
+    final oldSnap = hexOf(
+      a.engine.sql.one('SELECT object_id FROM channel_snapshots')!['object_id']!
+          as Uint8List,
+    );
     final mid = await a.setMirror(kind: MirrorKinds.disk, enabled: true);
     final fs = MemoryMirrorFileSystem();
     await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+    expect(fs.files.containsKey('objects/$oldSnap/0.mnm'), isTrue);
     final gone = hexOf(a.stat('Старое/x.bin')!.objectId!);
     final kept = hexOf(a.stat('Новое/y.bin')!.objectId!);
     expect(fs.files.containsKey('objects/$gone/0.mnm'), isTrue);
@@ -941,8 +1046,44 @@ void main() {
     expect(fs.files.containsKey('objects/$kept/0.mnm'), isTrue);
     for (final k in fs.files.keys.where((k) => k.startsWith('journal/'))) {
       final id = int.parse(k.substring(8, k.length - 4));
-      expect(id, greaterThan(start!), reason: k);
+      expect(id, greaterThanOrEqualTo(start!), reason: k);
     }
+    // The older snapshot went although compaction emptied the channel
+    // tables (the type is kept in the map table); S stays.
+    expect(
+      fs.files.keys.where((k) => k.startsWith('objects/$oldSnap/')),
+      isEmpty,
+    );
+    final sHex = hexOf(
+      (a.engine.sql.local('compact_snapshot')! as List)[1] as Uint8List,
+    );
+    expect(fs.files.containsKey('objects/$sHex/0.mnm'), isTrue);
+    // A restore from the pruned mirror gives the same state (one more run
+    // copies the last mirror.seen).
+    await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+    final store = DiskMirrorStore(fs);
+    final (st, _) = await openMirrorStorage(
+      crypto: crypto,
+      store: store,
+      password: password,
+      keysService: fastKeys(),
+    );
+    final view = MirrorView(
+      store,
+      await readMirror(crypto: crypto, keys: st.keys, store: store),
+    );
+    expect(view.contents.emergency, isFalse);
+    final r = SyncEngine(
+      db: newDb(),
+      crypto: crypto,
+      keys: st.keys,
+      storageId: st.storageId,
+      deviceId: crypto.randomBytes(16),
+      blockLoader: mirrorBlockLoader(crypto, view),
+    );
+    await restoreFromMirror(engine: r, view: view, sqlite: sqlite3);
+    expect(r.stateHash(), a.engine.stateHash());
+    r.dispose();
     expect(fs.files.keys.where((k) => k.endsWith('-keys.bin')), isNotEmpty);
     expect(fs.files.keys.where((k) => k.endsWith('.txt')), isNotEmpty);
     expect(fs.files.keys.where((k) => k.startsWith('meta/map/')), isNotEmpty);
@@ -1082,4 +1223,23 @@ bool _same(List<int> x, List<int> y) {
     if (x[i] != y[i]) return false;
   }
   return true;
+}
+
+/// A new channel whose uploads fail after [failAfter] parts (a crash in
+/// the middle of a restore).
+class _FailingParts extends InMemoryChannelBackend {
+  _FailingParts({required this.failAfter}) : super(random: null, chatId: -1003);
+  int failAfter;
+  var _sent = 0;
+
+  @override
+  Future<SentMessage> sendPart(
+    String fileName,
+    int length,
+    Stream<List<int>> bytes, {
+    required Future<String> Function() caption,
+  }) {
+    if (_sent++ >= failAfter) throw const NetworkError('connection lost');
+    return super.sendPart(fileName, length, bytes, caption: caption);
+  }
 }

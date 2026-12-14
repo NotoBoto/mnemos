@@ -184,6 +184,34 @@ void main() {
       );
     });
 
+    test('two batches with the same number (a crash before the position '
+        'moved): readMirror merges both, no hole (SYNC-12.2-a)', () async {
+      final id = Uint8List.fromList(List.filled(16, 7));
+      MirrorEntry e(int m) =>
+          MirrorEntry(origMsg: m, origDate: 100, kind: MirrorKind.part, loc: m);
+      final store = DiskMirrorStore(MemoryMirrorFileSystem());
+      for (final b in [
+        MirrorMapBatch(mirrorId: id, n: 0, epoch: 0, entries: [e(1), e(2)]),
+        MirrorMapBatch(
+          mirrorId: id,
+          n: 0,
+          epoch: 0,
+          entries: [e(1), e(2), e(3), e(4)],
+        ),
+        MirrorMapBatch(mirrorId: id, n: 1, epoch: 0, entries: [e(5)]),
+      ]) {
+        await store.putMap(
+          await sealMapBatch(crypto: crypto, keys: keys, batch: b),
+        );
+      }
+      // Both orders of reading: the result is the same.
+      for (var k = 0; k < 2; k++) {
+        final c = await readMirror(crypto: crypto, keys: keys, store: store);
+        expect(c.emergency, isFalse);
+        expect([for (final x in c.entries) x.id], [1, 2, 3, 4, 5]);
+      }
+    });
+
     test('an object of another type is not a map', () async {
       final sink = <PartFile>[];
       final up = await uploadObject(

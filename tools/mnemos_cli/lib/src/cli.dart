@@ -318,9 +318,15 @@ final class _Run {
     }
     final client = await _tdClient();
     var chatId = state.chatId ?? opts.chatId;
-    if (opts.command == 'init' || opts.command == 'restore') {
+    final resumed = opts.command == 'restore' ? _restoreChat() : null;
+    if (resumed != null) {
+      chatId = resumed; // the channel of an interrupted restore
+    } else if (opts.command == 'init' || opts.command == 'restore') {
       chatId = await createStorageChannel(client, 'Mnemos');
-      state.chatId = chatId;
+      if (opts.command == 'restore') {
+        Directory(opts.dataDir).createSync(recursive: true);
+        _restoreFile.writeAsStringSync(jsonEncode({'chat_id': chatId}));
+      }
     }
     if (chatId == null) throw const CliError('no channel: give --chat-id');
     state.chatId = chatId;
@@ -346,13 +352,26 @@ final class _Run {
 
   // ------------------------------------------------------------- restore
 
+  /// Kept from the creation of the new channel until the restore is done:
+  /// a rerun after a crash goes on in the same channel.
+  File get _restoreFile => File('${opts.dataDir}${_sep}restore.json');
+
+  int? _restoreChat() {
+    final f = _restoreFile;
+    if (!f.existsSync()) return null;
+    return (jsonDecode(f.readAsStringSync()) as Map)['chat_id'] as int?;
+  }
+
   /// 12.6: the state from the mirror folder, then the switch into
   /// [backend] (an empty channel). The new epoch starts there.
   Future<void> _restore(ChannelBackend backend) async {
     if (opts.rest.length != 1) throw const CliError('restore <mirror dir>');
     final dir = Directory(opts.rest.first);
     if (!dir.existsSync()) throw const CliError('no such mirror folder');
-    if ((await backend.history(limit: 1)).isNotEmpty) {
+    // Empty, or holding an interrupted restore (it starts with keys.bin):
+    // the switch finds what it already wrote and goes on.
+    final first = await backend.history(limit: 1);
+    if (first.isNotEmpty && first.first.fileName != keysFileName) {
       throw const CliError('the channel is not empty');
     }
     final ks = keysServiceOf?.call(crypto) ?? KeysService(crypto);
@@ -390,8 +409,11 @@ final class _Run {
       ..storageId = st.storageId
       ..deviceId = crypto.randomBytes(16);
     Directory(opts.dataDir).createSync(recursive: true);
+    final dbFile = File('${opts.dataDir}${_sep}profile.db');
+    if (dbFile.existsSync()) dbFile.deleteSync(); // an interrupted restore
     final db = _openDb();
     SyncEngine? engine;
+    var done = false;
     try {
       engine = SyncEngine(
         db: db,
@@ -414,6 +436,7 @@ final class _Run {
         nowMs: () => DateTime.now().millisecondsSinceEpoch,
       ).run();
       state.save();
+      done = true;
       out
         ..writeln(
           'restored from the mirror'
@@ -426,6 +449,11 @@ final class _Run {
       engine?.dispose(); // its prepared statements keep the file open
       st.keys.dispose();
       db.close();
+      if (done) {
+        if (_restoreFile.existsSync()) _restoreFile.deleteSync();
+      } else if (dbFile.existsSync()) {
+        dbFile.deleteSync(); // a rerun starts from the mirror again
+      }
     }
   }
 

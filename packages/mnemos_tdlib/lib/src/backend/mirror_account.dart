@@ -100,12 +100,13 @@ final class MirrorAccount {
         s != 'chatMemberStatusCreator';
   }
 
-  /// Removes [userId] from the administrators (and members) of [chatId].
+  /// Removes [userId] from the administrators and bans it from [chatId]
+  /// (SYNC-12.6-c: a stolen old account must not come back in).
   Future<void> removeMember(int chatId, int userId) => _call({
     '@type': 'setChatMemberStatus',
     'chat_id': chatId,
     'member_id': _member(userId),
-    'status': {'@type': 'chatMemberStatusLeft'},
+    'status': {'@type': 'chatMemberStatusBanned', 'banned_until_date': 0},
   });
 
   Future<void> logOut() async {

@@ -125,25 +125,33 @@ Future<MirrorContents> readMirror({
     if (name == null) continue;
     byObject.putIfAbsent(name.$1, () => []).add(p);
   }
-  final batches = <int, MirrorMapBatch>{};
+  // A crash between writing a batch and moving the position leaves two
+  // batches with the same number (the second covers more): all are kept
+  // and merged, the longer last.
+  final batches = <int, List<MirrorMapBatch>>{};
   for (final parts in byObject.values) {
     final b = await openMapObject(crypto: crypto, keys: keys, parts: parts);
     if (b == null) continue;
     if (mirrorId != null && !bytesEqual(b.mirrorId, mirrorId)) continue;
-    batches.putIfAbsent(b.n, () => b);
+    batches.putIfAbsent(b.n, () => []).add(b);
   }
   final complete =
       batches.isNotEmpty &&
       List.generate(batches.length, (i) => i).every(batches.containsKey);
-  final sameMirror = batches.values.every(
-    (b) => bytesEqual(b.mirrorId, batches[0]!.mirrorId),
+  final all = [for (final l in batches.values) ...l];
+  final sameMirror = all.every(
+    (b) => bytesEqual(b.mirrorId, all.first.mirrorId),
   );
   if (!complete || !sameMirror) return _emergency(store, lastKnownDate);
 
   final merged = <int, MirrorEntry>{};
   for (var n = 0; n < batches.length; n++) {
-    for (final e in batches[n]!.entries) {
-      merged[e.origMsg] = e;
+    final same = batches[n]!
+      ..sort((a, b) => a.entries.length.compareTo(b.entries.length));
+    for (final b in same) {
+      for (final e in b.entries) {
+        merged[e.origMsg] = e;
+      }
     }
   }
   final ids = merged.keys.toList()..sort();

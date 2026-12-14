@@ -333,7 +333,8 @@ const _localDdl2e = '''
 CREATE TABLE IF NOT EXISTS mirror_entries (
   mirror_id BLOB NOT NULL, orig_msg INTEGER NOT NULL, orig_date INTEGER NOT NULL,
   kind INTEGER NOT NULL, loc BLOB, object_id BLOB, part_index INTEGER,
-  removed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (mirror_id, orig_msg)
+  obj_type INTEGER, removed INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (mirror_id, orig_msg)
 );
 CREATE INDEX IF NOT EXISTS mirror_entries_object
   ON mirror_entries(mirror_id, object_id);

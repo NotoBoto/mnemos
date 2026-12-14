@@ -48,6 +48,26 @@ final class NotMovedFile {
   final String? assetKey;
 
   bool get isVersion => name == null;
+
+  Map<String, Object?> encode() => {
+    'node': nodeId,
+    'obj': objectId,
+    'parent': ?parentId,
+    'name': ?name,
+    'base': ?baseObjectId,
+    'mtime': modifiedAt,
+    'asset': ?assetKey,
+  };
+
+  static NotMovedFile decode(Map<Object?, Object?> m) => NotMovedFile(
+    nodeId: m['node']! as Uint8List,
+    objectId: m['obj']! as Uint8List,
+    parentId: m['parent'] as Uint8List?,
+    name: m['name'] as String?,
+    baseObjectId: m['base'] as Uint8List?,
+    modifiedAt: (m['mtime'] as int?) ?? 0,
+    assetKey: m['asset'] as String?,
+  );
 }
 
 final class RelocationReport {
@@ -95,13 +115,16 @@ const Set<String> _epochBound = {
 
 /// Moves [engine] to [channel] of a newer epoch. [channelRef] is the new
 /// channel's identity (`sync_state.channel_ref`). With [dryRun] nothing is
-/// written: the report is what the move would do.
+/// written: the report is what the move would do. [inTransaction] runs in
+/// the transaction that replaces the state (the re-uploads are queued and
+/// the list «не перенесено» is kept with the move, never apart from it).
 Future<RelocationReport> relocate({
   required SyncEngine engine,
   required StorageChannel channel,
   required CommonSqlite3 sqlite,
   required Object channelRef,
   bool dryRun = false,
+  void Function(RelocationReport report)? inTransaction,
 }) async {
   final snapshots = SnapshotService(
     engine: engine,
@@ -224,6 +247,7 @@ Future<RelocationReport> relocate({
           r['id'],
         ]);
       }
+      inTransaction?.call(report);
     });
     return report;
   } finally {

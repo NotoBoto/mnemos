@@ -86,7 +86,7 @@ void main() {
       await second.removeOldMain(chatId: chat, oldUserId: mainUser),
       isTrue,
     );
-    expect(tg.members[chat]![mainUser]!['@type'], 'chatMemberStatusLeft');
+    expect(tg.members[chat]![mainUser]!['@type'], 'chatMemberStatusBanned');
   });
 
   test('a target that is not {chat: id} is ignored', () {
