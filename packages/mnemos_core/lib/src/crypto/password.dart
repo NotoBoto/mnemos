@@ -8,7 +8,6 @@ import 'dart:typed_data';
 
 import '../text/unicode_normalization.dart';
 import 'bip39_english.dart';
-import 'password_dicts.g.dart';
 import 'password_strength.dart';
 import 'random.dart';
 
@@ -57,27 +56,24 @@ PasswordCheck checkPassword(
   return PasswordCheck(length, strength, problem);
 }
 
-enum PassphraseLanguage { russian, english }
+/// Words of generated passphrases: the BIP39 English list, 2048 words
+/// (11 bits per word). Always English (decision of the user, 14.12.2026):
+/// the user may still choose a Russian password of their own.
+List<String> get passphraseWords => bip39English;
 
-/// Word lists for generated passphrases: 2048 words each (11 bits per word).
-List<String> passphraseWords(PassphraseLanguage language) => switch (language) {
-  PassphraseLanguage.russian => _russianWords,
-  PassphraseLanguage.english => bip39English,
-};
-
-final List<String> _russianWords = passphraseWordsRussian.split(' ');
-
-/// Generated passphrase of [words] random words (CRYPTO-4.1-e), e.g.
-/// «тихий кот луна берег осень». Default 6 words = 66 bits.
-String generatePassphrase(
-  RandomSource random, {
-  PassphraseLanguage language = PassphraseLanguage.russian,
-  int words = 6,
-}) {
+/// Generated passphrase of [words] random English words (CRYPTO-4.1-e), e.g.
+/// «quick orbit maple yellow harvest zone». Default 6 words = 66 bits.
+/// A phrase that fails [checkPassword] (e.g. one word repeated) is drawn
+/// again; that happens about once in 10^10 phrases.
+String generatePassphrase(RandomSource random, {int words = 6}) {
   if (words < 5 || words > 6) {
     throw ArgumentError.value(words, 'words', 'must be 5..6 (CRYPTO-4.1-e)');
   }
-  final list = passphraseWords(language);
-  return [for (var i = 0; i < words; i++) list[random.uniform(list.length)]]
-      .join(' ');
+  final list = passphraseWords;
+  while (true) {
+    final p = [
+      for (var i = 0; i < words; i++) list[random.uniform(list.length)],
+    ].join(' ');
+    if (checkPassword(p).ok) return p;
+  }
 }

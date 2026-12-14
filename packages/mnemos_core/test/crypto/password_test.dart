@@ -173,22 +173,20 @@ void main() {
   });
 
   group('CRYPTO-4.1-e generated passphrase', () {
-    test('6 words from 2048-word lists by default', () {
-      expect(passphraseWords(PassphraseLanguage.russian), hasLength(2048));
-      expect(
-        passphraseWords(PassphraseLanguage.russian).toSet(),
-        hasLength(2048),
-      );
-      expect(passphraseWords(PassphraseLanguage.english), hasLength(2048));
+    test('6 English words from the BIP39 list by default', () {
+      expect(passphraseWords, same(bip39English));
+      expect(passphraseWords.toSet(), hasLength(2048));
       final p = generatePassphrase(crypto.random);
-      expect(p.split(' '), hasLength(6));
-      expect(checkPassword(p).ok, isTrue, reason: p);
-      final e = generatePassphrase(
-        crypto.random,
-        language: PassphraseLanguage.english,
-        words: 5,
+      final words = p.split(' ');
+      expect(words, hasLength(6));
+      for (final w in words) {
+        expect(w, matches(RegExp(r'^[a-z]{3,8}$')), reason: p);
+        expect(bip39English, contains(w));
+      }
+      expect(
+        generatePassphrase(crypto.random, words: 5).split(' '),
+        hasLength(5),
       );
-      expect(e.split(' '), hasLength(5));
       for (final n in [4, 7]) {
         expect(
           () => generatePassphrase(crypto.random, words: n),
@@ -197,17 +195,20 @@ void main() {
       }
     });
 
-    test('generated passphrases are accepted by the policy', () {
-      for (var i = 0; i < 50; i++) {
-        final p = generatePassphrase(crypto.random);
-        expect(checkPassword(p).ok, isTrue, reason: p);
-      }
-    });
+    test(
+      'generated passphrases (5 and 6 words) are accepted by the policy',
+      () {
+        for (var i = 0; i < 200; i++) {
+          final p = generatePassphrase(crypto.random, words: 5 + i % 2);
+          expect(checkPassword(p).ok, isTrue, reason: p);
+        }
+      },
+    );
 
-    test('Russian words: 4–8 lower-case Cyrillic letters', () {
-      for (final w in passphraseWords(PassphraseLanguage.russian)) {
-        expect(w, matches(RegExp(r'^[а-я]{4,8}$')));
-      }
+    test('a Russian password of the user is still rated (CRYPTO-4.1-d)', () {
+      // The Russian dictionary stays for the strength estimate.
+      expect(checkPassword('пароль123456').ok, isFalse);
+      expect(checkPassword('зелёный трамвай поёт басом').ok, isTrue);
     });
   });
 }
