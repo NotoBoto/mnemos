@@ -20,3 +20,11 @@ hooks:
     sqlite3:
       # SQLCipher instead of plain SQLite on every platform (PLAN 0a §6).
       source: sqlcipher
+
+# TEMPORARY (stage 1a, user decision 14.12.2026): the Windows part of
+# flutter_secure_storage needs the Visual Studio "C++ ATL" component, which the
+# development PC does not have. Our DPAPI implementation stands in for it until
+# ATL is installed (stage 3); packages/secure_storage_windows_dpapi.
+dependency_overrides:
+  flutter_secure_storage_windows:
+    path: packages/secure_storage_windows_dpapi

@@ -28,6 +28,13 @@ android {
         versionName = flutter.versionName
     }
 
+    // The Lab of stage 1 (plan/STAGE_01.md) is compiled into debug and profile
+    // builds only; release gets a no-op LabBridge (src/release).
+    sourceSets {
+        getByName("debug").java.srcDir("src/lab/kotlin")
+        getByName("profile").java.srcDir("src/lab/kotlin")
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
