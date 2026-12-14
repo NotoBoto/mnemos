@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Energy and performance measurement on the phone (plan/STAGE_01.md, check 19;
+# MNEMOS_REQUIREMENTS.md 3.7-3.8). Modelled on meas.sh of Unison.
+#
+#   tools/battery/meas <scenario> [minutes]
+#
+# Scenarios:
+#   cold-start      5 cold starts (am start -W), median TotalTime; frames, memory
+#   idle-connected  Lab logged in, TDLib stays connected, app in background,
+#                   screen off for <minutes> (default 60)                (19 a, c)
+#   idle-close      same, but TDLib is closed ~1 min after the app is hidden;
+#                   then the app is opened again: time to ready and traffic of
+#                   the reconnect                                         (19 b, c)
+#
+# Steps: dumpsys batterystats --reset, battery "unplugged" (dumpsys battery
+# unplug, so stats count as on battery even on USB), the scenario, then
+# dumpsys batterystats --checkin, gfxinfo, meminfo. The row goes to
+# docs/measurements.md with a comparison to the last row of the same scenario
+# (> ±10% is flagged). Nothing personal is written. Needs the Lab APK
+# (tools/lab/run.sh android-install profile) and, for idle-*, a logged-in
+# whitelisted test account in the Lab. Run from Git Bash.
+set -euo pipefail
+export MSYS_NO_PATHCONV=1
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+command -v cygpath >/dev/null && root="$(cygpath -m "$root")"
+adb="${ADB:-${LOCALAPPDATA:-}/Android/Sdk/platform-tools/adb.exe}"
+[ -x "$adb" ] || adb=adb
+pkg=io.github.notoboto.mnemos
+activity="$pkg/.MainActivity"
+scenario="${1:-}"
+minutes="${2:-60}"
+[ "$scenario" = cold-start ] && minutes="—"
+case "$scenario" in cold-start | idle-connected | idle-close) ;; *)
+  sed -n '2,24p' "$0"
+  exit 2
+  ;;
+esac
+
+out="$(mktemp -d)"
+command -v cygpath >/dev/null && out="$(cygpath -m "$out")"
+trap 'rm -rf "$out"; "$adb" shell dumpsys battery reset >/dev/null 2>&1 || true' EXIT
+
+uid="$("$adb" shell cmd package list packages -U "$pkg" | tr -d '\r' | sed -n 's/.*uid:\([0-9]*\).*/\1/p' | head -1)"
+[ -n "$uid" ] || { echo "app is not installed" >&2; exit 2; }
+commit="$(git -C "$root" rev-parse --short HEAD)"
+
+lab_start() { # $1: extra lab args
+  "$adb" shell am start -S -W -n "$activity" --es lab_args "'--lab $1'" >>"$out/start.txt"
+}
+
+"$adb" shell dumpsys batterystats --reset >/dev/null
+"$adb" shell dumpsys battery unplug
+"$adb" logcat -c
+
+case "$scenario" in
+  cold-start)
+    : >"$out/start.txt"
+    for _ in 1 2 3 4 5; do
+      "$adb" shell am force-stop "$pkg"
+      sleep 2
+      "$adb" shell am start -W -n "$activity" >>"$out/start.txt"
+      sleep 5
+    done
+    "$adb" shell dumpsys gfxinfo "$pkg" >"$out/gfxinfo.txt"
+    ;;
+  idle-connected | idle-close)
+    mode="${scenario#idle-}"
+    lab_start "--lab-param=bg=$mode"
+    sleep 20 # login from the saved session and first sync
+    "$adb" shell input keyevent KEYCODE_HOME
+    "$adb" shell input keyevent KEYCODE_SLEEP
+    echo "waiting $minutes min with the screen off..."
+    sleep $((minutes * 60))
+    "$adb" shell input keyevent KEYCODE_WAKEUP
+    # Bring the Lab back without restarting it (onShow reopens TDLib).
+    "$adb" shell am start -n "$activity" >/dev/null
+    sleep 25
+    ;;
+esac
+
+"$adb" shell dumpsys batterystats --checkin >"$out/checkin.txt"
+"$adb" shell dumpsys meminfo "$pkg" >"$out/meminfo.txt"
+"$adb" logcat -d -s flutter | grep 'MNEMOS_LAB' >"$out/lab.txt" || true
+python "$root/tools/battery/meas_parse.py" "$out" "$uid" "$scenario" "$minutes" \
+  "$commit" "$root/docs/measurements.md"
