@@ -145,12 +145,35 @@ void main() {
         expect(SyncedSettings(b.engine).trashDays, defaultTrashDays);
         expect(a.hash, b.hash);
       }
-      // Back from «не очищать» to a term: what waits in the trash longer
-      // than the term goes at once (counted from trashed_at).
+      // Back to «не очищать», then to a real term: what waits in the trash
+      // longer than the term goes at once (counted from trashed_at).
+      await b.run([SyncedSettings(b.engine).trashDaysOp(trashNeverPurge)]);
+      await a.pull();
+      trust(a);
+      expect(await deletions(a, net.clock), isEmpty);
+      await b.run([SyncedSettings(b.engine).trashDaysOp(60)]);
+      await a.pull();
+      expect(s.trashDays, 60);
       trust(a);
       expect(await deletions(a, net.clock), ['node.purge']);
       await a.settle();
       expect(nodeRow(a.engine.sql, f)!['purged'], 1);
+    });
+
+    test('«не очищать» keeps GC of deleted files working (SYNC-8-b)', () async {
+      await a.run([SyncedSettings(a.engine).trashDaysOp(trashNeverPurge)]);
+      final (node, obj) = await a.uploadFile('x.bin', patternBytes(500, 6));
+      await a.settle();
+      await a.run([
+        op('node.purge', {'node_id': node}),
+      ]);
+      await b.pull();
+      net.clock += 31 * day;
+      await allSeen([a, b]);
+      trust(a);
+      expect(await deletions(a, net.clock), ['object.gc']);
+      await a.settle();
+      expect(objectState(a.engine.sql, obj.objectId), 3);
     });
 
     test('settings: only app/profile, last wins, no value = default', () async {
