@@ -1,0 +1,8 @@
+# Rule IDs whose tests belong to a later stage (tools/spec_trace.dart).
+# Format: <ID> <stage> — <why>. Every line must be removed when its stage
+# adds the test. The reviewer of each stage checks this list. An ID that
+# already has a test here is shown as "partial": the rest comes later.
+CRYPTO-10-a stage 3b — device key storage, strict mode and app lock live in the app
+CRYPTO-11-a stage 6a — same FK only for files shared unchanged (sharing flows)
+CRYPTO-4.5-f stage 2b-2c — crypto re-seal tested in 2a; plaintext pending_ops, catch-up before send, same-seq resend in sync
+SYNC-4.1-e stage 2b-2c — offline rotation handling in the sync engine and convergence tests

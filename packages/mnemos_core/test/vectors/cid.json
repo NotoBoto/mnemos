@@ -1,0 +1,7 @@
+{
+  "description": "cid = BLAKE2b-256(key = DupK, data) (CRYPTO-8-a)",
+  "mk_v1": "041bd593a182d4ea8afcc616610d97c35431ababc757cce8d6852833eccaba30",
+  "data_length": 5000,
+  "data_pattern_seed": 6,
+  "cid": "7b6716ffffde5f795841e2f9a945e9908d87cbb695a05efd8dc58e2b4a32e0d8"
+}
