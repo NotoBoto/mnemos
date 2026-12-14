@@ -9,7 +9,8 @@ name: TDLib
 
 on:
   push:
-    branches: [main]
+    # stage-* too: a stage branch builds TDLib before its pull request exists.
+    branches: [main, 'stage-*']
     paths:
       - tools/tdlib.version
       - tools/tdlib/**
