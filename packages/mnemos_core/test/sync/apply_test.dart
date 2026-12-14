@@ -1,0 +1,690 @@
+// Apply rules v1 (INDEX_SYNC_SPEC.md 5.1–5.4, 5.7, 7.1, 7.2-b).
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:test/test.dart';
+
+import '../support/crypto_env.dart';
+import '../support/sync_sim.dart';
+
+void main() {
+  setUpAll(initCrypto);
+
+  late SimNet net;
+  late SimDevice a, b;
+
+  setUp(() async {
+    net = SimNet(seed: 7);
+    a = SimDevice(net, 'ПК');
+    b = SimDevice(net, 'Телефон');
+    await a.run([register(a)]);
+    await b.run([register(b)]);
+    await a.pull();
+  });
+
+  tearDown(() {
+    a.dispose();
+    b.dispose();
+  });
+
+  Future<void> both() async {
+    await a.settle();
+    await b.settle();
+    await a.settle();
+    expect(a.hash, b.hash, reason: 'replicas must converge');
+  }
+
+  test('create, rename, move; times from message dates (SYNC-5.7-a)', () async {
+    final f = net.id(), g = net.id(), obj = net.id(), file = net.id();
+    await a.run([
+      folder(f, null, 'Работа'),
+      folder(g, null, 'Дом'),
+      objectAdd(net, obj),
+      fileNode(file, f, 'отчёт.pdf', obj),
+    ]);
+    final date = net.messages.last.date;
+    await b.run([
+      op('node.rename', {'node_id': file, 'name': 'Отчёт 2026.pdf'}),
+      op('node.move', {'node_id': file, 'parent_id': g}),
+    ]);
+    await both();
+    final r = nodeRow(a.engine.sql, file)!;
+    expect(r['name'], 'Отчёт 2026.pdf');
+    expect(r['parent_id'], g);
+    expect(nodeRow(a.engine.sql, f)!['created_at'], date);
+    expect(objectState(a.engine.sql, obj), 0);
+  });
+
+  test(
+    'later rename wins; name collisions get " (n)" (5.3, SYNC-5.6-d)',
+    () async {
+      final x = net.id(), y = net.id();
+      await a.run([folder(x, null, 'Фото')]);
+      await b.pull();
+      // Both offline: same name created twice.
+      a.enqueue([folder(y, null, 'фото')]);
+      b.enqueue([
+        op('node.rename', {'node_id': x, 'name': 'Документы'}),
+      ]);
+      a.push();
+      b.push();
+      await both();
+      final names = liveNodes(a.engine.sql).keys.toSet();
+      expect(names, containsAll(['Документы', 'фото']));
+      // Now a real collision: rename y onto «Документы» (case-insensitive).
+      await a.run([
+        op('node.rename', {'node_id': y, 'name': 'ДОКУМЕНТЫ'}),
+      ]);
+      await both();
+      expect(nodeRow(a.engine.sql, y)!['name'], 'ДОКУМЕНТЫ (2)');
+    },
+  );
+
+  test(
+    'move into a missing or purged folder goes to «Потерянные» (5.2)',
+    () async {
+      final f = net.id(), x = net.id();
+      await a.run([folder(f, null, 'A'), folder(x, null, 'B')]);
+      await b.pull();
+      await a.run([
+        op('node.purge', {'node_id': f}),
+      ]);
+      await b.run([
+        op('node.move', {'node_id': x, 'parent_id': f}),
+      ]);
+      await both();
+      expect(nodeRow(a.engine.sql, x)!['parent_id'], lostFolderId);
+      final lost = nodeRow(a.engine.sql, lostFolderId)!;
+      expect(lost['name'], lostFolderName);
+      expect(lost['parent_id'], isNull);
+      // «Потерянные» cannot be moved, trashed or purged (SYNC-5.2-l).
+      await a.run([
+        op('node.trash', {'node_id': lostFolderId}),
+        op('node.move', {'node_id': lostFolderId, 'parent_id': x}),
+        op('node.purge', {'node_id': lostFolderId}),
+      ]);
+      await both();
+      final after = nodeRow(a.engine.sql, lostFolderId)!;
+      expect(after['trashed_at'], isNull);
+      expect(after['purged'], 0);
+      expect(after['parent_id'], isNull);
+    },
+  );
+
+  test('cycle: a folder into its own descendant is empty (5.2)', () async {
+    final p = net.id(), c = net.id();
+    await a.run([folder(p, null, 'P'), folder(c, p, 'C')]);
+    await a.run([
+      op('node.move', {'node_id': p, 'parent_id': c}),
+    ]);
+    await both();
+    expect(nodeRow(a.engine.sql, p)!['parent_id'], isNull);
+    expect(nodeRow(a.engine.sql, c)!['parent_id'], p);
+  });
+
+  test(
+    'edit of a tombstone → new file in «Потерянные» (SYNC-5.2-t, SYNC-5.2-n)',
+    () async {
+      final f = net.id(), o1 = net.id(), o2 = net.id();
+      await a.run([objectAdd(net, o1), fileNode(f, null, 'план.txt', o1)]);
+      await b.pull();
+      await a.run([
+        op('node.trash', {'node_id': f}),
+        op('node.purge', {'node_id': f}),
+      ]);
+      // b edits offline, its record lands after the purge.
+      await b.run([
+        objectAdd(net, o2),
+        op('node.version', {
+          'node_id': f,
+          'object_id': o2,
+          'base_object_id': o1,
+          'modified_at': 5,
+        }),
+      ]);
+      await both();
+      final lostFiles = a.engine.sql.select(
+        'SELECT * FROM nodes WHERE parent_id = ? AND purged = 0',
+        [lostFolderId],
+      );
+      expect(lostFiles, hasLength(1));
+      expect(lostFiles.single['name'], 'план.txt');
+      expect(lostFiles.single['object_id'], o2);
+      // SYNC-5.2-n: every device derives the same node id.
+      final derived = crypto.blake2b(
+        Uint8List.fromList([
+          ...utf8.encode('mnemos-node'),
+          ...utf8.encode('lost'),
+          ...f,
+          ...o2,
+        ]),
+      );
+      expect(lostFiles.single['node_id'], derived.sublist(0, 16));
+      expect(nodeRow(b.engine.sql, derived.sublist(0, 16)), isNotNull);
+      expect(
+        objectState(a.engine.sql, o2),
+        0,
+        reason: 'edit not lost (rule 14)',
+      );
+      expect(
+        objectState(a.engine.sql, o1),
+        2,
+        reason: 'tombstone holds nothing',
+      );
+    },
+  );
+
+  test(
+    'trash inheritance, untrash of a child, purge of a folder (SYNC-5.3-k)',
+    () async {
+      final p = net.id(), c = net.id(), o = net.id();
+      await a.run([
+        folder(p, null, 'P'),
+        objectAdd(net, o),
+        fileNode(c, p, 'c.txt', o),
+        op('node.trash', {'node_id': p}),
+      ]);
+      // The child is in the trash by inheritance; untrash moves it to Lost.
+      await b.run([
+        op('node.untrash', {'node_id': c}),
+      ]);
+      await both();
+      expect(nodeRow(a.engine.sql, c)!['parent_id'], lostFolderId);
+      expect(nodeRow(a.engine.sql, c)!['trashed_at'], isNull);
+      await a.run([
+        op('node.purge', {'node_id': p}),
+      ]);
+      await both();
+      expect(nodeRow(a.engine.sql, p)!['purged'], 1);
+      expect(
+        nodeRow(a.engine.sql, c)!['purged'],
+        0,
+        reason: 'moved out before',
+      );
+      expect(objectState(a.engine.sql, o), 0);
+    },
+  );
+
+  test('purge of a folder makes every descendant a tombstone; objects unref (SYNC-7.1-r)', () async {
+    final p = net.id(), q = net.id(), c = net.id(), o = net.id();
+    await a.run([
+      folder(p, null, 'P'),
+      folder(q, p, 'Q'),
+      objectAdd(net, o),
+      fileNode(c, q, 'c', o),
+      op('node.trash', {'node_id': p}),
+      op('node.purge', {'node_id': p}),
+    ]);
+    await both();
+    for (final id in [p, q, c]) {
+      expect(nodeRow(a.engine.sql, id)!['purged'], 1);
+    }
+    expect(objectState(a.engine.sql, o), 2);
+    final purgeMsg = net.messages.lastWhere((m) => m.text != null).id;
+    final unref = a.engine.sql.one(
+      'SELECT unref_since_msg FROM objects WHERE object_id = ?',
+      [o],
+    )!['unref_since_msg'];
+    expect(unref, lessThanOrEqualTo(purgeMsg));
+  });
+
+  test('uniqueness inside a trashed folder still holds (SYNC-5.3-u)', () async {
+    final p = net.id(), x = net.id(), y = net.id();
+    await a.run([
+      folder(p, null, 'P'),
+      op('node.trash', {'node_id': p}),
+    ]);
+    await a.run([folder(x, p, 'a'), folder(y, p, 'A')]);
+    await a.run([
+      op('node.untrash', {'node_id': p}),
+    ]);
+    await both();
+    expect(nodeRow(a.engine.sql, y)!['name'], 'A (2)');
+  });
+
+  test(
+    'directly trashed nodes do not hold their name; untrash re-checks (5.3)',
+    () async {
+      final x = net.id(), y = net.id();
+      await a.run([
+        folder(x, null, 'X'),
+        op('node.trash', {'node_id': x}),
+      ]);
+      await a.run([folder(y, null, 'X')]);
+      expect(nodeRow(a.engine.sql, y)!['name'], 'X');
+      await a.run([
+        op('node.untrash', {'node_id': x}),
+      ]);
+      await both();
+      expect(nodeRow(a.engine.sql, x)!['name'], 'X (2)');
+    },
+  );
+
+  group('edit conflicts (5.4)', () {
+    late Uint8List f, o1, o2, o3;
+    setUp(() async {
+      f = net.id();
+      o1 = net.id();
+      o2 = net.id();
+      o3 = net.id();
+      await a.run([objectAdd(net, o1), fileNode(f, null, 'doc.txt', o1)]);
+      await b.pull();
+    });
+
+    Future<void> parallelEdits() async {
+      a.enqueue([
+        objectAdd(net, o2),
+        op('node.version', {
+          'node_id': f,
+          'object_id': o2,
+          'base_object_id': o1,
+          'modified_at': 2,
+        }),
+      ]);
+      b.enqueue([
+        objectAdd(net, o3),
+        op('node.version', {
+          'node_id': f,
+          'object_id': o3,
+          'base_object_id': o1,
+          'modified_at': 3,
+        }),
+      ]);
+      a.push();
+      b.push();
+      await both();
+    }
+
+    test('ask (default): earlier stays current, later in conflicts', () async {
+      await parallelEdits();
+      expect(nodeRow(a.engine.sql, f)!['object_id'], o2);
+      final c = a.engine.sql.select('SELECT * FROM conflicts');
+      expect(c.single['object_id'], o3);
+      expect(
+        a.engine.sql.select('SELECT * FROM versions WHERE node_id = ?', [f]),
+        hasLength(3),
+        reason: 'both versions in history (rule 15)',
+      );
+      // Resolve: keep o3; a second, concurrent decision is empty.
+      a.enqueue([
+        op('conflict.resolve', {'node_id': f, 'keep': o3}),
+      ]);
+      b.enqueue([
+        op('conflict.resolve', {'node_id': f, 'keep': o2}),
+      ]);
+      a.push();
+      b.push();
+      await both();
+      expect(nodeRow(a.engine.sql, f)!['object_id'], o3);
+      expect(a.engine.sql.select('SELECT * FROM conflicts'), isEmpty);
+    });
+
+    test('split makes a «(конфликт, …)» copy (SYNC-5.4-n)', () async {
+      await parallelEdits();
+      final copy = net.id();
+      await a.run([
+        op('conflict.resolve', {
+          'node_id': f,
+          'split': [
+            {'object_id': o3, 'new_node_id': copy},
+          ],
+        }),
+      ]);
+      await both();
+      final name = nodeRow(a.engine.sql, copy)!['name']! as String;
+      expect(
+        name,
+        matches(RegExp(r'^doc \(конфликт, Телефон \d\d\.\d\d\)\.txt$')),
+      );
+    });
+
+    test('copy mode and last-wins mode come from the synced setting', () async {
+      await a.run([
+        op('setting.set', {
+          'scope': 'profile',
+          'key': 'conflicts',
+          'value': 'copy',
+        }),
+      ]);
+      await b.pull();
+      await parallelEdits();
+      expect(nodeRow(a.engine.sql, f)!['object_id'], o2);
+      final copies = a.engine.sql.select(
+        "SELECT * FROM nodes WHERE name LIKE 'doc (конфликт%'",
+      );
+      expect(copies.single['object_id'], o3);
+
+      await a.run([
+        op('setting.set', {
+          'scope': 'profile',
+          'key': 'conflicts',
+          'value': 'last',
+        }),
+      ]);
+      final o4 = net.id();
+      await b.run([
+        objectAdd(net, o4),
+        op('node.version', {
+          'node_id': f,
+          'object_id': o4,
+          'base_object_id': o1, // stale
+          'modified_at': 9,
+        }),
+      ]);
+      await both();
+      expect(nodeRow(a.engine.sql, f)!['object_id'], o4);
+    });
+
+    test('edit of a trashed file restores it (5.3, rule 15)', () async {
+      await a.run([
+        op('node.trash', {'node_id': f}),
+      ]);
+      await b.run([
+        objectAdd(net, o2),
+        op('node.version', {
+          'node_id': f,
+          'object_id': o2,
+          'base_object_id': o1,
+          'modified_at': 2,
+        }),
+      ]);
+      await both();
+      final r = nodeRow(a.engine.sql, f)!;
+      expect(r['trashed_at'], isNull);
+      expect(r['object_id'], o2);
+    });
+  });
+
+  test('object.add twice and node.create twice are empty (5.2)', () async {
+    final o = net.id(), n = net.id();
+    await a.run([objectAdd(net, o), fileNode(n, null, 'x', o)]);
+    await b.run([objectAdd(net, o), fileNode(n, null, 'y', o)]);
+    await both();
+    expect(nodeRow(a.engine.sql, n)!['name'], 'x');
+  });
+
+  test(
+    'GC: object.gc only from state 2; new reference revives (SYNC-7.2-b)',
+    () async {
+      final o = net.id(), n = net.id(), n2 = net.id();
+      await a.run([objectAdd(net, o), fileNode(n, null, 'x', o)]);
+      await a.run([
+        op('object.gc', {'object_id': o}),
+      ]);
+      expect(objectState(a.engine.sql, o), 0, reason: 'referenced: gc empty');
+      await a.run([
+        op('node.purge', {'node_id': n}),
+      ]);
+      expect(objectState(a.engine.sql, o), 2);
+      await b.run([fileNode(n2, null, 'dedup', o)]); // dedup ref (SYNC-4.3-b)
+      expect(objectState(b.engine.sql, o), 0);
+      await b.run([
+        op('node.purge', {'node_id': n2}),
+      ]);
+      await a.run([
+        op('object.gc', {'object_id': o}),
+      ]);
+      await both();
+      expect(objectState(a.engine.sql, o), 3);
+      // A reference to a deleted object stays "data lost" (5.2).
+      final n3 = net.id();
+      await b.run([fileNode(n3, null, 'late', o)]);
+      await both();
+      expect(objectState(a.engine.sql, o), 3);
+    },
+  );
+
+  test(
+    'previews hold their pack until the files are GC-ed (SYNC-7.1-r)',
+    () async {
+      final o = net.id(), n = net.id(), pack = net.id();
+      await a.run([
+        objectAdd(net, o),
+        fileNode(n, null, 'p.jpg', o),
+        objectAdd(net, pack, type: 3),
+        op('thumbs.add', {
+          'pack_id': pack,
+          'entries': [
+            {'object_id': o, 'size_class': 1, 'idx': 0},
+          ],
+        }),
+      ]);
+      expect(objectState(a.engine.sql, pack), 0);
+      await a.run([
+        op('node.purge', {'node_id': n}),
+      ]);
+      await a.run([
+        op('object.gc', {'object_id': o}),
+      ]);
+      await both();
+      expect(objectState(a.engine.sql, pack), 2);
+    },
+  );
+
+  test('packs.repack replaces the entries of old packs (SYNC-7.3-a)', () async {
+    final o1 = net.id(), o2 = net.id(), p1 = net.id(), p2 = net.id();
+    await a.run([
+      objectAdd(net, o1),
+      objectAdd(net, o2),
+      fileNode(net.id(), null, 'a.jpg', o1),
+      fileNode(net.id(), null, 'b.jpg', o2),
+      objectAdd(net, p1, type: 3),
+      op('thumbs.add', {
+        'pack_id': p1,
+        'entries': [
+          {'object_id': o1, 'size_class': 1, 'idx': 0},
+          {'object_id': o2, 'size_class': 1, 'idx': 1},
+        ],
+      }),
+      objectAdd(net, p2, type: 3),
+      op('packs.repack', {
+        'old_pack_ids': [p1],
+        'new_pack_id': p2,
+        'entries': [
+          {'object_id': o2, 'idx': 0, 'size_class': 1},
+        ],
+      }),
+    ]);
+    await both();
+    final thumbs = a.engine.sql.select('SELECT pack_id, object_id FROM thumbs');
+    expect(thumbs, hasLength(1));
+    expect(thumbs.single['pack_id'], p2);
+    expect(thumbs.single['object_id'], o2);
+    expect(objectState(a.engine.sql, p1), 2, reason: 'old pack unreferenced');
+    expect(objectState(a.engine.sql, p2), 0);
+    expect(a.hash, b.hash);
+  });
+
+  test('object.reencrypt moves every reference (CRYPTO-4.5-c)', () async {
+    final o = net.id(), o2 = net.id(), n = net.id(), alb = net.id();
+    await a.run([
+      objectAdd(net, o),
+      fileNode(n, null, 'x.jpg', o),
+      op('album.create', {'album_id': alb, 'name': 'Лето'}),
+      op('album.add', {
+        'album_id': alb,
+        'node_ids': [n],
+      }),
+      op('object.reencrypt', {
+        'old_object_id': o,
+        'new_object_id': o2,
+        'fk': net.bytes(32),
+        'parts': [
+          {'msg_id': 9, 'part_hash': net.bytes(32)},
+        ],
+      }),
+    ]);
+    await both();
+    expect(nodeRow(a.engine.sql, n)!['object_id'], o2);
+    expect(objectState(a.engine.sql, o), 2);
+    expect(objectState(a.engine.sql, o2), 0);
+  });
+
+  test(
+    'device.send holds the object until send_done; text erased (4.2)',
+    () async {
+      final o = net.id(), s = net.id();
+      await a.run([
+        objectAdd(net, o),
+        op('device.send', {
+          'send_id': s,
+          'to_device': b.deviceId,
+          'kind': 0,
+          'object_id': o,
+          'name': 'фото.jpg',
+        }),
+      ]);
+      expect(objectState(a.engine.sql, o), 0);
+      await b.run([
+        op('device.send_done', {'send_id': s}),
+      ]);
+      await both();
+      final t = a.engine.sql.one('SELECT * FROM transfers')!;
+      expect(t['done'], 1);
+      expect(t['name'], isNull);
+      expect(objectState(a.engine.sql, o), 2);
+    },
+  );
+
+  test(
+    'device.retire: later records of that device are ignored (5.1, 7.5)',
+    () async {
+      final x = net.id();
+      await a.run([
+        op('device.retire', {'device_id': b.deviceId}),
+      ]);
+      await b.run([folder(x, null, 'from retired')]);
+      await both();
+      expect(nodeRow(a.engine.sql, x), isNull);
+    },
+  );
+
+  test('device.register only for itself (5.2)', () async {
+    await a.run([
+      op('device.register', {
+        'device_id': b.deviceId,
+        'name': 'подделка',
+        'platform': 'x',
+        'rules_max': 1,
+      }),
+    ]);
+    await both();
+    expect(
+      a.engine.sql.one('SELECT name FROM devices WHERE device_id = ?', [
+        b.deviceId,
+      ])!['name'],
+      'Телефон',
+    );
+  });
+
+  test('mirrors: set, seen only by the owner, take (4.2, 12.5)', () async {
+    final m = net.id();
+    await a.run([
+      op('mirror.set', {'mirror_id': m, 'kind': 0, 'enabled': true}),
+    ]);
+    await b.run([
+      op('mirror.seen', {'mirror_id': m, 'upto_msg': 5}),
+    ]);
+    var r = a.engine.sql.one('SELECT * FROM mirrors')!;
+    await a.pull();
+    r = a.engine.sql.one('SELECT * FROM mirrors')!;
+    expect(r['seen_upto_msg'], isNull, reason: 'not the owner');
+    await b.run([
+      op('mirror.take', {'mirror_id': m}),
+      op('mirror.seen', {'mirror_id': m, 'upto_msg': 5}),
+    ]);
+    await both();
+    r = a.engine.sql.one('SELECT * FROM mirrors')!;
+    expect(r['owner_device'], b.deviceId);
+    expect(r['seen_upto_msg'], 5);
+  });
+
+  test('shares: create, live revision claims, revoke (4.2)', () async {
+    final s = net.id();
+    await a.run([
+      op('share.create', {
+        'share_id': s,
+        'kind': 'folder',
+        'live': true,
+        'mfk': net.bytes(32),
+        'password': false,
+        'share_msg_ids': [3, 4],
+        'node_ids': [net.id()],
+      }),
+    ]);
+    await b.pull();
+    a.enqueue([
+      op('share.update', {'share_id': s, 'revision': 1}),
+    ]);
+    b.enqueue([
+      op('share.update', {'share_id': s, 'revision': 1}),
+    ]);
+    a.push();
+    b.push();
+    await both();
+    final r = a.engine.sql.one('SELECT * FROM shares')!;
+    expect(r['revision'], 1);
+    expect(r['revision_owner'], a.deviceId);
+    await b.run([
+      op('share.revoke', {'share_id': s}),
+    ]);
+    await both();
+    expect(
+      a.engine.sql.one('SELECT revoked_at FROM shares')!['revoked_at'],
+      isNotNull,
+    );
+  });
+
+  test(
+    'media.edit keeps the original values; coordinates are integers',
+    () async {
+      final o = net.id();
+      await a.run([
+        KnownOp('object.add', {
+          ...objectAdd(net, o).fields,
+          'media': {'taken_at': 100, 'lat_e7': 557558000, 'lon_e7': 376173000},
+        }),
+        op('media.edit', {'object_id': o, 'lat_e7': null, 'lon_e7': null}),
+      ]);
+      await both();
+      final m = a.engine.sql.one('SELECT * FROM media')!;
+      expect(m['lat_e7'], isNull);
+      expect(m['lat_orig_e7'], 557558000);
+      expect(m['taken_at'], 100);
+    },
+  );
+
+  test('history.compact drops done transfers; first wins (7.4)', () async {
+    final s = net.id();
+    await a.run([
+      op('device.send', {
+        'send_id': s,
+        'to_device': b.deviceId,
+        'kind': 2,
+        'text': 'привет',
+      }),
+      op('device.send_done', {'send_id': s}),
+    ]);
+    final upto = a.engine.appliedUpto;
+    a.enqueue([
+      op('history.compact', {
+        'snapshot_object': net.id(),
+        'upto_msg': upto,
+        'state_hash': net.bytes(32),
+      }),
+    ]);
+    b.enqueue([
+      op('history.compact', {
+        'snapshot_object': net.id(),
+        'upto_msg': upto,
+        'state_hash': net.bytes(32),
+      }),
+    ]);
+    a.push();
+    b.push();
+    await both();
+    expect(a.engine.sql.select('SELECT * FROM transfers'), isEmpty);
+    expect(a.engine.sql.meta('history_start_msg'), upto);
+  });
+}
