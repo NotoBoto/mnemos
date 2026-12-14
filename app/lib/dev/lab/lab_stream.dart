@@ -136,6 +136,8 @@ final class LabStream {
       noncePrefix: sodium.randombytes.buf(16),
     );
     final count = chunkCount(size);
+    // One part holds at most 1984 segments (CRYPTO_SPEC.md 5.2).
+    if (count > 1984) throw ArgumentError('more than one part: $size bytes');
     final src = await input.open();
     final dst = await output.open(mode: FileMode.write);
     try {

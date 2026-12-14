@@ -133,9 +133,19 @@ final class FlutterSecureStorageWindows extends FlutterSecureStoragePlatform {
 
   final _dpapi = _Dpapi();
 
-  Directory get _dir => Directory(
-    '${Platform.environment['LOCALAPPDATA']}\\mnemos-dev\\secure-storage',
-  );
+  Directory get _dir {
+    // Temporary development stand-in: never in a release build.
+    if (const bool.fromEnvironment('dart.vm.product')) {
+      throw StateError(
+        'DPAPI stand-in of flutter_secure_storage is for development only',
+      );
+    }
+    final local = Platform.environment['LOCALAPPDATA'];
+    if (local == null || local.isEmpty) {
+      throw StateError('LOCALAPPDATA is not set');
+    }
+    return Directory('$local\\mnemos-dev\\secure-storage');
+  }
 
   File _file(String key) =>
       File('${_dir.path}\\${base64Url.encode(utf8.encode(key))}.dpapi');

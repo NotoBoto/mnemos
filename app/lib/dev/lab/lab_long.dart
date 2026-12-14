@@ -30,7 +30,10 @@ final class LongCheck extends LabCheck {
     final target = c.intParam('count', 5000);
     final interval = Duration(seconds: c.intParam('interval_s', 45));
     final rnd = Random.secure();
+    // Files and journal records are counted separately, so that a failed
+    // journal record is retried without sending the file again.
     var sent = c.state.get<int>('c14.sent') ?? 0;
+    var journalPending = c.state.get<bool>('c14.journal_pending') ?? false;
     final started = DateTime.parse(
       c.state.get<String>('c14.started') ?? DateTime.now().toIso8601String(),
     );
@@ -39,21 +42,30 @@ final class LongCheck extends LabCheck {
     await c.state.set('c14.floods_before', c.state.get<Object>('c14.floods'));
     var hourStart = DateTime.now();
     var hourMessages = 0;
+    var hourSends = s.sendTimes.length;
+    var errorsInRow = 0;
     String? stopped;
     c.log('long run: $sent / $target sent, interval ${interval.inSeconds} s');
-    while (sent < target) {
+    while (sent < target || journalPending) {
       final cycle = Stopwatch()..start();
       try {
-        final size = 100000 + rnd.nextInt(900001);
-        final f = await c.randomFile(c.workPath('c14.0.mnm'), size);
-        await s.sendAndConfirm(
-          chat,
-          LabSession.document(
-            f.path,
-            caption: base64Encode(c.sodium.randombytes.buf(72)),
-          ),
-        );
-        await f.delete();
+        if (!journalPending) {
+          final size = 100000 + rnd.nextInt(900001);
+          final f = await c.randomFile(c.workPath('c14.0.mnm'), size);
+          await s.sendAndConfirm(
+            chat,
+            LabSession.document(
+              f.path,
+              caption: base64Encode(c.sodium.randombytes.buf(72)),
+            ),
+          );
+          await f.delete();
+          sent++;
+          hourMessages++;
+          journalPending = true;
+          await c.state.set('c14.sent', sent);
+          await c.state.set('c14.journal_pending', true);
+        }
         // Journal record: an envelope-sized text (INDEX_SYNC_SPEC.md §4).
         await s.sendAndConfirm(chat, {
           '@type': 'inputMessageText',
@@ -64,31 +76,44 @@ final class LongCheck extends LabCheck {
           'link_preview_options': null,
           'clear_draft': false,
         });
+        hourMessages++;
+        journalPending = false;
+        await c.state.set('c14.journal_pending', false);
+        errorsInRow = 0;
       } on FloodStop catch (e) {
         stopped = '$e';
         break;
+      } on NotWhitelisted catch (e) {
+        stopped = '$e';
+        break;
       } on Object catch (e) {
-        c.log('long run: error $e, retry in 5 min');
+        errorsInRow++;
+        c.log('long run: error $errorsInRow in a row: $e');
+        if (errorsInRow >= 10) {
+          stopped = '10 errors in a row, last: $e';
+          break;
+        }
         await Future<void>.delayed(const Duration(minutes: 5));
         continue;
       }
-      sent++;
-      hourMessages += 2;
-      await c.state.set('c14.sent', sent);
       if (DateTime.now().difference(hourStart) >= const Duration(hours: 1)) {
-        await _hourly(c, s, hourMessages);
+        await _hourly(c, s, hourMessages, hourSends);
         hourStart = DateTime.now();
         hourMessages = 0;
+        hourSends = s.sendTimes.length;
       }
-      await _delayedChecks(c);
+      try {
+        await _delayedChecks(c);
+      } on Object catch (e) {
+        c.log('long run: delayed check failed: $e');
+      }
       final left = interval - cycle.elapsed;
       if (left > Duration.zero) await Future<void>.delayed(left);
     }
-    await _hourly(c, s, hourMessages);
+    await _hourly(c, s, hourMessages, hourSends);
     final floods = [...?c.state.get<List<dynamic>>('c14.floods')];
     final result = {
       'sent_files': sent,
-      'messages': sent * 2,
       'hours': DateTime.now().difference(started).inMinutes / 60,
       'flood_waits': floods.length,
       'max_flood_wait_s': floods.isEmpty
@@ -102,11 +127,17 @@ final class LongCheck extends LabCheck {
     return result;
   }
 
-  static Future<void> _hourly(LabContext c, LabSession s, int messages) async {
+  static Future<void> _hourly(
+    LabContext c,
+    LabSession s,
+    int messages,
+    int sendsFrom,
+  ) async {
     final hours = [...?c.state.get<List<dynamic>>('c14.hours')];
     hours.add({
       'at': DateTime.now().toIso8601String(),
       'messages': messages,
+      ...s.sendStats(sendsFrom),
       'db_bytes': await _dbSize(c),
     });
     await c.state.set('c14.hours', hours);

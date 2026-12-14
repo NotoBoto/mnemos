@@ -216,7 +216,7 @@ final class _SegmentSource {
       'file_id': fileId,
       'offset': offset,
     });
-    if ((prefix['count'] as num) < len) {
+    if ((prefix['size'] as num) < len) {
       final last = min(count, i + readAhead) - 1;
       final limit = LabStream.chunkOffset(last) + _sealedLen(last) - offset;
       await session.call({
@@ -258,7 +258,7 @@ final class _SegmentSource {
         start = int.parse(m.group(1)!);
         if (m.group(2)!.isNotEmpty) end = int.parse(m.group(2)!);
       } else if (m.group(2)!.isNotEmpty) {
-        start = plainSize - int.parse(m.group(2)!);
+        start = max(0, plainSize - int.parse(m.group(2)!));
       }
     }
     end = min(end, plainSize - 1);

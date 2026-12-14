@@ -1,6 +1,6 @@
 // Writes the Lab's dart-define file from $MNEMOS_SECRETS/test_accounts.json:
-// {"MNEMOS_LAB_USERS": "<id>,<id>"} (production accounts with a known
-// user_id). The output goes next to the secrets folder, never into the
+// {"MNEMOS_LAB_USERS": "<id>,<id>", "MNEMOS_LAB_TEST_DC_USERS": "..."}
+// (accounts with a known user_id). The output goes next to the secrets folder, never into the
 // repository. Usage: dart tools/lab/defines.dart <out.json>
 import 'dart:convert';
 import 'dart:io';
@@ -14,12 +14,21 @@ void main(List<String> args) {
   final accounts = jsonDecode(
     File('$secrets/test_accounts.json').readAsStringSync(),
   ) as Map<String, dynamic>;
-  final ids = [
+  List<num> ids(String list) => [
     for (final a
-        in (accounts['production'] as List).cast<Map<String, dynamic>>())
+        in ((accounts[list] as List?) ?? const []).cast<Map<String, dynamic>>())
       if ((a['user_id'] as num?) case final id? when id != 0) id,
   ];
-  File(args.single)
-      .writeAsStringSync(jsonEncode({'MNEMOS_LAB_USERS': ids.join(',')}));
-  stdout.writeln('whitelisted accounts: ${ids.length}');
+  final prod = ids('production');
+  final testDc = ids('test_dc');
+  File(args.single).writeAsStringSync(
+    jsonEncode({
+      'MNEMOS_LAB_USERS': prod.join(','),
+      'MNEMOS_LAB_TEST_DC_USERS': testDc.join(','),
+    }),
+  );
+  stdout.writeln(
+    'whitelisted accounts: ${prod.length} production, '
+    '${testDc.length} test servers',
+  );
 }

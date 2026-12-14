@@ -6,6 +6,8 @@
 #
 # Scenarios:
 #   cold-start      5 cold starts (am start -W), median TotalTime; frames, memory
+#   idle-app        the app without TDLib (stage-0 screen), in background,
+#                   screen off for <minutes>: wakeups of the app itself
 #   idle-connected  Lab logged in, TDLib stays connected, app in background,
 #                   screen off for <minutes> (default 60)                (19 a, c)
 #   idle-close      same, but TDLib is closed ~1 min after the app is hidden;
@@ -30,8 +32,8 @@ activity="$pkg/.MainActivity"
 scenario="${1:-}"
 minutes="${2:-60}"
 [ "$scenario" = cold-start ] && minutes="—"
-case "$scenario" in cold-start | idle-connected | idle-close) ;; *)
-  sed -n '2,24p' "$0"
+case "$scenario" in cold-start | idle-app | idle-connected | idle-close) ;; *)
+  sed -n '2,26p' "$0"
   exit 2
   ;;
 esac
@@ -63,10 +65,14 @@ case "$scenario" in
     done
     "$adb" shell dumpsys gfxinfo "$pkg" >"$out/gfxinfo.txt"
     ;;
-  idle-connected | idle-close)
-    mode="${scenario#idle-}"
-    lab_start "--lab-param=bg=$mode"
-    sleep 20 # login from the saved session and first sync
+  idle-app | idle-connected | idle-close)
+    if [ "$scenario" = idle-app ]; then
+      "$adb" shell am start -S -W -n "$activity" >>"$out/start.txt"
+      sleep 5
+    else
+      lab_start "--lab-param=bg=${scenario#idle-}"
+      sleep 20 # login from the saved session and first sync
+    fi
     "$adb" shell input keyevent KEYCODE_HOME
     "$adb" shell input keyevent KEYCODE_SLEEP
     echo "waiting $minutes min with the screen off..."

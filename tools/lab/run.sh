@@ -14,9 +14,8 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 secrets="${MNEMOS_SECRETS:?MNEMOS_SECRETS is not set}"
-lab_dir="$(dirname "$secrets")/lab"
-mkdir -p "$lab_dir"
-defines="$lab_dir/defines.json"
+# Next to the other secrets (it lists user_ids), never inside a checkout.
+defines="$secrets/lab-defines.json"
 adb="${ADB:-${LOCALAPPDATA:-}/Android/Sdk/platform-tools/adb.exe}"
 [ -x "$adb" ] || adb=adb
 pkg=io.github.notoboto.mnemos

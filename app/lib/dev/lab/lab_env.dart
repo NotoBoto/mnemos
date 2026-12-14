@@ -6,9 +6,12 @@ import 'package:path_provider/path_provider.dart';
 /// Build-time settings of the Lab (debug builds only, plan/STAGE_01.md).
 ///
 /// They come from `--dart-define-from-file`: `$MNEMOS_SECRETS/telegram.json`
-/// (`TG_API_ID`, `TG_API_HASH`) and the file `tools/lab/defines.sh` writes
+/// (`TG_API_ID`, `TG_API_HASH`) and the file `tools/lab/defines.dart` writes
 /// from `$MNEMOS_SECRETS/test_accounts.json` (`MNEMOS_LAB_USERS`). Nothing of
 /// it is in the repository (INVARIANTS.md #24).
+/// The user's production test account; `tdc-*` are test-server accounts.
+const prodAccount = 'prod-test';
+
 abstract final class LabConfig {
   static const apiIdText = String.fromEnvironment('TG_API_ID');
   static const apiHash = String.fromEnvironment('TG_API_HASH');
@@ -16,14 +19,23 @@ abstract final class LabConfig {
   /// Comma-separated `user_id` whitelist of production test accounts.
   static const _users = String.fromEnvironment('MNEMOS_LAB_USERS');
 
+  /// The same for accounts on Telegram's test servers (`test_dc` list).
+  static const _testDcUsers = String.fromEnvironment(
+    'MNEMOS_LAB_TEST_DC_USERS',
+  );
+
+  static Set<int> get testDcUsers => _ids(_testDcUsers);
+
   static int? get apiId => int.tryParse(apiIdText);
 
   static bool get hasApiKey => apiId != null && apiHash.isNotEmpty;
 
   /// Whitelisted accounts (INVARIANTS.md #22). `0` (not known yet) is never
   /// whitelisted.
-  static Set<int> get allowedUsers => {
-    for (final s in _users.split(','))
+  static Set<int> get allowedUsers => _ids(_users);
+
+  static Set<int> _ids(String list) => {
+    for (final s in list.split(','))
       if (int.tryParse(s.trim()) case final id? when id != 0) id,
   };
 }
@@ -64,12 +76,26 @@ final class LabPaths {
   /// Big generated test files (deleted at the end of the stage).
   Directory get work => Directory(_join(['lab', 'work']));
 
-  File get stateFile => File(_join(['lab', 'state.json']));
+  /// One state file per account (`prod-test` keeps the plain name).
+  File stateFile(String account) => File(
+    _join([
+      'lab',
+      account == prodAccount ? 'state.json' : 'state-$account.json',
+    ]),
+  );
 
   File get logFile => File(_join(['lab', 'lab.log']));
 
-  File resultFile(String check) =>
-      File(_join(['lab', 'results', '$check.json']));
+  /// Results of the test-server accounts go to their own folder: they do
+  /// not count as stage results.
+  File resultFile(String account, String check) => File(
+    _join([
+      'lab',
+      'results',
+      if (account != prodAccount) account,
+      '$check.json',
+    ]),
+  );
 }
 
 /// Small persistent key-value state of the Lab (chat ids, message ids, progress
@@ -80,8 +106,8 @@ final class LabState {
   final File _file;
   final Map<String, dynamic> _data;
 
-  static Future<LabState> load(LabPaths paths) async {
-    final file = paths.stateFile;
+  static Future<LabState> load(LabPaths paths, String account) async {
+    final file = paths.stateFile(account);
     var data = <String, dynamic>{};
     if (await file.exists()) {
       data = jsonDecode(await file.readAsString()) as Map<String, dynamic>;

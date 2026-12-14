@@ -29,6 +29,7 @@ const List<LabCheck> labChecks = [
   OldEditCheck(),
   SpeedCheck(),
   OriginalPhotoCheck(),
+  KeepAliveCheck(),
 ];
 
 /// Command line of the Lab (Windows: process arguments; Android: the
@@ -95,7 +96,8 @@ class _LabScreenState extends State<LabScreen> {
       final log = LabLog(paths.logFile);
       _log = log;
       _logSub = log.changes.listen((_) => mounted ? setState(() {}) : null);
-      final state = await LabState.load(paths);
+      final account = widget.args.params['account'] ?? prodAccount;
+      final state = await LabState.load(paths, account);
       final sodium = await SodiumSumoInit.init();
       final c = LabContext(
         log: log,
@@ -117,7 +119,7 @@ class _LabScreenState extends State<LabScreen> {
         if (widget.args.exit) exit(0);
         return;
       }
-      final session = await LabSession.open(paths, log);
+      final session = await LabSession.open(paths, log, account: account);
       c
         ..session = session
         ..online = true;
@@ -170,6 +172,9 @@ class _LabScreenState extends State<LabScreen> {
       'check': id,
       'at': DateTime.now().toIso8601String(),
       'platform': Platform.operatingSystem,
+      'account': c.hasSession && c.session.testDc
+          ? 'test-dc (не зачёт)'
+          : 'production',
       'build': kDebugMode ? 'debug' : (kProfileMode ? 'profile' : 'release'),
       'elapsed_s': sw.elapsed.inSeconds,
       'params': c.params,
@@ -177,7 +182,10 @@ class _LabScreenState extends State<LabScreen> {
     };
     c.log('result $id: ${jsonEncode(entry)}');
     debugPrint('MNEMOS_LAB result ${jsonEncode(entry)}');
-    final file = c.paths.resultFile(id);
+    final file = c.paths.resultFile(
+      c.hasSession ? c.session.account : prodAccount,
+      id,
+    );
     await file.parent.create(recursive: true);
     final history = await file.exists()
         ? (jsonDecode(await file.readAsString()) as List<dynamic>)
@@ -327,5 +335,6 @@ class _LabScreenState extends State<LabScreen> {
   }
 }
 
-/// Check 6 (crypto speed) and 17 (MediaStore) do not touch Telegram.
-bool _isLocal(String id) => id == '6' || id == '17';
+/// Checks 6 (crypto speed), 17 (MediaStore) and 19s (foreground service) do
+/// not touch Telegram.
+bool _isLocal(String id) => id == '6' || id == '17' || id == '19s';

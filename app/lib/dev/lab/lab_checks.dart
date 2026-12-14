@@ -49,7 +49,8 @@ final class LabContext {
 
   /// Chat id of a Lab channel, created on first use. The user approved the
   /// channels "Mnemos Lab", "Mnemos Lab copy" and "Mnemos Lab long" on the
-  /// test account (14.12.2026). Titles and ids stay out of the repository.
+  /// test account (14.12.2026). The titles come from plan/STAGE_01.md; chat ids
+  /// stay in the local Lab state, never in the repository.
   Future<int> channel(String key, String title) async {
     final saved = state.get<int>('chat.$key');
     if (saved != null) {
@@ -248,13 +249,14 @@ final class BigUploadCheck extends LabCheck {
       'input_message_content': LabSession.document(path),
     });
     final tempId = temp['id'] as int;
+    var fileId = LabSession.documentFileId(temp)!;
     final total = Stopwatch()..start();
     var paused = Duration.zero;
 
     // Phase 1: upload to 25 %, measure speed from 5 % to 25 %.
-    final at5 = await _waitUploaded(c.session, path, 0.05);
+    final at5 = await _waitFile(c.session, fileId, tempId, 0.05);
     final t5 = total.elapsed;
-    final at25 = await _waitUploaded(c.session, path, 0.25);
+    final at25 = await _waitFile(c.session, fileId, tempId, 0.25);
     final t25 = total.elapsed;
     result['speed_mb_s_5_to_25'] = _round(_mbps(at25 - at5, t25 - t5));
 
@@ -265,34 +267,33 @@ final class BigUploadCheck extends LabCheck {
       'type': {'@type': 'networkTypeNone'},
     });
     await Future<void>.delayed(const Duration(seconds: 20));
-    final beforeNet = _uploadedOf(c.session, path);
+    final beforeNet = _uploaded(c.session.files[fileId]);
+    final nextAfterNet = _nextFile(c.session, fileId, tempId);
     await c.session.call({
       '@type': 'setNetworkType',
       'type': {'@type': 'networkTypeWiFi'},
     });
     paused += pause.elapsed;
-    final afterNet = await _nextUploaded(c.session, path);
+    final afterNet = await nextAfterNet;
     result['net_off_uploaded_before'] = beforeNet;
     result['net_off_first_after'] = afterNet;
     result['net_off_resumed'] = afterNet >= beforeNet * 0.9;
     c.log('network back: $beforeNet → $afterNet');
 
     // Interruption 2: close TDLib at 60 % and open it again.
-    await _waitUploaded(c.session, path, 0.60);
-    final beforeRestart = _uploadedOf(c.session, path);
+    await _waitFile(c.session, fileId, tempId, 0.60);
+    final beforeRestart = _uploaded(c.session.files[fileId]);
     final restart = Stopwatch()..start();
     await c.session.close();
-    c.session = await LabSession.open(c.paths, c.log);
+    c.session = await LabSession.open(
+      c.paths,
+      c.log,
+      account: c.session.account,
+    );
     await c.session.waitStep((s) => s == AuthStep.ready);
     c.session.requireWhitelisted();
-    final afterRestart = await _nextUploaded(c.session, path);
-    paused += restart.elapsed;
-    result['restart_uploaded_before'] = beforeRestart;
-    result['restart_first_after'] = afterRestart;
-    result['restart_resumed'] = afterRestart >= beforeRestart * 0.9;
-    c.log('after restart: $beforeRestart → $afterRestart');
-
-    final done = await c.session.messageEvents
+    // File ids are per TDLib instance: take it again from the pending message.
+    final done = c.session.messageEvents
         .firstWhere(
           (u) =>
               (u['@type'] == 'updateMessageSendSucceeded' ||
@@ -300,61 +301,79 @@ final class BigUploadCheck extends LabCheck {
               u['old_message_id'] == tempId,
         )
         .timeout(const Duration(hours: 3));
-    if (done['@type'] == 'updateMessageSendFailed') {
-      result['error'] = (done['error'] as TdObject)['message'];
+    final pending = await c.session.call({
+      '@type': 'getMessage',
+      'chat_id': chat,
+      'message_id': tempId,
+    });
+    fileId = LabSession.documentFileId(pending)!;
+    final afterRestart = await _nextFile(c.session, fileId, tempId);
+    paused += restart.elapsed;
+    result['restart_uploaded_before'] = beforeRestart;
+    result['restart_first_after'] = afterRestart;
+    result['restart_resumed'] = afterRestart >= beforeRestart * 0.9;
+    c.log('after restart: $beforeRestart → $afterRestart');
+
+    final end = await done;
+    if (end['@type'] == 'updateMessageSendFailed') {
+      result['error'] = (end['error'] as TdObject)['message'];
       result['passed'] = false;
       return result;
     }
-    final message = done['message'] as TdObject;
+    final message = end['message'] as TdObject;
     await c.state.set('c3.message', message['id']);
     final active = total.elapsed - paused;
     result['total_s'] = total.elapsed.inSeconds;
     result['active_s'] = active.inSeconds;
     result['avg_speed_mb_s'] = _round(_mbps(bigFileSize, active));
-    result['flood_waits'] = c.session.floodWaits.length;
     result['passed'] =
         result['net_off_resumed'] == true && result['restart_resumed'] == true;
     return result;
   }
 
-  static int _uploadedOf(LabSession s, String path) {
-    for (final f in s.files.values) {
-      final local = f['local'] as TdObject;
-      if (local['path'] == path) {
-        return ((f['remote'] as TdObject)['uploaded_size'] as num).toInt();
-      }
-    }
-    return 0;
-  }
+  static int _uploaded(TdObject? f) => f == null
+      ? 0
+      : ((f['remote'] as TdObject)['uploaded_size'] as num).toInt();
 
-  static Future<int> _waitUploaded(
+  /// Fails as soon as TDLib reports the message as not sent.
+  static Future<int> _failedSend(LabSession s, int tempId) => s.messageEvents
+      .firstWhere(
+        (u) =>
+            u['@type'] == 'updateMessageSendFailed' &&
+            u['old_message_id'] == tempId,
+      )
+      .then<int>(
+        (u) => throw StateError(
+          'send failed: ${(u['error'] as TdObject)['message']}',
+        ),
+      );
+
+  static Future<int> _waitFile(
     LabSession s,
-    String path,
+    int fileId,
+    int tempId,
     double fraction,
   ) async {
     final target = (bigFileSize * fraction).round();
-    final now = _uploadedOf(s, path);
+    final now = _uploaded(s.files[fileId]);
     if (now >= target) return now;
-    final f = await s.fileUpdates.firstWhere(
-      (f) =>
-          (f['local'] as TdObject)['path'] == path &&
-          ((f['remote'] as TdObject)['uploaded_size'] as num) >= target,
-    );
+    final progress = s.fileUpdates
+        .firstWhere((f) => f['id'] == fileId && _uploaded(f) >= target)
+        .then(_uploaded);
+    final value = await Future.any([progress, _failedSend(s, tempId)])
+        .timeout(const Duration(minutes: 45));
     s.log('uploaded ${(fraction * 100).round()} %');
-    return ((f['remote'] as TdObject)['uploaded_size'] as num).toInt();
+    return value;
   }
 
-  /// First upload progress after a pause that is above zero.
-  static Future<int> _nextUploaded(LabSession s, String path) async {
-    final f = await s.fileUpdates
-        .firstWhere(
-          (f) =>
-              (f['local'] as TdObject)['path'] == path &&
-              ((f['remote'] as TdObject)['uploaded_size'] as num) > 0,
-        )
-        .timeout(const Duration(minutes: 10));
-    return ((f['remote'] as TdObject)['uploaded_size'] as num).toInt();
-  }
+  /// First upload progress above zero reported from now on.
+  static Future<int> _nextFile(LabSession s, int fileId, int tempId) =>
+      Future.any([
+        s.fileUpdates
+            .firstWhere((f) => f['id'] == fileId && _uploaded(f) > 0)
+            .then(_uploaded),
+        _failedSend(s, tempId),
+      ]).timeout(const Duration(minutes: 10));
 }
 
 /// Removes the local copy of a remote file from TDLib's cache, so that the
@@ -419,7 +438,8 @@ final class PartialReadCheck extends LabCheck {
         'segment': segment,
         'ms': ms,
         'bytes': data.length,
-        'prefix_from_0': prefix['count'],
+        // fileDownloadedPrefixSize.size (TDLib 1.8.x).
+        'prefix_from_0': prefix['size'],
         if (segment == 1000)
           'hash_ok': c.hashHex(data) == c.state.get<String>('c3.seg1000'),
       });
@@ -523,6 +543,7 @@ final class BatchCheck extends LabCheck {
     var bytes = 0;
     var sent = 0;
     final floodsBefore = s.floodWaits.length;
+    final sendsBefore = s.sendTimes.length;
     String? stopped;
     try {
       for (var i = 0; i < count; i++) {
@@ -551,6 +572,7 @@ final class BatchCheck extends LabCheck {
       'avg_speed_mb_s': _round(_mbps(bytes, total.elapsed)),
       'flood_waits': floods.length,
       'flood_wait_seconds': [for (final f in floods) f.seconds],
+      ...s.sendStats(sendsBefore),
       'stopped': ?stopped,
       'passed': stopped == null && sent == count,
     };

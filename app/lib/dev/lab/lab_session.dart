@@ -48,6 +48,12 @@ final class LabSession {
   final LabLog log;
   final String account;
 
+  /// Accounts named `tdc-*` live on Telegram's test servers (`use_test_dc`):
+  /// numbers 99966XYYYY, code = X five times (approved by the user,
+  /// 14.12.2026). The Lab logs them in by itself and only keeps accounts it
+  /// registered itself, never someone else's existing test account.
+  bool get testDc => account.startsWith('tdc-');
+
   static TdJson? _td;
 
   late TdClient client;
@@ -61,7 +67,36 @@ final class LabSession {
   int? userId;
   bool? isPremium;
 
+  /// FLOOD_WAITs that reached the Lab. TDLib itself waits out short ones
+  /// (about a minute in total per request) and retries silently, so these are
+  /// only the long ones; [sendTimes] shows the hidden waits.
   final List<FloodWait> floodWaits = [];
+
+  /// Duration of every [sendAndConfirm], from sendMessage to the server's
+  /// confirmation (upload included).
+  final List<Duration> sendTimes = [];
+
+  /// Median, p95, max of [sendTimes] from [from] on, and how many sends took
+  /// longer than [slow] (a sign of a wait hidden inside TDLib).
+  Map<String, Object?> sendStats(
+    int from, {
+    Duration slow = const Duration(seconds: 5),
+  }) {
+    final t = sendTimes.sublist(from).map((d) => d.inMilliseconds).toList()
+      ..sort();
+    if (t.isEmpty) return {'sends': 0};
+    int at(double q) => t[((t.length - 1) * q).round()];
+    return {
+      'sends': t.length,
+      'send_ms_median': at(0.5),
+      'send_ms_p95': at(0.95),
+      'send_ms_max': t.last,
+      'sends_slower_than_${slow.inSeconds}s': t
+          .where((ms) => ms > slow.inMilliseconds)
+          .length,
+    };
+  }
+
   final Map<int, TdObject> files = {};
   final _fileUpdates = StreamController<TdObject>.broadcast();
   final _messageEvents = StreamController<TdObject>.broadcast();
@@ -77,7 +112,7 @@ final class LabSession {
   static Future<LabSession> open(
     LabPaths paths,
     LabLog log, {
-    String account = 'prod-test',
+    String account = prodAccount,
   }) async {
     final s = LabSession._(paths, log, account);
     await s._start();
@@ -119,12 +154,24 @@ final class LabSession {
       case 'authorizationStateWaitPhoneNumber':
         askedForLogin = true;
         _setStep(AuthStep.phone);
+        if (testDc) await _testDcPhone();
       case 'authorizationStateWaitCode':
         askedForLogin = true;
         _setStep(AuthStep.code);
+        if (testDc) await _testDcCode();
+      case 'authorizationStateWaitRegistration' when testDc:
+        await client.send({
+          '@type': 'registerUser',
+          'first_name': 'Mnemos Lab',
+          'last_name': account,
+          'disable_notification': true,
+        });
+        await _saveTestDc({...await _loadTestDc(), 'registered': true});
+        log('test DC: new account registered');
       case 'authorizationStateWaitPassword':
         askedForLogin = true;
         _setStep(AuthStep.password);
+        if (testDc) await _dropForeignTestDc('it has a cloud password');
       case 'authorizationStateReady':
         readyAfter = sinceOpen.elapsed;
         await _afterLogin();
@@ -142,7 +189,7 @@ final class LabSession {
     final key = await _databaseKey();
     await client.send({
       '@type': 'setTdlibParameters',
-      'use_test_dc': false,
+      'use_test_dc': testDc,
       'database_directory': dir.path,
       'files_directory': '',
       'database_encryption_key': key,
@@ -175,7 +222,52 @@ final class LabSession {
     return key;
   }
 
+  // ── Test servers ─────────────────────────────────────────────────────────
+
+  File get _testDcFile =>
+      File('${paths.lab.path}${Platform.pathSeparator}test-dc-$account.json');
+
+  Future<Map<String, dynamic>> _loadTestDc() async => await _testDcFile.exists()
+      ? jsonDecode(await _testDcFile.readAsString()) as Map<String, dynamic>
+      : <String, dynamic>{};
+
+  Future<void> _saveTestDc(Map<String, dynamic> data) =>
+      _testDcFile.writeAsString(jsonEncode(data));
+
+  Future<void> _testDcPhone() async {
+    var data = await _loadTestDc();
+    if (data['phone'] == null) {
+      final r = Random.secure();
+      final dc = 1 + r.nextInt(3);
+      final tail = r.nextInt(10000).toString().padLeft(4, '0');
+      data = {'phone': '99966$dc$tail', 'dc': dc, 'registered': false};
+      await _saveTestDc(data);
+    }
+    await client.send({
+      '@type': 'setAuthenticationPhoneNumber',
+      'phone_number': data['phone'],
+      'settings': null,
+    });
+  }
+
+  Future<void> _testDcCode() async {
+    final dc = (await _loadTestDc())['dc'] as int;
+    await client.send({'@type': 'checkAuthenticationCode', 'code': '$dc' * 5});
+  }
+
+  /// The random number belongs to someone else's test account: forget it and
+  /// log out (the next run picks another number).
+  Future<void> _dropForeignTestDc(String why) async {
+    log('test DC: number taken ($why); logging out, rerun picks a new one');
+    await _testDcFile.delete();
+    await client.send({'@type': 'logOut'});
+  }
+
   Future<void> _afterLogin() async {
+    if (testDc && (await _loadTestDc())['registered'] != true) {
+      await _dropForeignTestDc('existing account');
+      return;
+    }
     final me = await client.send({'@type': 'getMe'});
     userId = me['id'] as int;
     isPremium = me['is_premium'] as bool? ?? false;
@@ -183,7 +275,7 @@ final class LabSession {
       'ready in ${readyAfter!.inMilliseconds} ms, '
       'login asked: $askedForLogin, premium: $isPremium',
     );
-    if (!LabConfig.allowedUsers.contains(userId)) {
+    if (!whitelisted) {
       // The id is shown so that it can be put into test_accounts.json; it is
       // written only to the local Lab log, never to the repository.
       log('user_id $userId is NOT whitelisted: checks are refused');
@@ -192,7 +284,10 @@ final class LabSession {
   }
 
   bool get whitelisted =>
-      userId != null && LabConfig.allowedUsers.contains(userId);
+      userId != null &&
+      (testDc ? LabConfig.testDcUsers : LabConfig.allowedUsers).contains(
+        userId,
+      );
 
   /// Throws unless the account is in the whitelist. Every check calls it
   /// before acting (plan/STAGE_01.md, preparation).
@@ -257,6 +352,7 @@ final class LabSession {
     TdObject content, {
     void Function(TdObject file)? onFile,
   }) async {
+    final sw = Stopwatch()..start();
     var temp = await call({
       '@type': 'sendMessage',
       'chat_id': chatId,
@@ -276,6 +372,7 @@ final class LabSession {
               u['old_message_id'] == temp['id'],
         );
         if (event['@type'] == 'updateMessageSendSucceeded') {
+          sendTimes.add(sw.elapsed);
           return event['message'] as TdObject;
         }
         final error = event['error'] as TdObject;

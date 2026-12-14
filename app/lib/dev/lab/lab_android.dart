@@ -13,14 +13,27 @@ const labChannel = MethodChannel('mnemos/lab');
 
 /// Lab arguments given to the Android activity:
 /// `am start ... --es lab_args "--lab-run=19 --lab-param=bg=close"`.
+///
+/// Any app on the phone can start the exported activity with this extra, so
+/// it may only run checks that write nothing to Telegram (6, 17, 19s) and
+/// the background probe of check 19; everything else needs the Lab screen.
 Future<List<String>> androidLabArgs() async {
   try {
     final s = await labChannel.invokeMethod<String>('intentArgs');
-    return s == null || s.isEmpty ? const [] : s.split(' ');
+    if (s == null || s.isEmpty) return const [];
+    return [
+      for (final a in s.split(' '))
+        if (!a.startsWith('--lab-run=') ||
+            a.substring(10).split(',').every(intentRunAllowed.contains))
+          a,
+    ];
   } on MissingPluginException {
     return const [];
   }
 }
+
+/// Checks the Android intent may start (see [androidLabArgs]).
+const intentRunAllowed = {'6', '17', '19s'};
 
 /// Check 17: original photo bytes through MediaStore with
 /// ACCESS_MEDIA_LOCATION + setRequireOriginal() and without it.
@@ -77,6 +90,7 @@ final class BackgroundProbe {
   AppLifecycleListener? _listener;
   Timer? _closeTimer;
   bool _closed = false;
+  Future<void>? _closing;
 
   Duration get _delay => closeAfter ?? const Duration(minutes: 1);
 
@@ -90,18 +104,26 @@ final class BackgroundProbe {
     _closeTimer?.cancel();
     // A one-shot delay while the process is alive anyway; this is the
     // behaviour under test (requirements 3.7), not a periodic poll.
-    _closeTimer = Timer(_delay, () async {
-      await c.session.close();
-      _closed = true;
-      _emit({'event': 'closed', 'after_s': _delay.inSeconds});
+    _closeTimer = Timer(_delay, () {
+      _closing = c.session.close().then((_) {
+        _closed = true;
+        _emit({'event': 'closed', 'after_s': _delay.inSeconds});
+      });
     });
   }
 
   Future<void> _onShow() async {
     _closeTimer?.cancel();
+    // A close that is still running finishes first, then TDLib is reopened.
+    await _closing;
+    _closing = null;
     if (!_closed) return;
     final sw = Stopwatch()..start();
-    c.session = await LabSession.open(c.paths, c.log);
+    c.session = await LabSession.open(
+      c.paths,
+      c.log,
+      account: c.session.account,
+    );
     await c.session.waitStep((s) => s == AuthStep.ready);
     final readyMs = sw.elapsedMilliseconds;
     _closed = false;
@@ -134,6 +156,33 @@ final class BackgroundProbe {
   void dispose() {
     _closeTimer?.cancel();
     _listener?.dispose();
+  }
+}
+
+/// Check 19, service part: `action=start|status|stop` for the `specialUse`
+/// foreground service. Needs no Telegram.
+final class KeepAliveCheck extends LabCheck {
+  const KeepAliveCheck();
+  @override
+  String get id => '19s';
+  @override
+  String get title => 'Сервис specialUse (Всегда на связи)';
+
+  @override
+  Future<Map<String, Object?>> run(LabContext c) async {
+    final action = switch (c.params['action']) {
+      'start' => 'startKeepAlive',
+      'stop' => 'stopKeepAlive',
+      _ => 'keepAliveStatus',
+    };
+    final status = await keepAlive(action);
+    final hours = (status['running_or_last_hours'] as num?)?.toDouble() ?? 0;
+    return {
+      ...status,
+      'passed': action == 'keepAliveStatus'
+          ? hours > 6 && status['timeouts'] == 0 && status['stopped'] != true
+          : null,
+    };
   }
 }
 
