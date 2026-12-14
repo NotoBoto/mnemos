@@ -52,7 +52,7 @@ mnemos/                         (GitHub, GPL-3.0)
 - Репозиторий, лицензия, структура из раздела 2, линтеры, форматирование, `docs/INVARIANTS.md`.
 - Безопасность CI с первого дня: actions закреплены по SHA, минимальные `permissions`, секреты только в environments с ручным одобрением, поиск секретов (gitleaks) и push protection.
 - GitHub Actions: сборка **TDLib** для Android (arm64, armv7, x86_64), iOS, macOS (universal), Windows (x64), Linux (x64) и **tdweb** (wasm). Кэширование сборок: TDLib собирается долго.
-- Подключение libsodium (`sodium_libs`), Drift + SQLCipher.
+- Подключение libsodium (пакет `sodium` 4.x; `sodium_libs` снят с поддержки), Drift + SQLCipher (`sqlite3` 3.x, `source: sqlcipher`).
 - **Готово, когда:** пустое приложение собирается в CI на всех пяти платформах и вызывает `td_execute(getOption version)` и `crypto_aead_xchacha20poly1305_ietf_encrypt`.
 
 ### Этап 1. Прототип ядра: проверка рисков — M

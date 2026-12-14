@@ -32,7 +32,7 @@
 
 ## 2. Примитивы
 
-Все через **libsodium** (Flutter: `sodium_libs` на пяти ОС; веб-страница получателя: `libsodium.js`, см. `SHARING_SPEC.md`, раздел 9.2).
+Все через **libsodium** (Flutter и ядро: пакет `sodium` 4.x, собирает libsodium из вложенных подписанных исходников через build hook на пяти ОС; веб-страница получателя: `libsodium.js`, см. `SHARING_SPEC.md`, раздел 9.2).
 
 | Назначение | Примитив |
 |---|---|
