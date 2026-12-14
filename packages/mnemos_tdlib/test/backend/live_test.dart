@@ -33,7 +33,7 @@ void main() {
       final client = await td.createClient();
       await authorize(client, config);
       final chatId = await createStorageChannel(client, 'Mnemos live test');
-      final backend = TdlibChannelBackend(
+      final backend = await TdlibChannelBackend.open(
         client,
         chatId: chatId,
         tempDir: Directory(

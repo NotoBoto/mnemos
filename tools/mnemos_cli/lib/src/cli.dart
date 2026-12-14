@@ -308,7 +308,7 @@ final class _Run {
     state.chatId = chatId;
     final temp = Directory('${opts.dataDir}${_sep}upload-tmp');
     await TdlibChannelBackend.clearTemp(temp);
-    return TdlibChannelBackend(client, chatId: chatId, tempDir: temp);
+    return TdlibChannelBackend.open(client, chatId: chatId, tempDir: temp);
   }
 
   // ------------------------------------------------------------- profile

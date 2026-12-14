@@ -287,6 +287,8 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
           '@type': 'chatInviteLink',
           'invite_link': 'https://t.me/+fakeinvite',
         };
+      case 'openChat' || 'closeChat':
+        return {'@type': 'ok'};
       case 'getActiveSessions':
         return {
           '@type': 'sessions',

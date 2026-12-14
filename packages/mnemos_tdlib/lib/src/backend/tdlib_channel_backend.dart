@@ -49,6 +49,28 @@ final class TdlibChannelBackend implements ChannelBackend, AccountSessions {
 
   var _closed = false;
 
+  /// Creates the backend and opens the channel in TDLib (`openChat`):
+  /// TDLib sends updates of a channel only while it is open, so without it
+  /// [newMessages] stays silent. [close] closes it again.
+  static Future<TdlibChannelBackend> open(
+    TdClient client, {
+    required int chatId,
+    required Directory tempDir,
+    bool ownsClient = true,
+  }) async {
+    final b = TdlibChannelBackend(
+      client,
+      chatId: chatId,
+      tempDir: tempDir,
+      ownsClient: ownsClient,
+    );
+    await b._call({'@type': 'openChat', 'chat_id': chatId});
+    b._opened = true;
+    return b;
+  }
+
+  var _opened = false;
+
   /// Removes what an interrupted run left in [tempDir].
   static Future<void> clearTemp(Directory tempDir) async {
     if (await tempDir.exists()) await tempDir.delete(recursive: true);
@@ -68,6 +90,10 @@ final class TdlibChannelBackend implements ChannelBackend, AccountSessions {
         if (waiter != null) {
           waiter.complete(u);
         } else {
+          // An outcome before its waiter; outcomes nobody waits for (a
+          // message TDLib re-sent after a restart) must not pile up: the
+          // host re-sends unconfirmed records itself (SYNC-4.1-d).
+          if (_early.length >= 256) _early.remove(_early.keys.first);
           _early[old] = u;
         }
     }
@@ -297,9 +323,12 @@ final class TdlibChannelBackend implements ChannelBackend, AccountSessions {
           if ((m['id'] as int) > afterId) entryOf(m),
       ]..sort((a, b) => a.id.compareTo(b.id));
       if (page.isNotEmpty) return page.take(limit).toList();
-      if (await topMessageId() <= afterId) break;
+      if (await topMessageId() <= afterId) return const [];
     }
-    return const [];
+    // The channel has newer messages but TDLib gave none: an empty page
+    // would read as «caught up» and let own records go out before the
+    // channel is read (SYNC-4.1-e). Retryable instead.
+    throw const NetworkError('history page not available yet');
   }
 
   @override
@@ -436,6 +465,13 @@ final class TdlibChannelBackend implements ChannelBackend, AccountSessions {
   @override
   Future<void> close() async {
     if (_closed) return;
+    if (_opened && !client.isClosed) {
+      try {
+        await client.send({'@type': 'closeChat', 'chat_id': chatId});
+      } on Object {
+        // Closing anyway.
+      }
+    }
     _closed = true;
     await _updates.cancel();
     for (final c in _sending.values) {

@@ -189,8 +189,23 @@ void main() {
       expect(a.maintenance.clockTrusted(nowMs ~/ 1000), isTrue);
 
       final b = await open('B', await join());
-      b.engine.sql.setLocal('fresh_msg', null);
-      expect(b.maintenance.clockTrusted(nowMs ~/ 1000), isFalse);
+      await b.flush(); // B's own device.register: fresh now
+      expect(b.maintenance.clockTrusted(nowMs ~/ 1000), isTrue);
+      // Two hours later. Messages reach the channel while B is not
+      // connected: B reads them from history only.
+      channel.clock += 2 * 3600;
+      nowMs = channel.clock * 1000;
+      channel.online = false;
+      final missed = channel.post(null);
+      channel.online = true;
+      await b.sync();
+      expect(b.engine.sql.local('fresh_msg'), isNotNull);
+      expect(b.engine.appliedUpto, greaterThanOrEqualTo(missed));
+      expect(
+        b.maintenance.clockTrusted(nowMs ~/ 1000),
+        isFalse,
+        reason: 'history alone does not refresh the clock check',
+      );
       // Another device writes: the message arrives live.
       a.mkdirs('x');
       await a.flush();
@@ -383,6 +398,69 @@ void main() {
         [b.config.deviceId],
       ),
       isTrue,
+    );
+  });
+  test('a failing open-time sync does not hang callers in another zone; '
+      'the profile goes idle', () async {
+    final s = await create();
+    channel.injectFailure(const NetworkError('down'), op: 'history', times: 50);
+    final a = await open('A', s);
+    // Joins the sync started by the background task (a guarded zone).
+    await expectLater(
+      a.flush().timeout(const Duration(seconds: 10)),
+      throwsA(isA<NetworkError>()),
+    );
+    await pumpEventQueue();
+    expect(a.isIdle, isTrue);
+    expect(events.whereType<HostError>(), isNotEmpty);
+    await host.closeProfile('A'); // must not hang either
+  });
+
+  test('a record left «sent» by an earlier run goes again after the '
+      'channel is read (SYNC-4.1-d)', () async {
+    final s = await create();
+    final db = sqlite3.openInMemory();
+    dbs.add(db);
+    final device = crypto.randomBytes(16);
+    ProfileConfig config(OpenedStorage st, InMemoryChannelBackend on) =>
+        ProfileConfig(
+          id: 'A',
+          db: db,
+          sqlite: sqlite3,
+          backend: on,
+          keys: st.keys,
+          storageId: st.storageId,
+          deviceId: device,
+          deviceName: 'A',
+          sources: (k) => files[k],
+          sinks: (k, {required resumeAt}) async =>
+              sinks.putIfAbsent(k, MemorySink.new),
+          batchDelay: Duration.zero,
+        );
+    var a = await host.openProfile(config(s, channel));
+    await a.flush();
+    // The run is cut off between marking the record sent and sending it.
+    a.engine.enqueue([
+      KnownOp('node.create', {
+        'node_id': newUuidV7(crypto, nowMs),
+        'parent_id': null,
+        'kind': 1,
+        'name': 'kept',
+        'modified_at': nowMs,
+      }),
+    ], nowMs: nowMs);
+    expect(a.engine.nextOutgoing(caughtUp: true, nowMs: nowMs), isNotNull);
+    final later = channel.reopen();
+    final keys = await join(); // before close: closing A closes channel
+    await host.closeProfile('A');
+
+    a = await host.openProfile(config(keys, later));
+    await a.flush();
+    expect(a.engine.pendingOps(), isEmpty, reason: 'sent and confirmed');
+    expect(a.list('').map((n) => n.name), contains('kept'));
+    expect(
+      later.messages.where((m) => m.text?.startsWith('μj1:') ?? false),
+      isNotEmpty,
     );
   });
 }

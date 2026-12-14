@@ -21,7 +21,7 @@ void main() {
     td = TdJson.custom(tg, () async => tg);
     client = await td.createClient();
     temp = await Directory.systemTemp.createTemp('mnemos-tdlib-test');
-    backend = TdlibChannelBackend(
+    backend = await TdlibChannelBackend.open(
       client,
       chatId: tg.chatId,
       tempDir: Directory('${temp.path}${Platform.pathSeparator}upload-tmp'),
@@ -199,10 +199,14 @@ void main() {
     expect(all, ids);
     expect(await backend.history(afterId: ids[10], limit: 3), hasLength(3));
 
-    // TDLib may answer with only the anchor message at first.
+    // TDLib may answer with only the anchor message: never «caught up»
+    // while the channel has newer messages, a retryable error instead.
     tg.historyCap = 1;
-    final page = await backend.history(afterId: ids[248]);
-    expect(page, isEmpty, reason: 'only the anchor came back');
+    await expectLater(
+      backend.history(afterId: ids[248]),
+      throwsA(isA<NetworkError>()),
+    );
+    expect(await backend.history(afterId: ids[249]), isEmpty);
     tg.historyCap = 1000;
     expect((await backend.history(afterId: ids[248])).single.id, ids[249]);
     expect(await backend.topMessageId(), ids.last);
@@ -265,6 +269,10 @@ void main() {
     'after close, calls fail with NetworkError and the client is closed',
     () async {
       await backend.close();
+      expect(
+        tg.requests.map((r) => r['@type']),
+        containsAllInOrder(['openChat', 'closeChat']),
+      );
       expect(client.isClosed, isTrue);
       await expectLater(backend.sendText('x'), throwsA(isA<NetworkError>()));
     },

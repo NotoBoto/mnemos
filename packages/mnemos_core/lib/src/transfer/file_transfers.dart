@@ -16,6 +16,7 @@ import 'dart:typed_data';
 import '../backend/channel_backend.dart';
 import '../backend/channel_errors.dart';
 import '../backend/storage_channel.dart';
+import '../crypto/bytes.dart';
 import '../crypto/envelope.dart';
 import '../crypto/object_cipher.dart';
 import '../format/caption.dart';
@@ -210,13 +211,23 @@ final class FileTransfers {
       r['id']! as int,
   ];
 
-  /// Runs every queued task (uploads first) through the scheduler. Returns
-  /// the number of tasks finished. A task that fails stays queued.
+  /// Runs every queued transfer the network allows now (uploads first,
+  /// through the scheduler); a backup task held for Wi-Fi stays queued and
+  /// is not waited for. Returns how many finished; a task that fails stays
+  /// queued.
   Future<int> runAll() async {
+    bool allowedNow(String table, int id) {
+      final item = _item(table, id);
+      return item != null &&
+          scheduler.allowed(TransferPriority.values[item['prio']! as int]);
+    }
+
     final futures = <Future<bool>>[
       for (final id in pendingUploads())
-        _guard(() async => (await runUpload(id)) != null),
-      for (final id in pendingDownloads()) _guard(() => runDownload(id)),
+        if (allowedNow('upload_queue', id))
+          _guard(() async => (await runUpload(id)) != null),
+      for (final id in pendingDownloads())
+        if (allowedNow('download_queue', id)) _guard(() => runDownload(id)),
     ];
     var n = 0;
     for (final ok in await Future.wait(futures)) {
@@ -357,15 +368,19 @@ final class FileTransfers {
     List<KnownOp> ops,
     Uint8List objectId,
   ) {
-    engine.enqueue(ops, nowMs: nowMs());
-    engine.sql.exec('DELETE FROM upload_queue WHERE id = ?', [id]);
-    // Local source of the node: «Освободить место», re-upload of a lost
-    // object and the dedup re-check (SYNC-4.3-b, 7.3-b).
-    engine.sql.exec(
-      'INSERT OR REPLACE INTO local_assets(asset_key, cid, node_id) '
-      'VALUES (?, ?, ?)',
-      [item['asset'], item['cid'], item['node']],
-    );
+    // One transaction: a crash in between must not queue the operations
+    // twice (a second node.version would make a false conflict).
+    engine.transaction(() {
+      engine.enqueue(ops, nowMs: nowMs());
+      engine.sql.exec('DELETE FROM upload_queue WHERE id = ?', [id]);
+      // Local source of the node: «Освободить место», re-upload of a lost
+      // object and the dedup re-check (SYNC-4.3-b, 7.3-b).
+      engine.sql.exec(
+        'INSERT OR REPLACE INTO local_assets(asset_key, cid, node_id) '
+        'VALUES (?, ?, ?)',
+        [item['asset'], item['cid'], item['node']],
+      );
+    });
   }
 
   Future<UploadResult> _sendParts(
@@ -379,12 +394,28 @@ final class FileTransfers {
     final layout = ObjectLayout(size);
     final parts = (item['parts']! as List).cast<Map<Object?, Object?>>();
     final rawFk = item['fk']! as Uint8List;
-    // SYNC-4.3-c: cid from the same pass when it is not known yet and the
-    // pass starts at the beginning. A resumed task (from part > 0) computes
-    // it in a pass of its own at the end.
+    // SYNC-4.3-c: cid from the same pass when it is not known yet.
     var cid = item['cid'] as Uint8List?;
-    final tee = cid == null && parts.isEmpty ? _CidTee(this) : null;
+    final tee = cid == null ? _CidTee(this) : null;
     try {
+      // SYNC-4.3-d: a resumed task first re-encrypts the parts already
+      // sent (no network) and compares their part_hash: a source edited in
+      // place with the same size starts over instead of mixing contents.
+      // The cid of those bytes comes from this pass.
+      for (var p = 0; p < parts.length; p++) {
+        final hash = await _rehashPart(
+          header: header,
+          rawFk: rawFk,
+          layout: layout,
+          part: p,
+          src: src,
+          size: size,
+          tee: tee,
+        );
+        if (!bytesEqual(hash, parts[p]['h']! as Uint8List)) {
+          throw const _SourceChanged();
+        }
+      }
       while (parts.length < layout.partCount) {
         final p = parts.length;
         final (sent, hash) = await scheduler.request(
@@ -508,6 +539,52 @@ final class FileTransfers {
       fk.dispose();
       if (!hashIn.isClosed) unawaited(hashIn.close());
     }
+  }
+
+  /// The part_hash of part [part] as encryption gives it now (encryption is
+  /// deterministic for the stored FK and header), without sending.
+  Future<Uint8List> _rehashPart({
+    required ObjectHeader header,
+    required Uint8List rawFk,
+    required ObjectLayout layout,
+    required int part,
+    required LocalSource src,
+    required int size,
+    required _CidTee? tee,
+  }) async {
+    if (src.length != size) throw const _SourceChanged();
+    const partBytes = ObjectFormat.chunksPerPart * ObjectFormat.chunkSize;
+    final offset = part * partBytes;
+    final end = offset + partBytes < size ? offset + partBytes : size;
+    final crypto = engine.crypto;
+    final fk = crypto.secureCopy(Uint8List.fromList(rawFk));
+    var pos = offset;
+    final data = src.open(offset).map((b) {
+      tee?.feed(pos, b, end);
+      pos += b.length;
+      return b;
+    });
+    final chunks = StreamController<List<int>>();
+    final hashF = crypto.blake2bStream(chunks.stream);
+    try {
+      var got = 0;
+      await for (final c in ObjectEncryptor(crypto).encrypt(
+        fk: fk,
+        header: header,
+        dataLength: size,
+        data: data,
+        fromPart: part,
+      )) {
+        if (c.partIndex != part) break;
+        chunks.add(c.bytes);
+        got += c.bytes.length;
+        if (got >= layout.partLength(part)) break;
+      }
+    } finally {
+      fk.dispose();
+      await chunks.close();
+    }
+    return hashF;
   }
 
   /// The sealed caption of a part (CRYPTO-7-a/b) with its own `part_hash`
@@ -711,9 +788,8 @@ final class _SourceChanged implements Exception {
   const _SourceChanged();
 }
 
-/// Parts of an object read by range from the channel, through the
+/// Part files of an object read by ranges from the channel, through the
 /// scheduler (flood pauses and retries).
-/// Part files of an object read by ranges through the scheduler.
 PartSource backendParts(
   ChannelBackend backend,
   TransferScheduler scheduler,

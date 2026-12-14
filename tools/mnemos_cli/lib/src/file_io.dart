@@ -27,6 +27,13 @@ final class FileSink implements LocalSink {
     final part = File('$path.part');
     await part.parent.create(recursive: true);
     final raf = await part.open(mode: FileMode.append);
+    // The saved progress may be ahead of the file after a power loss (the
+    // last writes never reached the disk): never pad with zeros.
+    final have = await raf.length();
+    if (have < resumeAt) {
+      await raf.close();
+      throw StateError('partial download is shorter than its progress');
+    }
     await raf.truncate(resumeAt);
     return FileSink._(path, raf);
   }
@@ -35,6 +42,8 @@ final class FileSink implements LocalSink {
   Future<void> write(int offset, List<int> bytes) async {
     await _raf.setPosition(offset);
     await _raf.writeFrom(bytes);
+    // Flushed before the core saves the progress of this segment.
+    await _raf.flush();
   }
 
   @override

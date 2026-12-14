@@ -236,19 +236,27 @@ final class CoreHost {
 // =============================================================== profile
 
 final class Profile {
-  Profile._(this.host, this.config)
+  Profile._(CoreHost host, ProfileConfig config)
+    : this._with(
+        host,
+        config,
+        TransferScheduler(
+          policy: config.policy,
+          sleep: host.sleep,
+          nowMs: host.nowMs,
+        ),
+      );
+
+  Profile._with(this.host, this.config, this.scheduler)
     : engine = SyncEngine(
         db: config.db,
         crypto: host.crypto,
         keys: config.keys,
         storageId: config.storageId,
         deviceId: config.deviceId,
-        blockLoader: (ref) => _loadBlock(host.crypto, config.backend, ref),
-      ),
-      scheduler = TransferScheduler(
-        policy: config.policy,
-        sleep: host.sleep,
-        nowMs: host.nowMs,
+        // Journal blocks are read through the scheduler too (#23).
+        blockLoader: (ref) =>
+            _loadBlock(host.crypto, _Paced(config.backend, scheduler), ref),
       ) {
     // Every request of maintenance and snapshots goes through the
     // scheduler: account-wide FLOOD_WAIT pause (INVARIANTS.md #23).
@@ -292,7 +300,8 @@ final class Profile {
   DiagLog? get log => config.log;
 
   StreamSubscription<ChannelEntry>? _live;
-  Future<void>? _syncing;
+  Future<(Object, StackTrace)?>? _syncing;
+  bool _resetSends = true;
   bool _again = false;
   Timer? _flushTimer;
   bool _closed = false;
@@ -303,11 +312,17 @@ final class Profile {
 
   /// No sync, transfer or queued operation: the app may close the backend
   /// (INVARIANTS.md #31).
+  /// Nothing is running: no sync, command, task or batch timer. The app
+  /// may close the backend (INVARIANTS.md #31). Queued transfers that
+  /// wait (failed, or held for Wi-Fi) and unsent operations do not count:
+  /// see [hasPendingWork].
   bool get isIdle =>
-      _syncing == null &&
-      _activeTasks == 0 &&
-      engine.pendingOps().isEmpty &&
-      transfers.list().isEmpty;
+      _syncing == null && _activeTasks == 0 && _flushTimer == null;
+
+  /// Operations not confirmed yet or transfers still queued: the app
+  /// retries them at its next chance (network back, Wi-Fi, a window).
+  bool get hasPendingWork =>
+      engine.pendingOps().isNotEmpty || transfers.list().isNotEmpty;
 
   void _start() {
     _ensureRegistered();
@@ -372,16 +387,25 @@ final class Profile {
   /// Reads the channel to the end and sends own records, one in flight
   /// (SYNC-4.1-c), until nothing is left. Concurrent calls join the
   /// running one (which then runs once more).
-  Future<void> sync() {
-    if (_closed) return Future.value();
-    final running = _syncing;
-    if (running != null) {
+  Future<void> sync() async {
+    if (_closed) return;
+    // The shared future never completes with an error: callers may sit in
+    // different error zones (tasks run under runZonedGuarded), and Dart
+    // does not deliver an error across them — the other caller would hang.
+    // Each caller rethrows the outcome in its own zone.
+    var f = _syncing;
+    if (f != null) {
       _again = true;
-      return running;
+    } else {
+      f = _syncing = _syncLoop()
+          .then<(Object, StackTrace)?>(
+            (_) => null,
+            onError: (Object e, StackTrace s) => (e, s),
+          )
+          .whenComplete(() => _syncing = null);
     }
-    final f = _syncLoop().whenComplete(() => _syncing = null);
-    _syncing = f;
-    return f;
+    final outcome = await f;
+    if (outcome != null) Error.throwWithStackTrace(outcome.$1, outcome.$2);
   }
 
   Future<void> _syncLoop() async {
@@ -402,6 +426,12 @@ final class Profile {
     }
     for (var round = 0; round < 100000 && !_closed; round++) {
       final stop = await _pull();
+      if (stop == null && _resetSends) {
+        // Once per opening, after the channel is read (own records that
+        // did arrive are confirmed by now).
+        _resetSends = false;
+        engine.resetUnconfirmedSends();
+      }
       if (stop != null) {
         if (stop.reason == StopReason.hashMismatch) {
           // SYNC-6.6-a: rebuild from the start once; a second mismatch of
@@ -417,6 +447,10 @@ final class Profile {
       }
       if (!await _pushOne()) break;
     }
+    // SYNC-4.3-b: a file deduplicated onto an object that a concurrent GC
+    // collected is uploaded again as soon as the device applies that, not
+    // only in the maintenance window (its local original may be gone).
+    if (!_closed) transfers.requeueLost();
     final w = engine.integrityWarnings;
     if (w > _lastWarnings) {
       _lastWarnings = w;
@@ -820,18 +854,14 @@ final class Profile {
     return r;
   }
 
-  /// Closes the backend while idle (INVARIANTS.md #31).
-  Future<void> suspend() async {
-    await _live?.cancel();
-    _live = null;
-    await backend.close();
-  }
-
   Future<void> _close() async {
     _closed = true;
     _flushTimer?.cancel();
-    await _syncing?.catchError((_) {});
+    await _syncing;
     await _live?.cancel();
+    // The profile owns its backend (INVARIANTS.md #31: closing the profile
+    // closes the TDLib client).
+    await backend.close();
     engine.dispose();
     config.keys.dispose();
   }
@@ -841,7 +871,7 @@ final class Profile {
 /// `part_hash`, decrypted with `fk` (SYNC-4.4-a).
 Future<Uint8List> _loadBlock(
   CryptoPrimitives crypto,
-  ChannelBackend backend,
+  StorageChannel backend,
   JournalBlockRef ref,
 ) => downloadObjectWithRawKey(
   crypto: crypto,

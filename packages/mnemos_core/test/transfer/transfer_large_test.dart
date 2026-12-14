@@ -21,6 +21,9 @@ final class GeneratedSource implements LocalSource {
   GeneratedSource(this.length);
   @override
   final int length;
+
+  /// Changes the content, not the length (an edit in place).
+  int seed = 0;
   final Uint8List _pattern = patternBytes(mib, 3);
 
   @override
@@ -32,6 +35,7 @@ final class GeneratedSource implements LocalSource {
       final b = Uint8List.fromList(_pattern);
       b[0] = seg & 0xff;
       b[1] = (seg >> 8) & 0xff;
+      b[2] = seed;
       final end = (length - seg * mib) < mib ? length - seg * mib : mib;
       yield Uint8List.sublistView(b, inSeg, end);
       pos = seg * mib + end;
@@ -139,8 +143,57 @@ void main() {
     expect(await fullHashes[1], hashes[1]);
     expect(await fullHashes[0], hashes[0]);
     fk.dispose();
-    // cid of a resumed task: its own pass, the same value.
+    // cid of a resumed task: from the re-check of part 0 and the send of
+    // part 1 (one pass), the same value.
     expect(o['cid'], await contentId(crypto, a.ring, src.open()));
+    a.dispose();
+  }, timeout: const Timeout(Duration(minutes: 10)));
+  test('a source edited in place with the same size is caught on resume '
+      'by the part_hash of the re-encrypted part (SYNC-4.3-d)', () async {
+    final net = HashingNet();
+    final a = SimDevice(net, 'A');
+    await a.run([register(a)]);
+    final src = GeneratedSource(size);
+    var failNext = true;
+    FileTransfers make({void Function(TransferInfo)? progress}) =>
+        FileTransfers(
+          engine: a.engine,
+          backend: net,
+          scheduler: TransferScheduler(
+            policy: const TransferPolicy(networkRetries: 0),
+            sleep: (_) async {},
+          ),
+          sources: (_) => src,
+          sinks: (_, {required resumeAt}) => throw UnimplementedError(),
+          nowMs: () => 0,
+          onProgress: progress,
+        );
+    final t = make(
+      progress: (_) {
+        if (failNext) {
+          failNext = false;
+          net.online = false;
+        }
+      },
+    );
+    final id = t.enqueueUpload(assetKey: 'big', name: 'big.bin');
+    await expectLater(t.runUpload(id), throwsA(isA<NetworkError>()));
+    final firstPart = net.partHeads.keys.single;
+    final firstObject = PartHeader.decode(net.partHeads[firstPart]!).object;
+    net.online = true;
+    src.seed = 7; // same length, other bytes
+
+    final r = await make().runUpload(id);
+    expect(net.calls['sendPart'], 3, reason: 'started over: two new parts');
+    expect(r!.objectId, isNot(firstObject.objectId));
+    await a.settle();
+    final o = a.engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
+      r.objectId,
+    ])!;
+    expect(o['cid'], await contentId(crypto, a.ring, src.open()));
+    final ids = (cborDecode(o['part_msg_ids']! as Uint8List)! as List)
+        .cast<int>();
+    expect(ids, isNot(contains(firstPart)));
     a.dispose();
   }, timeout: const Timeout(Duration(minutes: 10)));
 }
