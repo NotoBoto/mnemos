@@ -226,6 +226,10 @@ final class PackService {
         mime: 'application/octet-stream',
         mtimeMs: 0,
       );
+      // Own parts: re-sealed if a rotation lands first (SYNC-4.1-e).
+      engine.recordOwnParts(up.objectId, [
+        for (final p in up.parts) (p.msgId, p.keyVersion),
+      ]);
       ops
         ..add(up.addOp())
         ..add(

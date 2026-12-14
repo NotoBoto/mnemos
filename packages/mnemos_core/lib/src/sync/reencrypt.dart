@@ -86,8 +86,12 @@ final class Reencryptor {
   List<Uint8List> candidates({bool fromStart = false}) {
     final rot = engine.lastRotation();
     if (rot == null) return const [];
-    final (_, date) = rot;
-    final after = fromStart
+    final (rotMsg, date) = rot;
+    // The cursor counts only when it was written after this rotation (a
+    // previous rotation leaves its own cursor in meta). Without the cursor
+    // nothing is redone: re-encrypted objects are no longer in state 0.
+    final progressMsg = (_sql.local('reencrypt_progress_msg') as int?) ?? 0;
+    final after = fromStart || progressMsg < rotMsg
         ? Uint8List(0)
         : (_sql.meta('reencrypt_progress') as Uint8List?) ?? Uint8List(0);
     final pending = {
@@ -132,26 +136,30 @@ final class Reencryptor {
     if (engine.needsPassword || engine.readOnly) return 0;
     if (engine.keys.currentVersion != engine.keyVersion) return 0;
     var done = 0;
-    Uint8List? last;
-    final list = candidates();
-    for (final id in list) {
+    // Progress never moves past an object that failed (a part missing or
+    // unreadable now): it stays a candidate for the next run and on other
+    // devices, and the rotation does not complete with it (item 4).
+    Uint8List? safe;
+    var failed = false;
+    var sinceProgress = 0;
+    for (final id in candidates()) {
       if (done >= limit) break;
       final ok = await _reencryptOne(id);
-      if (!ok) continue; // a part is gone: the integrity check marks it
+      if (!ok) {
+        failed = true;
+        continue;
+      }
       done++;
-      last = id;
-      final counter = ((_sql.local('reencrypt_counter') as int?) ?? 0) + 1;
-      _sql.setLocal('reencrypt_counter', counter);
-      if (counter % reencryptProgressEvery == 0) _progress(id);
+      if (!failed) {
+        safe = id;
+        if (++sinceProgress == reencryptProgressEvery) {
+          _progress(id);
+          sinceProgress = 0;
+        }
+      }
     }
-    // The end of a run (also one cut short by [limit]) is a progress
-    // point too, unless it was just written.
-    if (last != null &&
-        ((_sql.local('reencrypt_counter') as int?) ?? 0) %
-                reencryptProgressEvery !=
-            0) {
-      _progress(last);
-    }
+    // The end of a run (also one cut short by [limit]) is a progress point.
+    if (safe != null && sinceProgress > 0) _progress(safe);
     return done;
   }
 

@@ -177,22 +177,39 @@ final class CompactionService {
         delete.add(e.id);
       } else if (oldBlocks.contains(e.id)) {
         delete.add(e.id);
+      } else if (!keepBlocks.contains(e.id) && e.fileName != null) {
+        // Block parts this device never saw used (it joined later): known
+        // by their caption type.
+        final c = openPartCaption(
+          crypto: engine.crypto,
+          keys: engine.keys,
+          entry: e,
+          minKeyVersion: engine.minKeyVersionAt(e.id),
+        );
+        if (c?.caption.type == ObjectType.journalBlock) delete.add(e.id);
       }
     }
-    // Snapshots other than S (any position).
-    for (final r in engine.sql.select(
-      'SELECT object_id, msg_id FROM channel_snapshots',
-    )) {
-      final id = r['object_id']! as Uint8List;
-      if (s != null && bytesEqual(id, s)) continue;
-      delete.add(r['msg_id']! as int);
-      engine.sql.exec('DELETE FROM channel_snapshots WHERE object_id = ?', [
-        id,
-      ]);
+    // Snapshots other than S (any position). If this device does not know
+    // S (it did not apply the compaction itself), none is deleted.
+    final snapMsgs = <int>[];
+    if (s != null) {
+      for (final r in engine.sql.select(
+        'SELECT object_id, msg_id FROM channel_snapshots',
+      )) {
+        if (bytesEqual(r['object_id']! as Uint8List, s)) continue;
+        snapMsgs.add(r['msg_id']! as int);
+      }
     }
-    delete.addAll(await staleKeysCopies(engine, channel));
+    delete
+      ..addAll(snapMsgs)
+      ..addAll(await staleKeysCopies(engine, channel));
     queueLeftoverParts(engine);
     await deleteInBatches(channel, delete.toSet().toList()..sort());
+    // Forgotten only after the channel deletion (an interrupted run finds
+    // them again).
+    for (final m in snapMsgs) {
+      engine.sql.exec('DELETE FROM channel_snapshots WHERE msg_id = ?', [m]);
+    }
     engine.sql.exec('DELETE FROM journal_blocks WHERE record_msg < ?', [upto]);
     engine.sql.setLocal('compaction_done', at);
     return delete.length;
@@ -212,25 +229,32 @@ void queueLeftoverParts(SyncEngine engine) {
 }
 
 /// SYNC-10-d / 7.4-b: `keys.bin` copies whose hash differs from
-/// `meta.keys_hash`, only when a pinned copy with that hash exists.
+/// `meta.keys_hash`, only when a pinned copy with that hash exists, and only
+/// copies OLDER than it: a newer copy may belong to a `keys.update` or
+/// `keys.rotate` this device has not applied yet (INVARIANTS rule 3), so
+/// the newest `keys.bin` is never deleted.
 Future<List<int>> staleKeysCopies(
   SyncEngine engine,
   StorageChannel channel,
 ) async {
   final announced = engine.sql.meta('keys_hash') as Uint8List?;
-  if (announced == null) return const [];
-  final stale = <int>[];
-  var legit = false;
+  if (announced == null || engine.needsPassword) return const [];
+  final others = <int>[];
+  int? legit;
   await for (final e in readWholeChannel(channel)) {
     if (e.fileName != keysDocumentName) continue;
     final h = keysFileHash(engine.crypto, await channel.downloadDocument(e.id));
     if (bytesEqual(h, announced)) {
-      if (e.pinned) legit = true;
+      if (e.pinned && (legit == null || e.id > legit)) legit = e.id;
     } else {
-      stale.add(e.id);
+      others.add(e.id);
     }
   }
-  return legit ? stale : const [];
+  if (legit == null) return const [];
+  return [
+    for (final id in others)
+      if (id < legit) id,
+  ];
 }
 
 Future<void> deleteInBatches(StorageChannel channel, List<int> ids) async {

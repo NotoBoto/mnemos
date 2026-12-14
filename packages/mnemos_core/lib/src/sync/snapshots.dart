@@ -170,8 +170,15 @@ final class SnapshotService {
 
   /// The snapshot S of the last `history.compact`, when this device knows
   /// its object id (INDEX_SYNC_SPEC.md 7.4).
-  Uint8List? get compactionSnapshot =>
-      engine.sql.local('compact_snapshot') as Uint8List?;
+  /// Null when this device did not apply the winning `history.compact`
+  /// itself (joined or rebuilt after it): then S is unknown here and no
+  /// snapshot older than the compaction is deleted.
+  Uint8List? get compactionSnapshot {
+    final v = engine.sql.local('compact_snapshot') as List?;
+    if (v == null) return null;
+    final at = engine.sql.meta('history_compact_msg') as int?;
+    return v[0] == at ? v[1] as Uint8List : null;
+  }
 
   bool _isCompactionSnapshotMsg(int msgId) {
     final s = compactionSnapshot;
@@ -209,19 +216,19 @@ final class SnapshotService {
       )) {
         delete.add(p['msg_id']! as int);
       }
-      engine.sql.exec('DELETE FROM channel_snapshots WHERE object_id = ?', [
-        id,
-      ]);
     }
     for (var i = 0; i < delete.length; i += StorageChannel.batch) {
-      await channel.deleteMessages(
-        delete.sublist(
-          i,
-          i + StorageChannel.batch < delete.length
-              ? i + StorageChannel.batch
-              : delete.length,
-        ),
+      final batch = delete.sublist(
+        i,
+        i + StorageChannel.batch < delete.length
+            ? i + StorageChannel.batch
+            : delete.length,
       );
+      await channel.deleteMessages(batch);
+      // Forgotten only once gone: an interrupted run finds them again.
+      for (final m in batch) {
+        engine.sql.exec('DELETE FROM channel_snapshots WHERE msg_id = ?', [m]);
+      }
     }
     return delete.length;
   }
@@ -431,6 +438,10 @@ final class SnapshotService {
   };
 
   void _markBad(Uint8List id) {
+    engine.sql.exec(
+      'UPDATE channel_snapshots SET bad = 1 WHERE object_id = ?',
+      [id],
+    );
     final s = _bad()..add(hexOf(id));
     engine.sql.setLocal('bad_snapshots', s.toList()..sort());
   }

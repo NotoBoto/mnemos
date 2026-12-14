@@ -356,7 +356,7 @@ void clearSyncedState(CommonDatabase db) {
   db.execute('DELETE FROM action_log');
   db.execute('DELETE FROM seq_gaps');
   db.execute('DELETE FROM fts_names');
-  db.execute('DELETE FROM msg_dates');
-  db.execute('DELETE FROM key_rotations');
-  db.execute('DELETE FROM journal_blocks');
+  // msg_dates, key_rotations and journal_blocks are facts about the channel
+  // (dates, winning rotations, which records use which block parts) that a
+  // snapshot cannot give back: they survive loads and rebuilds.
 }

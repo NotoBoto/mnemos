@@ -578,9 +578,13 @@ final class SyncEngine {
         );
       }
     }
+    if (ops.any((o) => o.type == 'keys.reencrypt_progress')) {
+      // Which rotation the cursor belongs to (Reencryptor.candidates).
+      _sql.setLocal('reencrypt_progress_msg', m.id);
+    }
     for (final op in ops.where((o) => o.type == 'history.compact')) {
       if (_sql.meta('history_compact_msg') == m.id) {
-        _sql.setLocal('compact_snapshot', op.id('snapshot_object'));
+        _sql.setLocal('compact_snapshot', [m.id, op.id('snapshot_object')]);
       }
     }
     if (own) {

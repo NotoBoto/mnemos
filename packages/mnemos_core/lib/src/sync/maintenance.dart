@@ -136,12 +136,22 @@ final class Maintenance {
   }
 
   /// Date of a journal message: from `msg_dates`, else asked from the
-  /// channel (and remembered). Null if the message is gone.
+  /// channel (and remembered). For a message removed by the compaction the
+  /// date of `history.compact` stands in. Null if the message is gone.
   Future<int?> messageDate(int msgId) async {
     final known = engine.messageDate(msgId);
     if (known != null) return known;
     final e = (await channel.getMessages([msgId])).first;
-    if (e == null) return null;
+    if (e == null) {
+      // Deleted by «Сжать историю»: the compaction message is later than
+      // it, so its date is a safe (late) stand-in.
+      final start = engine.sql.meta('history_start_msg') as int?;
+      final at = engine.sql.meta('history_compact_msg') as int?;
+      if (start != null && at != null && msgId <= start && msgId != at) {
+        return messageDate(at);
+      }
+      return null;
+    }
     engine.sql.exec(
       'INSERT OR REPLACE INTO msg_dates(msg_id, date) VALUES (?, ?)',
       [msgId, e.date],

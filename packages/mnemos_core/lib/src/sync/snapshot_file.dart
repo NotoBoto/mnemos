@@ -22,8 +22,8 @@ import 'journal_record.dart';
 import 'state_hash.dart' as sh;
 
 /// Largest uncompressed snapshot accepted (protection against gzip bombs;
-/// ~100 000 files give ~50 MB, section 6.3).
-const int maxSnapshotFileBytes = 1 << 31;
+/// ~100 000 files give ~50 MB, section 6.3; ten times that is allowed).
+const int maxSnapshotFileBytes = 512 * 1024 * 1024;
 
 /// Meta keys a snapshot adds to the hashed ones (SYNC-6.1-a).
 const List<String> snapshotMetaKeys = [

@@ -300,6 +300,85 @@ void main() {
       expect(a.hash, b.hash);
       expect(objectState(a.engine.sql, obj.objectId), 0);
     });
+
+    Future<void> rotateTo(int v) async {
+      net.masters[v] = net.bytes(32);
+      a.enqueue([
+        op('keys.rotate', {'new_version': v, 'keys_hash': net.bytes(32)}),
+      ]);
+      expect(a.push(), isTrue);
+      await a.pull();
+      a.enterPassword();
+      await b.pull();
+      b.enterPassword();
+      await a.settle();
+      await b.settle();
+    }
+
+    List<Uint8List> liveObjects(SimDevice d) => [
+      for (final r in d.engine.sql.select(
+        'SELECT object_id FROM objects WHERE type = 1 AND state = 0 '
+        'ORDER BY object_id',
+      ))
+        r['object_id']! as Uint8List,
+    ];
+
+    test('a second rotation re-encrypts everything again, not only objects '
+        'above the old cursor', () async {
+      await rotateTo(2);
+      final ra = Reencryptor(engine: a.engine, channel: net);
+      await ra.run();
+      await a.settle();
+      expect(a.engine.sql.meta('reencrypt_progress'), isNotNull);
+      net.clock += 10;
+      await rotateTo(3);
+      // Every live file now has a v2-era key: all are candidates again.
+      expect(ra.candidates(), liveObjects(a));
+      final rb = Reencryptor(engine: b.engine, channel: net);
+      expect(rb.candidates(), liveObjects(b));
+      await ra.run();
+      await a.settle();
+      expect(ra.status().remaining, 0);
+      await b.pull();
+      expect(a.hash, b.hash);
+    });
+
+    test(
+      'an object that fails is not stepped over by the progress mark',
+      () async {
+        for (var i = 0; i < 4; i++) {
+          await a.uploadFile('g$i.bin', patternBytes(300 + i, 50 + i));
+        }
+        await a.settle();
+        final objs = liveObjects(a);
+        await rotateTo(2);
+        // The second object cannot be read right now.
+        final bad = a.engine.sql.one(
+          'SELECT part_msg_ids FROM objects WHERE object_id = ?',
+          [objs[1]],
+        )!;
+        final badMsg =
+            (cborDecode(bad['part_msg_ids']! as Uint8List)! as List).first
+                as int;
+        net.onDownload = (id, bytes) =>
+            id == badMsg ? (bytes..[100] ^= 1) : bytes;
+        final ra = Reencryptor(engine: a.engine, channel: net);
+        expect(await ra.run(), objs.length - 1);
+        await a.settle();
+        expect(a.engine.sql.meta('reencrypt_progress'), objs[0]);
+        expect(ra.status().remaining, 1);
+        expect(ra.status().complete, isFalse);
+        // Another device sees it as still to do.
+        await b.pull();
+        expect(Reencryptor(engine: b.engine, channel: net).candidates(), [
+          objs[1],
+        ]);
+        net.onDownload = null;
+        expect(await ra.run(), 1);
+        await a.settle();
+        expect(ra.status().remaining, 0);
+      },
+    );
   });
 
   group('recovery', () {
@@ -518,5 +597,81 @@ void main() {
         expect(net.byId(newId), isNotNull);
       },
     );
+
+    test(
+      'a lagging device never deletes a newer keys.bin (SYNC-10-d)',
+      () async {
+        final first = net.bytes(300);
+        final firstId = await net.sendDocument(keysDocumentName, first);
+        await net.setPinned(firstId, pinned: true);
+        await a.run([
+          op('keys.update', {
+            'key_version': 1,
+            'keys_hash': keysFileHash(crypto, first),
+          }),
+        ]);
+        await b.pull();
+        // A changes the password: new keys.bin pinned, old still pinned, its
+        // keys.update not read by B yet.
+        final second = net.bytes(300);
+        final secondId = await net.sendDocument(keysDocumentName, second);
+        await net.setPinned(secondId, pinned: true);
+        a.enqueue([
+          op('keys.update', {
+            'key_version': 1,
+            'keys_hash': keysFileHash(crypto, second),
+          }),
+        ]);
+        await a.pull(); // its own keys.bin documents
+        expect(a.push(), isTrue);
+        final rep = await ic(b)
+            .scan(nowSeconds: net.clock, channelTopMsgId: net.top);
+        expect(rep.staleKeys, 0);
+        expect(net.byId(secondId), isNotNull);
+        // Once B applied it, the old copy goes.
+        await b.pull();
+        await ic(b).scan(nowSeconds: net.clock, channelTopMsgId: net.top);
+        expect(net.byId(firstId), isNull);
+        expect(net.byId(secondId), isNotNull);
+      },
+    );
+
+    test('a device that joined after a compaction still collects garbage '
+        'whose deletion message is gone, and does not know S', () async {
+      final y = liveNodes(a.engine.sql)['y.pdf']!;
+      final obj = y['object_id']! as Uint8List;
+      await a.run([
+        op('node.purge', {'node_id': y['node_id']}),
+      ]);
+      if (!await comp(a).start()) {
+        await a.settle();
+        expect(await comp(a).start(), isTrue);
+      }
+      await a.settle();
+      await allSeen([a, b]);
+      expect(await comp(a).finish(), greaterThan(0));
+      // A newer snapshot: C starts from it, after the compaction record.
+      await a.snapshots.publish();
+      await a.settle();
+      final c = device('C');
+      expect(await c.join(), isNotNull);
+      await c.run([register(c)]);
+      expect(
+        c.snapshots.compactionSnapshot,
+        isNull,
+        reason: 'not applied here',
+      );
+      net.clock += 31 * day;
+      await allSeen([a, b, c]);
+      m(c).noteFreshMessage(date: net.clock, nowSeconds: net.clock);
+      expect(await m(c).gcCandidates(net.clock), [obj]);
+      // C cannot tell S: its finish deletes no snapshot.
+      final before = await c.snapshots.findSnapshots(scanAll: true);
+      await comp(c).finish();
+      expect(
+        await c.snapshots.findSnapshots(scanAll: true),
+        hasLength(before.length),
+      );
+    });
   });
 }
