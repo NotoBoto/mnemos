@@ -3,17 +3,17 @@ library;
 
 import 'dart:typed_data';
 
-import 'package:sqlite3/sqlite3.dart';
+import 'package:sqlite3/common.dart';
 
 import '../format/cbor.dart';
 
 final class Sql {
   Sql(this.db);
 
-  final Database db;
-  final Map<String, PreparedStatement> _cache = {};
+  final CommonDatabase db;
+  final Map<String, CommonPreparedStatement> _cache = {};
 
-  PreparedStatement _stmt(String sql) =>
+  CommonPreparedStatement _stmt(String sql) =>
       _cache.putIfAbsent(sql, () => db.prepare(sql));
 
   void exec(String sql, [List<Object?> args = const []]) =>

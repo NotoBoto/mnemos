@@ -3,7 +3,7 @@
 /// functions: their results change with the Dart and OS version.
 library;
 
-import 'case_folding.g.dart';
+import 'unicode_tables.g.dart';
 
 final Map<int, List<int>> _fold = () {
   final m = <int, List<int>>{};

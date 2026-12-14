@@ -2,8 +2,9 @@
 /// `{v, dev, seq, at, blk}`, CBOR then gzip, sealed in a `μj1:` envelope.
 library;
 
-import 'dart:io' show GZipCodec, ZLibDecoder;
 import 'dart:typed_data';
+
+import 'package:archive/archive.dart' show GZipDecoder, GZipEncoder;
 
 import '../crypto/envelope.dart';
 import '../crypto/errors.dart';
@@ -122,41 +123,25 @@ final class RecordFormatException implements Exception {
 const int maxRecordPlainBytes = 4 << 20;
 const int maxBlockPlainBytes = 64 << 20;
 
+/// gzip of [data]. The compressed bytes may differ between platforms and
+/// library versions (`archive` uses zlib on native, its own code on the
+/// web): nothing is hashed or compared over them (SYNC-4.4-z).
 Uint8List gzipBytes(Uint8List data) =>
-    Uint8List.fromList(GZipCodec(level: 9).encode(data));
+    GZipEncoder().encodeBytes(data, level: 9);
 
 /// gunzip with a hard output limit (no gzip bomb). Throws
 /// [RecordFormatException] on bad data or when the output is too large.
 Uint8List gunzipBounded(Uint8List data, int limit) {
-  final out = BytesBuilder(copy: false);
-  final sink = _LimitedSink(out, limit);
   try {
-    final conv = ZLibDecoder(gzip: true).startChunkedConversion(sink);
-    conv.add(data);
-    conv.close();
-  } on RecordFormatException {
-    rethrow;
+    return GZipDecoder().decodeBytes(
+      data,
+      verify: true,
+      throwOnError: true,
+      maxOutputSize: limit,
+    );
   } on Object {
-    throw const RecordFormatException('bad gzip');
+    throw const RecordFormatException('bad or too large gzip');
   }
-  return out.takeBytes();
-}
-
-final class _LimitedSink implements Sink<List<int>> {
-  _LimitedSink(this._out, this._limit);
-  final BytesBuilder _out;
-  final int _limit;
-
-  @override
-  void add(List<int> data) {
-    if (_out.length + data.length > _limit) {
-      throw const RecordFormatException('decompressed data too large');
-    }
-    _out.add(data);
-  }
-
-  @override
-  void close() {}
 }
 
 /// `gzip(CBOR(record))` — the payload sealed by `EnvelopeCodec.sealJournal`.

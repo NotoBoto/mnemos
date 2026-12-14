@@ -3,6 +3,7 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart' show GZipEncoder;
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
@@ -184,6 +185,20 @@ void main() {
         () => decodeRecordPayload(Uint8List.fromList([1, 2, 3])),
         throwsA(isA<RecordFormatException>()),
       );
+    });
+
+    test('any compressor output decodes the same (SYNC-4.4-z)', () {
+      final r = rec();
+      final cbor = cborEncode(r.toCbor());
+      final variants = [
+        for (final level in [0, 1, 6, 9])
+          GZipEncoder().encodeBytes(cbor, level: level),
+      ];
+      expect(variants.map((v) => v.length).toSet().length, greaterThan(1));
+      for (final v in variants) {
+        final d = decodeRecordPayload(v);
+        expect(cborEncode(d.toCbor()), cbor);
+      }
     });
 
     test('gzip bomb is bounded', () {

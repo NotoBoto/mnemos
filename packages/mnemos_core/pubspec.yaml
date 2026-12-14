@@ -8,6 +8,7 @@ environment:
   sdk: ^3.14.0
 
 dependencies:
+  archive: ^4.7.1 # gzip of journal records and blocks; no dart:io, works on the web
   crypto: ^3.0.7 # SHA-256 for the BIP39 checksum (libsodium's is not exposed)
   sodium: ^4.1.5
   sqlite3: ^3.9.3 # SQLCipher via the workspace hook; synchronous for deterministic apply

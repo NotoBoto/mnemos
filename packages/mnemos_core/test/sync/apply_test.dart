@@ -71,7 +71,8 @@ void main() {
       b.push();
       await both();
       final names = liveNodes(a.engine.sql).keys.toSet();
-      expect(names, containsAll(['Документы', 'фото']));
+      // a's create landed first: «фото» collided with «Фото» (name_key).
+      expect(names, containsAll(['Документы', 'фото (2)']));
       // Now a real collision: rename y onto «Документы» (case-insensitive).
       await a.run([
         op('node.rename', {'node_id': y, 'name': 'ДОКУМЕНТЫ'}),

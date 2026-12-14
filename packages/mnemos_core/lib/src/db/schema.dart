@@ -6,7 +6,7 @@
 /// replicas. The UI layer can open the same database through Drift later.
 library;
 
-import 'package:sqlite3/sqlite3.dart';
+import 'package:sqlite3/common.dart';
 
 /// `meta.schema_version` written by this code (section 9).
 const int schemaVersion = 1;
@@ -283,7 +283,7 @@ CREATE VIRTUAL TABLE fts_names USING fts5(
 
 /// Creates the schema of a new profile database (idempotent: an existing
 /// database with the current version is left as it is).
-void createSchema(Database db) {
+void createSchema(CommonDatabase db) {
   final existing = db.select(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
   );
@@ -305,7 +305,7 @@ void createSchema(Database db) {
 
 /// Deletes the synchronised state (rebuild from scratch, SYNC-6.6-a reaction)
 /// and the local tables derived from it. Pending own operations stay.
-void clearSyncedState(Database db) {
+void clearSyncedState(CommonDatabase db) {
   for (final t in syncedTables) {
     db.execute('DELETE FROM ${t.name}');
   }

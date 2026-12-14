@@ -8,7 +8,7 @@ library;
 
 import 'dart:typed_data';
 
-import 'package:sqlite3/sqlite3.dart';
+import 'package:sqlite3/common.dart';
 
 import '../crypto/bytes.dart';
 import '../crypto/envelope.dart';
@@ -111,7 +111,7 @@ const int gapWarningSeconds = 600;
 
 final class SyncEngine {
   SyncEngine({
-    required Database db,
+    required CommonDatabase db,
     required this._crypto,
     required this._keys,
     required this._storageId,
@@ -122,7 +122,7 @@ final class SyncEngine {
     createSchema(db);
   }
 
-  final Database _db;
+  final CommonDatabase _db;
   final Sql _sql;
   final CryptoPrimitives _crypto;
   final KeyRing _keys;

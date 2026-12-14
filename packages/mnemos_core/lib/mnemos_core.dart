@@ -1,6 +1,6 @@
 /// Mnemos core: crypto, formats, index, journal and sync.
 ///
-/// Pure Dart: no Flutter, and no `dart:io` in crypto and format code
+/// Pure Dart: no Flutter, no `dart:io` and no `dart:ffi` in the library
 /// (see README.md). The caller supplies a ready [SodiumSumo] instance.
 library;
 
