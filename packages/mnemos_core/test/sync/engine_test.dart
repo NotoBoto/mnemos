@@ -143,11 +143,11 @@ void main() {
         );
         net.messages.removeAt(idx);
         await b.pull();
-        final now = net.messages.last.date;
-        expect(b.engine.gapWarnings(now), isEmpty, reason: 'gap not seen yet');
+        // The gap appeared with the record after the deleted one.
+        final at = net.messages.last.date;
+        expect(b.engine.gapWarnings(at), isEmpty, reason: 'gap not old yet');
         await a.run([folder(net.id(), null, '5')]);
         await b.pull();
-        final at = net.messages.last.date;
         expect(b.engine.gapWarnings(at + 599), isEmpty);
         expect(b.engine.gapWarnings(at + 600), {hexOf(a.deviceId): 1});
       },

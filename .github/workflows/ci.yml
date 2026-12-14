@@ -65,7 +65,10 @@ jobs:
         working-directory: packages/mnemos_core
         env:
           MNEMOS_NORMALIZATION_REQUIRED: '1'
-        run: MNEMOS_NORMALIZATION_TEST="$RUNNER_TEMP/NormalizationTest.txt" dart test
+        run: MNEMOS_NORMALIZATION_TEST="$RUNNER_TEMP/NormalizationTest.txt" dart test -x perf
+      - name: Test mnemos_core (process-wide measurements, one suite at a time)
+        working-directory: packages/mnemos_core
+        run: dart test -t perf --concurrency=1
       - name: Spec trace (every CRYPTO and SYNC rule ID has a test)
         run: dart run tools/spec_trace.dart --require CRYPTO,SYNC
       - name: Fetch TDLib (Linux, for the tdjson tests)

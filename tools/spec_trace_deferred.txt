@@ -4,11 +4,3 @@
 # already has a test here is shown as "partial": the rest comes later.
 CRYPTO-10-a stage 3b — device key storage, strict mode and app lock live in the app
 CRYPTO-11-a stage 6a — same FK only for files shared unchanged (sharing flows)
-CRYPTO-4.5-f stage 2c — journal side done in 2b; re-sealing own captions and rebuilding own snapshot after a rotation remain
-SYNC-4.1-e stage 2c — journal side done in 2b (points 1–3, 5); point 4 (captions, snapshots) remains
-SYNC-5.7-b stage 2c — clock decides only when to send (trash purge, GC, share expiry); senders live in 2c
-SYNC-7.2-c stage 2c — part deletion after own object.gc applied (needs the transfer layer)
-SYNC-7.3-a stage 2c — apply side of packs.repack done in 2b; choosing and rebuilding packs remains
-SYNC-7.3-b stage 2c — re-upload from a local source when a reference arrives for a GC-ed object
-SYNC-7.3-c stage 2c — «Освободить место» conditions
-SYNC-7.4-a stage 2c — history compaction check by re-download and state_hash
