@@ -10,6 +10,7 @@ environment:
 
 dependencies:
   ffi: ^2.1.3
+  mnemos_core: any # workspace: ChannelBackend and its errors
   flutter:
     sdk: flutter
 

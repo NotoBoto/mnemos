@@ -1,0 +1,5 @@
+# Test tags. `live` tests talk to Telegram's test servers with a logged-in
+# development account (docs/ARCHITECTURE.md, section 7); skipped without
+# MNEMOS_LIVE_ACCOUNT, MNEMOS_SECRETS and MNEMOS_TDJSON, not run in CI.
+tags:
+  live:

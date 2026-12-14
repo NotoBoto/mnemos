@@ -1,0 +1,71 @@
+// Live check of TdlibChannelBackend on Telegram's test servers
+// (docs/ARCHITECTURE.md, section 7). Needs MNEMOS_LIVE_ACCOUNT (a test_dc
+// label of test_accounts.json, logged in with `mnemos_cli login`),
+// MNEMOS_SECRETS and MNEMOS_TDJSON; skipped otherwise, not run in CI.
+// Creates one channel, works in it and deletes it.
+@TestOn('vm')
+@Tags(['live'])
+library;
+
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mnemos_tdlib/mnemos_tdlib.dart';
+
+void main() {
+  final env = Platform.environment;
+  final account = env['MNEMOS_LIVE_ACCOUNT'];
+  final skip =
+      [
+        'MNEMOS_LIVE_ACCOUNT',
+        'MNEMOS_SECRETS',
+        tdjsonPathVariable,
+      ].any((k) => (env[k] ?? '').isEmpty)
+      ? 'live account is not configured'
+      : false;
+
+  test(
+    'send, read back, page history, pin, delete',
+    () async {
+      final config = devSessionConfig(account!);
+      final td = TdJson.open();
+      final client = await td.createClient();
+      await authorize(client, config);
+      final chatId = await createStorageChannel(client, 'Mnemos live test');
+      final backend = TdlibChannelBackend(
+        client,
+        chatId: chatId,
+        tempDir: Directory(
+          '${config.dataDir}${Platform.pathSeparator}upload-tmp',
+        ),
+      );
+      try {
+        final text = await backend.sendText('μj1:live');
+        final data = Uint8List.fromList(List.generate(70000, (i) => i & 0xff));
+        final part = await backend.sendPart(
+          'live.0.mnm',
+          data.length,
+          Stream.value(data),
+          caption: () async => 'μ1:live',
+        );
+        expect(
+          await backend.readRange(part.id, 100, 1000),
+          data.sublist(100, 1100),
+        );
+        final history = await backend.history(afterId: text.id - 1);
+        expect(history.map((e) => e.id), containsAll([text.id, part.id]));
+        await backend.setPinned(part.id, pinned: true);
+        expect(await backend.pinnedMessages(), contains(part.id));
+        await backend.deleteMessages([text.id, part.id]);
+        expect(await backend.getMessages([text.id]), [null]);
+      } finally {
+        await client.send({'@type': 'deleteChat', 'chat_id': chatId});
+        await backend.close();
+        await td.dispose();
+      }
+    },
+    skip: skip,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+}
