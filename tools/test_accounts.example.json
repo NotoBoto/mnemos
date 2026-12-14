@@ -1,0 +1,18 @@
+{
+  "$comment": "Copy to secrets/test_accounts.json (git-ignored). Whitelist of Telegram accounts that the Lab, tools and tests may act on. Anything not listed here is refused. See CLAUDE.md, section 'Безопасность разработки'.",
+  "version": 1,
+  "production": [
+    {
+      "label": "user's test account (manual checks)",
+      "user_id": 0
+    }
+  ],
+  "test_dc": [
+    {
+      "label": "CI account A",
+      "phone": "9996610001",
+      "dc": 1,
+      "user_id": 0
+    }
+  ]
+}

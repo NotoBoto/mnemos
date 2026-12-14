@@ -1,0 +1,22 @@
+# Mnemos monorepo: Dart pub workspace root.
+name: mnemos_workspace
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+
+workspace:
+  - packages/mnemos_core
+  - packages/mnemos_tdlib
+  - packages/mnemos_ui
+  - app
+
+dev_dependencies:
+  lints: ^6.1.0
+
+# Native build hooks (workspace-wide).
+hooks:
+  user_defines:
+    sqlite3:
+      # SQLCipher instead of plain SQLite on every platform (PLAN 0a §6).
+      source: sqlcipher

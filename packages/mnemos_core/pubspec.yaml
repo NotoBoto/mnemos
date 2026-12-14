@@ -1,0 +1,16 @@
+﻿name: mnemos_core
+description: Mnemos core - crypto, formats, index, journal, sync. Pure Dart, no Flutter.
+version: 0.0.1
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  sodium: ^4.1.5
+
+dev_dependencies:
+  lints: ^6.1.0
+  sqlite3: ^3.9.3
+  test: any # version pinned by flutter_test via the workspace
