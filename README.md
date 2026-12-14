@@ -1,5 +1,7 @@
 # Mnemos
 
+[![CI](https://github.com/NotoBoto/mnemos/actions/workflows/ci.yml/badge.svg)](https://github.com/NotoBoto/mnemos/actions/workflows/ci.yml)
+
 **Status: in development — not usable yet.**
 
 Mnemos is a free, open-source alternative to Google Drive and Google Photos for Android, Windows, Linux, macOS and iOS. Your files are encrypted on your device and stored in a private channel of your own Telegram account. Nobody but you — not Telegram, not the Mnemos authors — can read them.
@@ -22,6 +24,20 @@ Mnemos uses the Telegram API and is not affiliated with Telegram.
 - [Development plan](docs/DEV_PLAN.md) and [progress](plan/PROGRESS.md)
 
 The documents are in Russian.
+
+## Development
+
+Monorepo (Dart pub workspace): `packages/mnemos_core` (pure Dart core), `packages/mnemos_tdlib` (TDLib FFI), `packages/mnemos_ui`, `app` (Flutter), `web` (TypeScript recipient page).
+
+```
+flutter pub get                       # from the repo root
+git config core.hooksPath .githooks   # gitleaks pre-commit hook (needs gitleaks)
+cd packages/mnemos_core && dart test
+cd app && flutter run -d windows
+cd web && npm ci && npm test
+```
+
+Flutter version: [.flutter-version](.flutter-version). Never-break rules: [docs/INVARIANTS.md](docs/INVARIANTS.md).
 
 ## License
 

@@ -4,7 +4,7 @@
 
 | Этап | Название | Статус |
 |---|---|---|
-| 0 | Фундамент | не начат |
+| 0 | Фундамент | в работе (сессия 0a) |
 | 1 | Проверка рисков | не начат |
 | 2 | Ядро `mnemos_core` | не начат |
 | — | **Веха: заморозка формата v1** (после этапа 2, до этапа 4) | не начат |
@@ -32,11 +32,24 @@
 - 14.12.2026, по ревью (`REVIEW.md`, раздел 3): открытая бета после этапа 7 вместо «только одного релиза»; веб-страница на TypeScript вместо Flutter Web; пароль от 12 символов без требований к составу; полная чистка истории и перешифровка при смене главного ключа в 1.0; GC ждёт все устройства и 30 дней; iOS и macOS в 1.0 экспериментальные; без внешнего ревью криптографии, вместо него сверка по ID, тесты атак, сессия-«противник»; тестовые серверы Telegram в CI; удаление геоданных перенесено в этап 6; контейнеры мелких файлов — после проверки 14 этапа 1.
 - 14.12.2026, раздел 6 ревью: внешние вклады в код не принимаются (пушит только пользователь, `CONTRIBUTING.md`); бета публичная `0.9.0-beta.N`; ручная проверка шаринга со вторым настоящим аккаунтом в конце этапа 6; на GitHub достаточно 2FA.
 
+- 14.12.2026, сессия 0a: `sodium_libs` и `sqlcipher_flutter_libs` сняты с поддержки. Вместо них `sodium` 4.x (сам собирает libsodium из вложенных исходников через build hook) и `sqlite3` 3.x с `hooks: user_defines: sqlite3: source: sqlcipher` в корневом `pubspec.yaml`. `tools/fetch_libsodium.ps1` не нужен; вместо него `tools/verify_libsodium.sh` проверяет подпись minisign вложенного архива libsodium. Ядро получает `SodiumSumo` (Argon2id только в sumo).
+- 14.12.2026, сессия 0a: минимальная macOS — 12 (Flutter 3.50 сам поднимает 11 до 12). Требования поправлены.
+- 14.12.2026, сессия 0a: настройка `source: sqlcipher` общая для workspace, поэтому и тесты ядра идут на SQLCipher (без ключа это обычная SQLite).
+- 14.12.2026, сессия 0a: Flutter в CI ставится `git clone` по тегу из `.flutter-version` (без сторонних actions); используются только официальные `actions/*`, закреплённые по SHA. `dependabot.yml` не заводится (решение: alerts без автоматических PR).
+- 14.12.2026, сессия 0a: pre-commit — обычный git-хук `.githooks/pre-commit` (gitleaks), включается `git config core.hooksPath .githooks`; без gitleaks коммит отклоняется. Свои правила в `.gitleaks.toml`: `api_hash`, `api_id`, токен бота, фраза восстановления.
+
 ## Открытые вопросы
 
 - Контейнеры мелких файлов: решить по итогам проверки 14 этапа 1 (вопрос В8).
 - Веб-страница на TypeScript: подтвердить по итогам проверки 12 этапа 1 (вопрос В4).
 - Оставшиеся вопросы ревью к пользователю — `REVIEW.md`, раздел 6.
+- Расхождения между спецификациями, найденные при составлении `INVARIANTS.md` (сессия 0a, 14.12.2026). Решить до этапа 2 (ядро):
+  1. Шаринг и сборка мусора: `SHARING_SPEC.md` §6 — копии в канале шаринга не держат объект; `INDEX_SYNC_SPEC.md` §7.1 — «действующий шаринг» считается ссылкой на объект.
+  2. «Тот же FK» у расшаренной копии (`CRYPTO_SPEC.md` §11) не выполняется для фото при включённом по умолчанию удалении геоданных (`SHARING_SPEC.md` §8: новый FK).
+  3. Пачки превью: `MNEMOS_REQUIREMENTS.md` §3.5 — «примерно по 500», `CRYPTO_SPEC.md` §5.5 — два вида пачек, большие превью до 20 штук.
+  4. Ротация ключа: `CRYPTO_SPEC.md` §7 — «старые части удаляются», §4.5 (`CRYPTO-4.5-c`) — через обычную сборку мусора (30 дней, все устройства).
+  5. Мелочь: `INDEX_SYNC_SPEC.md` §1 «никогда от часов устройства» и §5.7 «решения по часам устройства» — противоречия нет (применение и отправка), но формулировку стоит уточнить.
+- В `SHARING_SPEC.md` нет ID правил (`SHARE-…`); ввести к этапу 6, чтобы `spec_trace` их видел.
 
 ## Журнал сессий
 
@@ -57,3 +70,14 @@
 - Настройки GitHub: secret scanning + push protection; Dependabot alerts; приватные отчёты об уязвимостях; pull request только от соавторов (`pull_request_creation_policy: collaborators_only`); Wiki, Projects, Discussions выключены; слияние только squash, ветка удаляется после слияния.
 - Ruleset «main protection» (id 29439452): запрет удаления и force-push `main`, изменения только через pull request (одобрение не требуется). **Сессии 0a:** когда появится CI, добавить в ruleset обязательные проверки (`required_status_checks`).
 - Старая папка планирования ещё не удалена: её содержимое теперь устарело, правки — только в `C:\dev\mnemos`.
+
+### 14.12.2026 — этап 0, сессия 0a
+- Инструменты: Flutter 3.50.3 (stable, Dart 3.14.3) в `C:\dev\flutter`, `C:\dev\flutter\bin` в PATH пользователя; `JAVA_HOME` = JBR Android Studio (OpenJDK 21); `flutter doctor -v` без замечаний (Android toolchain, VS Build Tools 2022, Chrome). Доставлены NDK 28.2.13676358 (нужен Flutter), gitleaks 8.30.1, minisign, GNU make (winget). Node.js на ПК — 25.5.0 (не LTS); проект и CI закреплены на LTS 26 (`web/.nvmrc`).
+- Каркас: pub workspace (`packages/mnemos_core`, `mnemos_tdlib`, `mnemos_ui`, `app`), общий `analysis_options.yaml` (строгие типы), `web/` на TypeScript 7 + esbuild + vitest + `libsodium-wrappers-sumo` 0.8.4, `test-corpus/`, `tools/`.
+- libsodium: `sodium` 4.1.5 (libsodium 1.0.22), проверка `cryptoSelfCheck` в ядре (XChaCha20-Poly1305, отказ при изменённом шифротексте, Argon2id). SQLCipher 4.21.0 через `sqlite3` 3.9.3. Экран-заглушка проверен на Windows (release exe) и на телефоне (debug APK): libsodium 1.0.22, SQLCipher 4.21.0, «Шифрование: ок».
+- `docs/INVARIANTS.md` (30 правил, все ID сверены со спецификациями), `secrets/test_accounts.json` (`user_id` пока 0), gitleaks в pre-commit и CI, `tools/verify_libsodium.sh`.
+- CI (`ci.yml`): gitleaks по всей истории, формат, анализ, тесты ядра и приложения, сборки Android (APK debug), Windows, Linux (ubuntu-22.04), Web; `apple.yml` вручную. Actions закреплены по SHA, `permissions: contents: read`.
+- Память Claude перенесена в `%USERPROFILE%\.claude\projects\C--dev-mnemos\memory\`, пути исправлены.
+- Старая папка сверена с копиями: уникального содержимого нет, все различия — более поздние правки в `C:\dev\mnemos`.
+- Дальше сессии запускаются из `C:\dev\mnemos`.
+

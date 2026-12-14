@@ -24,17 +24,17 @@
   - `CLAUDE.md` в корень.
 - [x] Исправить ссылки между документами на новые пути (`docs/…`, `plan/…`).
 - [ ] В старой папке оставить только `README.md`: «Проект переехал в C:\dev\mnemos». Остальное удалить **после** того, как копия проверена (сравнить хэши файлов). Перед удалением спросить пользователя.
-- [ ] Перенести память Claude: скопировать содержимое папки памяти старого проекта (`%USERPROFILE%\.claude\projects\<старая папка>\memory\`) в папку памяти нового проекта (`%USERPROFILE%\.claude\projects\C--dev-mnemos\memory\`), поправить пути в заметках.
+- [x] Перенести память Claude: скопировать содержимое папки памяти старого проекта (`%USERPROFILE%\.claude\projects\<старая папка>\memory\`) в папку памяти нового проекта (`%USERPROFILE%\.claude\projects\C--dev-mnemos\memory\`), поправить пути в заметках.
 - [ ] Сказать пользователю, что дальше сессии запускаются из `C:\dev\mnemos`.
 
 ### 2. Инструменты
 
-- [ ] Flutter stable: `git clone https://github.com/flutter/flutter.git -b stable C:\dev\flutter`, добавить `C:\dev\flutter\bin` в PATH пользователя. Записать версию Flutter и Dart в `PROGRESS.md`.
-- [ ] `JAVA_HOME` = `C:\Program Files\Android\Android Studio\jbr` (JDK 17+; в PATH сейчас Java 8 — не годится для Gradle).
-- [ ] `flutter config --android-sdk %LOCALAPPDATA%\Android\Sdk`, `flutter doctor --android-licenses`.
+- [x] Flutter stable: `git clone https://github.com/flutter/flutter.git -b stable C:\dev\flutter`, добавить `C:\dev\flutter\bin` в PATH пользователя. Записать версию Flutter и Dart в `PROGRESS.md`.
+- [x] `JAVA_HOME` = `C:\Program Files\Android\Android Studio\jbr` (JDK 17+; в PATH сейчас Java 8 — не годится для Gradle).
+- [x] `flutter config --android-sdk %LOCALAPPDATA%\Android\Sdk`, `flutter doctor --android-licenses`.
 - [ ] Node.js LTS (для веб-страницы получателя на TypeScript; решено 14.12.2026, вопрос В4 ревью). Записать версию в `PROGRESS.md`.
-- [ ] `flutter doctor -v`: зелёные Android toolchain, Visual Studio (Desktop development with C++), Chrome (для проверки веб-страницы). Недостающие компоненты VS доставить через установщик VS (спросить пользователя, если нужны права администратора).
-- [ ] Проверить, что в Android SDK есть NDK и CMake нужных Flutter версий (Flutter скачает сам при первой сборке).
+- [x] `flutter doctor -v`: зелёные Android toolchain, Visual Studio (Desktop development with C++), Chrome (для проверки веб-страницы). Недостающие компоненты VS доставить через установщик VS (спросить пользователя, если нужны права администратора).
+- [x] Проверить, что в Android SDK есть NDK и CMake нужных Flutter версий (Flutter скачает сам при первой сборке).
 
 ### 3. Репозиторий
 
@@ -42,9 +42,9 @@
 - [x] `LICENSE` — полный текст GPL-3.0. `README.md` (кратко, на английском и русском): что это, статус «в разработке», что использует Telegram API, ссылка на спецификации.
 - [x] `CONTRIBUTING.md` (решено 14.12.2026): сообщения об ошибках принимаются, внешние pull request с кодом — нет; форки обязаны использовать свой `api_id`. Соавторов в репозитории нет, пушит только владелец. Если GitHub позволяет ограничить pull request только соавторами, предложить пользователю включить это (настройка репозитория — только после его «да»).
 - [x] `.gitattributes` (LF для исходников, бинарники как binary).
-- [ ] `docs/INVARIANTS.md` (добавлено 14.12.2026 по ревью): 20–30 правил «никогда нельзя» из спецификаций — данные не теряются молча, применение операций зависит только от журнала, ключи и личные данные не попадают в логи и коммиты, формат после заморозки меняется только новой версией и т.д. Каждое правило ссылается на раздел спецификации.
-- [ ] `secrets/test_accounts.json` (в `.gitignore`): белый список `user_id` тестовых аккаунтов; «Лаборатория» и утилита отказываются работать с другими.
-- [ ] Поиск секретов: `gitleaks` как pre-commit и в CI (secret scanning и push protection на GitHub уже включены 14.12.2026).
+- [x] `docs/INVARIANTS.md` (добавлено 14.12.2026 по ревью): 20–30 правил «никогда нельзя» из спецификаций — данные не теряются молча, применение операций зависит только от журнала, ключи и личные данные не попадают в логи и коммиты, формат после заморозки меняется только новой версией и т.д. Каждое правило ссылается на раздел спецификации.
+- [x] `secrets/test_accounts.json` (в `.gitignore`): белый список `user_id` тестовых аккаунтов; «Лаборатория» и утилита отказываются работать с другими. Схема — `tools/test_accounts.example.json`; `user_id` тестового аккаунта пользователя пока 0 (узнать при первом входе, этап 1).
+- [x] Поиск секретов: `gitleaks` как pre-commit и в CI (secret scanning и push protection на GitHub уже включены 14.12.2026).
 - [x] С согласия пользователя: `gh repo create NotoBoto/mnemos --public --source . --remote origin`, описание репозитория. Push — тоже после «да».
 - [x] Решено пользователем 14.12.2026:
   - почта в коммитах — обычный gmail пользователя (как в других его репозиториях), отдельный адрес не настраивать;
@@ -67,26 +67,26 @@ tools/                       # служебные скрипты
 .github/workflows/
 ```
 
-- [ ] Создать пакеты, подключить workspace, `dart pub get` из корня проходит.
-- [ ] `app`: `applicationId io.github.notoboto.mnemos`, `minSdk 26`; iOS deployment target 15.0; macOS 11.0. Имя приложения «Mnemos».
-- [ ] В `mnemos_core` правило: криптография и форматы **без `dart:io`** (чистота ядра и тестов; веб-страница на TypeScript проверяется теми же тестовыми векторами). Всё, что требует `dart:io`, — в отдельных файлах с условным импортом. Записать правило в `packages/mnemos_core/README.md`.
+- [x] Создать пакеты, подключить workspace, `dart pub get` из корня проходит.
+- [x] `app`: `applicationId io.github.notoboto.mnemos`, `minSdk 26`; iOS deployment target 15.0; macOS ~~11.0~~ **12.0** (Flutter 3.50 сам поднимает 11.0 до 12.0; требования поправлены 14.12.2026). Имя приложения «Mnemos».
+- [x] В `mnemos_core` правило: криптография и форматы **без `dart:io`** (чистота ядра и тестов; веб-страница на TypeScript проверяется теми же тестовыми векторами). Всё, что требует `dart:io`, — в отдельных файлах с условным импортом. Записать правило в `packages/mnemos_core/README.md`.
 
 ### 5. libsodium
 
-- [ ] `app`: пакет `sodium_libs` (поставляет libsodium для всех платформ). `web`: `libsodium-wrappers-sumo` из npm (в сборке sumo есть Argon2id), версия закреплена в `package-lock.json`.
-- [ ] `mnemos_core`: пакет `sodium` (чистый Dart, интерфейс `Sodium`). Ядро получает готовый объект `Sodium` снаружи и не знает, откуда он взялся.
-- [ ] Для `dart test` ядра на Windows нужна `libsodium.dll`: скрипт `tools/fetch_libsodium.ps1` скачивает официальный релиз с `download.libsodium.org`, **проверяет подпись minisign** (публичный ключ libsodium зашит в скрипт) и кладёт DLL в `packages/mnemos_core/test/native/` (в `.gitignore`). В CI на Linux — `apt install libsodium-dev`.
-- [ ] Проверочный тест в ядре: шифрование и расшифровка `crypto_aead_xchacha20poly1305_ietf`, `crypto_pwhash` с малыми параметрами.
+- [x] ~~`app`: пакет `sodium_libs`~~ — снят с поддержки; вместо него `sodium` 4.x, который сам собирает libsodium из вложенных исходников через build hook (решено 14.12.2026, сессия 0a). `web`: `libsodium-wrappers-sumo` из npm (в сборке sumo есть Argon2id), версия закреплена в `package-lock.json`.
+- [x] `mnemos_core`: пакет `sodium` (чистый Dart, интерфейс `SodiumSumo` — Argon2id есть только в sumo). Ядро получает готовый объект снаружи и не знает, откуда он взялся.
+- [x] ~~Скрипт `tools/fetch_libsodium.ps1`~~ не нужен: `sodium` 4.x собирает libsodium сам (на Windows — MSVC; для Android на Windows нужны bash из Git и `make`). Вместо него `tools/verify_libsodium.sh` проверяет **подпись minisign** вложенного в пакет архива исходников ключом libsodium (запускается в CI). Было: для `dart test` ядра на Windows нужна `libsodium.dll`: скрипт `tools/fetch_libsodium.ps1` скачивает официальный релиз с `download.libsodium.org`, **проверяет подпись minisign** (публичный ключ libsodium зашит в скрипт) и кладёт DLL в `packages/mnemos_core/test/native/` (в `.gitignore`). В CI на Linux — `apt install libsodium-dev`.
+- [x] Проверочный тест в ядре: шифрование и расшифровка `crypto_aead_xchacha20poly1305_ietf`, `crypto_pwhash` с малыми параметрами.
 
 ### 6. Drift + SQLCipher (только подключить)
 
-- [ ] `app`: `drift`, `sqlite3_flutter_libs` **заменить** на `sqlcipher_flutter_libs`; проверка `PRAGMA cipher_version` на Windows и Android.
-- [ ] Для тестов ядра — `sqlite3` с обычной SQLite в памяти.
+- [x] `app`: `drift` + `sqlite3` 3.x c `hooks: user_defines: sqlite3: source: sqlcipher` в корневом `pubspec.yaml` (`sqlcipher_flutter_libs` снят с поддержки, решено 14.12.2026); проверка `PRAGMA cipher_version` на Windows и Android (обе показывают SQLCipher 4.21.0 community, 14.12.2026).
+- [x] Для тестов ядра — `sqlite3` в памяти. Отличие от плана: настройка hooks общая на workspace, поэтому и в тестах ядра SQLCipher (без ключа ведёт себя как обычная SQLite).
 
 ### 7. Экран-заглушка приложения
 
-- [ ] Один экран: «Mnemos», версии libsodium, SQLCipher, TDLib (TDLib появится в 0b, пока «—»), результат проверки шифрования «ок».
-- [ ] Сборка и запуск на Windows (`flutter run -d windows`).
+- [x] Один экран: «Mnemos», версии libsodium, SQLCipher, TDLib (TDLib появится в 0b, пока «—»), результат проверки шифрования «ок».
+- [x] Сборка и запуск на Windows (`flutter build windows` → exe показывает libsodium 1.0.22, SQLCipher 4.21.0, «Шифрование: ок»).
 
 ---
 
@@ -129,6 +129,9 @@ tools/                       # служебные скрипты
 - [ ] Android: `flutter build apk --debug` → установить на телефон (`adb install`) → версия видна. Скриншот в `PROGRESS.md` не нужен, достаточно описания.
 
 ### 11. Основной CI (`.github/workflows/ci.yml`)
+
+Базовый CI без TDLib сделан в 0a (gitleaks, формат, анализ, тесты, сборки Android/Windows/Linux/Web, ручной `apple.yml`). В 0b добавить скачивание TDLib в сборки.
+
 
 - [ ] На каждый push и PR:
   - `dart format --set-exit-if-changed`, `flutter analyze`;
