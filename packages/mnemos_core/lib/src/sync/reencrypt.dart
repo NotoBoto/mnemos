@@ -7,6 +7,7 @@ library;
 
 import 'dart:typed_data';
 
+import '../backend/channel_errors.dart';
 import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
 import '../crypto/envelope.dart';
@@ -182,7 +183,7 @@ final class Reencryptor {
         verifyPartHash(engine.crypto, f, hashes[i]);
         files.add(f);
       }
-    } on StateError {
+    } on ChannelNotFound {
       return false;
     } on MnemosCryptoException {
       return false;

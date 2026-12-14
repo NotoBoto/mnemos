@@ -10,6 +10,7 @@ library;
 
 import 'dart:typed_data';
 
+import '../backend/channel_errors.dart';
 import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
 import '../crypto/dedup.dart';
@@ -325,7 +326,7 @@ final class Maintenance {
       );
     } on MnemosCryptoException {
       return false;
-    } on StateError {
+    } on ChannelNotFound {
       return false; // a part is gone
     }
     var cidOk = true;
