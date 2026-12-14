@@ -1,0 +1,40 @@
+# gitleaks configuration for Mnemos.
+# Default rules plus project-specific ones. See docs/INVARIANTS.md.
+title = "mnemos"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "telegram-api-hash"
+description = "Telegram api_hash (32 hex chars) next to an api_hash key"
+regex = '''(?i)api[_-]?hash["'\s:=]{1,6}["']?([0-9a-f]{32})\b'''
+secretGroup = 1
+keywords = ["api_hash", "apihash", "api-hash"]
+
+[[rules]]
+id = "telegram-api-id"
+description = "Telegram api_id value next to an api_id key"
+regex = '''(?i)\bapi[_-]?id["'\s:=]{1,6}["']?([0-9]{5,10})\b'''
+secretGroup = 1
+keywords = ["api_id", "apiid", "api-id"]
+
+[[rules]]
+id = "telegram-bot-token"
+description = "Telegram bot token"
+regex = '''\b([0-9]{8,10}:AA[0-9A-Za-z_-]{33})\b'''
+secretGroup = 1
+keywords = [":aa"]
+
+[[rules]]
+id = "mnemos-recovery-phrase"
+description = "Possible 24-word recovery phrase in a recovery/mnemonic assignment"
+regex = '''(?i)(recovery|mnemonic|seed)[_-]?(phrase|words|key)?["'\s:=]{1,6}["']((?:[a-z]{3,8}\s+){23}[a-z]{3,8})["']'''
+secretGroup = 3
+keywords = ["recovery", "mnemonic", "seed"]
+
+[allowlist]
+description = "Specs describe formats with placeholder values"
+paths = [
+  '''^LICENSE$''',
+]
