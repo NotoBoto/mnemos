@@ -4,6 +4,10 @@
 # The archives and SHA256SUMS are uploaded as workflow artifacts. They become the
 # pre-release "tdlib-<short commit>" by hand, after the owner's approval (publishing),
 # and the checksums are committed to tools/tdlib.sha256 (tools/fetch_tdlib.sh checks them).
+# No pull_request trigger: a cache saved on a stage-* branch is not visible to the
+# pull request's merge ref (or to main), so a PR run would rebuild everything (~2 h).
+# The stage branch has already built it on push. The push to main after the merge
+# rebuilds once and fills the cache that later branches start from.
 # Security rules: docs/INVARIANTS.md #27 — actions pinned by SHA, read-only token, no secrets.
 name: TDLib
 
@@ -11,11 +15,6 @@ on:
   push:
     # stage-* too: a stage branch builds TDLib before its pull request exists.
     branches: [main, 'stage-*']
-    paths:
-      - tools/tdlib.version
-      - tools/tdlib/**
-      - .github/workflows/tdlib.yml
-  pull_request:
     paths:
       - tools/tdlib.version
       - tools/tdlib/**
