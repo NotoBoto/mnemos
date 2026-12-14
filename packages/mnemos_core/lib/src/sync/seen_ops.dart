@@ -42,18 +42,35 @@ final class SeenOps {
     return e.$2.isEmpty ? e.$1 : e.$2.last;
   }
 
-  /// Missing numbers below the highest seen, per device (SYNC-5.5-g).
-  Map<String, List<int>> gaps() {
+  /// Missing numbers below the highest seen, per device (SYNC-5.5-g), at
+  /// most [limit] per device (a jump of 2^60 must not take forever).
+  Map<String, List<int>> gaps({int limit = 1000}) {
     final out = <String, List<int>>{};
-    _byDev.forEach((dev, e) {
-      if (e.$2.isEmpty) return;
-      final missing = <int>[];
-      for (var s = e.$1 + 1; s < e.$2.last; s++) {
-        if (!e.$2.contains(s)) missing.add(s);
-      }
+    for (final dev in _byDev.keys) {
+      final missing = _gaps(dev, limit);
       if (missing.isNotEmpty) out[dev] = missing;
-    });
+    }
     return out;
+  }
+
+  /// The first [limit] missing numbers of [dev].
+  List<int> gapsOf(Uint8List dev, {int limit = 1000}) =>
+      _gaps(hexOf(dev), limit);
+
+  List<int> _gaps(String dev, int limit) {
+    final e = _byDev[dev];
+    if (e == null || e.$2.isEmpty) return const [];
+    final missing = <int>[];
+    // Walk the extras: the numbers between them are missing.
+    var next = e.$1 + 1;
+    for (final x in e.$2) {
+      for (var s = next; s < x && missing.length < limit; s++) {
+        missing.add(s);
+      }
+      if (missing.length >= limit) break;
+      next = x + 1;
+    }
+    return missing;
   }
 
   /// `[[dev, N, [extra…]]…]` sorted by dev (SYNC-5.5-s).

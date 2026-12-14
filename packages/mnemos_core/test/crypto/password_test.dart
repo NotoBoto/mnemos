@@ -155,10 +155,20 @@ void main() {
       }
     });
 
-    test('long input is bounded in time', () {
+    // Bounded by construction, not by wall-clock time: only the first 100
+    // code points are scored, so 2000 characters cost the same as 100. The
+    // speed itself is measured for the performance budget, not asserted
+    // here (a hard time limit fails at random on a loaded CI runner).
+    test('long input is bounded (scored on the first 100 code points)', () {
+      final long = estimatePasswordStrength('ab1!' * 500);
+      final head = estimatePasswordStrength('ab1!' * 25);
+      expect(long.guesses, head.guesses);
+      expect(long.score, head.score);
+      expect(long.matches.last.j, lessThan(100));
+      // Order-of-magnitude guard only: a blow-up would take minutes.
       final sw = Stopwatch()..start();
       estimatePasswordStrength('ab1!' * 500);
-      expect(sw.elapsedMilliseconds, lessThan(3000));
+      expect(sw.elapsedMilliseconds, lessThan(30000));
     });
   });
 

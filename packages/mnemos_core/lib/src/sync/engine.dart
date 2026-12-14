@@ -42,6 +42,11 @@ final class ChannelMessage {
 /// Loads and decrypts a journal block (type-4 object) and returns its
 /// plaintext `gzip(CBOR([op…]))` (stage 2d: download by msg ids, check
 /// `part_hash`, decrypt with `fk`).
+///
+/// Contract: a [MnemosCryptoException] means the block failed its integrity
+/// check (`part_hash`, decryption): the record is skipped as not authentic.
+/// Any other exception is treated as transient (network, cache): it escapes
+/// [SyncEngine.ingest], the position does not move and the caller retries.
 typedef JournalBlockLoader = Future<Uint8List> Function(JournalBlockRef ref);
 
 /// Why apply stopped. The position stays before the message; feed the same
@@ -100,14 +105,39 @@ abstract final class _Rec {
   static const retry = 2;
 }
 
-/// Most operations in one record (also bounds the CBOR item count).
+/// Most operations in one record.
 const int maxOpsPerRecord = 2000;
+
+/// Most CBOR items in the operations of one record: half the decoder limit
+/// ([CborLimits.maxItems]), so every record this code writes can be read.
+const int maxItemsPerRecord = CborLimits.maxItems ~/ 2;
+
+/// Most CBOR bytes of the operations of one record: half the block limit.
+const int maxOpBytesPerRecord = maxBlockPlainBytes ~/ 2;
+
+/// Number of CBOR data items in [v] (map keys included), as the decoder
+/// counts them for [CborLimits.maxItems].
+int cborItemCount(Object? v) => switch (v) {
+  Uint8List() => 1, // a byte string is one item, not a list
+  final Map<Object?, Object?> m =>
+    1 +
+        m.entries.fold(
+          0,
+          (n, e) => n + cborItemCount(e.key) + cborItemCount(e.value),
+        ),
+  final List<Object?> l => 1 + l.fold(0, (n, e) => n + cborItemCount(e)),
+  _ => 1,
+};
 
 /// SYNC-6.6-a: an unchecked checkpoint is due after this many operations.
 const int checkpointEvery = 1000;
 
 /// SYNC-5.5-g: a gap is reported when not closed after this many seconds.
 const int gapWarningSeconds = 600;
+
+/// Missing seq numbers tracked per record: a huge jump (bug or forgery by a
+/// JK holder) must not stall ingest; the warning only needs the first ones.
+const int maxTrackedGaps = 1000;
 
 final class SyncEngine {
   SyncEngine({
@@ -165,6 +195,8 @@ final class SyncEngine {
   /// after the rebuild makes the profile read-only.
   void resetForRebuild() {
     _tx(() {
+      // The checkpoint that failed: failing again after this rebuild is final.
+      _sql.setLocal('rebuilt_for', _sql.local('mismatch_at'));
       clearSyncedState(_db);
       _sql.setLocal('last_journal_msg', null);
       _sql.setLocal('ops_since_checkpoint', null);
@@ -200,11 +232,7 @@ final class SyncEngine {
     if (kv < min) {
       // CRYPTO-4.5-e: an old-version record after a winning rotation. If it
       // is our own, it is not confirmed: re-seal and resend (SYNC-4.1-e).
-      _sql.exec(
-        'UPDATE pending_records SET state = ?, sent_msg_id = NULL '
-        'WHERE sent_msg_id = ?',
-        [_Rec.retry, m.id],
-      );
+      _retryIfOwn(m, text, kv);
       return _skip(m, 'key_version $kv older than $min');
     }
     if (kv > min || !_keys.hasVersion(kv)) {
@@ -221,29 +249,15 @@ final class SyncEngine {
       return _skip(m, 'not authentic');
     }
 
-    // ---- decode (SYNC-4.4-a); anything not understood stops ----------
-    JournalRecord record;
-    List<Op> ops;
+    // ---- decode the record (SYNC-4.4-a) --------------------------------
+    final JournalRecord record;
     try {
       record = decodeRecordPayload(payload);
-      if (record.block != null) {
-        final loader = _blockLoader;
-        if (loader == null) {
-          throw const RecordFormatException('no block loader');
-        }
-        ops = decodeBlockPlaintext(await loader(record.block!));
-      } else {
-        ops = record.ops!;
-      }
     } on RecordFormatException catch (e) {
       return _stopReadOnly(e.message);
     }
-    final unknown = ops.whereType<UnknownOp>().firstOrNull;
-    if (unknown != null) {
-      return _stopReadOnly('unknown operation ${unknown.type}');
-    }
 
-    // ---- duplicates and retired devices (5.1, 5.5) --------------------
+    // ---- duplicates and retired devices first (5.1, 5.5) --------------
     final seen = seenOps;
     final own = bytesEqual(record.dev, _deviceId);
     if (seen.contains(record.dev, record.seq)) {
@@ -257,6 +271,36 @@ final class SyncEngine {
     )) {
       _tx(() => _advance(m.id));
       return const Skipped('retired device');
+    }
+
+    // ---- operations; anything not understood stops (SYNC-4.2-u) -------
+    List<Op> ops;
+    final block = record.block;
+    if (block != null) {
+      final loader = _blockLoader;
+      if (loader == null) {
+        throw StateError('a journal block needs a JournalBlockLoader');
+      }
+      final Uint8List plain;
+      try {
+        plain = await loader(block);
+      } on MnemosCryptoException {
+        return _skip(m, 'journal block not authentic');
+      }
+      try {
+        if (plain.length != block.size) {
+          throw const RecordFormatException('journal block size mismatch');
+        }
+        ops = decodeBlockPlaintext(plain);
+      } on RecordFormatException catch (e) {
+        return _stopReadOnly(e.message);
+      }
+    } else {
+      ops = record.ops!;
+    }
+    final unknown = ops.whereType<UnknownOp>().firstOrNull;
+    if (unknown != null) {
+      return _stopReadOnly('unknown operation ${unknown.type}');
     }
 
     // ---- checkpoints (SYNC-6.6-b): compare before this record --------
@@ -319,12 +363,42 @@ final class SyncEngine {
       _sql.setLocal('last_checkpoint_ok', upto);
       return null;
     }
-    if (_sql.local('mismatch_at') == at) {
+    if (_sql.local('mismatch_at') == at && _sql.local('rebuilt_for') == at) {
       // Rebuilt and the same checkpoint still differs: read-only (6.6).
       return _stopReadOnly('state_hash mismatch after rebuild');
     }
     _sql.setLocal('mismatch_at', at);
     return const Stopped(StopReason.hashMismatch, 'state_hash mismatch');
+  }
+
+  /// Finds our own record among rejected old-version ones: by the message id
+  /// the transport reported or, when that id is unknown (crash before
+  /// `onSendSucceeded`, rebuild), by opening it with the old JK.
+  void _retryIfOwn(ChannelMessage m, String text, int kv) {
+    _sql.exec(
+      'UPDATE pending_records SET state = ?, sent_msg_id = NULL '
+      'WHERE sent_msg_id = ?',
+      [_Rec.retry, m.id],
+    );
+    if (_sql.changes > 0 || !_keys.hasVersion(kv)) return;
+    try {
+      final r = decodeRecordPayload(
+        EnvelopeCodec(
+          _crypto,
+          _keys,
+        ).openJournal(text, storageId: _storageId, minKeyVersion: kv),
+      );
+      if (!bytesEqual(r.dev, _deviceId)) return;
+      _sql.exec(
+        'UPDATE pending_records SET state = ?, sent_msg_id = NULL '
+        'WHERE seq = ?',
+        [_Rec.retry, r.seq],
+      );
+    } on MnemosCryptoException {
+      // Not authentic: nothing of ours.
+    } on RecordFormatException {
+      // Not readable: nothing of ours.
+    }
   }
 
   void _advance(int msgId) => _sql.setMeta('applied_upto_msg', msgId);
@@ -366,7 +440,7 @@ final class SyncEngine {
 
   void _trackGaps(SeenOps seen, Uint8List dev, int seq, int date) {
     _sql.exec('DELETE FROM seq_gaps WHERE dev = ? AND seq = ?', [dev, seq]);
-    final missing = seen.gaps()[hexOf(dev)] ?? const <int>[];
+    final missing = seen.gapsOf(dev, limit: maxTrackedGaps);
     for (final s in missing) {
       _sql.exec(
         'INSERT OR IGNORE INTO seq_gaps(dev, seq, since_date) VALUES (?, ?, ?)',
@@ -402,7 +476,17 @@ final class SyncEngine {
 
   /// Queues own operations (plaintext in the encrypted local database,
   /// CRYPTO-4.5-f / SYNC-4.1-e). They are sealed only when sent.
+  /// An operation too large for one record ([maxItemsPerRecord],
+  /// [maxOpBytesPerRecord]) is refused with [ArgumentError]: the caller
+  /// splits it (for example a `packs.repack` into several packs).
   void enqueue(List<KnownOp> ops, {required int nowMs}) {
+    for (final op in ops) {
+      final c = op.toCbor();
+      if (cborItemCount(c) > maxItemsPerRecord - 16 ||
+          cborEncode(c).length > maxOpBytesPerRecord) {
+        throw ArgumentError('operation ${op.type} is too large for a record');
+      }
+    }
     _tx(() {
       for (final op in ops) {
         _sql.exec('INSERT INTO pending_ops(op, queued_at) VALUES (?, ?)', [
@@ -430,12 +514,27 @@ final class SyncEngine {
     if (!caughtUp || readOnly || needsPassword) return null;
     var rec = _sql.one('SELECT * FROM pending_records ORDER BY seq LIMIT 1');
     if (rec == null) {
-      final pending = _sql.select(
-        'SELECT local_id FROM pending_ops WHERE seq IS NULL ORDER BY local_id '
-        'LIMIT ?',
+      final candidates = _sql.select(
+        'SELECT local_id, op FROM pending_ops WHERE seq IS NULL '
+        'ORDER BY local_id LIMIT ?',
         [maxOpsPerRecord],
       );
-      if (pending.isEmpty) return null;
+      if (candidates.isEmpty) return null;
+      // Bounded so every reader can decode it (CBOR item and size limits).
+      final pending = <Map<String, Object?>>[];
+      var items = 0, bytes = 0;
+      for (final r in candidates) {
+        final b = r['op']! as Uint8List;
+        final n = cborItemCount(cborDecode(b));
+        if (pending.isNotEmpty &&
+            (items + n > maxItemsPerRecord ||
+                bytes + b.length > maxOpBytesPerRecord)) {
+          break;
+        }
+        pending.add(r);
+        items += n;
+        bytes += b.length;
+      }
       final seq = _lastSeq + 1;
       _tx(() {
         for (final r in pending) {

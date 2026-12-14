@@ -269,7 +269,7 @@ final Map<String, List<Field>> opSchemas = {
   'setting.set': [
     _text('scope', oneOf: {'app', 'profile'}),
     _text('key'),
-    const Field('value', FieldKind.any, optional: true),
+    const Field('value', FieldKind.any, optional: true, nullable: true),
   ],
   'object.gc': [_id('object_id')],
   'keys.update': [_uint('key_version', min: 1), _key('keys_hash')],

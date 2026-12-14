@@ -45,6 +45,49 @@ void main() {
     a.enterPassword(); // the rotating device holds its new MK
   }
 
+  test('own record rejected after a rotate is found without its msg id (SYNC-4.1-e)', () async {
+    final x = net.id();
+    b.enqueue([folder(x, null, 'гонка')]);
+    final out = b.engine.nextOutgoing(caughtUp: true, nowMs: 0)!;
+    await rotateOnA(); // the rotation lands first
+    // b's record lands after it; b crashed before onSendSucceeded, so the
+    // engine does not know its msg id.
+    net.post(out.text);
+    await b.pull();
+    expect(b.stopped?.reason, StopReason.needsPassword);
+    b.enterPassword();
+    await b.settle();
+    await a.settle();
+    expect(b.engine.pendingOps(), isEmpty, reason: 'resent and confirmed');
+    expect(nodeRow(a.engine.sql, x), isNotNull);
+    expect(a.engine.seenOps.contains(b.deviceId, out.seq), isTrue);
+  });
+
+  test(
+    'rotation rules in apply: sealed version and two rotates (CRYPTO-4.5-d)',
+    () async {
+      final rules = rulesFor(1, a.engine.sql, crypto);
+      ApplyContext ctx(int sealed) => ApplyContext(
+        msgId: net.top + 1,
+        date: net.clock,
+        dev: a.deviceId,
+        sealedKeyVersion: sealed,
+      );
+      KnownOp rot(int v) =>
+          op('keys.rotate', {'new_version': v, 'keys_hash': net.bytes(32)});
+      // Sealed with a version other than the current one: no effect.
+      rules.apply(rot(2), ctx(2));
+      expect(a.engine.keyVersion, 1);
+      // The first rotate to current+1 wins; a second one to the same
+      // version, or one sealed with the version it replaced, is empty.
+      rules.apply(rot(2), ctx(1));
+      expect(a.engine.keyVersion, 2);
+      rules.apply(rot(2), ctx(1));
+      rules.apply(rot(3), ctx(1));
+      expect(a.engine.keyVersion, 2);
+    },
+  );
+
   test(
     'offline device with unsent ops during keys.rotate loses nothing',
     () async {
@@ -145,36 +188,33 @@ void main() {
     },
   );
 
-  test(
-    'keys.rotate sealed with the old version does not win (CRYPTO-4.5-d)',
-    () async {
-      await rotateOnA();
-      // A stale device announces a rotation to 3 sealed with v1: rejected
-      // before apply (older than the current version).
-      final rot = JournalRecord(
-        dev: c.deviceId,
-        seq: 9,
-        at: 0,
-        ops: [
-          op('keys.rotate', {'new_version': 3, 'keys_hash': net.bytes(32)}),
-        ],
-      );
-      final ring = net.ringFor(1);
-      net.post(
-        envelopeToText(
-          EnvelopeFormat.journalPrefix,
-          sealEnvelope(
-            crypto: crypto,
-            key: ring.journalKey(1),
-            keyVersion: 1,
-            plaintext: padJournalPayload(encodeRecordPayload(rot)),
-            ad: EnvelopeCodec.journalAd(1, net.storageId),
-          ),
+  test('keys.rotate sealed with an old version is rejected before apply (CRYPTO-4.5-e)', () async {
+    await rotateOnA();
+    // A stale device announces a rotation to 3 sealed with v1: rejected
+    // before apply (older than the current version).
+    final rot = JournalRecord(
+      dev: c.deviceId,
+      seq: 9,
+      at: 0,
+      ops: [
+        op('keys.rotate', {'new_version': 3, 'keys_hash': net.bytes(32)}),
+      ],
+    );
+    final ring = net.ringFor(1);
+    net.post(
+      envelopeToText(
+        EnvelopeFormat.journalPrefix,
+        sealEnvelope(
+          crypto: crypto,
+          key: ring.journalKey(1),
+          keyVersion: 1,
+          plaintext: padJournalPayload(encodeRecordPayload(rot)),
+          ad: EnvelopeCodec.journalAd(1, net.storageId),
         ),
-      );
-      ring.dispose();
-      await a.pull();
-      expect(a.engine.keyVersion, 2);
-    },
-  );
+      ),
+    );
+    ring.dispose();
+    await a.pull();
+    expect(a.engine.keyVersion, 2);
+  });
 }
