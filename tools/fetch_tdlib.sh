@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Downloads the pinned TDLib build (tools/tdlib.version) from the GitHub pre-release
-# "tdlib-<short commit>", checks every archive against tools/tdlib.sha256 (committed,
+# Downloads the pinned TDLib build (tools/tdlib.version) from the GitHub pre-release named
+# in tools/tdlib.inputs ("release <tag>"), checks every archive against tools/tdlib.sha256 (committed,
 # so a replaced release asset is rejected) and puts the libraries where the
 # mnemos_tdlib plugin bundles them. Binaries are never committed (.gitignore).
 #
@@ -14,7 +14,8 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 # eval, not source <(...): macOS ships bash 3.2 (apple.yml runs this there).
 eval "$(grep -E '^TDLIB_(VERSION|COMMIT)=[0-9a-f.]+$' "$root/tools/tdlib.version")"
-tag="tdlib-${TDLIB_COMMIT:0:7}"
+tag="$(awk '$1 == "release" { print $2 }' "$root/tools/tdlib.inputs")"
+tag="${tag:-tdlib-${TDLIB_COMMIT:0:7}}"
 base_url="https://github.com/NotoBoto/mnemos/releases/download/$tag"
 sums="$root/tools/tdlib.sha256"
 plugin="$root/packages/mnemos_tdlib"
@@ -22,6 +23,25 @@ plugin="$root/packages/mnemos_tdlib"
 [ $# -gt 0 ] || { sed -n '2,11p' "$0"; exit 2; }
 targets=("$@")
 [ "${targets[*]}" = all ] && targets=(android windows linux apple web)
+
+# True if every library file of a target is in place (the stamp alone is not enough:
+# a library may have been deleted, for example by flutter clean or by hand).
+installed() {
+  local f
+  case "$1" in
+    android) for f in arm64-v8a armeabi-v7a x86_64; do
+               [ -s "$plugin/android/src/main/jniLibs/$f/libtdjson.so" ] || return 1
+             done ;;
+    windows) [ -s "$plugin/windows/bin/tdjson.dll" ] ;;
+    linux) [ -s "$plugin/linux/lib/libtdjson.so" ] ;;
+    apple) for f in ios macos; do
+             [ -d "$plugin/$f/Frameworks/tdjson.xcframework" ] || return 1
+             [ -f "$plugin/$f/Frameworks/tdjson.xcframework/Info.plist" ] || return 1
+           done ;;
+    web) [ -s "$root/web/vendor/tdweb/tdweb.js" ] &&
+         [ -n "$(ls "$root/web/vendor/tdweb"/*.wasm 2>/dev/null)" ] ;;
+  esac
+}
 
 sha256() {
   if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1
@@ -40,7 +60,7 @@ for target in "${targets[@]}"; do
   [ -n "$expected" ] || { echo "fetch_tdlib: no checksum for $archive in $sums" >&2; exit 1; }
 
   stamp="$plugin/.tdlib-$target.sha256"
-  if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$expected" ]; then
+  if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$expected" ] && installed "$target"; then
     echo "TDLib $TDLIB_VERSION ($target): already in place"
     continue
   fi

@@ -106,8 +106,9 @@ tools/                       # служебные скрипты
 | iOS device + simulator | macos-latest | то же | `tdjson.xcframework` |
 | Web (tdweb) | ubuntu-latest | `example/web/` (emsdk той версии, что требует TDLib) | `tdweb` (js + wasm) |
 
-- [x] Кэш по хэшу `tdlib.version`: повторно не собирать. *Ключ кэша — хэш `tdlib.version` и скриптов сборки цели. Кэш ветки `stage-*` не виден `main` и PR, поэтому при промахе кэша цель берётся из пре-релиза (`tools/tdlib/from-release.sh`), если её входы совпадают с `tools/tdlib.inputs` и SHA-256 — с `tools/tdlib.sha256`; иначе собирается. Полная сборка — одна на изменение входов цели.*
-- [ ] Результат публикуется как **пре-релиз GitHub** `tdlib-<коммит>` с архивами по платформам и `SHA256SUMS`. Создание релиза — после «да» пользователя (это публикация). *Сделано: `tdlib-b04fce4`, суммы закоммичены в `tools/tdlib.sha256`.*
+- [x] Кэш по хэшу `tdlib.version`: повторно не собирать. *Ключ кэша — id входов сборки цели (`tools/tdlib/inputs.sh`: `tdlib.version`, `common.sh`, `build-<цель>.sh`, `deps.sh`, `package.sh`, `runners.txt`, тексты лицензий). Кэш ветки `stage-*` не виден `main` и PR, поэтому при промахе кэша цель берётся из пре-релиза (`tools/tdlib/from-release.sh`), если её входы совпадают с `tools/tdlib.inputs` и SHA-256 — с `tools/tdlib.sha256`; иначе собирается. Полная сборка — одна на изменение входов цели.*
+- [x] Результат публикуется как **пре-релиз GitHub** `tdlib-<коммит>` с архивами по платформам и `SHA256SUMS`. Создание релиза — после «да» пользователя (это публикация). *Сделано: `tdlib-b04fce4`, суммы закоммичены в `tools/tdlib.sha256`, входы — в `tools/tdlib.inputs`.*
+- [x] **Порядок перевыпуска TDLib** (шапка `tdlib.yml`): новый коммит TDLib или новые скрипты при том же коммите дают новые id входов → сборка → **новый** пре-релиз (`tdlib-<коммит>` или `tdlib-<коммит>-r<N>`) после «да» пользователя → коммит сумм, id и строки `release <тег>` в `tools/tdlib.inputs`. Существующий релиз никогда не перезаписывается. Образ раннера и версии пакетов в id не входят: для них — ручной запуск с `ignore_cache` и `force_build`.
 - [x] Время сборок записать в `PROGRESS.md` (это важно для лимитов и терпения).
 
 ### 9. Плагин `mnemos_tdlib`
@@ -138,16 +139,16 @@ tools/                       # служебные скрипты
   - тесты `mnemos_core` (Linux, libsodium из apt);
   - сборка APK (debug), Windows (release), Linux (release) — со скачиванием TDLib из релиза; веб-страница — `npm ci`, сборка, тесты.
 - [x] **Безопасность workflow** (добавлено 14.12.2026 по ревью): все сторонние actions закреплены по SHA коммита; `permissions: contents: read` по умолчанию; никогда `pull_request_target`; секреты (`api_id`/`api_hash`, позже ключ подписи) — только в environments с ручным одобрением; запуски из форков секретов не получают.
-- [x] `apple.yml` — **только вручную** (`workflow_dispatch`): сборка macOS и iOS (`--no-codesign`). Экономия не нужна (репозиторий публичный), но сборки долгие. *Скачивание TDLib добавлено; запустить можно только после слияния в `main`.*
+- [x] `apple.yml` — **только вручную** (`workflow_dispatch`): сборка macOS и iOS (`--no-codesign`). Экономия не нужна (репозиторий публичный), но сборки долгие. *Скачивание TDLib добавлено; **запуск — после слияния** в `main`.*
 - [x] Значок статуса CI в README.
 
 ---
 
 ## Критерии готовности
 
-- [ ] Репозиторий `NotoBoto/mnemos` существует, `main` зелёный в CI.
+- [ ] Репозиторий `NotoBoto/mnemos` существует, `main` зелёный в CI. *Проверить после слияния PR #4.*
 - [x] Приложение на Windows и на телефоне показывает версии TDLib, libsodium, SQLCipher и «шифрование: ок».
-- [ ] CI собирает Android, Windows, Linux, Web; ручной workflow собирает macOS и iOS.
+- [ ] CI собирает Android, Windows, Linux, Web; ручной workflow собирает macOS и iOS. *Android, Windows, Linux, Web — зелёные на ветке; `apple.yml` — после слияния.*
 - [x] `PROGRESS.md` обновлён: версии инструментов, коммит TDLib, время сборок.
 
 ## Риски

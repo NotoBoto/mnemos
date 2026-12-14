@@ -4,14 +4,28 @@
 # The archives and SHA256SUMS are uploaded as workflow artifacts. They become the
 # pre-release "tdlib-<short commit>" by hand, after the owner's approval (publishing),
 # and the checksums are committed to tools/tdlib.sha256 (tools/fetch_tdlib.sh checks them).
-# TDLib is built in full once per change of a target's inputs (tools/tdlib.version,
-# common.sh, build-<target>.sh). A cache saved on a stage-* branch is not visible to a
+# TDLib is built in full once per change of a target's build inputs: the id printed by
+# tools/tdlib/inputs.sh <target> (tools/tdlib.version, common.sh, build-<target>.sh,
+# deps.sh, package.sh, runners.txt, licenses/*.txt); the same id is the cache key. A cache saved on a stage-* branch is not visible to a
 # pull request's merge ref or to main, so on a cache miss a target is first taken from the
 # pre-release (tools/tdlib/from-release.sh): only if its build inputs equal the id in
 # tools/tdlib.inputs (the release was built by these very scripts) and its SHA-256 equals
 # tools/tdlib.sha256. Otherwise it is built. The push to main after a merge thus fills
 # main's cache in minutes, and later branches start from it.
 # No pull_request trigger: the stage branch has already built on push.
+#
+# Not covered by the id (cannot be hashed): updates of the runner images and of the
+# packages deps.sh installs, and the Build step's few lines below. To pick them up, or to
+# rebuild for any other reason, run this workflow with ignore_cache and force_build.
+#
+# Releasing TDLib (each step after the owner's approval):
+#   1. a new TDLib commit, or new scripts for the same commit, give new ids: the workflow
+#      builds the changed targets and uploads the archives, SHA256SUMS and tdlib.inputs;
+#   2. publish them as a NEW pre-release: tdlib-<short commit> for a new commit, otherwise
+#      tdlib-<short commit>-r<N> (r2, r3...). An existing release is never overwritten or
+#      re-uploaded: commits that point at it must keep working;
+#   3. commit SHA256SUMS to tools/tdlib.sha256, and tdlib.inputs plus the line
+#      "release <tag>" to tools/tdlib.inputs (not a build input, so the ids stay valid).
 # Security rules: docs/INVARIANTS.md #27 — actions pinned by SHA, read-only token, no secrets.
 name: TDLib
 
@@ -27,6 +41,10 @@ on:
     inputs:
       ignore_cache:
         description: Skip the cache (to check taking archives from the pre-release)
+        type: boolean
+        default: false
+      force_build:
+        description: Build even if the pre-release matches (with ignore_cache, a full rebuild)
         type: boolean
         default: false
 
@@ -47,7 +65,6 @@ jobs:
           - target: android
             os: ubuntu-24.04
           - target: linux
-            # Oldest supported glibc (MNEMOS_REQUIREMENTS.md §2: Ubuntu 22.04).
             os: ubuntu-22.04
           - target: windows
             os: windows-2025
@@ -55,6 +72,7 @@ jobs:
             os: macos-26
           - target: web
             os: ubuntu-24.04
+    # Must match tools/tdlib/runners.txt (checked below): the runner is a build input.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 300
     defaults:
@@ -69,19 +87,29 @@ jobs:
         id: version
         run: grep -E '^TDLIB_(VERSION|COMMIT)=' tools/tdlib.version | tr 'A-Z' 'a-z' >> "$GITHUB_OUTPUT"
 
+      - name: Build inputs id
+        id: inputs
+        run: |
+          runner="$(awk -v t=${{ matrix.target }} '$1 == t { print $2 }' tools/tdlib/runners.txt)"
+          if [ "$runner" != "${{ matrix.os }}" ]; then
+            echo "::error::matrix runner ${{ matrix.os }} differs from tools/tdlib/runners.txt ($runner)"
+            exit 1
+          fi
+          echo "id=$(bash tools/tdlib/inputs.sh ${{ matrix.target }})" >> "$GITHUB_OUTPUT"
+
       - name: Cache build result
         id: cache
         if: ${{ !inputs.ignore_cache }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out
-          key: tdlib-${{ matrix.target }}-${{ hashFiles('tools/tdlib.version', 'tools/tdlib/common.sh', format('tools/tdlib/build-{0}.sh', matrix.target)) }}
+          key: tdlib-${{ matrix.target }}-${{ steps.inputs.outputs.id }}
 
       - name: Take from the pre-release if built from the same inputs
         id: release
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          if bash tools/tdlib/from-release.sh ${{ matrix.target }} out dist; then
+          if [ "${{ inputs.force_build }}" != true ] && bash tools/tdlib/from-release.sh ${{ matrix.target }} out dist; then
             echo build=false >> "$GITHUB_OUTPUT"
           else
             echo build=true >> "$GITHUB_OUTPUT"
@@ -96,28 +124,9 @@ jobs:
           path: td
           persist-credentials: false
 
-      - name: Install build tools (Android)
-        if: steps.release.outputs.build == 'true' && matrix.target == 'android'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gperf php-cli
-
-      - name: Install build tools (Linux)
-        if: steps.release.outputs.build == 'true' && matrix.target == 'linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang cmake ninja-build gperf libssl-dev zlib1g-dev
-
-      - name: Install build tools (web)
-        if: steps.release.outputs.build == 'true' && matrix.target == 'web'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gperf
-
-      - name: Install build tools (Apple)
-        if: steps.release.outputs.build == 'true' && matrix.target == 'apple'
-        # The scripts need bash >= 4; macOS ships bash 3.2.
-        run: brew install bash gperf coreutils
+      - name: Install build tools
+        if: steps.release.outputs.build == 'true'
+        run: bash tools/tdlib/deps.sh ${{ matrix.target }}
 
       - name: Build
         if: steps.release.outputs.build == 'true'
@@ -135,16 +144,7 @@ jobs:
             tar -tzvf "dist/tdlib-${{ matrix.target }}.tar.gz"
             exit 0
           fi
-          # Licenses of statically linked libraries (tools/tdlib/licenses/README.md).
-          lic=tools/tdlib/licenses
-          case "${{ matrix.target }}" in
-            android|web) cp "$lic/OpenSSL-1.1.txt" out/OPENSSL_LICENSE.txt ;;
-            windows) cp "$lic/OpenSSL-3.txt" out/OPENSSL_LICENSE.txt; cp "$lic/zlib.txt" out/ZLIB_LICENSE.txt ;;
-            apple) cp "$lic/OpenSSL-3.txt" out/OPENSSL_LICENSE.txt ;;
-          esac
-          mkdir -p dist
-          tar -czf "dist/tdlib-${{ matrix.target }}.tar.gz" -C out .
-          tar -tzvf "dist/tdlib-${{ matrix.target }}.tar.gz"
+          bash tools/tdlib/package.sh ${{ matrix.target }} out dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
