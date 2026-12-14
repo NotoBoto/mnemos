@@ -107,7 +107,14 @@ jobs:
       - uses: ./.github/actions/setup-flutter
       - name: Build APK
         working-directory: app
-        run: flutter build apk --debug
+        # Maven Central sometimes answers 429 to GitHub runners; retry with a pause.
+        run: |
+          for attempt in 1 2 3; do
+            flutter build apk --debug && exit 0
+            echo "::warning::APK build attempt $attempt failed; retrying in $((attempt * 90))s"
+            sleep $((attempt * 90))
+          done
+          exit 1
 
   windows:
     name: Build Windows (release)
