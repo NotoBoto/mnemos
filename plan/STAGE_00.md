@@ -146,9 +146,9 @@ tools/                       # служебные скрипты
 
 ## Критерии готовности
 
-- [ ] Репозиторий `NotoBoto/mnemos` существует, `main` зелёный в CI. *Проверить после слияния PR #4.*
+- [x] Репозиторий `NotoBoto/mnemos` существует, `main` зелёный в CI (запуск 49234379934 на `58d4e1b`).
 - [x] Приложение на Windows и на телефоне показывает версии TDLib, libsodium, SQLCipher и «шифрование: ок».
-- [ ] CI собирает Android, Windows, Linux, Web; ручной workflow собирает macOS и iOS. *Android, Windows, Linux, Web — зелёные на ветке; `apple.yml` — после слияния.*
+- [x] CI собирает Android, Windows, Linux, Web; ручной workflow собирает macOS и iOS (`apple.yml`, запуск 49234454646 с `main`: обе сборки зелёные).
 - [x] `PROGRESS.md` обновлён: версии инструментов, коммит TDLib, время сборок.
 
 ## Риски
