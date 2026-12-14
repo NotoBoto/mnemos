@@ -7,7 +7,7 @@
 **Прочитать перед началом:** `docs/CRYPTO_SPEC.md` (разделы 2, 5), `docs/SHARING_SPEC.md` (разделы 2, 9.1.1), `docs/MNEMOS_REQUIREMENTS.md` (разделы 3, 6).
 
 **Что нужно от пользователя:**
-- **`api_id` и `api_hash`** с my.telegram.org (пользователь получает их сам; Claude вводить данные входа на сайте не может). Хранятся в `secrets/telegram.json` (в `.gitignore`), в приложение передаются через `--dart-define-from-file`. В секреты GitHub — с согласия пользователя.
+- **`api_id` и `api_hash`** с my.telegram.org (пользователь получает их сам; Claude вводить данные входа на сайте не может). Хранятся в `telegram.json` в папке секретов по постоянному пути (`MNEMOS_SECRETS`, см. подготовку; не в репозитории и не в worktree), в приложение передаются через `--dart-define-from-file`. В секреты GitHub — с согласия пользователя.
 - Вход в **тестовый аккаунт** на ПК и телефоне: номер, код, пароль 2FA вводит пользователь.
 - Для проверки 10 второй аккаунт (получатель) берётся на **тестовых серверах Telegram** (проверка 18): номер `99966XYYYY`, код — номер DC пять раз. Нужны адреса тестовых DC из панели my.telegram.org (пользователь копирует их сам). Ручная проверка на боевых серверах со вторым аккаунтом — по желанию пользователя.
 - Для проверки 20 — два аккаунта тестовых серверов (как в проверке 10). **Второй тестовый аккаунт на боевых серверах** понадобится позже, для ручной проверки зеркала в этапе 7 (сессия 7d); заранее сказать пользователю.
@@ -18,7 +18,8 @@
 ## Подготовка (начало 1a)
 
 - [ ] Экран «Лаборатория» в `app/lib/dev/lab/` (доступен только в debug-сборке): список проверок, кнопка «запустить», вывод лога и цифр.
-- [ ] Минимальный вход в Telegram через TDLib: `setTdlibParameters` (`database_directory` в папке приложения, `use_file_database`, `use_secret_chats=false`, свой `api_id`), `setAuthenticationPhoneNumber` → `checkAuthenticationCode` → `checkAuthenticationPassword`. Простые поля ввода, без красоты.
+- [ ] **Секреты и данные TDLib вне worktree** (решено 14.12.2026, `plan/README.md`, раздел 4): переменная окружения пользователя `MNEMOS_SECRETS` указывает на постоянную папку секретов (по умолчанию `%LOCALAPPDATA%\mnemos-dev\secrets`: `telegram.json`, `test_accounts.json`); скрипты и сборки (`--dart-define-from-file`) читают её, а не `secrets/` внутри checkout. Перенести туда текущие файлы из `C:\dev\mnemos\secrets` (с согласия пользователя). Данные TDLib debug-сборок и «Лаборатории» — в `%LOCALAPPDATA%\mnemos-dev\tdlib-data\<аккаунт>` (папка по `user_id`, ключ базы TDLib — в secure storage, как раньше), чтобы новый worktree не требовал копирования секретов и повторного входа. Папка `secrets/` остаётся в `.gitignore` как запасной путь.
+- [ ] Минимальный вход в Telegram через TDLib: `setTdlibParameters` (`database_directory` в `%LOCALAPPDATA%\mnemos-dev\tdlib-data\<аккаунт>` для debug-сборок, `use_file_database`, `use_secret_chats=false`, свой `api_id`), `setAuthenticationPhoneNumber` → `checkAuthenticationCode` → `checkAuthenticationPassword`. Простые поля ввода, без красоты.
 - [ ] Ключ базы TDLib: случайный, хранится через `flutter_secure_storage` (проверяет заодно, что secure storage работает на Windows и Android).
 - [ ] Все проверки работают в **отдельном тестовом канале** «Mnemos Lab», который создаётся проверкой 2 и удаляется в конце этапа (спросить пользователя).
 - [ ] «Лаборатория» перед любым действием сверяет `user_id` с белым списком `secrets/test_accounts.json` и отказывается работать с другим аккаунтом.
