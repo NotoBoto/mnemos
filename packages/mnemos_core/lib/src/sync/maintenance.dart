@@ -26,8 +26,14 @@ const int clockToleranceSeconds = 3600;
 /// SYNC-7.2-a: an object without references waits this long before GC.
 const int gcDelaySeconds = 30 * 24 * 3600;
 
-/// SYNC-5.7-b: default trash term (profile setting `trash_days`).
+/// SYNC-8-b: default trash term (profile setting `trash_days`).
 const int defaultTrashDays = 30;
+
+/// SYNC-8-b: the only accepted `trash_days` values; 0 = «не очищать».
+const Set<int> allowedTrashDays = {0, 7, 30, 60, 90};
+
+/// SYNC-8-b: the `trash_days` value meaning «не очищать».
+const int trashNeverPurge = 0;
 
 /// `device.seen` is sent at most this often (4.2: once a day).
 const int deviceSeenEverySeconds = 24 * 3600;
@@ -57,10 +63,19 @@ final class SyncedSettings {
   KnownOp setOp(String scope, String key, Object? value) =>
       KnownOp('setting.set', {'scope': scope, 'key': key, 'value': ?value});
 
-  /// Trash term in days (SYNC-5.7-b).
+  /// Trash term in days, or [trashNeverPurge] (SYNC-8-b). A value outside
+  /// [allowedTrashDays] reads as not set: [defaultTrashDays] on every device.
   int get trashDays {
     final v = get('profile', 'trash_days');
-    return v is int && v > 0 ? v : defaultTrashDays;
+    return v is int && allowedTrashDays.contains(v) ? v : defaultTrashDays;
+  }
+
+  /// `setting.set` of the trash term; only [allowedTrashDays] are offered.
+  KnownOp trashDaysOp(int days) {
+    if (!allowedTrashDays.contains(days)) {
+      throw ArgumentError.value(days, 'days', 'not one of $allowedTrashDays');
+    }
+    return setOp('profile', 'trash_days', days);
   }
 }
 
@@ -120,9 +135,11 @@ final class Maintenance {
   };
 
   /// Nodes put in the trash directly (children follow their folder) whose
-  /// term has passed (7.1, SYNC-5.7-b).
+  /// term has passed (7.1, SYNC-5.7-b). None with «не очищать» (SYNC-8-b).
   List<Uint8List> purgeCandidates(int nowSeconds) {
-    final limit = nowSeconds - settings.trashDays * 24 * 3600;
+    final days = settings.trashDays;
+    if (days == trashNeverPurge) return const [];
+    final limit = nowSeconds - days * 24 * 3600;
     final pending = _pending('node.purge', 'node_id');
     return [
       for (final r in engine.sql.select(

@@ -88,21 +88,69 @@ void main() {
       expect(await deletions(a, now), ['node.purge']);
       await a.settle();
       expect(nodeRow(a.engine.sql, f)!['purged'], 1);
-      // A shorter term from the profile setting (SYNC-8-a).
+      // A shorter term from the profile setting (SYNC-8-a, SYNC-8-b).
       final g = net.id();
       await b.run([
-        SyncedSettings(b.engine).setOp('profile', 'trash_days', 2),
+        SyncedSettings(b.engine).trashDaysOp(7),
         folder(g, null, 'ещё'),
         op('node.trash', {'node_id': g}),
       ]);
       await a.pull();
-      expect(m(a).settings.trashDays, 2);
-      net.clock += 3 * day;
+      expect(m(a).settings.trashDays, 7);
+      net.clock += 6 * day;
+      trust(a);
+      expect(await deletions(a, net.clock), isEmpty);
+      net.clock += 2 * day;
       trust(a);
       expect(await deletions(a, net.clock), ['node.purge']);
       await a.settle();
       await b.pull();
       expect(a.hash, b.hash);
+    });
+
+    test('trash term: only 7/30/60/90 or «не очищать»; anything else reads '
+        'as 30 everywhere (SYNC-8-b)', () async {
+      final s = SyncedSettings(a.engine);
+      expect(s.trashDays, defaultTrashDays);
+      for (final bad in [2, -1, 31, 1000]) {
+        expect(() => s.trashDaysOp(bad), throwsArgumentError);
+      }
+      final f = net.id();
+      await a.run([
+        s.trashDaysOp(trashNeverPurge),
+        folder(f, null, 'навсегда'),
+        op('node.trash', {'node_id': f}),
+      ]);
+      expect(s.trashDays, trashNeverPurge);
+      // «не очищать»: no purge by term even after a year.
+      net.clock += 400 * day;
+      trust(a);
+      expect(await deletions(a, net.clock), isEmpty);
+      // Manual delete forever still works.
+      final g = net.id();
+      await a.run([
+        folder(g, null, 'вручную'),
+        op('node.trash', {'node_id': g}),
+        op('node.purge', {'node_id': g}),
+      ]);
+      expect(nodeRow(a.engine.sql, g)!['purged'], 1);
+      // A value outside the list (an older or foreign client) is stored by
+      // apply as is but read as the default on every device.
+      for (final odd in <Object>[45, '30', true]) {
+        await b.run([
+          SyncedSettings(b.engine).setOp('profile', 'trash_days', odd),
+        ]);
+        await a.pull();
+        expect(s.trashDays, defaultTrashDays);
+        expect(SyncedSettings(b.engine).trashDays, defaultTrashDays);
+        expect(a.hash, b.hash);
+      }
+      // Back from «не очищать» to a term: what waits in the trash longer
+      // than the term goes at once (counted from trashed_at).
+      trust(a);
+      expect(await deletions(a, net.clock), ['node.purge']);
+      await a.settle();
+      expect(nodeRow(a.engine.sql, f)!['purged'], 1);
     });
 
     test('settings: only app/profile, last wins, no value = default', () async {
