@@ -4,7 +4,7 @@
 
 | Этап | Название | Статус |
 |---|---|---|
-| 0 | Фундамент | в работе: 0a завершена, дальше 0b |
+| 0 | Фундамент | в работе: 0b ждёт пользователя (PR в `main`), затем сессия-ревьюер |
 | 1 | Проверка рисков | не начат |
 | 2 | Ядро `mnemos_core` | не начат |
 | — | **Веха: заморозка формата v1** (после этапа 2, до этапа 4) | не начат |
@@ -37,6 +37,12 @@
 - 14.12.2026, сессия 0a: настройка `source: sqlcipher` общая для workspace, поэтому и тесты ядра идут на SQLCipher (без ключа это обычная SQLite).
 - 14.12.2026, сессия 0a: Flutter в CI ставится `git clone` по тегу из `.flutter-version` (без сторонних actions); используются только официальные `actions/*`, закреплённые по SHA. `dependabot.yml` не заводится (решение: alerts без автоматических PR).
 - 14.12.2026, сессия 0a: pre-commit — обычный git-хук `.githooks/pre-commit` (gitleaks), включается `git config core.hooksPath .githooks`; без gitleaks коммит отклоняется. Свои правила в `.gitleaks.toml`: `api_hash`, `api_id`, токен бота, фраза восстановления.
+
+- 14.12.2026, сессия 0b: TDLib для Windows — одна `tdjson.dll` (vcpkg, триплет `x64-windows-static-md`: OpenSSL 3 и zlib внутри), без отдельных DLL. Для Linux OpenSSL и zlib берутся из системы (как у Telegram Desktop в пакетах), сборка на ubuntu-22.04. Для Android — NDK 23.2 и API 26, как в `example/android` TDLib (выравнивание 16 КБ включает сам TDLib). Для macOS вместо `.dylib` — фреймворк в общем `tdjson.xcframework` с iOS (минимум iOS 15, macOS 12).
+- 14.12.2026, сессия 0b: TDLib хранится в пре-релизе GitHub `tdlib-<коммит>` (не latest), его SHA256 закоммичены в `tools/tdlib.sha256` — подменённый файл релиза `fetch_tdlib.sh` отвергнет. Скрипт один, на bash (на Windows — из Git Bash), `.ps1` не нужен; цель `apple` распаковывается только на macOS (в фреймворке символические ссылки).
+- 14.12.2026, сессия 0b: в архивах TDLib — лицензия TDLib и лицензии статически вшитых OpenSSL и zlib (`tools/tdlib/licenses/`).
+- 14.12.2026, сессия 0b: CI запускается и на push в ветки `stage-*`, чтобы проверять работу до открытия PR. Кэш сборки TDLib зависит от `tools/tdlib.version`, `tools/tdlib/common.sh` и скрипта цели: правка `common.sh` пересобирает всё (~2 ч).
+- 14.12.2026, сессия 0b: `flutter pub get` сам дописал `analyzer: exclude` в `analysis_options.yaml` пакетов `mnemos_tdlib` и `mnemos_ui`; оставлено.
 
 ## Открытые вопросы
 
@@ -88,3 +94,12 @@
 - **Сессия 0a завершена.** PR #2 слит в `main` (squash, коммит `9178122`, сообщение без упоминаний Claude); `main` = 2 коммита, ruleset после слияния не изменился.
 - Осталось на этап 0: сессия 0b (TDLib), затем сессия-ревьюер этапа.
 
+### 14.12.2026 — этап 0, сессия 0b
+- TDLib 1.8.71, коммит `b04fce43724cbbe58646f8a1966bb8fc9c3c2a6d` (тег от 01.12.2026), `tools/tdlib.version`. Сборка в CI (`tdlib.yml`, скрипты `tools/tdlib/`) для Android (arm64-v8a, armeabi-v7a, x86_64), Windows x64, Linux x64, macOS + iOS (`tdjson.xcframework`) и веба (tdweb, emsdk 3.1.1).
+- Время сборки без кэша (раннеры GitHub): Linux ~15 мин, веб ~32 мин, Android ~35 мин, Windows ~56 мин, Apple ~1 ч 42 мин. С кэшем — секунды. Локально на ПК `build-windows.sh` — ~38 мин.
+- Пре-релиз https://github.com/NotoBoto/mnemos/releases/tag/tdlib-b04fce4 (из запуска `tdlib.yml` 49210575628, с «да» пользователя): пять архивов и `SHA256SUMS`; суммы закоммичены в `tools/tdlib.sha256`, `tools/fetch_tdlib.sh` скачивает и проверяет.
+- Плагин `mnemos_tdlib`: FFI к `tdjson` (`td_create_client_id`, `td_send`, `td_receive`, `td_execute`), `td_receive` в отдельном изоляте, JSON-слой с `@extra` и маршрутизацией по `@client_id`, уровень логов 1 по умолчанию. 7 тестов с подставной библиотекой и 2 с настоящей (в CI — на Linux).
+- Экран-заглушка: строки «TDLib» (`1.8.71 (b04fce4)`) и «TDLib клиент» (создать клиент, дождаться первого состояния авторизации и закрыть, без параметров TDLib — ни сети, ни файлов).
+- Проверено: телефон (debug APK по USB, библиотеки из пре-релиза) и Windows (release exe с `tdjson.dll`, собранной `build-windows.sh` на ПК) показывают TDLib 1.8.71 (b04fce4), «TDLib клиент: ок», libsodium 1.0.22, SQLCipher 4.21.0, «Шифрование: ок». `tdjson.dll` из пре-релиза прошла 9 тестов плагина на Windows (2 — на настоящей библиотеке); exe с ней собран и запускается, но скриншот окна в фоне снять не удалось (белое окно при захвате), визуально его стоит глянуть пользователю.
+- CI на ветке зелёный (запуск 49223489477): TDLib скачивается из релиза, тесты на настоящей `libtdjson.so` проходят на Linux.
+- `ci.yml`: TDLib скачивается из релиза в задании Dart (тесты на настоящей библиотеке) и в сборках Android, Windows, Linux; `apple.yml` — тоже (запустить можно только после слияния в `main`).
