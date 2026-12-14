@@ -55,7 +55,7 @@ final class RotationState {
   /// won. A loser deletes its `keys.bin` and asks the user to log in again.
   bool won(int newVersion, Uint8List keysHash) {
     final w = winners[newVersion];
-    return w != null && bytesEqual(w, keysHash);
+    return w != null && constantTimeBytesEqual(w, keysHash); // CRYPTO-2-c
   }
 }
 

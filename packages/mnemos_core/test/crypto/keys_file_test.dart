@@ -54,6 +54,13 @@ void main() {
       final svc = KeysService(crypto);
       expect(svc.memLimitKiB, 131072);
       expect(svc.opsLimit, 3);
+      // And create() writes them at offsets 31..38 (one real 128 MiB run).
+      final s = svc.create(password);
+      addTearDown(s.keyRing.dispose);
+      addTearDown(s.recoveryKey.dispose);
+      final b = s.keysFile.encode();
+      expect(b.sublist(31, 35), [0, 0, 0, 3]);
+      expect(b.sublist(35, 39), [0, 2, 0, 0]); // 131072 big-endian
     });
   });
 

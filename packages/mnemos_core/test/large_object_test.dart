@@ -41,6 +41,22 @@ final class FilePartSource implements PartSource {
   }
 }
 
+/// Reports part 0 one segment shorter: a non-last part with fewer than
+/// 1984 segments (CRYPTO-5.2-a).
+final class _ShortFirstPart implements PartSource {
+  _ShortFirstPart(this.inner);
+
+  final PartSource inner;
+
+  @override
+  Future<int> partLength(int partIndex) async =>
+      await inner.partLength(partIndex) - (partIndex == 0 ? mib + 16 : 0);
+
+  @override
+  Future<Uint8List> read(int partIndex, int offset, int length) =>
+      inner.read(partIndex, offset, length);
+}
+
 /// Data of [length] bytes generated block by block: byte i = (i >> 20) ^ i.
 Stream<List<int>> bigData(int length) async* {
   const block = 4 * mib;
@@ -150,6 +166,17 @@ void main() {
     );
     addTearDown(r3.close);
     expect(r3.readChunk(1984), throwsA(isA<MalformedDataException>()));
+
+    // Attack: a non-last part with fewer than 1984 segments (CRYPTO-5.2-a).
+    final r4 = await ObjectReader.open(
+      crypto: crypto,
+      fk: fk,
+      source: _ShortFirstPart(source),
+      dataLength: length,
+      partCount: 2,
+    );
+    addTearDown(r4.close);
+    expect(r4.readChunk(0), throwsA(isA<MalformedDataException>()));
   }, timeout: const Timeout(Duration(minutes: 20)));
 
   test('speed: encrypt and decrypt 100 MiB', () async {

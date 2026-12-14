@@ -103,7 +103,10 @@ void main(List<String> args) {
     final prefix = id.split('-').first;
     String status;
     if (t.isNotEmpty) {
-      status = 'ok';
+      // Tested here, but part of the rule is implemented in a later stage.
+      status = deferred.containsKey(id)
+          ? 'ok (partial; rest: ${deferred[id]})'
+          : 'ok';
       covered++;
     } else if (deferred.containsKey(id)) {
       status = 'deferred: ${deferred[id]}';

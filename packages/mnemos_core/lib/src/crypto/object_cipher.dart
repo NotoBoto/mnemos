@@ -227,6 +227,10 @@ final class ObjectEncryptor {
     required Stream<List<int>> data,
     int? totalLengthOverride,
   }) async* {
+    if (header.type.alwaysPadded && !header.padded) {
+      // CRYPTO-5.6-e: non-file types are always padded.
+      throw const CryptoUsageError('this object type must be padded');
+    }
     var total = totalLengthFor(dataLength, padded: header.padded);
     if (totalLengthOverride != null) {
       if (!header.padded || totalLengthOverride < dataLength + 8) {
@@ -510,7 +514,8 @@ final class ObjectReader {
     final ph = PartHeader.decode(
       await _source.read(p, 0, ObjectFormat.partHeaderSize),
     );
-    if (!bytesEqual(ph.object.encode(), _headerBytes) ||
+    // The header holds key_commit: constant-time comparison (CRYPTO-2-c).
+    if (!_crypto.constantTimeEquals(ph.object.encode(), _headerBytes) ||
         ph.partIndex != p ||
         ph.partCount != layout.partCount) {
       throw const MalformedDataException('part from another object');
@@ -533,6 +538,8 @@ final class ObjectReader {
       layout.chunkOffsetInPart(i),
       layout.chunkLength(i) + ObjectFormat.segmentOverhead,
     );
+    // close() may have run during the awaits: the keys are gone.
+    if (_closed) throw const CryptoUsageError('reader is closed');
     return _crypto.aeadDecrypt(
       key: _keys.contentKey,
       nonce: segmentNonce(header.noncePrefix, i),
@@ -649,11 +656,17 @@ final class ReencryptedObject {
 ReencryptedObject reencryptObject(CryptoPrimitives crypto, ObjectReader old) {
   final fk = crypto.randomKey();
   final enc = ObjectEncryptor(crypto);
-  final header = enc.newHeader(
-    fk: fk,
-    type: old.header.type,
-    padded: old.header.padded,
-  );
+  final ObjectHeader header;
+  try {
+    header = enc.newHeader(
+      fk: fk,
+      type: old.header.type,
+      padded: old.header.padded,
+    );
+  } catch (_) {
+    fk.dispose();
+    rethrow;
+  }
   return ReencryptedObject(
     fk,
     header,

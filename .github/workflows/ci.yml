@@ -56,9 +56,16 @@ jobs:
         run: dart format --output=none --set-exit-if-changed .
       - name: Analyze
         run: flutter analyze
+      - name: Fetch Unicode 15.1 NormalizationTest.txt (hash pinned)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/NormalizationTest.txt" \
+            https://www.unicode.org/Public/15.1.0/ucd/NormalizationTest.txt
+          echo "871238e37e3be0696ec2bd0891119a041b052da1a84485eda05a5438724b223e  $RUNNER_TEMP/NormalizationTest.txt" | sha256sum -c -
       - name: Test mnemos_core
         working-directory: packages/mnemos_core
-        run: dart test
+        env:
+          MNEMOS_NORMALIZATION_REQUIRED: '1'
+        run: MNEMOS_NORMALIZATION_TEST="$RUNNER_TEMP/NormalizationTest.txt" dart test
       - name: Spec trace (every CRYPTO rule ID has a test)
         run: dart run tools/spec_trace.dart --require CRYPTO
       - name: Fetch TDLib (Linux, for the tdjson tests)

@@ -136,10 +136,13 @@ final class FileKeys {
     if (fk.length != CryptoSizes.key) {
       throw CryptoUsageError('file key must be 32 bytes');
     }
-    return FileKeys._(
-      crypto.deriveKey(fk, KdfContext.content),
-      crypto.deriveKey(fk, KdfContext.commit),
-    );
+    final ck = crypto.deriveKey(fk, KdfContext.content);
+    try {
+      return FileKeys._(ck, crypto.deriveKey(fk, KdfContext.commit));
+    } catch (_) {
+      ck.dispose();
+      rethrow;
+    }
   }
 
   /// CK: encrypts the segments (CRYPTO-5.1-b).

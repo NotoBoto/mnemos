@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' as dart_crypto;
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:test/test.dart';
 
@@ -36,15 +37,24 @@ void main() {
       expect(normalizationUnicodeVersion, '15.1.0');
     });
 
-    // UCD 15.1 NormalizationTest.txt is not committed (tool/DATA_SOURCES.md);
-    // set MNEMOS_NORMALIZATION_TEST to its path to run the conformance test.
+    // UCD 15.1 NormalizationTest.txt is not committed (tool/DATA_SOURCES.md).
+    // CI downloads it and sets MNEMOS_NORMALIZATION_TEST (path) and
+    // MNEMOS_NORMALIZATION_REQUIRED=1, so the test cannot be skipped there.
     final conformance = File(
       Platform.environment['MNEMOS_NORMALIZATION_TEST'] ??
           'test/data/NormalizationTest.txt',
     );
+    final required =
+        Platform.environment['MNEMOS_NORMALIZATION_REQUIRED'] == '1';
     test(
       'UAX #15 conformance (NormalizationTest.txt, if present)',
       () {
+        final bytes = conformance.readAsBytesSync();
+        expect(
+          dart_crypto.sha256.convert(bytes).toString(),
+          '871238e37e3be0696ec2bd0891119a041b052da1a84485eda05a5438724b223e',
+          reason: 'pinned UCD 15.1.0 NormalizationTest.txt',
+        );
         var lines = 0;
         for (final line in conformance.readAsLinesSync()) {
           final t = line.split('#').first.trim();
@@ -72,7 +82,7 @@ void main() {
         }
         expect(lines, greaterThan(15000));
       },
-      skip: conformance.existsSync()
+      skip: conformance.existsSync() || required
           ? false
           : 'MNEMOS_NORMALIZATION_TEST not set',
     );
@@ -136,6 +146,15 @@ void main() {
       );
     });
 
+    test('match details never contain the password (INVARIANTS 25)', () {
+      for (final p in ['пароль123456', 'ghbdtnghbdtn', 'abcabcabcabc']) {
+        final text = estimatePasswordStrength(p).matches.join(' ');
+        for (var k = 0; k + 4 <= p.length; k++) {
+          expect(text, isNot(contains(p.substring(k, k + 4))), reason: p);
+        }
+      }
+    });
+
     test('long input is bounded in time', () {
       final sw = Stopwatch()..start();
       estimatePasswordStrength('ab1!' * 500);
@@ -160,10 +179,12 @@ void main() {
         words: 5,
       );
       expect(e.split(' '), hasLength(5));
-      expect(
-        () => generatePassphrase(crypto.random, words: 4),
-        throwsArgumentError,
-      );
+      for (final n in [4, 7]) {
+        expect(
+          () => generatePassphrase(crypto.random, words: n),
+          throwsArgumentError,
+        );
+      }
     });
 
     test('generated passphrases are accepted by the policy', () {

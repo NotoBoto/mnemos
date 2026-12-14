@@ -191,9 +191,17 @@ final class CryptoPrimitives {
       outLen: CryptoSizes.hash,
       key: key,
     );
-    await consumer.addStream(
-      data.map((c) => c is Uint8List ? c : Uint8List.fromList(c)),
-    );
+    try {
+      await consumer.addStream(
+        data.map((c) => c is Uint8List ? c : Uint8List.fromList(c)),
+      );
+    } catch (_) {
+      // Free (and wipe) the native state, which may hold key material.
+      try {
+        await consumer.close();
+      } catch (_) {}
+      rethrow;
+    }
     return consumer.close();
   }
 

@@ -334,7 +334,8 @@ void main() {
       final dirs = [Directory('lib/src/crypto'), Directory('lib/src/format')];
       final banned = RegExp(
         // `math.log(` is arithmetic, not logging.
-        r'(?<![.\w])(print|debugPrint|log)\s*\(|\bstdout\b|\bstderr\b',
+        // `developer.log(` and `dev.log(` are caught too.
+        r'(?<!math\.)\b(print|debugPrint|log)\s*\(|\bstdout\b|\bstderr\b',
       );
       for (final d in dirs) {
         for (final f in d.listSync(recursive: true).whereType<File>()) {

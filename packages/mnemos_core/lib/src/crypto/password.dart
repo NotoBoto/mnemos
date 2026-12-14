@@ -74,8 +74,8 @@ String generatePassphrase(
   PassphraseLanguage language = PassphraseLanguage.russian,
   int words = 6,
 }) {
-  if (words < 5 || words > 8) {
-    throw ArgumentError.value(words, 'words', 'must be 5..8');
+  if (words < 5 || words > 6) {
+    throw ArgumentError.value(words, 'words', 'must be 5..6 (CRYPTO-4.1-e)');
   }
   final list = passphraseWords(language);
   return [for (var i = 0; i < words; i++) list[random.uniform(list.length)]]

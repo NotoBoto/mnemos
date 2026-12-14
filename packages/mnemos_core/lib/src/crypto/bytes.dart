@@ -81,6 +81,18 @@ Uint8List hexDecode(String hex) {
 }
 
 /// Byte-for-byte equality (NOT constant time; use only for public data).
+/// Constant-time equality for hashes and MACs where no [CryptoPrimitives] is
+/// at hand (CRYPTO-2-c): no early exit; only the length may leak.
+bool constantTimeBytesEqual(List<int> a, List<int> b) {
+  if (a.length != b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff == 0;
+}
+
+/// Plain equality for public, non-secret data (layouts, magic values).
 bool bytesEqual(List<int> a, List<int> b) {
   if (a.length != b.length) return false;
   for (var i = 0; i < a.length; i++) {

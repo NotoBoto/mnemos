@@ -303,15 +303,28 @@ final class KeysService {
   NewStorage create(Uint8List password) {
     final storageId = _crypto.randomBytes(KeysFormat.storageIdSize);
     final mk = _crypto.randomKey();
-    final rk = RecoveryKey.generate(_crypto);
-    final file = _build(
-      storageId: storageId,
-      version: 1,
-      mk: mk,
-      password: password,
-      rk: rk,
-      oldKeys: const [],
-    );
+    final RecoveryKey rk;
+    final KeysFile file;
+    try {
+      rk = RecoveryKey.generate(_crypto);
+    } catch (_) {
+      mk.dispose();
+      rethrow;
+    }
+    try {
+      file = _build(
+        storageId: storageId,
+        version: 1,
+        mk: mk,
+        password: password,
+        rk: rk,
+        oldKeys: const [],
+      );
+    } catch (_) {
+      mk.dispose();
+      rk.dispose();
+      rethrow;
+    }
     final ring = KeyRing(_crypto, currentVersion: 1)..addMaster(1, mk);
     return NewStorage(file, ring, rk);
   }
@@ -493,6 +506,9 @@ final class KeysService {
   KeysChange rotate(KeysFile file, KeyRing ring, Uint8List password) {
     _checkMac(file, ring.master(file.currentKeyVersion));
     final oldVersion = file.currentKeyVersion;
+    if (oldVersion >= 0xFFFFFFFF) {
+      throw const CryptoUsageError('key_version is at its maximum (u32)');
+    }
     final newVersion = oldVersion + 1;
     final newMk = _crypto.randomKey();
     final rk = RecoveryKey.generate(_crypto);
@@ -553,7 +569,8 @@ final class KeysService {
     Uint8List published,
     Uint8List password,
   ) {
-    if (!bytesEqual(downloaded, published)) return false;
+    // Whole files including keys_mac: constant time (CRYPTO-2-c).
+    if (!_crypto.constantTimeEquals(downloaded, published)) return false;
     try {
       openWithPassword(KeysFile.parse(downloaded), password).dispose();
       return true;

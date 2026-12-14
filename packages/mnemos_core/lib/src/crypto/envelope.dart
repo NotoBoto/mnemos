@@ -231,7 +231,7 @@ final class EnvelopeCodec {
   /// Opens a journal record of storage [storageId]; returns the payload.
   /// A record of another storage fails authentication. [minKeyVersion]: as
   /// in [openCaption] (CRYPTO-4.5-e). After a successful open,
-  /// [keyVersionOf] gives the authenticated sealing version (needed for
+  /// [journalKeyVersionOf] gives the authenticated sealing version (needed for
   /// `keys.rotate`, CRYPTO-4.5-d).
   ///
   /// An own record rejected this way is not lost: the caller keeps it as

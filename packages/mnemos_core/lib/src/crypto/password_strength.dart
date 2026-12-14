@@ -216,7 +216,9 @@ Iterable<PasswordMatch> _dictionaryMatches(
             i,
             j,
             math.max(rank * uv * extra, 1),
-            '${d.key}:$word$what',
+            // Dictionary name and variant only: never the matched text,
+            // so a logged match cannot leak the password (INVARIANTS 25).
+            '${d.key}$what',
           );
         }
       }
@@ -338,7 +340,7 @@ Iterable<PasswordMatch> _repeatMatches(
         i,
         i + reps * unit - 1,
         baseGuesses * reps,
-        'repeat "$base"×$reps',
+        'repeat ×$reps',
       );
     }
   }

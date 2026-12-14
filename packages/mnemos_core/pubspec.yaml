@@ -15,3 +15,9 @@ dev_dependencies:
   lints: ^6.1.0
   sqlite3: ^3.9.3
   test: any # version pinned by flutter_test via the workspace
+
+# Licence texts of bundled data (thirdPartyDataNotices). Pure Dart tools
+# ignore this section; a Flutter app depending on this package bundles them.
+flutter:
+  assets:
+    - assets/licenses/
