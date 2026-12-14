@@ -6,6 +6,7 @@
 #
 # Usage: tools/fetch_tdlib.sh <target>...   targets: android windows linux apple web all
 # On Windows run it from Git Bash. Needs curl, tar, sha256sum (or shasum).
+# The apple target needs macOS (the framework contains symlinks).
 # TDLIB_ARCHIVE_DIR=<dir> takes the archives from a local folder instead of the
 # release (for example, artifacts of a tdlib.yml run before the release exists).
 set -euo pipefail
@@ -18,7 +19,7 @@ base_url="https://github.com/NotoBoto/mnemos/releases/download/$tag"
 sums="$root/tools/tdlib.sha256"
 plugin="$root/packages/mnemos_tdlib"
 
-[ $# -gt 0 ] || { sed -n '2,10p' "$0"; exit 2; }
+[ $# -gt 0 ] || { sed -n '2,11p' "$0"; exit 2; }
 targets=("$@")
 [ "${targets[*]}" = all ] && targets=(android windows linux apple web)
 
