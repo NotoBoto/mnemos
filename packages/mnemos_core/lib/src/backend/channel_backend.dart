@@ -25,12 +25,14 @@ abstract interface class ChannelBackend implements StorageChannel {
 
   /// Sends a document whose bytes come as a stream of exactly [length]
   /// bytes (an object part, CRYPTO-5.2). Big parts are never held in
-  /// memory by the core.
+  /// memory by the core. [caption] is called once the stream is drained
+  /// (the caption holds the hash of the part, CRYPTO-5.3-c, known only
+  /// then) and before the message is sent.
   Future<SentMessage> sendPart(
     String fileName,
     int length,
     Stream<List<int>> bytes, {
-    String? caption,
+    required Future<String> Function() caption,
   });
 
   /// Like [StorageChannel.sendDocument], with the server date.

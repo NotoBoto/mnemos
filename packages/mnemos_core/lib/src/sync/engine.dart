@@ -738,6 +738,15 @@ final class SyncEngine {
     }
   });
 
+  /// Records one own uploaded part as soon as it is sent (transfer queue:
+  /// orphan adoption skips it, SYNC-10-b; re-sealing, SYNC-4.1-e).
+  void recordOwnPart(Uint8List objectId, int partIndex, int msgId, int kv) =>
+      _sql.exec(
+        'INSERT OR REPLACE INTO own_parts(msg_id, object_id, part_index, '
+        'key_version) VALUES (?, ?, ?, ?)',
+        [msgId, objectId, partIndex, kv],
+      );
+
   /// Records an own uploaded part (re-sealing after a rotation, SYNC-4.1-e).
   void recordOwnParts(Uint8List objectId, List<(int, int)> msgIdAndKv) =>
       _tx(() {

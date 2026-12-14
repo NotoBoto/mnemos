@@ -271,7 +271,7 @@ class InMemoryChannelBackend implements ChannelBackend {
     String fileName,
     int length,
     Stream<List<int>> bytes, {
-    String? caption,
+    required Future<String> Function() caption,
   }) async {
     final b = BytesBuilder(copy: false);
     await for (final piece in bytes) {
@@ -279,10 +279,11 @@ class InMemoryChannelBackend implements ChannelBackend {
       if (b.length > length) throw ArgumentError('part longer than $length');
     }
     if (b.length != length) throw ArgumentError('part shorter than $length');
+    final text = await caption();
     await _request('sendPart');
     final data = b.takeBytes();
     bytesSent += data.length;
-    final id = post(null, fileName: fileName, caption: caption, bytes: data);
+    final id = post(null, fileName: fileName, caption: text, bytes: data);
     return SentMessage(id, clock);
   }
 

@@ -14,7 +14,7 @@ import 'crypto_env.dart';
 /// A shared channel and the master keys of the storage (the "user"). The
 /// channel is the stage-2d [InMemoryChannelBackend]; it is also the
 /// [StorageChannel] of the stage-2c maintenance code.
-final class SimNet extends InMemoryChannelBackend {
+class SimNet extends InMemoryChannelBackend {
   SimNet({int seed = 1}) : super(random: Random(seed)) {
     storageId = bytes(16);
     masters[1] = bytes(32);

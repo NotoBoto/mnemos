@@ -1,0 +1,740 @@
+/// Whole-file uploads and downloads through the transfer queues
+/// (INDEX_SYNC_SPEC.md 3.2, 4.3; docs/ARCHITECTURE.md, section 4).
+///
+/// Upload: parts are encrypted as a stream and sent one by one
+/// (SYNC-4.3-a); `cid` comes from the same pass unless a live object of
+/// the same size makes deduplication possible (SYNC-4.3-c); after a
+/// restart the task goes on from the first part not sent (SYNC-4.3-d);
+/// then `[object.add, node.create]` (or `node.version`) is queued.
+/// Download: segments are read by range and written to the host's sink;
+/// after a restart it goes on from the first segment not written.
+library;
+
+import 'dart:async';
+import 'dart:typed_data';
+
+import '../backend/channel_backend.dart';
+import '../backend/channel_errors.dart';
+import '../backend/storage_channel.dart';
+import '../crypto/envelope.dart';
+import '../crypto/object_cipher.dart';
+import '../format/caption.dart';
+import '../format/cbor.dart';
+import '../format/part_header.dart';
+import '../sync/engine.dart';
+import '../sync/ids.dart';
+import '../sync/ops.dart';
+import 'local_io.dart';
+import 'scheduler.dart';
+
+/// A queued upload or download as the host sees it.
+final class TransferInfo {
+  const TransferInfo({
+    required this.id,
+    required this.upload,
+    required this.priority,
+    required this.done,
+    required this.total,
+  });
+  final int id;
+  final bool upload;
+  final TransferPriority priority;
+
+  /// Bytes sent or written so far, and the whole size.
+  final int done;
+  final int total;
+}
+
+/// Result of a finished upload.
+final class UploadResult {
+  const UploadResult({
+    required this.nodeId,
+    required this.objectId,
+    required this.deduplicated,
+  });
+  final Uint8List nodeId;
+  final Uint8List objectId;
+
+  /// The file referred to an existing live object (SYNC-4.3-b).
+  final bool deduplicated;
+}
+
+/// The source of a queued upload is gone or changed beyond repair.
+final class SourceUnavailable implements Exception {
+  const SourceUnavailable(this.reason);
+  final String reason;
+  @override
+  String toString() => 'SourceUnavailable: $reason';
+}
+
+final class FileTransfers {
+  FileTransfers({
+    required this.engine,
+    required this.backend,
+    required this.scheduler,
+    required this.sources,
+    required this.sinks,
+    required this.nowMs,
+    this.onProgress,
+  });
+
+  final SyncEngine engine;
+  final ChannelBackend backend;
+  final TransferScheduler scheduler;
+  final SourceResolver sources;
+  final SinkOpener sinks;
+  final int Function() nowMs;
+
+  /// Called after every part or segment.
+  final void Function(TransferInfo info)? onProgress;
+
+  // ================================================================ queue
+
+  /// Queues an upload of local file [assetKey] as a new file [name] in
+  /// [parentId] (null = root), or — with [replaceNodeId] and
+  /// [baseObjectId] — as a new version of an existing file. Returns the
+  /// queue id. The node id is chosen now, so a resumed task creates the
+  /// same node.
+  int enqueueUpload({
+    required String assetKey,
+    required String name,
+    Uint8List? parentId,
+    Uint8List? replaceNodeId,
+    Uint8List? baseObjectId,
+    int mtimeMs = 0,
+    String mime = 'application/octet-stream',
+    String? path,
+    TransferPriority priority = TransferPriority.interactive,
+  }) {
+    final item = <String, Object?>{
+      'asset': assetKey,
+      'name': name,
+      'parent': ?parentId,
+      'node': replaceNodeId ?? newUuidV7(engine.crypto, nowMs()),
+      'replace': replaceNodeId != null,
+      'base': ?baseObjectId,
+      'mtime': mtimeMs < 0 ? 0 : mtimeMs,
+      'mime': mime,
+      'path': path ?? name,
+      'prio': priority.index,
+      'parts': <Object?>[],
+    };
+    engine.sql.exec('INSERT INTO upload_queue(item) VALUES (?)', [
+      cborEncode(item),
+    ]);
+    return engine.db.lastInsertRowId;
+  }
+
+  /// Queues a download of the current object of file [nodeId] to the
+  /// host's destination [destKey]. Returns the queue id.
+  int enqueueDownload({
+    required Uint8List nodeId,
+    required String destKey,
+    TransferPriority priority = TransferPriority.interactive,
+  }) {
+    final n = engine.sql.one(
+      'SELECT object_id FROM nodes WHERE node_id = ? AND kind = 2 '
+      'AND purged = 0',
+      [nodeId],
+    );
+    if (n == null) throw ArgumentError('no such file');
+    final item = <String, Object?>{
+      'node': nodeId,
+      'obj': n['object_id'],
+      'dest': destKey,
+      'prio': priority.index,
+      'written': 0,
+    };
+    engine.sql.exec('INSERT INTO download_queue(item) VALUES (?)', [
+      cborEncode(item),
+    ]);
+    return engine.db.lastInsertRowId;
+  }
+
+  Map<String, Object?>? _item(String table, int id) {
+    final r = engine.sql.one('SELECT item FROM $table WHERE id = ?', [id]);
+    if (r == null) return null;
+    return (cborDecode(r['item']! as Uint8List)! as Map).cast();
+  }
+
+  void _save(String table, int id, Map<String, Object?> item) => engine.sql
+      .exec('UPDATE $table SET item = ? WHERE id = ?', [cborEncode(item), id]);
+
+  /// Queued uploads and downloads (for the transfers screen).
+  List<TransferInfo> list() => [
+    for (final (table, upload) in [
+      ('upload_queue', true),
+      ('download_queue', false),
+    ])
+      for (final r in engine.sql.select(
+        'SELECT id, item FROM $table ORDER BY id',
+      ))
+        _info(
+          r['id']! as int,
+          upload,
+          (cborDecode(r['item']! as Uint8List)! as Map).cast(),
+        ),
+  ];
+
+  TransferInfo _info(int id, bool upload, Map<String, Object?> item) {
+    final total = upload
+        ? (item['size'] as int?) ?? 0
+        : (item['size'] as int?) ?? 0;
+    final done = upload
+        ? ((item['parts']! as List).length *
+                  ObjectFormat.chunksPerPart *
+                  ObjectFormat.chunkSize)
+              .clamp(0, total)
+        : item['written']! as int;
+    return TransferInfo(
+      id: id,
+      upload: upload,
+      priority: TransferPriority.values[item['prio']! as int],
+      done: done,
+      total: total,
+    );
+  }
+
+  /// Ids of queued uploads, in order.
+  List<int> pendingUploads() => [
+    for (final r in engine.sql.select(
+      'SELECT id FROM upload_queue ORDER BY id',
+    ))
+      r['id']! as int,
+  ];
+
+  List<int> pendingDownloads() => [
+    for (final r in engine.sql.select(
+      'SELECT id FROM download_queue ORDER BY id',
+    ))
+      r['id']! as int,
+  ];
+
+  /// Runs every queued task (uploads first) through the scheduler. Returns
+  /// the number of tasks finished. A task that fails stays queued.
+  Future<int> runAll() async {
+    final futures = <Future<bool>>[
+      for (final id in pendingUploads())
+        _guard(() async => (await runUpload(id)) != null),
+      for (final id in pendingDownloads()) _guard(() => runDownload(id)),
+    ];
+    var n = 0;
+    for (final ok in await Future.wait(futures)) {
+      if (ok) n++;
+    }
+    return n;
+  }
+
+  Future<bool> _guard(Future<bool> Function() f) async {
+    try {
+      return await f();
+    } on ChannelException {
+      return false;
+    } on SourceUnavailable {
+      return false;
+    }
+  }
+
+  // =============================================================== upload
+
+  /// Runs upload [id] (scheduled by its priority). Returns null if the task
+  /// is no longer queued.
+  Future<UploadResult?> runUpload(int id) async {
+    final item = _item('upload_queue', id);
+    if (item == null) return null;
+    final prio = TransferPriority.values[item['prio']! as int];
+    return scheduler.run(prio, () => _upload(id));
+  }
+
+  Future<UploadResult?> _upload(int id) async {
+    final item = _item('upload_queue', id);
+    if (item == null) return null;
+    final src = sources(item['asset']! as String);
+    if (src == null) throw const SourceUnavailable('source is gone');
+    final length = src.length;
+
+    if (item['oid'] != null && item['size'] != length) {
+      // SYNC-4.3-d: the source changed; start over with a new object.
+      _restart(item);
+    }
+
+    if (item['oid'] == null) {
+      item['size'] = length;
+      // SYNC-4.3-c: a second pass only when deduplication is possible.
+      if (_liveObjectOfSize(length)) {
+        final cid = await contentId(src.open());
+        item['cid'] = cid;
+        final live = _liveObjectByCid(cid);
+        if (live != null) return _finishDedup(id, item, live);
+      }
+      _startObject(item);
+      _save('upload_queue', id, item);
+    }
+    try {
+      return await _sendParts(id, item, src);
+    } on _SourceChanged {
+      _restart(item);
+      _save('upload_queue', id, item);
+      return _upload(id);
+    }
+  }
+
+  Future<Uint8List> contentId(Stream<List<int>> data) =>
+      engine.crypto.blake2bStream(data, key: engine.keys.dupKey);
+
+  bool _liveObjectOfSize(int size) => engine.sql.exists(
+    'SELECT 1 FROM objects WHERE state = 0 AND type = 1 AND size = ? '
+    'AND cid IS NOT NULL',
+    [size],
+  );
+
+  Uint8List? _liveObjectByCid(Uint8List cid) =>
+      engine.sql.one(
+            'SELECT object_id FROM objects WHERE state = 0 AND cid = ? '
+            'ORDER BY object_id LIMIT 1',
+            [cid],
+          )?['object_id']
+          as Uint8List?;
+
+  void _restart(Map<String, Object?> item) {
+    item
+      ..remove('oid')
+      ..remove('hdr')
+      ..remove('fk')
+      ..remove('cid')
+      ..remove('size')
+      ..['parts'] = <Object?>[];
+  }
+
+  void _startObject(Map<String, Object?> item) {
+    final fk = engine.crypto.randomKey();
+    try {
+      final header = ObjectEncryptor(engine.crypto)
+          .newHeader(fk: fk, type: ObjectType.file, padded: false);
+      item['oid'] = header.objectId;
+      item['hdr'] = header.encode();
+      item['fk'] = fk.extractBytes();
+    } finally {
+      fk.dispose();
+    }
+  }
+
+  UploadResult _finishDedup(
+    int id,
+    Map<String, Object?> item,
+    Uint8List objectId,
+  ) {
+    final node = item['node']! as Uint8List;
+    final ops = [_nodeOp(item, objectId)];
+    _complete(id, item, ops, objectId);
+    return UploadResult(nodeId: node, objectId: objectId, deduplicated: true);
+  }
+
+  KnownOp _nodeOp(Map<String, Object?> item, Uint8List objectId) {
+    final node = item['node']! as Uint8List;
+    final mtime = item['mtime']! as int;
+    if (item['replace'] == true) {
+      return KnownOp('node.version', {
+        'node_id': node,
+        'object_id': objectId,
+        'base_object_id': item['base'] ?? objectId,
+        'modified_at': mtime,
+      });
+    }
+    return KnownOp('node.create', {
+      'node_id': node,
+      'parent_id': item['parent'],
+      'kind': 2,
+      'name': item['name'],
+      'object_id': objectId,
+      'modified_at': mtime,
+    });
+  }
+
+  void _complete(
+    int id,
+    Map<String, Object?> item,
+    List<KnownOp> ops,
+    Uint8List objectId,
+  ) {
+    engine.enqueue(ops, nowMs: nowMs());
+    engine.sql.exec('DELETE FROM upload_queue WHERE id = ?', [id]);
+    // Local source of the node: «Освободить место», re-upload of a lost
+    // object and the dedup re-check (SYNC-4.3-b, 7.3-b).
+    engine.sql.exec(
+      'INSERT OR REPLACE INTO local_assets(asset_key, cid, node_id) '
+      'VALUES (?, ?, ?)',
+      [item['asset'], item['cid'], item['node']],
+    );
+  }
+
+  Future<UploadResult> _sendParts(
+    int id,
+    Map<String, Object?> item,
+    LocalSource src,
+  ) async {
+    final header = ObjectHeader.decode(item['hdr']! as Uint8List);
+    final objectId = header.objectId;
+    final size = item['size']! as int;
+    final layout = ObjectLayout(size);
+    final parts = (item['parts']! as List).cast<Map<Object?, Object?>>();
+    final rawFk = item['fk']! as Uint8List;
+    // SYNC-4.3-c: cid from the same pass when it is not known yet and the
+    // pass starts at the beginning. A resumed task (from part > 0) computes
+    // it in a pass of its own at the end.
+    var cid = item['cid'] as Uint8List?;
+    final tee = cid == null && parts.isEmpty ? _CidTee(this) : null;
+    try {
+      while (parts.length < layout.partCount) {
+        final p = parts.length;
+        final (sent, hash) = await scheduler.request(
+          () => _sendPart(
+            header: header,
+            rawFk: rawFk,
+            layout: layout,
+            part: p,
+            src: src,
+            size: size,
+            item: item,
+            tee: tee,
+          ),
+        );
+        final kv = engine.keys.currentVersion;
+        parts.add({'m': sent.id, 'h': hash, 'k': kv});
+        item['parts'] = parts;
+        engine.recordOwnPart(objectId, p, sent.id, kv);
+        _save('upload_queue', id, item);
+        _traffic(upload: true, bytes: layout.partLength(p));
+        onProgress?.call(_info(id, true, item));
+      }
+      cid = tee != null ? await tee.finish() : cid;
+    } finally {
+      tee?.cancel();
+    }
+    if (cid == null) {
+      if (src.length != size) throw const _SourceChanged();
+      cid = await contentId(src.open());
+    }
+    item['cid'] = cid;
+    final add = KnownOp('object.add', {
+      'object_id': objectId,
+      'type': ObjectType.file.code,
+      'fk': rawFk,
+      'size': size,
+      'cid': cid,
+      'mime': item['mime'],
+      'padded': false,
+      'parts': [
+        for (final p in parts) {'msg_id': p['m'], 'part_hash': p['h']},
+      ],
+    });
+    _complete(id, item, [add, _nodeOp(item, objectId)], objectId);
+    return UploadResult(
+      nodeId: item['node']! as Uint8List,
+      objectId: objectId,
+      deduplicated: false,
+    );
+  }
+
+  /// Encrypts and sends part [part]. The part hash, and with [tee] the
+  /// `cid`, are computed from the same stream (one pass, SYNC-4.3-c).
+  Future<(SentMessage, Uint8List)> _sendPart({
+    required ObjectHeader header,
+    required Uint8List rawFk,
+    required ObjectLayout layout,
+    required int part,
+    required LocalSource src,
+    required int size,
+    required Map<String, Object?> item,
+    required _CidTee? tee,
+  }) async {
+    if (src.length != size) throw const _SourceChanged();
+    const partBytes = ObjectFormat.chunksPerPart * ObjectFormat.chunkSize;
+    final offset = part * partBytes;
+    final end = offset + partBytes < size ? offset + partBytes : size;
+    final crypto = engine.crypto;
+    final fk = crypto.secureCopy(Uint8List.fromList(rawFk));
+    final hashIn = StreamController<List<int>>();
+    final hashF = crypto.blake2bStream(hashIn.stream);
+    var pos = offset;
+    final data = src.open(offset).map((b) {
+      tee?.feed(pos, b, end);
+      pos += b.length;
+      return b;
+    });
+    final it = StreamIterator(
+      ObjectEncryptor(crypto).encrypt(
+        fk: fk,
+        header: header,
+        dataLength: size,
+        data: data,
+        fromPart: part,
+      ),
+    );
+    var sentBytes = 0;
+    Stream<List<int>> bytesOfPart() async* {
+      while (sentBytes < layout.partLength(part) && await it.moveNext()) {
+        final c = it.current;
+        if (c.partIndex != part) break;
+        hashIn.add(c.bytes);
+        sentBytes += c.bytes.length;
+        yield c.bytes;
+      }
+    }
+
+    try {
+      Uint8List? hash;
+      final sent = await backend.sendPart(
+        partFileName(header.objectId, part),
+        layout.partLength(part),
+        bytesOfPart(),
+        caption: () async {
+          await hashIn.close();
+          hash = await hashF;
+          return _caption(
+            header: header,
+            rawFk: rawFk,
+            layout: layout,
+            part: part,
+            size: size,
+            item: item,
+            partHash: hash!,
+          );
+        },
+      );
+      return (sent, hash ?? await hashF);
+    } finally {
+      await it.cancel();
+      fk.dispose();
+      if (!hashIn.isClosed) unawaited(hashIn.close());
+    }
+  }
+
+  /// The sealed caption of a part (CRYPTO-7-a/b) with its own `part_hash`
+  /// (CRYPTO-5.3-c). `cid` is absent from captions sent before it is known
+  /// (CRYPTO-7-c).
+  String _caption({
+    required ObjectHeader header,
+    required Uint8List rawFk,
+    required ObjectLayout layout,
+    required int part,
+    required int size,
+    required Map<String, Object?> item,
+    required Uint8List partHash,
+  }) {
+    final c = Caption(
+      objectId: header.objectId,
+      type: ObjectType.file,
+      partIndex: part,
+      partCount: layout.partCount,
+      size: size,
+      mtime: item['mtime']! as int,
+      mime: item['mime']! as String,
+      partHash: partHash,
+      fk: rawFk,
+      cid: item['cid'] as Uint8List?,
+      path: item['path'] as String?,
+    );
+    return EnvelopeCodec(engine.crypto, engine.keys).sealCaption(
+      objectId: header.objectId,
+      partIndex: part,
+      plaintext: c.encode(),
+    );
+  }
+
+  // ============================================================= download
+
+  /// Runs download [id]. Returns false if it is no longer queued.
+  Future<bool> runDownload(int id) async {
+    final item = _item('download_queue', id);
+    if (item == null) return false;
+    final prio = TransferPriority.values[item['prio']! as int];
+    return scheduler.run(prio, () => _download(id));
+  }
+
+  Future<bool> _download(int id) async {
+    final item = _item('download_queue', id);
+    if (item == null) return false;
+    final o = engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
+      item['obj'],
+    ]);
+    if (o == null || o['state'] != 0) {
+      throw const ChannelNotFound('object is not available');
+    }
+    final size = o['size']! as int;
+    item['size'] = size;
+    final msgIds = (cborDecode(o['part_msg_ids']! as Uint8List)! as List)
+        .cast<int>();
+    final written = item['written']! as int;
+    final sink = await sinks(item['dest']! as String, resumeAt: written);
+    final fk = engine.crypto.secureCopy(
+      Uint8List.fromList(o['fk']! as Uint8List),
+    );
+    ObjectReader? reader;
+    try {
+      reader = await ObjectReader.open(
+        crypto: engine.crypto,
+        fk: fk,
+        source: _BackendParts(backend, scheduler, msgIds),
+        dataLength: size,
+        partCount: msgIds.length,
+        expectedObjectId: item['obj']! as Uint8List,
+        expectedType: ObjectType.fromCode(o['type']! as int),
+      );
+      var pos = written;
+      const step = ObjectFormat.chunkSize;
+      while (pos < size) {
+        final end = pos + step < size ? pos + step : size;
+        final b = BytesBuilder(copy: false);
+        await for (final c in reader.readRange(pos, end)) {
+          b.add(c);
+        }
+        await sink.write(pos, b.takeBytes());
+        _traffic(upload: false, bytes: end - pos);
+        pos = end;
+        item['written'] = pos;
+        _save('download_queue', id, item);
+        onProgress?.call(_info(id, false, item));
+      }
+      await reader.verifyTail();
+      await sink.finish(size);
+      engine.sql.exec('DELETE FROM download_queue WHERE id = ?', [id]);
+      return true;
+    } finally {
+      reader?.close();
+      fk.dispose();
+      await sink.close();
+    }
+  }
+
+  // ============================================================== traffic
+
+  void _traffic({required bool upload, required int bytes}) {
+    final day = nowMs() ~/ 86400000;
+    engine.sql.exec(
+      'INSERT INTO traffic_stats(day, network, direction, bytes) '
+      'VALUES (?, ?, ?, ?) ON CONFLICT(day, network, direction) '
+      'DO UPDATE SET bytes = bytes + excluded.bytes',
+      [day, scheduler.network.index, upload ? 1 : 0, bytes],
+    );
+  }
+
+  /// Bytes by network type over the last [days] days (for warnings).
+  Map<NetworkType, int> trafficSince(int days) {
+    final from = nowMs() ~/ 86400000 - days + 1;
+    final out = <NetworkType, int>{};
+    for (final r in engine.sql.select(
+      'SELECT network, sum(bytes) AS b FROM traffic_stats WHERE day >= ? '
+      'GROUP BY network',
+      [from],
+    )) {
+      out[NetworkType.values[r['network']! as int]] = r['b']! as int;
+    }
+    return out;
+  }
+
+  // ============================================================ SYNC-4.3-b
+
+  /// After own records are applied: files whose object went away (a dedup
+  /// reference that lost the race with GC, or any lost object) and that
+  /// have a local source are queued again as new versions (7.3-b).
+  /// Returns the queue ids.
+  List<int> requeueLost() {
+    final out = <int>[];
+    for (final r in engine.sql.select(
+      'SELECT n.node_id, n.object_id, n.name, n.modified_at, a.asset_key '
+      'FROM nodes n JOIN objects o ON o.object_id = n.object_id '
+      'JOIN local_assets a ON a.node_id = n.node_id '
+      'WHERE n.kind = 2 AND n.purged = 0 AND o.state = 3 ORDER BY n.node_id',
+    )) {
+      final asset = r['asset_key']! as String;
+      final queued = engine.sql
+          .select('SELECT item FROM upload_queue')
+          .any(
+            (q) =>
+                ((cborDecode(q['item']! as Uint8List)! as Map)['asset']) ==
+                asset,
+          );
+      if (queued || sources(asset) == null) continue;
+      out.add(
+        enqueueUpload(
+          assetKey: asset,
+          name: r['name']! as String,
+          replaceNodeId: r['node_id']! as Uint8List,
+          baseObjectId: r['object_id']! as Uint8List,
+          mtimeMs: (r['modified_at'] as int?) ?? 0,
+          priority: TransferPriority.backup,
+        ),
+      );
+    }
+    return out;
+  }
+}
+
+/// `cid` over the whole file while its parts are encrypted: only bytes
+/// past what it has already hashed and before the end of the current part
+/// are taken, so repeated parts (a retry) and read-ahead do not count twice.
+final class _CidTee {
+  _CidTee(FileTransfers t) {
+    _result = t.contentId(_in.stream);
+  }
+  final StreamController<List<int>> _in = StreamController();
+  late final Future<Uint8List> _result;
+  int _pos = 0;
+  bool _broken = false;
+
+  void feed(int at, List<int> b, int limit) {
+    final from = _pos - at;
+    final to = (limit - at).clamp(0, b.length);
+    if (from < 0) _broken = true; // a gap: never expected; recompute
+    if (_broken || from >= to) return;
+    _in.add(from == 0 && to == b.length ? b : b.sublist(from, to));
+    _pos = at + to;
+  }
+
+  /// The cid, or null when the bytes did not come in one piece.
+  Future<Uint8List?> finish() async {
+    await _in.close();
+    final r = await _result;
+    return _broken ? null : r;
+  }
+
+  void cancel() {
+    if (!_in.isClosed) {
+      unawaited(_in.close());
+      unawaited(_result.then((_) {}, onError: (_) {}));
+    }
+  }
+}
+
+final class _SourceChanged implements Exception {
+  const _SourceChanged();
+}
+
+/// Parts of an object read by range from the channel, through the
+/// scheduler (flood pauses and retries).
+final class _BackendParts implements PartSource {
+  _BackendParts(this.backend, this.scheduler, this.msgIds);
+  final ChannelBackend backend;
+  final TransferScheduler scheduler;
+  final List<int> msgIds;
+  final Map<int, int> _lengths = {};
+
+  int _msg(int p) {
+    if (p < 0 || p >= msgIds.length) {
+      throw const ChannelNotFound('part is missing');
+    }
+    return msgIds[p];
+  }
+
+  @override
+  Future<int> partLength(int partIndex) async => _lengths[partIndex] ??=
+      await scheduler.request(() => backend.documentSize(_msg(partIndex)));
+
+  @override
+  Future<Uint8List> read(int partIndex, int offset, int length) => scheduler
+      .request(() => backend.readRange(_msg(partIndex), offset, length));
+}
+
+/// Batches of [StorageChannel.batch] for callers of this file.
+const int transferBatch = StorageChannel.batch;

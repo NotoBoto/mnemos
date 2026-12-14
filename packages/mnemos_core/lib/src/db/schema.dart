@@ -317,6 +317,15 @@ CREATE TABLE IF NOT EXISTS verified_objects (
 );
 ''';
 
+/// Local tables added in stage 2d (INDEX_SYNC_SPEC.md 3.2): traffic of
+/// the transfer queues by day, network type and direction.
+const _localDdl2d = '''
+CREATE TABLE IF NOT EXISTS traffic_stats (
+  day INTEGER NOT NULL, network INTEGER NOT NULL, direction INTEGER NOT NULL,
+  bytes INTEGER NOT NULL, PRIMARY KEY (day, network, direction)
+);
+''';
+
 /// Creates the synchronised tables of section 3.1 in [db] (a profile
 /// database or the separate file of a snapshot, SYNC-6.1-a).
 void createSyncedTables(CommonDatabase db) => db.execute(_syncedDdl);
@@ -329,6 +338,7 @@ void createSchema(CommonDatabase db) {
   );
   if (existing.isNotEmpty) {
     db.execute(_localDdl2c);
+    db.execute(_localDdl2d);
     return;
   }
   db.execute('BEGIN');
@@ -336,6 +346,7 @@ void createSchema(CommonDatabase db) {
     db.execute(_syncedDdl);
     db.execute(_localDdl);
     db.execute(_localDdl2c);
+    db.execute(_localDdl2d);
     db.execute(
       "INSERT INTO sync_state(key, value) VALUES ('schema_version', ?)",
       [schemaVersion],
