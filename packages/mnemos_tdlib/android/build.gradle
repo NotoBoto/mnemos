@@ -1,4 +1,5 @@
-// The Android Gradle Plugin builds the native code with the Android NDK.
+// Bundles the prebuilt libtdjson.so (src/main/jniLibs/<abi>/, put there by
+// tools/fetch_tdlib.sh). No native code is compiled here.
 
 group = "io.github.notoboto.mnemos_tdlib"
 version = "1.0"
@@ -10,7 +11,6 @@ buildscript {
     }
 
     dependencies {
-        // The Android Gradle Plugin knows how to build native code with the NDK.
         classpath("com.android.tools.build:gradle:9.3.1")
     }
 }
@@ -26,31 +26,7 @@ apply plugin: "com.android.library"
 
 android {
     namespace = "io.github.notoboto.mnemos_tdlib"
-
-    // Bumping the plugin compileSdk version requires all clients of this plugin
-    // to bump the version in their app.
     compileSdk = 36
-
-    // Use the NDK version
-    // declared in /android/app/build.gradle file of the Flutter project.
-    // Replace it with a version number if this plugin requires a specific NDK version.
-    // (e.g. ndkVersion "23.1.7779620")
-    ndkVersion = android.ndkVersion
-
-    // Invoke the shared CMake build with the Android Gradle Plugin.
-    externalNativeBuild {
-        cmake {
-            path = "../src/CMakeLists.txt"
-
-            // The default CMake version for the Android Gradle Plugin is 3.10.2.
-            // https://developer.android.com/studio/projects/install-ndk#vanilla_cmake
-            //
-            // The Flutter tooling requires that developers have CMake 3.10 or later
-            // installed. You should not increase this version, as doing so will cause
-            // the plugin to fail to compile for some customers of the plugin.
-            // version "3.10.2"
-        }
-    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -58,6 +34,12 @@ android {
     }
 
     defaultConfig {
-        minSdk = 24
+        minSdk = 26 // libtdjson.so is built for API 26 (tools/tdlib/build-android.sh)
     }
+}
+
+def jniLibs = file("src/main/jniLibs/arm64-v8a/libtdjson.so")
+if (!jniLibs.exists()) {
+    throw new GradleException(
+        "mnemos_tdlib: libtdjson.so not found. Run: bash tools/fetch_tdlib.sh android")
 }

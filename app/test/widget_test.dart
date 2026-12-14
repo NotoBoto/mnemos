@@ -13,7 +13,8 @@ void main() {
             cryptoOk: true,
             sqliteVersion: '3.50.0',
             sqlcipherVersion: '4.10.0 community',
-            tdlibVersion: null,
+            tdlibVersion: '1.8.71 (b04fce4)',
+            tdlibClient: 'ок',
           ),
         ),
       ),
@@ -21,7 +22,8 @@ void main() {
     await tester.pump();
     expect(find.text('libsodium: 1.0.22'), findsOneWidget);
     expect(find.text('SQLCipher: 4.10.0 community'), findsOneWidget);
-    expect(find.text('TDLib: —'), findsOneWidget);
+    expect(find.text('TDLib: 1.8.71 (b04fce4)'), findsOneWidget);
+    expect(find.text('TDLib клиент: ок'), findsOneWidget);
     expect(find.text('Шифрование: ок'), findsOneWidget);
   });
 }

@@ -82,3 +82,12 @@ desktop.ini
 # ── Claude Code: local settings ───────────────────────────────────────
 .claude/settings.local.json
 .claude/worktrees/
+
+# ── TDLib binaries (tools/fetch_tdlib.sh) ────────────────────────────
+packages/mnemos_tdlib/.tdlib-*.sha256
+packages/mnemos_tdlib/android/src/main/jniLibs/
+packages/mnemos_tdlib/windows/bin/
+packages/mnemos_tdlib/linux/lib/
+packages/mnemos_tdlib/ios/Frameworks/
+packages/mnemos_tdlib/macos/Frameworks/
+web/vendor/

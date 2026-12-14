@@ -17,6 +17,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-flutter
+      - name: Fetch TDLib
+        run: bash tools/fetch_tdlib.sh apple
       - name: Build macOS
         working-directory: app
         run: flutter build macos --release
@@ -30,6 +32,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-flutter
+      - name: Fetch TDLib
+        run: bash tools/fetch_tdlib.sh apple
       - name: Build iOS
         working-directory: app
         run: flutter build ios --release --no-codesign
