@@ -6,6 +6,7 @@
 /// then gzipped and encrypted as a type-2 object.
 library;
 
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:sqlite3/common.dart';
@@ -51,12 +52,18 @@ final class SnapshotRejected implements Exception {
 
 final Expando<InMemoryFileSystem> _vfsOf = Expando();
 var _vfsCounter = 0;
+
+// VFS names are global to the process (sqlite3_vfs_register) while the
+// callbacks belong to one isolate: every isolate needs names of its own.
+final String _isolateTag = Random().nextInt(1 << 32).toRadixString(16);
 var _fileCounter = 0;
 
 InMemoryFileSystem _vfs(CommonSqlite3 sqlite) {
   final existing = _vfsOf[sqlite];
   if (existing != null) return existing;
-  final vfs = InMemoryFileSystem(name: 'mnemos-snap-${_vfsCounter++}');
+  final vfs = InMemoryFileSystem(
+    name: 'mnemos-snap-$_isolateTag-${_vfsCounter++}',
+  );
   sqlite.registerVirtualFileSystem(vfs);
   _vfsOf[sqlite] = vfs;
   return vfs;

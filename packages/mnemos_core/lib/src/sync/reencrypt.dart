@@ -144,7 +144,14 @@ final class Reencryptor {
       _sql.setLocal('reencrypt_counter', counter);
       if (counter % reencryptProgressEvery == 0) _progress(id);
     }
-    if (last != null && done < limit) _progress(last);
+    // The end of a run (also one cut short by [limit]) is a progress
+    // point too, unless it was just written.
+    if (last != null &&
+        ((_sql.local('reencrypt_counter') as int?) ?? 0) %
+                reencryptProgressEvery !=
+            0) {
+      _progress(last);
+    }
     return done;
   }
 

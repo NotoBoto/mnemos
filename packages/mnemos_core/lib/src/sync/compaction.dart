@@ -51,6 +51,14 @@ final class CompactionService {
     if (engine.pendingOps().any((o) => o.type == 'history.compact')) {
       return false;
     }
+    if (engine.sql.local('last_checkpoint_ok') == null) {
+      // Nothing to compare S with yet (SYNC-7.4-a): ask for a checkpoint
+      // first and try again once it is applied.
+      if (!engine.pendingOps().any((o) => o.type == 'checkpoint')) {
+        engine.enqueue([engine.makeCheckpoint()], nowMs: 0);
+      }
+      return false;
+    }
     final upto = engine.appliedUpto;
     final own = engine.stateHash();
     final gz = engine.buildSnapshot(

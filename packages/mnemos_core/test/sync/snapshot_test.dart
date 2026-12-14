@@ -77,10 +77,10 @@ void main() {
     test('tables that do not match the recorded hash are rejected', () {
       final gz = a.engine.buildSnapshot(sqlite3, appVersion: 'test');
       final file = gunzipBounded(gz, 1 << 30);
-      final vfs = InMemoryFileSystem(name: 'tamper');
+      final vfs = InMemoryFileSystem(name: 'tamper-${hexOf(net.id())}');
       sqlite3.registerVirtualFileSystem(vfs);
       vfs.fileData['/t.db'] = Uint8Buffer()..addAll(file);
-      final t = sqlite3.open('/t.db', vfs: 'tamper');
+      final t = sqlite3.open('/t.db', vfs: vfs.name);
       t.execute('PRAGMA journal_mode = MEMORY');
       t.execute("UPDATE nodes SET name = 'подмена' WHERE kind = 1");
       t.close();

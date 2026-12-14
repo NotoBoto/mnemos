@@ -90,13 +90,17 @@ final class SimNet implements StorageChannel {
     String? caption,
   }) async => post(null, fileName: fileName, caption: caption, bytes: bytes);
 
+  /// Test hook: changes what a download returns (a damaged transfer).
+  Uint8List Function(int msgId, Uint8List bytes)? onDownload;
+
   @override
   Future<Uint8List> downloadDocument(int msgId) async {
     final b = documents[msgId];
     if (b == null || byId(msgId) == null) {
       throw StateError('no document $msgId');
     }
-    return b;
+    final hook = onDownload;
+    return hook == null ? b : hook(msgId, Uint8List.fromList(b));
   }
 
   @override

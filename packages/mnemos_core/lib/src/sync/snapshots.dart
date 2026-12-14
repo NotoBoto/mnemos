@@ -387,7 +387,9 @@ final class SnapshotService {
 
   /// SYNC-6.4-a: loads the newest usable snapshot that was not rejected
   /// before. Returns its candidate, or null when none can be used (the
-  /// device then applies the journal from the start of history, 6.5-a).
+  /// device then applies the journal from the start of history,
+  /// SYNC-6.5-a). A device behind the last compaction loads S here too
+  /// (SYNC-7.4-c).
   Future<SnapshotCandidate?> loadBest({bool scanAll = true}) async {
     final bad = _bad();
     for (final c in await findSnapshots(scanAll: scanAll)) {
