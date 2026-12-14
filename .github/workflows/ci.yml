@@ -7,7 +7,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # stage-* too: a stage branch is checked before its pull request exists.
+    branches: [main, 'stage-*']
   pull_request:
   workflow_dispatch:
 
