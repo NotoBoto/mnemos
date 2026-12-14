@@ -50,7 +50,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq minisign
-          tools/verify_libsodium.sh
+          bash tools/verify_libsodium.sh
       - name: Format
         run: dart format --output=none --set-exit-if-changed .
       - name: Analyze
@@ -96,6 +96,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Cache Gradle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties', '.flutter-version') }}
+          restore-keys: gradle-${{ runner.os }}-
       - uses: ./.github/actions/setup-flutter
       - name: Build APK
         working-directory: app
