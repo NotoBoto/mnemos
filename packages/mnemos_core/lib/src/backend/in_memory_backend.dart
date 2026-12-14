@@ -67,7 +67,10 @@ class InMemoryChannelBackend implements ChannelBackend {
     sync: true,
   );
   bool _closed = false;
-  int _lastId = 0;
+
+  /// The largest id ever issued (a channel kept on disk restores it, so
+  /// ids are never reused after a deletion).
+  int lastId = 0;
 
   int get top => messages.isEmpty ? 0 : messages.last.id;
 
@@ -104,8 +107,8 @@ class InMemoryChannelBackend implements ChannelBackend {
   }) {
     clock += advance;
     // Ids grow, not always by one, and are never reused after a deletion.
-    final id = (_lastId > top ? _lastId : top) + 1 + rnd.nextInt(3);
-    _lastId = id;
+    final id = (lastId > top ? lastId : top) + 1 + rnd.nextInt(3);
+    lastId = id;
     final m = ChannelMessage(
       id: id,
       date: clock,
@@ -374,7 +377,7 @@ class InMemoryChannelBackend implements ChannelBackend {
   InMemoryChannelBackend reopen() {
     final b = InMemoryChannelBackend(random: rnd, chatId: chatId)
       ..clock = clock
-      .._lastId = _lastId;
+      ..lastId = lastId;
     b.messages.addAll(messages);
     b.documents.addAll(documents);
     b.pinned.addAll(pinned);

@@ -69,6 +69,9 @@ jobs:
       - name: Test mnemos_core (process-wide measurements, one suite at a time)
         working-directory: packages/mnemos_core
         run: dart test -t perf --concurrency=1
+      - name: Test mnemos_cli (channel kept on disk, no network)
+        working-directory: tools/mnemos_cli
+        run: dart test
       - name: Spec trace (every CRYPTO and SYNC rule ID has a test)
         run: dart run tools/spec_trace.dart --require CRYPTO,SYNC
       - name: Fetch TDLib (Linux, for the tdjson tests)
