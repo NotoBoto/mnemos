@@ -1,0 +1,5 @@
+# Pinned TDLib build (plan/STAGE_00.md §8). Changing this file rebuilds TDLib in
+# .github/workflows/tdlib.yml; the result is published as pre-release
+# "tdlib-<short commit>" and its checksums are committed to tools/tdlib.sha256.
+TDLIB_VERSION=1.8.71
+TDLIB_COMMIT=b04fce43724cbbe58646f8a1966bb8fc9c3c2a6d
