@@ -35,7 +35,7 @@ final class ThirdPartyNotice {
 const thirdPartyDataNotices = <ThirdPartyNotice>[
   ThirdPartyNotice(
     name: 'BIP39 English word list',
-    usedFor: 'Recovery key words',
+    usedFor: 'Recovery key words and generated passphrases',
     source: 'github.com/bitcoin/bips @ c1adae92, bip-0039/english.txt',
     licence: 'MIT',
     licenceFile: 'BIP39-MIT.txt',
@@ -56,7 +56,7 @@ const thirdPartyDataNotices = <ThirdPartyNotice>[
   ),
   ThirdPartyNotice(
     name: 'FrequencyWords (Russian), Hermit Dave',
-    usedFor: 'Password strength estimate and generated passphrases',
+    usedFor: 'Password strength estimate',
     source: 'github.com/hermitdave/FrequencyWords @ 525f9b56, ru_50k.txt',
     licence: 'CC-BY-SA-4.0',
     licenceFile: 'FREQUENCYWORDS-CC-BY-SA-4.0.txt',
