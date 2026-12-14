@@ -112,7 +112,7 @@ final class Caption {
     };
   }
 
-  /// Deterministic CBOR within the 700-byte budget (CRYPTO-7-a, 7-b). If the
+  /// Deterministic CBOR within the 700-byte budget (CRYPTO-7-a, CRYPTO-7-b). If the
   /// path does not fit, it is cut FROM THE START at a code-point boundary and
   /// `pt = true` is set.
   Uint8List encode() {

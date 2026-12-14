@@ -233,6 +233,9 @@ final class EnvelopeCodec {
   /// in [openCaption] (CRYPTO-4.5-e). After a successful open,
   /// [keyVersionOf] gives the authenticated sealing version (needed for
   /// `keys.rotate`, CRYPTO-4.5-d).
+  ///
+  /// An own record rejected this way is not lost: the caller keeps it as
+  /// plaintext and re-seals it with the new version (CRYPTO-4.5-f).
   Uint8List openJournal(
     String text, {
     required Uint8List storageId,

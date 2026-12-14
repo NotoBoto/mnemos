@@ -83,6 +83,50 @@ void main() {
       );
     });
 
+    test('CRYPTO-4.5-f own record rejected after a rotate is re-sealed, '
+        'not lost', () {
+      final r = rotated();
+      // The device was offline during the rotation: its pending op is kept
+      // as plaintext and sealed only when sent (SYNC-4.1-e).
+      final pending = Uint8List.fromList([1, 2, 3, 4]);
+      final st = applyRotations([
+        RotateOp(
+          messageId: 100,
+          newVersion: 2,
+          keysHash: Uint8List(32),
+          sealedWithVersion: 1,
+        ),
+      ], baseVersion: 1);
+      final early = EnvelopeCodec(
+        crypto,
+        r.stolen, // same keys as an honest device that has only v1
+      ).sealJournal(storageId: r.storageId, payload: pending);
+      final reader = EnvelopeCodec(crypto, r.honest);
+      expect(
+        () => reader.openJournal(
+          early,
+          storageId: r.storageId,
+          minKeyVersion: st.minKeyVersionAt(101),
+        ),
+        throwsA(isA<IntegrityException>()),
+      );
+      // After the password prompt the device has MK v2 and re-seals the same
+      // plaintext with the new version; it is accepted at any later position.
+      final resent = reader.sealJournal(
+        storageId: r.storageId,
+        payload: pending,
+      );
+      expect(journalKeyVersionOf(resent), 2);
+      expect(
+        reader.openJournal(
+          resent,
+          storageId: r.storageId,
+          minKeyVersion: st.minKeyVersionAt(102),
+        ),
+        pending,
+      );
+    });
+
     test('caption and snapshot fk_wrapped of v1 after the rotate', () {
       final r = rotated();
       final oid = crypto.randomBytes(16);

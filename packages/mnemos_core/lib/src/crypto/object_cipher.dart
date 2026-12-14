@@ -132,7 +132,8 @@ Uint8List segmentNonce(Uint8List noncePrefix, int index) =>
     concatBytes([noncePrefix, u64(index)]);
 
 /// AD of segment [index]: `object_header(80) || chunk_index(u64) ||
-/// is_final(u8)` (CRYPTO-5.1-b).
+/// is_final(u8)` (CRYPTO-5.1-b). The header carries the `padded` flag, so
+/// removing it breaks every segment (CRYPTO-5.6-d).
 Uint8List segmentAd(Uint8List objectHeader, int index, bool isFinal) =>
     concatBytes([objectHeader, u64(index), u8(isFinal ? 1 : 0)]);
 
