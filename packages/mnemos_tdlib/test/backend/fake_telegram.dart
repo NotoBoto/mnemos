@@ -287,6 +287,33 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
           '@type': 'chatInviteLink',
           'invite_link': 'https://t.me/+fakeinvite',
         };
+      case 'getActiveSessions':
+        return {
+          '@type': 'sessions',
+          'sessions': [
+            {
+              '@type': 'session',
+              'id': '501',
+              'is_current': true,
+              'application_name': 'Mnemos',
+              'device_model': 'PC',
+              'platform': 'Windows',
+              'last_active_date': clock,
+            },
+            {
+              '@type': 'session',
+              'id': '502',
+              'is_current': false,
+              'application_name': 'Mnemos',
+              'device_model': 'Phone',
+              'platform': 'Android',
+              'last_active_date': clock - 60,
+            },
+          ],
+        };
+      case 'terminateSession':
+        if (r['session_id'] != 502) throw _Err(400, 'SESSION_NOT_FOUND');
+        return {'@type': 'ok'};
       case 'getChat':
         final ids = messages.keys.toList()..sort();
         return {

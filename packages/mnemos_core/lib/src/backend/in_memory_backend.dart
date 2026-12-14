@@ -22,7 +22,7 @@ final class _Fault {
   int times;
 }
 
-class InMemoryChannelBackend implements ChannelBackend {
+class InMemoryChannelBackend implements ChannelBackend, AccountSessions {
   InMemoryChannelBackend({Random? random, this.chatId = -1001})
     : rnd = random ?? Random(1);
 
@@ -355,6 +355,25 @@ class InMemoryChannelBackend implements ChannelBackend {
   Future<String> createInviteLink() async {
     await _request('invite');
     return 'https://t.me/+memory${chatId.abs()}';
+  }
+
+  /// Telegram sessions of the account (7.5); [terminated] records ends.
+  final List<AccountSession> sessions = [];
+  final List<int> terminated = [];
+
+  @override
+  Future<List<AccountSession>> activeSessions() async {
+    await _request('sessions');
+    return List.of(sessions);
+  }
+
+  @override
+  Future<void> terminateSession(int sessionId) async {
+    await _request('terminateSession');
+    final before = sessions.length;
+    sessions.removeWhere((s) => s.id == sessionId);
+    if (sessions.length == before) throw const ChannelNotFound('no session');
+    terminated.add(sessionId);
   }
 
   @override

@@ -75,3 +75,31 @@ abstract interface class ChannelBackend implements StorageChannel {
   /// Closes the client (INVARIANTS.md #31); further calls fail.
   Future<void> close();
 }
+
+/// One Telegram session of the account (`session` of `getActiveSessions`).
+final class AccountSession {
+  const AccountSession({
+    required this.id,
+    required this.applicationName,
+    required this.deviceModel,
+    required this.platform,
+    required this.isCurrent,
+    required this.lastActiveDate,
+  });
+  final int id;
+  final String applicationName;
+  final String deviceModel;
+  final String platform;
+  final bool isCurrent;
+
+  /// Seconds.
+  final int lastActiveDate;
+}
+
+/// Sessions of the Telegram account, for «Потеряно или украдено»
+/// (INDEX_SYNC_SPEC.md 7.5, step 1). Backends that reach a real account
+/// implement it next to [ChannelBackend].
+abstract interface class AccountSessions {
+  Future<List<AccountSession>> activeSessions();
+  Future<void> terminateSession(int sessionId);
+}

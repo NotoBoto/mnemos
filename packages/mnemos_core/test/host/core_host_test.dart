@@ -286,4 +286,103 @@ void main() {
     expectNoBaits(report);
     log.dispose();
   });
+  test('SYNC-7.3-c by range reads: a big file is checked by the first and '
+      'last segment of each part, a small one by its cid', () async {
+    final s = await create();
+    final a = await open('A', s);
+    files['big'] = MemorySource(patternBytes(60 * 1024 * 1024, 2));
+    files['small'] = MemorySource(patternBytes(3 * 1024 * 1024 + 5, 3));
+    a.putFile('big', 'big.bin');
+    a.putFile('small', 'small.bin');
+    expect(await a.runTransfers(), 2);
+    final big = a.stat('big.bin')!.objectId!;
+    final small = a.stat('small.bin')!.objectId!;
+
+    var before = channel.bytesReceived;
+    expect(await a.maintenance.verifyForFreeSpace(big), isTrue);
+    expect(
+      channel.bytesReceived - before,
+      lessThan(3 * 1024 * 1024),
+      reason: 'header, first and last segment only',
+    );
+    expect(channel.calls['download'], isNull, reason: 'no whole-part reads');
+
+    before = channel.bytesReceived;
+    expect(await a.maintenance.verifyForFreeSpace(small), isTrue);
+    expect(channel.bytesReceived - before, greaterThan(3 * 1024 * 1024));
+
+    // A damaged last segment fails the check.
+    channel.onDownload = (id, b) {
+      if (b.length > 1000) b[b.length - 1] ^= 1;
+      return b;
+    };
+    a.engine.sql.exec('DELETE FROM verified_objects');
+    expect(await a.maintenance.verifyForFreeSpace(big), isFalse);
+    expect(await a.maintenance.verifyForFreeSpace(small), isFalse);
+    expect(a.engine.sql.exists('SELECT 1 FROM verified_objects'), isFalse);
+  });
+
+  test('maintenance schedule: integrity check weekly, compaction not on '
+      'the first run, requests paced by FLOOD_WAIT', () async {
+    final s = await create();
+    final a = await open('A', s);
+    await a.flush();
+    await a.runMaintenance(unmeteredOrPc: true);
+    final fscks = channel.calls['top'];
+    expect(fscks, isNotNull, reason: 'the first run checks integrity');
+    expect(a.engine.sql.local('compact_from_s'), nowMs ~/ 1000);
+    expect(
+      a.engine.pendingOps().where((o) => o.type == 'history.compact'),
+      isEmpty,
+    );
+
+    nowMs += 3 * day * 1000;
+    await a.runMaintenance(unmeteredOrPc: true);
+    expect(channel.calls['top'], fscks, reason: 'not again within 7 days');
+    nowMs += 5 * day * 1000;
+    await a.runMaintenance(unmeteredOrPc: true);
+    expect(channel.calls['top'], greaterThan(fscks!));
+
+    // Snapshot uploads go through the scheduler: FLOOD_WAIT is waited out.
+    channel.injectFailure(const FloodWait(3), op: 'sendDocument');
+    await a.snapshotNow();
+    expect(a.scheduler.floodWaits, 1);
+  });
+
+  test('lost or stolen (7.5): device.retire, Mnemos sessions offered for '
+      'ending, main key rotation advised', () async {
+    final s = await create();
+    final a = await open('A', s);
+    await a.flush();
+    final b = await open('B', await join());
+    await b.flush();
+    await a.sync();
+    AccountSession session(int id, String app, {bool current = false}) =>
+        AccountSession(
+          id: id,
+          applicationName: app,
+          deviceModel: 'm',
+          platform: 'p',
+          isCurrent: current,
+          lastActiveDate: 0,
+        );
+    channel.sessions.addAll([
+      session(1, 'Mnemos', current: true),
+      session(2, 'Mnemos'),
+      session(3, 'Telegram Desktop'),
+    ]);
+    expect(() => a.reportLostDevice(a.config.deviceId), throwsArgumentError);
+    final r = await a.reportLostDevice(b.config.deviceId);
+    expect(r.sessions.map((x) => x.id), [2]);
+    expect(r.rotateMainKey, isTrue);
+    await a.terminateSession(2);
+    expect(channel.terminated, [2]);
+    expect(
+      a.engine.sql.exists(
+        'SELECT 1 FROM devices WHERE device_id = ? AND retired = 1',
+        [b.config.deviceId],
+      ),
+      isTrue,
+    );
+  });
 }

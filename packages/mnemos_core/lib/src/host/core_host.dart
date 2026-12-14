@@ -16,12 +16,14 @@ import 'package:sqlite3/common.dart';
 import '../backend/channel_backend.dart';
 import '../backend/channel_errors.dart';
 import '../backend/storage_channel.dart';
+import '../crypto/bytes.dart';
 import '../crypto/errors.dart';
 import '../crypto/key_hierarchy.dart';
 import '../crypto/primitives.dart';
 import '../diag/diag_log.dart';
 import '../format/part_header.dart';
 import '../sync/apply.dart' show maxRulesVersion;
+import '../sync/compaction.dart';
 import '../sync/engine.dart';
 import '../sync/ids.dart';
 import '../sync/integrity.dart';
@@ -96,6 +98,7 @@ final class ProfileConfig {
     this.policy = const TransferPolicy(),
     this.log,
     this.batchDelay = const Duration(seconds: 2),
+    this.schedule = const MaintenanceSchedule(),
   });
 
   /// Local profile id (folder name), never shown to Telegram.
@@ -122,6 +125,33 @@ final class ProfileConfig {
 
   /// Own operations wait this long to go out in one record (4.1).
   final Duration batchDelay;
+  final MaintenanceSchedule schedule;
+}
+
+/// What [Profile.runMaintenance] runs besides the daily work (trash, GC,
+/// deletions, snapshots): the settings of «Данные и обслуживание».
+final class MaintenanceSchedule {
+  const MaintenanceSchedule({
+    this.integrityEveryDays = 7,
+    this.compactEveryDays = 365,
+  });
+
+  /// Integrity check (section 10); 0 = only by hand.
+  final int integrityEveryDays;
+
+  /// «Сжать историю» (7.4, once a year by default); 0 = only by hand.
+  final int compactEveryDays;
+}
+
+/// Result of [Profile.reportLostDevice].
+final class LostDeviceReport {
+  const LostDeviceReport({required this.sessions, required this.rotateMainKey});
+
+  /// Other Mnemos sessions of the account: candidates to end.
+  final List<AccountSession> sessions;
+
+  /// Offer «сменить главный ключ»: the lost device holds the main key.
+  final bool rotateMainKey;
 }
 
 /// A node as queries return it.
@@ -220,10 +250,17 @@ final class Profile {
         sleep: host.sleep,
         nowMs: host.nowMs,
       ) {
-    maintenance = Maintenance(engine: engine, channel: config.backend);
+    // Every request of maintenance and snapshots goes through the
+    // scheduler: account-wide FLOOD_WAIT pause (INVARIANTS.md #23).
+    final paced = _Paced(config.backend, scheduler);
+    maintenance = Maintenance(
+      engine: engine,
+      channel: paced,
+      partsOf: (ids) => backendParts(config.backend, scheduler, ids),
+    );
     snapshots = SnapshotService(
       engine: engine,
-      channel: config.backend,
+      channel: paced,
       sqlite: config.sqlite,
       appVersion: config.appVersion,
     );
@@ -244,6 +281,10 @@ final class Profile {
   final TransferScheduler scheduler;
   late final Maintenance maintenance;
   late final SnapshotService snapshots;
+  late final CompactionService compaction = CompactionService(
+    engine: engine,
+    snapshots: snapshots,
+  );
   late final FileTransfers transfers;
 
   String get id => config.id;
@@ -675,6 +716,24 @@ final class Profile {
       final ops = await maintenance.run(_nowSeconds);
       await flush();
       await maintenance.runDeletions();
+      final schedule = config.schedule;
+      if (_due('last_fsck_s', schedule.integrityEveryDays)) {
+        await fsck();
+        engine.sql.setLocal('last_fsck_s', _nowSeconds);
+      }
+      // «Сжать историю» (7.4): step 5 whenever every device caught up;
+      // a new compaction once a year (setting), never on the first run.
+      if (await compaction.finish() > 0) await flush();
+      if (_due(
+        'compact_from_s',
+        schedule.compactEveryDays,
+        firstRunDue: false,
+      )) {
+        if (await compaction.start()) {
+          engine.sql.setLocal('compact_from_s', _nowSeconds);
+        }
+        await flush();
+      }
       if (snapshots.shouldCreate(
         unmeteredOrPc: unmeteredOrPc,
         dueForSeconds: 0,
@@ -686,6 +745,57 @@ final class Profile {
     } finally {
       _activeTasks--;
     }
+  }
+
+  /// Whether a task last run at local [key] is due after [days] (0 = off).
+  bool _due(String key, int days, {bool firstRunDue = true}) {
+    if (days <= 0) return false;
+    final last = engine.sql.local(key) as int?;
+    if (last == null) {
+      if (firstRunDue) return true;
+      engine.sql.setLocal(key, _nowSeconds);
+      return false;
+    }
+    return _nowSeconds - last >= days * 24 * 3600;
+  }
+
+  // ======================================================== lost device
+
+  /// «Потеряно или украдено» (INDEX_SYNC_SPEC.md 7.5): sends
+  /// `device.retire` for [deviceId] and returns the Telegram sessions
+  /// that may be that device (other Mnemos sessions of the account) for
+  /// the user to end with [terminateSession], and the advice to rotate
+  /// the main key (`CRYPTO_SPEC.md` 4.5). The interface is stages 3–4.
+  Future<LostDeviceReport> reportLostDevice(Uint8List deviceId) async {
+    if (bytesEqual(deviceId, config.deviceId)) {
+      throw ArgumentError('this device cannot retire itself');
+    }
+    _queue([maintenance.retireOp(deviceId)]);
+    await flush();
+    log?.info('device retired', const {});
+    final b = backend;
+    final sessions = b is AccountSessions
+        ? [
+            for (final s in await scheduler.request(
+              (b as AccountSessions).activeSessions,
+            ))
+              if (!s.isCurrent &&
+                  s.applicationName.toLowerCase().contains('mnemos'))
+                s,
+          ]
+        : const <AccountSession>[];
+    return LostDeviceReport(sessions: sessions, rotateMainKey: true);
+  }
+
+  /// Ends a Telegram session chosen by the user (7.5, step 1).
+  Future<void> terminateSession(int sessionId) async {
+    final b = backend;
+    if (b is! AccountSessions) {
+      throw StateError('this backend has no account sessions');
+    }
+    await scheduler.request(
+      () => (b as AccountSessions).terminateSession(sessionId),
+    );
   }
 
   /// Builds, uploads and pins a snapshot now (SYNC-6.1-a); queues its

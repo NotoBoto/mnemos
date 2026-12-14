@@ -17,7 +17,7 @@ import 'td_errors.dart';
 /// are taken from a fresh `getMessage` before every read, with one retry on
 /// `FILE_REFERENCE_EXPIRED`. Parts are written to [tempDir] before sending
 /// and removed afterwards (section 5).
-final class TdlibChannelBackend implements ChannelBackend {
+final class TdlibChannelBackend implements ChannelBackend, AccountSessions {
   TdlibChannelBackend(
     this.client, {
     required this.chatId,
@@ -402,6 +402,26 @@ final class TdlibChannelBackend implements ChannelBackend {
     });
     return r['invite_link'] as String;
   }
+
+  @override
+  Future<List<AccountSession>> activeSessions() async {
+    final r = await _call({'@type': 'getActiveSessions'});
+    return [
+      for (final s in (r['sessions'] as List).cast<TdObject>())
+        AccountSession(
+          id: int.parse('${s['id']}'),
+          applicationName: (s['application_name'] ?? '') as String,
+          deviceModel: (s['device_model'] ?? '') as String,
+          platform: (s['platform'] ?? '') as String,
+          isCurrent: (s['is_current'] ?? false) as bool,
+          lastActiveDate: (s['last_active_date'] ?? 0) as int,
+        ),
+    ];
+  }
+
+  @override
+  Future<void> terminateSession(int sessionId) =>
+      _call({'@type': 'terminateSession', 'session_id': sessionId});
 
   @override
   Stream<ChannelEntry> get newMessages => _new.stream;

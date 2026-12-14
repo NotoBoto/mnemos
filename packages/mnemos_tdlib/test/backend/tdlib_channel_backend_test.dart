@@ -277,6 +277,21 @@ void main() {
     expect(backend.tempDir.existsSync(), isFalse);
   });
 
+  test('account sessions are listed and ended (INDEX_SYNC_SPEC 7.5)', () async {
+    final sessions = await backend.activeSessions();
+    expect(sessions.map((s) => (s.id, s.isCurrent)), [
+      (501, true),
+      (502, false),
+    ]);
+    expect(sessions[1].platform, 'Android');
+    await backend.terminateSession(502);
+    expect(tg.requests.last['session_id'], 502);
+    await expectLater(
+      backend.terminateSession(9),
+      throwsA(isA<ChannelError>()),
+    );
+  });
+
   group('session', () {
     const config = TdlibSessionConfig(
       account: DevAccount(label: 'Test A (dc)', userId: 77, testDc: true),

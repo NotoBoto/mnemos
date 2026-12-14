@@ -713,6 +713,13 @@ final class _SourceChanged implements Exception {
 
 /// Parts of an object read by range from the channel, through the
 /// scheduler (flood pauses and retries).
+/// Part files of an object read by ranges through the scheduler.
+PartSource backendParts(
+  ChannelBackend backend,
+  TransferScheduler scheduler,
+  List<int> msgIds,
+) => _BackendParts(backend, scheduler, msgIds);
+
 final class _BackendParts implements PartSource {
   _BackendParts(this.backend, this.scheduler, this.msgIds);
   final ChannelBackend backend;
