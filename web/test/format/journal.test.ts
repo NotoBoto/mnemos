@@ -51,7 +51,11 @@ function readCorpus(c: Corpus): Outcome[] {
 
 describe('corpus journal-v1-rules1-all-ops', () => {
   const c = V.corpusAllOps as unknown as Corpus;
-  const res = readCorpus(c);
+  // Read in beforeAll, not while collecting: libsodium is ready only after the top-level beforeAll.
+  let res: Outcome[] = [];
+  beforeAll(() => {
+    res = readCorpus(c);
+  });
   it('every record opens and every operation is understood', () => {
     const errors = res.filter((r) => r.error).map((r) => `${r.id}: ${r.error!.message}`);
     // msg 58: written with the old key version after keys.rotate{2} at msg 55 (CRYPTO-4.5-e)
@@ -95,7 +99,10 @@ describe('readBlock (SYNC-4.4, 4.4-b)', () => {
 });
 
 describe('corpus journal-v1-rules1-unknown-op', () => {
-  const res = readCorpus(V.corpusUnknownOp as unknown as Corpus);
+  let res: Outcome[] = [];
+  beforeAll(() => {
+    res = readCorpus(V.corpusUnknownOp as unknown as Corpus);
+  });
   it('stops at the record with an unknown operation (SYNC-4.2-u)', () => {
     const stop = res.find((r) => r.error)!;
     expect(`${stop.id}:readOnly`).toBe(V.corpusUnknownOp.expect.stopped_at);
