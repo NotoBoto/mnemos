@@ -13,11 +13,9 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var screen: MethodChannel? = null
     private var secureSetting = false
-    private var recentsHidden = false
 
     private fun applySecure() {
-        val on = secureSetting || (recentsHidden && Build.VERSION.SDK_INT < 33)
-        if (on) {
+        if (secureSetting) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -50,12 +48,11 @@ class MainActivity : FlutterActivity() {
                 } else if (call.method == "setRecentsHidden") {
                     // While the app lock is on: no picture of the app in
                     // the app switcher (requirements 8.5). Android 13+ has
-                    // a call for it; older ones get FLAG_SECURE.
-                    recentsHidden = call.arguments == true
+                    // a call for it; on older ones the Dart side draws a
+                    // cover before the app leaves the screen.
                     if (Build.VERSION.SDK_INT >= 33) {
-                        setRecentsScreenshotEnabled(!recentsHidden)
+                        setRecentsScreenshotEnabled(call.arguments != true)
                     }
-                    applySecure()
                     result.success(null)
                 } else {
                     result.notImplemented()

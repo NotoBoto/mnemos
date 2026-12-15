@@ -226,4 +226,18 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('secret-name.jpg'), findsNothing);
   });
+
+  testWidgets('leaving the screen with the lock on draws a cover (the app '
+      'switcher picture); coming back removes it', (tester) async {
+    await pump(tester, pin: '246810');
+    await tester.enterText(find.byKey(const ValueKey('lock-field')), '246810');
+    await tester.tap(find.byKey(const ValueKey('lock-unlock')));
+    await settle(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('lock-cover')), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('lock-cover')), findsNothing);
+  });
 }

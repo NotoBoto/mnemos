@@ -60,11 +60,26 @@ class _LockGateState extends ConsumerState<LockGate> {
   Object? _secure;
   Object? _recentsHidden;
 
+  /// The app is leaving the screen while the lock is on: a plain cover is
+  /// drawn, so the app switcher's picture shows it (requirements 8.5).
+  bool _covered = false;
+
+  void _cover(bool on) {
+    if (_covered == on) return;
+    if (on && _lock?.enabled != true) return;
+    setState(() => _covered = on);
+  }
+
   @override
   void initState() {
     super.initState();
     _life = AppLifecycleListener(
-      onHide: () => _lock?.wentAway(),
+      onInactive: () => _cover(true),
+      onResume: () => _cover(false),
+      onHide: () {
+        _cover(true);
+        _lock?.wentAway();
+      },
       onShow: () {
         final m = ref.read(settingsStoreProvider).value('auto_lock_minutes');
         _lock?.cameBack(Duration(minutes: (m as int?) ?? 5));
@@ -179,6 +194,20 @@ class _LockGateState extends ConsumerState<LockGate> {
         // Its own navigator (the lock screen's dialogs and text selection
         // need one) and its own messenger: the hidden app's snack bars do
         // not show over the lock (review).
+        if (_covered && !cover)
+          Positioned.fill(
+            child: ColoredBox(
+              key: const ValueKey('lock-cover'),
+              color: Theme.of(context).colorScheme.surface,
+              child: Center(
+                child: Icon(
+                  Icons.lock_outline,
+                  size: 48,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+              ),
+            ),
+          ),
         if (cover)
           ScaffoldMessenger(
             child: Navigator(
