@@ -1063,6 +1063,13 @@ class MnemosL10nRu extends MnemosL10n {
   String get settingsSoon => 'скоро';
 
   @override
+  String get settingsChangeFailed => 'Не удалось изменить настройку';
+
+  @override
+  String get settingsSaveFailed =>
+      'Не удалось сохранить настройки на устройстве. Изменения действуют до перезапуска, следующее изменение попробует сохранить их снова.';
+
+  @override
   String get settingsNeedsStorage =>
       'Станет доступно после подключения хранилища';
 
@@ -1096,6 +1103,10 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get settingsExportSaved => 'Файл сохранён';
+
+  @override
+  String get settingsExportNotSaved =>
+      'Не удалось сохранить файл. Выберите другое место или скопируйте текст';
 
   @override
   String get settingsImportTitle => 'Импорт настроек';

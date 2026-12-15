@@ -150,6 +150,8 @@ void main() {
     await b.flush();
     a.setSetting('app', 'theme', 'urania');
     a.setSetting('profile', 'trash_days', 7);
+    // Not yet in the channel: the own change is already visible.
+    expect(a.settings('app'), {'theme': 'urania'});
     await a.flush();
     await b.sync();
     expect(b.settings('app'), {'theme': 'urania'});

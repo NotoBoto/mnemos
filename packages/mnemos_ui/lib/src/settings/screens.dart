@@ -116,6 +116,15 @@ class SettingsHomeScreenState extends State<SettingsHomeScreen> {
           final searching = _query.text.trim().isNotEmpty;
           return ListView(
             children: [
+              if (store.saveFailed)
+                ListTile(
+                  key: const ValueKey('settings-save-failed'),
+                  leading: Icon(
+                    Icons.error_outline,
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                  title: Text(l.settingsSaveFailed),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
                 child: SearchBar(
@@ -204,6 +213,31 @@ class SettingsCategoryScreen extends StatelessWidget {
   }
 }
 
+/// Changes a setting from a widget. A refusal (for example a read-only
+/// profile) is shown to the user, not thrown into the widget callback.
+Future<void> changeSetting(
+  BuildContext context,
+  SettingsStore store,
+  String key,
+  Object? value,
+) async {
+  final l = MnemosL10n.of(context);
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  try {
+    await store.set(key, value);
+  } on StateError {
+    _failed(messenger, l);
+  } on ArgumentError {
+    _failed(messenger, l);
+  }
+}
+
+void _failed(ScaffoldMessengerState? messenger, MnemosL10n l) {
+  messenger
+    ?..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(l.settingsChangeFailed)));
+}
+
 /// The generic editor of one setting.
 class SettingTile extends StatelessWidget {
   const SettingTile({
@@ -262,7 +296,9 @@ class SettingTile extends StatelessWidget {
         title: title,
         subtitle: subtitle,
         value: store.value(def.key) == true,
-        onChanged: enabled ? (v) => store.set(def.key, v) : null,
+        onChanged: enabled
+            ? (v) => changeSetting(context, store, def.key, v)
+            : null,
       );
     }
     return ListTile(
@@ -311,10 +347,14 @@ class SettingTile extends StatelessWidget {
     switch (def.kind) {
       case SettingKind.choice:
         final v = await showChoiceDialog(context, l, def, store.value(def.key));
-        if (v != null) await store.set(def.key, v);
+        if (v != null && context.mounted) {
+          await changeSetting(context, store, def.key, v);
+        }
       case SettingKind.number:
         final v = await _numberDialog(context, l);
-        if (v != null) await store.set(def.key, v);
+        if (v != null && context.mounted) {
+          await changeSetting(context, store, def.key, v);
+        }
       case SettingKind.time:
         final cur = (store.value(def.key)! as String).split(':');
         final t = await showTimePicker(
@@ -324,8 +364,10 @@ class SettingTile extends StatelessWidget {
             minute: int.parse(cur[1]),
           ),
         );
-        if (t != null) {
-          await store.set(
+        if (t != null && context.mounted) {
+          await changeSetting(
+            context,
+            store,
             def.key,
             '${t.hour.toString().padLeft(2, '0')}:'
             '${t.minute.toString().padLeft(2, '0')}',
@@ -337,7 +379,9 @@ class SettingTile extends StatelessWidget {
           l,
           store.value(def.key)! as String,
         );
-        if (v != null) await store.set(def.key, v);
+        if (v != null && context.mounted) {
+          await changeSetting(context, store, def.key, v);
+        }
       case SettingKind.folders:
       case SettingKind.toggle:
       case SettingKind.action:

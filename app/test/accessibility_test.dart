@@ -11,10 +11,17 @@ typedef _Open = Future<void> Function(WidgetTester tester);
 
 Future<void> _go(WidgetTester tester, List<String> taps) async {
   for (final t in taps) {
-    final f = t.startsWith('#')
-        ? find.byKey(ValueKey(t.substring(1)))
-        : find.text(t).last;
-    await tester.tap(f);
+    Finder f() =>
+        t.startsWith('#') ? find.byKey(ValueKey(t.substring(1))) : find.text(t);
+    // With a very large font the item may be below the visible part.
+    if (f().hitTestable().evaluate().isEmpty) {
+      await tester.scrollUntilVisible(
+        f(),
+        200,
+        scrollable: find.byType(Scrollable).hitTestable().last,
+      );
+    }
+    await tester.tap(f().hitTestable().last);
     await tester.pumpAndSettle();
   }
 }
@@ -49,6 +56,39 @@ void main() {
         handle.dispose();
       });
     }
+  }
+
+  for (final dark in [false, true]) {
+    testWidgets('guidelines: PC side panel and settings '
+        '(${dark ? 'dark' : 'light'})', (tester) async {
+      final store = await newStore();
+      await store.set('theme_mode', dark ? 'dark' : 'light');
+      final handle = tester.ensureSemantics();
+      await pumpApp(
+        tester,
+        store: store,
+        size: desktop,
+        platform: UiPlatform.windows,
+      );
+      await _go(tester, ['#side-settings']);
+      await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(textContrastGuideline));
+      handle.dispose();
+    });
+  }
+
+  // The in-app text size multiplies the system one: the largest pair.
+  for (final e in _screens.entries) {
+    testWidgets('font 150% in the app x 200% system: ${e.key}', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final store = await newStore(platform: UiPlatform.android);
+      await store.set('text_scale', 150);
+      await pumpApp(tester, store: store);
+      await e.value(tester);
+      expect(tester.takeException(), isNull);
+    });
   }
 
   for (final size in [phone, desktop]) {

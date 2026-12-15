@@ -825,20 +825,25 @@ final class Profile {
 
   // ============================================================= settings
 
-  /// Synchronised settings of [scope] (`app` or `profile`) as applied, with
-  /// CBOR-decoded values (`INDEX_SYNC_SPEC.md` 8, SYNC-8-a). Values are
-  /// returned as stored; the interface validates them.
+  /// Synchronised settings of [scope] (`app` or `profile`) as applied plus
+  /// own pending changes, with CBOR-decoded values (`INDEX_SYNC_SPEC.md` 8,
+  /// SYNC-8-a). Values are returned as stored; the interface validates them.
   Map<String, Object?> settings(String scope) {
     if (!SyncedSettings.scopes.contains(scope)) {
       throw ArgumentError.value(scope, 'scope');
     }
-    return {
-      for (final r in engine.sql.select(
-        'SELECT key, value FROM synced_settings WHERE scope = ?',
-        [scope],
-      ))
-        r['key'] as String: cborDecode(r['value'] as Uint8List),
-    };
+    // Own unsent `setting.set` on top, so a change is not reverted while it
+    // waits for the channel (optimistic view, section 5.1).
+    return engine.optimistic(
+      (sql) => {
+        for (final r in sql.select(
+          'SELECT key, value FROM synced_settings WHERE scope = ?',
+          [scope],
+        ))
+          r['key'] as String: cborDecode(r['value'] as Uint8List),
+      },
+      nowSeconds: _nowSeconds,
+    );
   }
 
   /// Sends `setting.set` with the next record; a null [value] removes the

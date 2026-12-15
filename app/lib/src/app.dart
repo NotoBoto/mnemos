@@ -22,70 +22,91 @@ class MnemosApp extends ConsumerWidget {
     final store = ref.watch(settingsStoreProvider);
     final router = ref.watch(routerProvider);
     final platform = ref.watch(platformProvider);
+    // The Consumer inside, so the wallpaper provider is watched during a
+    // build of its own (not inside the ListenableBuilder's).
     return ListenableBuilder(
       listenable: store,
-      builder: (context, _) {
-        final muse =
-            MuseTheme.byId(store.value('theme')! as String) ??
-            MuseTheme.mnemosyne;
-        final wallpaper = store.value('dynamic_color') == true
-            ? ref.watch(wallpaperAccentProvider).value
-            : null;
-        final density = UiDensity.byId(store.value('density'));
-        final animations = store.value('animations') == true;
-        ThemeData theme(Brightness b) => buildMnemosTheme(
-          muse,
-          b,
-          amoled: store.value('amoled') == true,
-          dynamicAccent: wallpaper,
-          density: density,
-          animations: animations,
-        );
-        final language = store.value('language');
-        return MaterialApp.router(
-          title: 'Mnemos',
-          debugShowCheckedModeBanner: false,
-          routerConfig: router,
-          theme: theme(Brightness.light),
-          darkTheme: theme(Brightness.dark),
-          themeMode: switch (store.value('theme_mode')) {
-            'light' => ThemeMode.light,
-            'dark' => ThemeMode.dark,
-            _ => ThemeMode.system,
-          },
-          locale: language == 'ru' || language == 'en'
-              ? Locale(language! as String)
-              : null,
-          supportedLocales: MnemosL10n.supportedLocales,
-          localizationsDelegates: const [
-            MnemosL10n.delegate,
-            ...GlobalMaterialLocalizations.delegates,
-          ],
-          // Russian unless the system asks for English.
-          localeResolutionCallback: (locale, supported) =>
-              locale?.languageCode == 'en'
-              ? const Locale('en')
-              : const Locale('ru'),
-          builder: (context, child) {
-            final mq = MediaQuery.of(context);
-            final scale = (store.value('text_scale')! as int) / 100;
-            return MediaQuery(
-              data: mq.copyWith(
-                textScaler: _ScaledTextScaler(mq.textScaler, scale),
-                disableAnimations: mq.disableAnimations || !animations,
+      builder: (context, _) => Consumer(
+        builder: (context, ref, _) =>
+            _app(context, ref, store, router, platform),
+      ),
+    );
+  }
+
+  Widget _app(
+    BuildContext context,
+    WidgetRef ref,
+    SettingsStore store,
+    GoRouter router,
+    UiPlatform platform,
+  ) {
+    final muse =
+        MuseTheme.byId(store.value('theme')! as String) ?? MuseTheme.mnemosyne;
+    final wallpaper = store.value('dynamic_color') == true
+        ? ref.watch(wallpaperAccentProvider).value
+        : null;
+    final density = UiDensity.byId(store.value('density'));
+    final animations = store.value('animations') == true;
+    ThemeData theme(Brightness b) => buildMnemosTheme(
+      muse,
+      b,
+      amoled: store.value('amoled') == true,
+      dynamicAccent: wallpaper,
+      density: density,
+      animations: animations,
+    );
+    final language = store.value('language');
+    // Text editing shortcuts sit above the app, so Flutter's own text
+    // shortcuts (inside WidgetsApp) come first: with a Latin layout
+    // (QWERTY, QWERTZ, AZERTY…) they act on the labelled letter; with
+    // any other layout, Cyrillic included, events fall through to these
+    // physical bindings (INVARIANTS.md rule 37).
+    return PhysicalShortcuts(
+      platform: platform,
+      bindings: textEditingBindings(),
+      child: MaterialApp.router(
+        title: 'Mnemos',
+        debugShowCheckedModeBanner: false,
+        routerConfig: router,
+        theme: theme(Brightness.light),
+        darkTheme: theme(Brightness.dark),
+        themeMode: switch (store.value('theme_mode')) {
+          'light' => ThemeMode.light,
+          'dark' => ThemeMode.dark,
+          _ => ThemeMode.system,
+        },
+        locale: language == 'ru' || language == 'en'
+            ? Locale(language! as String)
+            : null,
+        supportedLocales: MnemosL10n.supportedLocales,
+        localizationsDelegates: const [
+          MnemosL10n.delegate,
+          ...GlobalMaterialLocalizations.delegates,
+        ],
+        // Russian unless the system asks for English.
+        localeResolutionCallback: (locale, supported) =>
+            locale?.languageCode == 'en'
+            ? const Locale('en')
+            : const Locale('ru'),
+        builder: (context, child) {
+          final mq = MediaQuery.of(context);
+          final scale = (store.value('text_scale')! as int) / 100;
+          return MediaQuery(
+            data: mq.copyWith(
+              textScaler: _ScaledTextScaler(mq.textScaler, scale),
+              disableAnimations: mq.disableAnimations || !animations,
+            ),
+            child: _AppActions(
+              router: router,
+              child: PhysicalShortcuts(
+                platform: platform,
+                bindings: appBindings,
+                child: child!,
               ),
-              child: _AppActions(
-                router: router,
-                child: PhysicalShortcuts(
-                  platform: platform,
-                  bindings: {...textEditingBindings(), ...appBindings},
-                  child: child!,
-                ),
-              ),
-            );
-          },
-        );
-      },
+            ),
+          );
+        },
+      ),
     );
   }
 }

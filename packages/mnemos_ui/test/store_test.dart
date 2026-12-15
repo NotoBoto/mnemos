@@ -178,6 +178,70 @@ void main() {
     test('import refuses other files', () {
       expect(() => store.importJson({'something': 1}), throwsFormatException);
     });
+
+    test(
+      'a float equal to an int option is refused (the core reads ints)',
+      () async {
+        final synced = FakeSynced();
+        await store.attachStorage(synced, newStorage: true);
+        final r = await store.importJson({
+          'mnemos_settings': 1,
+          'profile': {'trash_days': 60.0},
+          'device': {'text_scale': 130.0},
+        });
+        expect(r.applied, 0);
+        expect(r.skipped, ['text_scale', 'trash_days']);
+        expect(store.value('trash_days'), 30);
+        expect(synced.writes, isNot(contains(('profile', 'trash_days', 60.0))));
+        expect(() => store.set('trash_days', 60.0), throwsArgumentError);
+      },
+    );
+
+    test('a bad section changes nothing', () async {
+      expect(
+        () => store.importJson({
+          'mnemos_settings': 1,
+          'device': {'theme_mode': 'dark'},
+          'app': [1],
+        }),
+        throwsFormatException,
+      );
+      await pumpEventQueue();
+      expect(store.isSet('theme_mode'), isFalse);
+    });
+
+    test('a folder list with a non-string is skipped, not fixed', () async {
+      final r = await store.importJson({
+        'mnemos_settings': 1,
+        'device': {
+          'download_folder': [1, 'C:/x'],
+        },
+      });
+      expect(r.skipped, ['download_folder']);
+      expect(store.isSet('download_folder'), isFalse);
+    });
+  });
+
+  test('a failed save does not block later saves and is not thrown', () async {
+    final flaky = _FlakyFile();
+    final s = SettingsStore(flaky);
+    await s.load();
+    flaky.failNext = true;
+    await s.set('theme_mode', 'dark');
+    expect(s.saveFailed, isTrue);
+    expect(s.value('theme_mode'), 'dark');
+    await s.set('theme', 'clio');
+    expect(s.saveFailed, isFalse);
+    expect((flaky.data!['device']! as Map)['theme_mode'], 'dark');
+  });
+
+  test('a refused storage write changes nothing locally', () async {
+    final synced = _RefusingSynced();
+    await store.attachStorage(synced, newStorage: false);
+    expect(() => store.set('trash_days', 7), throwsStateError);
+    await pumpEventQueue();
+    expect(store.isSet('trash_days'), isFalse);
+    expect(file.data?['profile'], anyOf(isNull, isEmpty));
   });
 
   test('reset all', () async {
@@ -203,4 +267,29 @@ final class _ThrowingFile implements SettingsFile {
 
   @override
   Future<void> write(Map<String, Object?> data) async {}
+}
+
+/// A file that is locked once (antivirus, indexer).
+final class _FlakyFile implements SettingsFile {
+  Map<String, Object?>? data;
+  bool failNext = false;
+
+  @override
+  Future<Map<String, Object?>?> read() async => data;
+
+  @override
+  Future<void> write(Map<String, Object?> d) async {
+    if (failNext) {
+      failNext = false;
+      throw Exception('locked');
+    }
+    data = d;
+  }
+}
+
+/// A read-only profile: every write is refused.
+final class _RefusingSynced extends FakeSynced {
+  @override
+  Future<void> write(String scope, String key, Object? value) async =>
+      throw StateError('profile is read-only');
 }

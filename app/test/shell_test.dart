@@ -118,6 +118,18 @@ void main() {
       ),
     );
     expect(field.focusNode.hasFocus, isTrue);
+
+    // A hidden settings page keeps its search field mounted: Ctrl+F must not
+    // focus it (another branch, or a category page on top).
+    field.focusNode.unfocus();
+    await ctrl(LogicalKeyboardKey.digit1, PhysicalKeyboardKey.digit1);
+    await ctrl(const LogicalKeyboardKey(0x0430), PhysicalKeyboardKey.keyF);
+    expect(field.focusNode.hasFocus, isFalse);
+    await ctrl(const LogicalKeyboardKey(0x0431), PhysicalKeyboardKey.comma);
+    await tester.tap(find.byKey(const ValueKey('category-appearance')));
+    await tester.pumpAndSettle();
+    await ctrl(const LogicalKeyboardKey(0x0430), PhysicalKeyboardKey.keyF);
+    expect(field.focusNode.hasFocus, isFalse);
   });
 
   test('appVersion matches pubspec.yaml', () {

@@ -16,7 +16,20 @@ final class SearchFocusRegistry {
   final List<FocusNode> _nodes = [];
   void add(FocusNode n) => _nodes.add(n);
   void remove(FocusNode n) => _nodes.remove(n);
-  FocusNode? get current => _nodes.isEmpty ? null : _nodes.last;
+
+  /// The newest search field the user can see: not under another page of
+  /// its navigator and not in a hidden branch of the shell (those stay
+  /// mounted, offstage, with tickers off).
+  FocusNode? get current {
+    for (final n in _nodes.reversed) {
+      final ctx = n.context;
+      if (ctx == null || !ctx.mounted) continue;
+      if (!TickerMode.getValuesNotifier(ctx).value.enabled) continue;
+      if (ModalRoute.isCurrentOf(ctx) == false) continue;
+      return n;
+    }
+    return null;
+  }
 }
 
 final searchFocusProvider = Provider<SearchFocusRegistry>(

@@ -1213,7 +1213,8 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     defaultValue: 7,
     options: const [0, 7, 14, 30],
     optionLabel: _daysOrManual,
-    ready: true,
+    // Stored now; feeds the host's MaintenanceSchedule in session 3b.
+    ready: false,
   ),
   SettingDef(
     key: 'integrity_sample',
@@ -1246,7 +1247,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     title: (l) => l.sCompactYearly,
     description: (l) => l.dCompactYearly,
     defaultValue: true,
-    ready: true,
+    ready: false, // wired to MaintenanceSchedule in 3b
   ),
   SettingDef(
     key: 'compact_now',

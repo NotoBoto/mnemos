@@ -134,6 +134,54 @@ void main() {
     c.dispose();
   });
 
+  testWidgets('above the app: QWERTZ follows the labels, Cyrillic the '
+      'physical keys', (tester) async {
+    // As in the app: the physical text layer wraps MaterialApp, so Flutter's
+    // own text shortcuts (by the labelled letter) come first.
+    final c = TextEditingController(text: 'ab');
+    await tester.pumpWidget(
+      PhysicalShortcuts(
+        platform: UiPlatform.windows,
+        bindings: textEditingBindings(),
+        child: MaterialApp(
+          home: Scaffold(body: TextField(controller: c, autofocus: true)),
+        ),
+      ),
+    );
+    await tester.pump();
+    Future<void> typeAndWait(String text) async {
+      await tester.pump(const Duration(milliseconds: 600));
+      c.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+    }
+
+    // QWERTZ: the key labelled Z is the physical Y. Ctrl+Z must undo, not
+    // redo.
+    await typeAndWait('abc');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(
+      LogicalKeyboardKey.keyZ,
+      physicalKey: PhysicalKeyboardKey.keyY,
+    );
+    await tester.sendKeyUpEvent(
+      LogicalKeyboardKey.keyZ,
+      physicalKey: PhysicalKeyboardKey.keyY,
+    );
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(c.text, 'ab');
+
+    // Cyrillic: я on the physical Z undoes too.
+    await typeAndWait('abd');
+    await _ctrl(tester, _cyrYa, PhysicalKeyboardKey.keyZ);
+    await tester.pumpAndSettle();
+    expect(c.text, 'ab');
+    c.dispose();
+  });
+
   test('labels use the Latin layout', () {
     const f = KeyCombo(PhysicalKeyboardKey.keyF, primary: true);
     expect(f.label(UiPlatform.windows), 'Ctrl+F');

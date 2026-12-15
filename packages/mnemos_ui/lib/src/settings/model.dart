@@ -189,7 +189,9 @@ final class SettingDef {
       case SettingKind.toggle:
         return v is bool;
       case SettingKind.choice:
-        return v != null && options!.contains(v);
+        // Same type too: in Dart 60.0 == 60, but the core reads only ints.
+        return v != null &&
+            options!.any((o) => o == v && (o is int) == (v is int));
       case SettingKind.number:
         return v is int &&
             (min == null || v >= min!) &&

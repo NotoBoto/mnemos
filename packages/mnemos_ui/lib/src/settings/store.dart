@@ -73,6 +73,11 @@ final class SettingsStore extends ChangeNotifier implements SettingsReader {
   };
   StorageSettings? _storage;
   Future<void> _saving = Future.value();
+  bool _saveFailed = false;
+
+  /// The last write of the settings file failed (locked or read-only file).
+  /// Values stay in memory and the next change tries again.
+  bool get saveFailed => _saveFailed;
 
   Iterable<SettingDef> get definitions => _defs.values;
   SettingDef? definition(String key) => _defs[key];
@@ -138,10 +143,12 @@ final class SettingsStore extends ChangeNotifier implements SettingsReader {
     final stored = value == null || _equal(value, d.defaultValue)
         ? null
         : value;
+    // The storage first: if it refuses (read-only profile), nothing changes
+    // here either and the error goes to the caller.
+    if (d.synced) await _storage?.write(d.scope.name, key, stored);
     _put(d.scope, key, stored);
     notifyListeners();
     await _persist();
-    if (d.synced) await _storage?.write(d.scope.name, key, stored);
   }
 
   Future<void> reset(String key) => set(key, null);
@@ -215,24 +222,31 @@ final class SettingsStore extends ChangeNotifier implements SettingsReader {
     if (json['mnemos_settings'] != 1) {
       throw const FormatException('not a Mnemos settings file');
     }
-    var applied = 0;
-    final skipped = <String>[];
+    // Every section is checked before anything is applied.
+    final sections = <SettingScope, Map<Object?, Object?>>{};
     for (final s in SettingScope.values) {
       final m = json[s.name];
       if (m == null) continue;
       if (m is! Map) throw const FormatException('bad section');
+      sections[s] = m;
+    }
+    var applied = 0;
+    final skipped = <String>[];
+    for (final MapEntry(key: s, value: m) in sections.entries) {
       for (final e in m.entries) {
         final key = e.key;
         final d = key is String ? _defs[key] : null;
-        final v = e.value is List
-            ? List<String>.from((e.value as List).whereType<String>())
-            : e.value;
+        final v = e.value;
         if (d == null || d.scope != s || !canEdit(d) || !d.accepts(v)) {
           skipped.add('$key');
           continue;
         }
-        await set(d.key, v);
-        applied++;
+        try {
+          await set(d.key, v is List ? List<String>.from(v) : v);
+          applied++;
+        } on StateError {
+          skipped.add('$key');
+        }
       }
     }
     return ImportResult(applied, skipped);
@@ -254,7 +268,20 @@ final class SettingsStore extends ChangeNotifier implements SettingsReader {
       for (final s in SettingScope.values)
         s.name: Map<String, Object?>.of(_values[s]!),
     };
-    return _saving = _saving.then((_) => _file.write(snapshot));
+    // Writes run one after another; a failed write does not block the next
+    // ones and is not thrown into widget callbacks.
+    return _saving = _saving
+        .then((_) => _file.write(snapshot))
+        .then(
+          (_) => _setSaveFailed(false),
+          onError: (Object _) => _setSaveFailed(true),
+        );
+  }
+
+  void _setSaveFailed(bool failed) {
+    if (_saveFailed == failed) return;
+    _saveFailed = failed;
+    notifyListeners();
   }
 
   static bool _equal(Object? a, Object? b) =>

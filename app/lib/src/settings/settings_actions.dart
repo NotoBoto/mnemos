@@ -111,10 +111,21 @@ class ExportSettingsDialog extends StatelessWidget {
                 ],
               );
               if (where == null) return;
-              await File(where.path).writeAsString(text, flush: true);
+              var saved = true;
+              try {
+                await File(where.path).writeAsString(text, flush: true);
+              } on FileSystemException {
+                saved = false; // read-only place, no space, locked file
+              }
               messenger
                 ..hideCurrentSnackBar()
-                ..showSnackBar(SnackBar(content: Text(l.settingsExportSaved)));
+                ..showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      saved ? l.settingsExportSaved : l.settingsExportNotSaved,
+                    ),
+                  ),
+                );
             },
             child: Text(l.settingsExportSave),
           ),
@@ -155,7 +166,15 @@ class _ImportSettingsDialogState extends State<ImportSettingsDialog> {
       ],
     );
     if (f == null) return;
-    _text.text = await f.readAsString();
+    try {
+      _text.text = await f.readAsString();
+      setState(() => _error = null);
+    } on Exception {
+      // Not UTF-8 text, unreadable or gone: not a settings file.
+      if (mounted) {
+        setState(() => _error = MnemosL10n.of(context).settingsImportBad);
+      }
+    }
   }
 
   Future<void> _import() async {

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/gen/mnemos_localizations.dart';
+import '../settings/screens.dart' show changeSetting;
 import '../settings/store.dart';
 import 'build_theme.dart';
 import 'muses.dart';
@@ -53,7 +54,8 @@ class ThemePickerScreen extends StatelessWidget {
                   ],
                   selected: {mode},
                   showSelectedIcon: false,
-                  onSelectionChanged: (s) => store.set('theme_mode', s.first),
+                  onSelectionChanged: (s) =>
+                      changeSetting(context, store, 'theme_mode', s.first),
                 ),
               ),
               Padding(
@@ -69,7 +71,8 @@ class ThemePickerScreen extends StatelessWidget {
                         brightness: brightness,
                         amoled: amoled && brightness == Brightness.dark,
                         selected: m == selected,
-                        onTap: () => store.set('theme', m.id),
+                        onTap: () =>
+                            changeSetting(context, store, 'theme', m.id),
                       ),
                   ],
                 ),
@@ -79,7 +82,7 @@ class ThemePickerScreen extends StatelessWidget {
                 subtitle: Text(amoledDef.description!(l)),
                 value: amoled,
                 onChanged: store.isEnabled(amoledDef)
-                    ? (v) => store.set('amoled', v)
+                    ? (v) => changeSetting(context, store, 'amoled', v)
                     : null,
               ),
               if (dynamicDef.availableOn(store.platform))
@@ -87,7 +90,8 @@ class ThemePickerScreen extends StatelessWidget {
                   title: Text(dynamicDef.title(l)),
                   subtitle: Text(dynamicDef.description!(l)),
                   value: store.value('dynamic_color') == true,
-                  onChanged: (v) => store.set('dynamic_color', v),
+                  onChanged: (v) =>
+                      changeSetting(context, store, 'dynamic_color', v),
                 ),
             ],
           );

@@ -2039,6 +2039,18 @@ abstract class MnemosL10n {
   /// **'скоро'**
   String get settingsSoon;
 
+  /// No description provided for @settingsChangeFailed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не удалось изменить настройку'**
+  String get settingsChangeFailed;
+
+  /// No description provided for @settingsSaveFailed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не удалось сохранить настройки на устройстве. Изменения действуют до перезапуска, следующее изменение попробует сохранить их снова.'**
+  String get settingsSaveFailed;
+
   /// No description provided for @settingsNeedsStorage.
   ///
   /// In ru, this message translates to:
@@ -2098,6 +2110,12 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Файл сохранён'**
   String get settingsExportSaved;
+
+  /// No description provided for @settingsExportNotSaved.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не удалось сохранить файл. Выберите другое место или скопируйте текст'**
+  String get settingsExportNotSaved;
 
   /// No description provided for @settingsImportTitle.
   ///

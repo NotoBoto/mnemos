@@ -1057,6 +1057,13 @@ class MnemosL10nEn extends MnemosL10n {
   String get settingsSoon => 'soon';
 
   @override
+  String get settingsChangeFailed => 'Could not change the setting';
+
+  @override
+  String get settingsSaveFailed =>
+      'Could not save settings on this device. Changes apply until restart; the next change will try to save them again.';
+
+  @override
   String get settingsNeedsStorage => 'Available once a storage is connected';
 
   @override
@@ -1089,6 +1096,10 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get settingsExportSaved => 'File saved';
+
+  @override
+  String get settingsExportNotSaved =>
+      'Could not save the file. Choose another place or copy the text';
 
   @override
   String get settingsImportTitle => 'Import settings';

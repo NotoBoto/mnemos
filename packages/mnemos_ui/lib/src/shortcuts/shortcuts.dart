@@ -134,8 +134,10 @@ String physicalKeyName(PhysicalKeyboardKey k) =>
     _names[k] ?? k.debugName ?? '0x${k.usbHidUsage.toRadixString(16)}';
 
 /// Standard editing shortcuts for text fields and selectable text, by
-/// physical key. With a Latin layout Flutter's own text shortcuts handle
-/// these first; with any other layout they fall through to this layer.
+/// physical key. Put their [PhysicalShortcuts] above `MaterialApp`: then
+/// Flutter's own text shortcuts (inside `WidgetsApp`) come first and, with a
+/// Latin layout (QWERTY, QWERTZ, AZERTY…), act on the labelled letter; with
+/// any other layout, Cyrillic included, events fall through to this layer.
 Map<KeyCombo, Intent> textEditingBindings() => {
   const KeyCombo(PhysicalKeyboardKey.keyC, primary: true):
       CopySelectionTextIntent.copy,
