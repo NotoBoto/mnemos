@@ -170,6 +170,7 @@ Future<int> authorize(
   Future<void> step(TdObject state) async {
     switch (state['@type']) {
       case 'authorizationStateWaitTdlibParameters':
+        prepareTdlibFiles(config.dataDir);
         await client.send(config.parameters());
       case 'authorizationStateWaitPhoneNumber':
         if (prompts == null) throw const AccountRefused('not logged in');
@@ -237,6 +238,26 @@ Future<int> authorize(
     throw const AccountRefused('logged in as an account not in the list');
   }
   return id;
+}
+
+/// Makes `<dataDir>/files/temp` a folder before TDLib starts.
+///
+/// TDLib 1.8.71 names its temporary files by the counter `tmp_file_id`,
+/// which a fresh database does not have yet: the first name is empty, and
+/// on Windows `files\temp\` + "" opens as a file `files\temp`. The first
+/// download goes there; every later one fails with «File download has
+/// failed or was canceled», as the folder can no longer be made (live run
+/// 15.12.2026; td/telegram/files/FileLoaderUtils.cpp, `open_temp_file`).
+/// Such a file is only that first partial download: TDLib downloads it
+/// again when it is gone.
+void prepareTdlibFiles(String dataDir) {
+  final sep = Platform.pathSeparator;
+  final temp = '$dataDir${sep}files${sep}temp';
+  if (FileSystemEntity.typeSync(temp, followLinks: false) ==
+      FileSystemEntityType.file) {
+    File(temp).deleteSync();
+  }
+  Directory(temp).createSync(recursive: true);
 }
 
 /// Session settings of the development account labelled [label], from

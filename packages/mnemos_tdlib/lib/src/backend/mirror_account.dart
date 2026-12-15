@@ -44,6 +44,9 @@ const TdObject postOnlyRights = {
   'can_post_stories': false,
   'can_edit_stories': false,
   'can_delete_stories': false,
+  'can_manage_direct_messages': false,
+  'can_manage_tags': false,
+  'can_send_welcome_messages': false,
   'is_anonymous': false,
 };
 
@@ -81,14 +84,18 @@ final class MirrorAccount {
           as TdObject;
 
   /// Whether [userId] is an administrator of [chatId] with exactly
-  /// [postOnlyRights].
+  /// [postOnlyRights]: every right the server reports counts, also one
+  /// [postOnlyRights] does not name yet (a newer TDLib), so any right
+  /// other than posting makes it false (SYNC-12.4-a).
   Future<bool> isPostOnlyAdmin(int chatId, int userId) async {
     final s = await memberStatus(chatId, userId);
     if (s['@type'] != 'chatMemberStatusAdministrator') return false;
     final rights = (s['rights'] as Map?) ?? const {};
-    for (final e in postOnlyRights.entries) {
-      if (e.key == '@type') continue;
-      if ((rights[e.key] ?? false) != e.value) return false;
+    for (final key in {...postOnlyRights.keys, ...rights.keys}) {
+      if (key == '@type') continue;
+      if ((rights[key] ?? false) != (postOnlyRights[key] ?? false)) {
+        return false;
+      }
     }
     return true;
   }
@@ -134,7 +141,6 @@ final class MirrorAccount {
         'member_id': _member(mainUserId),
         'status': {
           '@type': 'chatMemberStatusAdministrator',
-          'custom_title': '',
           'can_be_edited': true,
           'rights': postOnlyRights,
         },
