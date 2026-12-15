@@ -195,7 +195,7 @@ void main() {
       await allSeen([a, b, d]);
       expect(comp(d).devicesCaughtUp, isTrue);
       await comp(d).finish();
-      expect(net.byId(blockMsg), isNotNull, reason: "record $record uses it");
+      expect(net.byId(blockMsg), isNotNull, reason: 'record $record uses it');
       // A device joining from S reads the record with its block.
       final e = device('E');
       for (final c in await e.snapshots.findSnapshots(scanAll: true)) {

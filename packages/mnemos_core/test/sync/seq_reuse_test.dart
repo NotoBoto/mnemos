@@ -1,7 +1,6 @@
 // SYNC-5.5-o (stage 2 review, blocker A1): a profile database restored from
 // an old copy keeps its device id; its own seq numbers must never repeat,
 // and its new operations must not be lost as "duplicates".
-import 'package:mnemos_core/mnemos_core.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
