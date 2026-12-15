@@ -32,7 +32,7 @@ interface Huffman {
   symbols: Uint16Array;
 }
 
-function buildHuffman(lengths: Uint8Array, n: number): Huffman {
+function buildHuffman(lengths: Uint8Array, n: number, kind: 'complete' | 'dist' | 'fixed' = 'complete'): Huffman {
   const counts = new Uint16Array(16);
   for (let i = 0; i < n; i++) counts[lengths[i]!]!++;
   counts[0] = 0;
@@ -41,6 +41,13 @@ function buildHuffman(lengths: Uint8Array, n: number): Huffman {
     left <<= 1;
     left -= counts[len]!;
     if (left < 0) fail('gzip-bad-huffman', 'over-subscribed');
+  }
+  // Like zlib: an incomplete code is allowed only for distances with a single code of
+  // length 1 (or no distance codes at all). The fixed distance code (30 of 32) is fixed by RFC 1951.
+  if (left > 0 && kind !== 'fixed') {
+    const used = counts.reduce((x, y) => x + y, 0);
+    const ok = kind === 'dist' && (used === 0 || (used === 1 && counts[1] === 1));
+    if (!ok) fail('gzip-bad-huffman', 'incomplete code');
   }
   const offs = new Uint16Array(16);
   for (let len = 1; len < 15; len++) offs[len + 1] = offs[len]! + counts[len]!;
@@ -78,7 +85,7 @@ const FIXED = (() => {
   l.fill(7, 256, 280);
   l.fill(8, 280, 288);
   const d = new Uint8Array(30).fill(5);
-  return { lit: buildHuffman(l, 288), dist: buildHuffman(d, 30) };
+  return { lit: buildHuffman(l, 288), dist: buildHuffman(d, 30, 'fixed') };
 })();
 
 class Output {
@@ -148,7 +155,7 @@ export function inflateRaw(data: Uint8Array, limit: number): { out: Uint8Array; 
         }
       }
       if (lens[256] === 0) fail('gzip-bad-lengths', 'no end-of-block code');
-      inflateBlock(br, out, buildHuffman(lens.subarray(0, hlit), hlit), buildHuffman(lens.subarray(hlit), hdist));
+      inflateBlock(br, out, buildHuffman(lens.subarray(0, hlit), hlit), buildHuffman(lens.subarray(hlit), hdist, 'dist'));
     } else {
       fail('gzip-bad-block-type');
     }

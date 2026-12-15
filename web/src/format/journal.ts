@@ -5,6 +5,7 @@ import { gunzipSingle } from './gzip';
 import { KeyRing } from './keys';
 import { envelopeFromText, journalAd, JOURNAL_MAX_CHARS, JOURNAL_PREFIX, openEnvelope, parseEnvelope } from './envelope';
 import { validateOp } from './ops';
+import { readObject } from './object';
 
 /** Limits of one record (SYNC-4.4): ops, CBOR elements, CBOR bytes. */
 export const MAX_OPS = 2000;
@@ -115,6 +116,21 @@ export function parseOps(v: CborValue): CborMap[] {
   });
 }
 
+/**
+ * Reads a journal block referenced by `blk` (SYNC-4.4): object of type 4 with the given
+ * object_id, part hashes and plaintext length `s`, then its operations.
+ */
+export function readBlock(parts: Uint8Array[], blk: BlockRef): CborMap[] {
+  let gz: Uint8Array;
+  try {
+    gz = readObject(parts, blk.fk, { type: 4, objectId: blk.objectId, size: blk.size, partHashes: blk.partHashes }).data;
+  } catch (e) {
+    // Delivery failure of an authentic record: stop and retry (SYNC-4.4-b), not "skip".
+    throw new RecordError('not-understood', `block-unavailable:${(e as Error).message}`);
+  }
+  return parseBlockPlaintext(gz);
+}
+
 /** Operations of a journal block: plaintext of a type 4 object is gzip(CBOR([op…])). */
 export function parseBlockPlaintext(gz: Uint8Array): CborMap[] {
   let cbor: Uint8Array;
@@ -177,13 +193,21 @@ export function openRecord(text: string, ctx: OpenRecordContext): JournalRecord 
     opened = tryEpoch(epoch);
     if (!opened) throw new RecordError('unauthentic', 'envelope');
   }
-  let cbor: Uint8Array;
+  let rec: JournalRecord;
   try {
-    cbor = recordCborFromPlaintext(opened.plaintext);
-  } catch {
-    throw new RecordError('not-understood', 'padding-or-gzip');
+    let cbor: Uint8Array;
+    try {
+      cbor = recordCborFromPlaintext(opened.plaintext);
+    } catch {
+      throw new RecordError('not-understood', 'padding-or-gzip');
+    }
+    rec = { ...parseRecord(cbor), keyVersion: opened.keyVersion, epoch };
+  } catch (e) {
+    // A record that opened only with E + 1 is authentic only with channel.switch in it;
+    // if it cannot even be parsed it is skipped as unauthentic, not a stop (CRYPTO-6-d).
+    if (epoch !== ctx.epoch && e instanceof RecordError) throw new RecordError('unauthentic', `next-epoch:${e.code}`);
+    throw e;
   }
-  const rec: JournalRecord = { ...parseRecord(cbor), keyVersion: opened.keyVersion, epoch };
   if (epoch !== ctx.epoch) {
     const ok = rec.ops?.some((op) => op.get('t') === 'channel.switch' && op.get('epoch') === epoch);
     if (!ok) throw new RecordError('unauthentic', 'next-epoch-without-channel-switch');

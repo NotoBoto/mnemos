@@ -32,7 +32,8 @@ export class CborMap {
 
 /** Parse limit for elements of one value (SYNC-4.4: records stay within half of it). */
 export const DEFAULT_MAX_ITEMS = 100_000;
-const MAX_DEPTH = 64;
+/** Nesting limit (finding Q3 in docs/reviews/TS_READER.md: the core uses 16). */
+const MAX_DEPTH = 16;
 
 export interface DecodeOptions {
   maxItems?: number;
@@ -151,6 +152,8 @@ function readItem(data: Uint8Array, st: State, depth: number): CborValue {
       for (let i = 0; i < n; i++) {
         const start = st.p;
         const k = readItem(data, st, depth + 1);
+        // Map keys are integers or text only (finding Q20).
+        if (typeof k !== 'number' && typeof k !== 'string') fail('cbor-key-type');
         const keyBytes = data.subarray(start, st.p);
         if (prevKey) {
           const c = compareBytes(prevKey, keyBytes);

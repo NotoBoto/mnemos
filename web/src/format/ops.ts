@@ -152,7 +152,8 @@ function checkShape(m: CborMap, s: Shape, hasType: boolean): string | null {
   for (const [k, v] of m.entries) {
     if (typeof k !== 'string') return 'non-text-key';
     if (hasType && k === 't') continue;
-    const c = s.req[k] ?? s.opt?.[k];
+    // Own properties only: `constructor` or `toString` must not find Object.prototype.
+    const c = Object.hasOwn(s.req, k) ? s.req[k] : s.opt && Object.hasOwn(s.opt, k) ? s.opt[k] : undefined;
     if (!c) return `unknown-field:${k}`;
     if (!c(v)) return `bad-field:${k}`;
     seen.add(k);
@@ -166,8 +167,8 @@ function checkShape(m: CborMap, s: Shape, hasType: boolean): string | null {
 export function validateOp(op: CborMap): string | null {
   const t = op.get('t');
   if (typeof t !== 'string') return 'no-type';
-  const s = OP_SHAPES[t];
-  if (!s) return `unknown-type:${t}`;
+  if (!Object.hasOwn(OP_SHAPES, t)) return `unknown-type:${t}`;
+  const s = OP_SHAPES[t]!;
   const r = checkShape(op, s, true);
   return r ? `${t}:${r}` : null;
 }

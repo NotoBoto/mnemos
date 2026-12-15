@@ -54,7 +54,8 @@ export function parseMapBatch(cbor: Uint8Array): MapBatch {
 /** A relative path inside the mirror folder: no root, no `..`, no backslash, no empty segment. */
 export function isSafeRelativePath(p: string): boolean {
   if (p.length === 0 || p.startsWith('/') || p.includes('\\') || p.includes('\0')) return false;
-  return p.split('/').every((s) => s.length > 0 && s !== '.' && s !== '..');
+  // Paths of SYNC-12.3-a use only [A-Za-z0-9._-] in each segment.
+  return p.split('/').every((s) => /^[A-Za-z0-9._-]+$/.test(s) && s !== '.' && s !== '..');
 }
 
 /**

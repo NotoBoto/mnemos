@@ -149,6 +149,11 @@ describe('epoch E + 1 path (CRYPTO-6-d)', () => {
     const t = await sealRecord(record([mk]), ring(), sid, 1);
     expect(() => openRecord(t, { ring: ring(), storageId: sid, epoch: 0 })).toThrow(/unauthentic/);
   });
+  it('E + 1 that cannot be parsed is unauthentic, not a stop', async () => {
+    const bad = CborMap.of({ v: 2, dev: new Uint8Array(16), seq: 1, at: 0, ops: [sw] });
+    const t = await sealRecord(bad, ring(), sid, 1);
+    expect(() => openRecord(t, { ring: ring(), storageId: sid, epoch: 0 })).toThrow(/unauthentic: next-epoch/);
+  });
   it('E + 2 is never tried', async () => {
     const t = await sealRecord(record([sw]), ring(), sid, 2);
     expect(() => openRecord(t, { ring: ring(), storageId: sid, epoch: 0 })).toThrow(/unauthentic/);
@@ -264,8 +269,15 @@ describe('deterministic CBOR (CRYPTO-7-a)', () => {
     ['BOM at the start of a string', '64efbbbf61', /noncanonical/],
     ['invalid UTF-8', '62c328', /utf8/],
     ['truncated', '62', /truncated/],
+    ['byte string map key', 'a14100f6', /key-type/],
+    ['null map key', 'a1f6f6', /key-type/],
+    ['nesting deeper than 16', '81'.repeat(17) + '00', /depth/],
   ];
   for (const [name, hex, re] of bad) it(`rejects ${name}`, () => expect(() => decodeCbor(fromHex(hex))).toThrow(re));
+  it('accepts nesting of 16 and integer keys', () => {
+    expect(() => decodeCbor(fromHex('81'.repeat(15) + '00'))).not.toThrow();
+    expect(decodeCbor(fromHex('a10100'))).toBeInstanceOf(CborMap);
+  });
   it('accepts the limits ±(2^53 − 1)', () => {
     expect(decodeCbor(fromHex('1b001fffffffffffff'))).toBe(Number.MAX_SAFE_INTEGER);
     expect(decodeCbor(fromHex('3b001ffffffffffffe'))).toBe(-Number.MAX_SAFE_INTEGER);

@@ -141,6 +141,9 @@ function finishOpen(k: KeysBin, mk: Uint8Array): KeyRing {
 
 /** Password is NFKC-normalised UTF-8 (CRYPTO-4.1-a); the caller normalises. */
 export function openKeysWithPassword(k: KeysBin, passwordUtf8: Uint8Array): KeyRing {
+  // Parameters again right before Argon2id (CRYPTO-4.3-b, INVARIANTS rule 2).
+  parseKeysBin(k.raw);
+  if (k.kdfAlg !== 1 || k.memlimitKib < 65536 || k.memlimitKib > 1048576 || k.opslimit < 2 || k.opslimit > 10) fail('keys-params');
   const kek = argon2id(passwordUtf8, k.salt, k.opslimit, k.memlimitKib);
   const ad = concat(
     adPrefix(k),

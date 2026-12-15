@@ -45,6 +45,8 @@ describe('mirror map batch (SYNC-12.2-a)', () => {
     expect(b.entries.some((e) => typeof e.place === 'number')).toBe(true);
   });
   it('rejects unsafe paths, unknown kinds, unordered entries, unknown keys', () => {
+    expect(isSafeRelativePath('C:/x')).toBe(false);
+    expect(isSafeRelativePath('objects/ab/0.mnm')).toBe(true);
     const v = decodeCbor(fromHex(L.mirror_map_batch.cbor)) as CborMap;
     const withE = (e: unknown[]) => encodeCbor(new CborMap(v.entries.map(([k, x]) => [k, k === 'e' ? (e as never) : x])));
     expect(() => parseMapBatch(withE([[1, 1, 1, '../x']]))).toThrow(/map-place/);
@@ -71,5 +73,10 @@ describe('gzip (6.1, SYNC-4.4-z)', () => {
     bad[bad.length - 5]! ^= 1; // CRC32
     expect(() => gunzipSingle(bad)).toThrow(/gzip-(crc|isize)/);
     expect(() => gunzipSingle(gz.subarray(0, gz.length - 3))).toThrow(/gzip-truncated/);
+    // dynamic block whose code-length code is incomplete (zlib rejects it)
+    const header = Uint8Array.of(0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff);
+    // BFINAL=1, BTYPE=10, HLIT=0, HDIST=0, HCLEN=0 (4 code-length codes, one of length 1)
+    const body = Uint8Array.of(0b00000101, 0b00000000, 0b00000010, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    expect(() => gunzipSingle(concat(header, body))).toThrow(/incomplete code/);
   });
 });

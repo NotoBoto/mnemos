@@ -96,6 +96,7 @@ export class SqliteFile {
     const m = Math.floor(((u - 12) * 32) / 255) - 23;
     const k = m + ((len - m) % (u - 4));
     const local = k <= x ? k : m;
+    if (p + local + 4 > pageBase + this.pageSize) fail('sqlite-cell');
     const out = new Uint8Array(len);
     out.set(this.db.subarray(p, p + local), 0);
     let o = local;
@@ -118,9 +119,8 @@ export class SqliteFile {
     if (t.withoutRowid) fail('sqlite-without-rowid', name);
     const out: SqlValue[][] = [];
     for (const r of this.scan(t.rootPage)) {
-      const vals = r.values.slice(0, t.columns.length);
-      // Columns added by ALTER TABLE may be missing from old records: SQLite uses
-      // the default; a snapshot is written whole, so a short record is an error.
+      const vals = r.values;
+      // A snapshot is written whole: a record with fewer or more values is an error.
       if (vals.length !== t.columns.length) fail('sqlite-record-columns', name);
       if (t.rowidColumn >= 0) vals[t.rowidColumn] = r.rowid;
       out.push(vals);

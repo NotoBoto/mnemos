@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { fromBase64, fromHex, toHex } from '../../src/format/bytes';
 import { initSodium } from '../../src/format/primitives';
 import { KeyRing } from '../../src/format/keys';
-import { JournalRecord, openRecord, parseBlockPlaintext, RecordError } from '../../src/format/journal';
+import { JournalRecord, openRecord, parseBlockPlaintext, readBlock, RecordError } from '../../src/format/journal';
 import { CborMap, decodeCbor } from '../../src/format/cbor';
 import { OP_SHAPES, validateOp } from '../../src/format/ops';
 import { V } from './vectors';
@@ -80,6 +80,20 @@ describe('corpus journal-v1-rules1-all-ops', () => {
   });
 });
 
+describe('readBlock (SYNC-4.4, 4.4-b)', () => {
+  const o = V.objects.find((x) => x.name === 'journal block (type 4)')!;
+  const part = fromHex(o.part!);
+  const blk = { objectId: part.slice(16, 32), fk: fromHex(o.fk), msgIds: [1], partHashes: [fromHex(o.part_blake2b)], size: o.data_length };
+  it('reads the type 4 object; its pattern plaintext is not gzip: not understood', () => {
+    expect(() => readBlock([part], blk)).toThrow(/block-cbor/);
+  });
+  it('another size, part hash or object is a block that cannot be read', () => {
+    expect(() => readBlock([part], { ...blk, size: blk.size + 1 })).toThrow(/block-unavailable/);
+    expect(() => readBlock([part], { ...blk, partHashes: [new Uint8Array(32)] })).toThrow(/block-unavailable/);
+    expect(() => readBlock([part], { ...blk, objectId: new Uint8Array(16) })).toThrow(/block-unavailable/);
+  });
+});
+
 describe('corpus journal-v1-rules1-unknown-op', () => {
   const res = readCorpus(V.corpusUnknownOp as unknown as Corpus);
   it('stops at the record with an unknown operation (SYNC-4.2-u)', () => {
@@ -115,6 +129,14 @@ describe('operation schema (SYNC-4.4-a, 4.4-t)', () => {
     expect(validateOp(op({ ...base, name: 5 }))).toMatch(/bad-field:name/);
     expect(validateOp(op({ ...base, kind: 2 }))).toMatch(/rule/); // file without object_id
     expect(validateOp(op({ ...base, object_id: id }))).toMatch(/rule/); // folder with object_id
+  });
+  it('names of Object.prototype are neither fields nor types', () => {
+    const trash = { t: 'node.trash', node_id: id };
+    expect(validateOp(op({ ...trash, constructor: 5 }))).toMatch(/unknown-field:constructor/);
+    expect(validateOp(op({ ...trash, toString: 'x' }))).toMatch(/unknown-field:toString/);
+    for (const t of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+      expect(validateOp(op({ t, node_id: id }))).toMatch(/unknown-type/);
+    }
   });
   it('object.add of type 7 is not understood (CRYPTO-5.7-a)', () => {
     const o = { t: 'object.add', object_id: id, type: 7, fk: new Uint8Array(32), size: 0, mime: 'a', padded: false, parts: [CborMap.of({ msg_id: 1, part_hash: new Uint8Array(32) })] };
