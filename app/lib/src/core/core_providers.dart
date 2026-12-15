@@ -45,17 +45,28 @@ class Profiles extends AsyncNotifier<ProfileList> {
   @override
   Future<ProfileList> build() => ref.watch(profilesFileProvider).read();
 
-  Future<void> _save(ProfileList next) async {
-    await ref.read(profilesFileProvider).write(next);
-    state = AsyncData(next);
+  /// Changes run one after another, each on the result of the last
+  /// (two at once must not lose one).
+  Future<void> _queue = Future.value();
+
+  Future<void> _change(ProfileList Function(ProfileList) f) {
+    final done = _queue.then((_) async {
+      final next = f(await future);
+      await ref.read(profilesFileProvider).write(next);
+      state = AsyncData(next);
+    });
+    _queue = done.catchError((_) {});
+    return done;
   }
 
-  Future<void> put(ProfileRecord p) async => _save((await future).put(p));
+  Future<void> put(ProfileRecord p) => _change((l) => l.put(p));
 
-  Future<void> remove(String id) async => _save((await future).remove(id));
+  /// Removes [id] from the list. The caller deletes its keys and folder
+  /// first: the list entry goes last, so a crash never leaves keys
+  /// without anything pointing at them unnoticed.
+  Future<void> remove(String id) => _change((l) => l.remove(id));
 
-  Future<void> setDefault(String id) async =>
-      _save((await future).withDefault(id));
+  Future<void> setDefault(String id) => _change((l) => l.withDefault(id));
 }
 
 final profilesProvider = AsyncNotifierProvider<Profiles, ProfileList>(
@@ -70,6 +81,7 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
     host: host,
     settings: ref.read(settingsStoreProvider),
     onAccountState: notices.onEvent,
+    onClosed: notices.clear,
   );
   ref.onDispose(s.dispose);
   return s;

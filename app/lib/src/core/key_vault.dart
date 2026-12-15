@@ -48,7 +48,9 @@ final class SecureKeyVault implements KeyVault {
     : _s =
           storage ??
           const FlutterSecureStorage(
-            aOptions: AndroidOptions(),
+            // Never wipe the store on a read error (the plugin's default):
+            // a lost key loses the database (review of 3b PR 1).
+            aOptions: AndroidOptions(resetOnError: false),
             iOptions: IOSOptions(
               accessibility: KeychainAccessibility.first_unlock_this_device,
             ),

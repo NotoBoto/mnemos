@@ -25,7 +25,9 @@ final class ProfileRecord {
     this.strict = false,
   });
 
-  /// Local folder name (`p1`, `p2`…), never shown to Telegram.
+  /// Local folder name (`p-` and 8 random hex digits), never shown to
+  /// Telegram and never reused: leftovers of a removed or lost profile
+  /// (keys, folder) can never be picked up by a new one.
   final String id;
 
   /// What the user calls it («Личное», «Работа»).
@@ -111,23 +113,24 @@ final class ProfileList {
   ProfileRecord? get defaultProfile =>
       (defaultId == null ? null : byId(defaultId!)) ?? profiles.firstOrNull;
 
-  /// A new local id: `p1`, `p2`… never reused while the list holds it.
-  String nextId() {
-    var n = 1;
-    while (byId('p$n') != null) {
-      n++;
+  /// A new local id from 4 random bytes ([random] gives them).
+  String newId(Uint8List Function(int) random) {
+    while (true) {
+      final id = 'p-${hexOf(random(4))}';
+      if (byId(id) == null) return id;
     }
-    return 'p$n';
   }
 
-  ProfileList put(ProfileRecord p) => ProfileList(
-    [
-      for (final q in profiles)
-        if (q.id != p.id) q,
-      p,
-    ]..sort((a, b) => _order(a.id).compareTo(_order(b.id))),
-    defaultId: defaultId ?? p.id,
-  );
+  /// Adds [p] at the end, or replaces the profile with its id in place.
+  ProfileList put(ProfileRecord p) {
+    final i = profiles.indexWhere((q) => q.id == p.id);
+    return ProfileList(
+      i < 0
+          ? [...profiles, p]
+          : [for (final q in profiles) q.id == p.id ? p : q],
+      defaultId: defaultId ?? p.id,
+    );
+  }
 
   ProfileList remove(String id) {
     final rest = [
@@ -143,16 +146,17 @@ final class ProfileList {
   ProfileList withDefault(String id) =>
       byId(id) == null ? this : ProfileList(profiles, defaultId: id);
 
-  static int _order(String id) => int.tryParse(id.substring(1)) ?? 1 << 30;
-
   Map<String, Object?> toJson() => {
     'mnemos_profiles': 1,
     'default': defaultId,
     'profiles': [for (final p in profiles) p.toJson()],
   };
 
+  /// Throws [ProfilesDamaged] for a file of another format or version.
   static ProfileList fromJson(Object? j) {
-    if (j is! Map || j['mnemos_profiles'] != 1) return empty;
+    if (j is! Map || j['mnemos_profiles'] != 1) {
+      throw const ProfilesDamaged();
+    }
     final list = <ProfileRecord>[];
     final raw = j['profiles'];
     if (raw is List) {
@@ -164,6 +168,16 @@ final class ProfileList {
     final d = j['default'];
     return ProfileList(list, defaultId: d is String ? d : null);
   }
+}
+
+/// `profiles.json` cannot be read (damaged, or written by a newer
+/// Mnemos). It is never taken for «no profiles»: that would start the first
+/// run over a device that holds storages (review of 3b PR 1). The file is
+/// kept for the user to restore or remove.
+final class ProfilesDamaged implements Exception {
+  const ProfilesDamaged();
+  @override
+  String toString() => 'ProfilesDamaged';
 }
 
 /// Where the list is kept.
@@ -193,11 +207,15 @@ final class JsonProfilesFile implements ProfilesFile {
   Future<ProfileList> read() async {
     final f = File(path);
     if (!f.existsSync()) return ProfileList.empty;
+    final Object? j;
     try {
-      return ProfileList.fromJson(jsonDecode(await f.readAsString()));
+      j = jsonDecode(await f.readAsString());
     } on FormatException {
-      return ProfileList.empty;
+      throw const ProfilesDamaged();
+    } on FileSystemException {
+      throw const ProfilesDamaged(); // not UTF-8, or unreadable
     }
+    return ProfileList.fromJson(j);
   }
 
   @override

@@ -1,6 +1,8 @@
 // Side mouse buttons go back and forward through the app's history, like
 // in a browser (requirements 8.3; owner's decision 15.12.2026), and the
 // setting «Боковые кнопки мыши» turns them off.
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -82,6 +84,53 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('side-settings')));
     await tester.pumpAndSettle();
     expect(_at(tester), '/settings');
+    await _mouse(tester, kBackMouseButton);
+    expect(_at(tester), '/files');
+  });
+
+  testWidgets('two quick clicks go two steps back (review: no settle '
+      'between them)', (tester) async {
+    await pumpApp(tester, size: desktop, platform: UiPlatform.windows);
+    await _go(tester, '/files');
+    await _go(tester, '/settings');
+    await _go(tester, '/about');
+    final at = tester.getCenter(find.byType(Scaffold).first);
+    for (var i = 0; i < 2; i++) {
+      final g = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+        buttons: kBackMouseButton,
+      );
+      await g.down(at);
+      await g.up();
+      await g.removePointer();
+    }
+    await tester.pumpAndSettle();
+    expect(_at(tester), '/files');
+    await _mouse(tester, kForwardMouseButton);
+    expect(_at(tester), '/settings');
+    await _mouse(tester, kForwardMouseButton);
+    expect(_at(tester), '/about');
+  });
+
+  testWidgets('«back» closes an open dialog instead of navigating under '
+      'it; «forward» does nothing while it is open', (tester) async {
+    await pumpApp(tester, size: desktop, platform: UiPlatform.windows);
+    await _go(tester, '/files');
+    await _go(tester, '/about');
+    final ctx = tester.element(find.byType(Scaffold).last);
+    unawaited(
+      showDialog<void>(
+        context: ctx,
+        builder: (_) => const AlertDialog(content: Text('dlg')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('dlg'), findsOneWidget);
+    await _mouse(tester, kForwardMouseButton);
+    expect(find.text('dlg'), findsOneWidget);
+    await _mouse(tester, kBackMouseButton);
+    expect(find.text('dlg'), findsNothing);
+    expect(_at(tester), '/about');
     await _mouse(tester, kBackMouseButton);
     expect(_at(tester), '/files');
   });

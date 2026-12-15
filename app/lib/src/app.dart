@@ -17,7 +17,10 @@ final routerProvider = Provider<GoRouter>((ref) {
 
 /// Back and forward for the side mouse buttons (requirements 8.3).
 final navigationHistoryProvider = Provider<NavigationHistory>((ref) {
-  final h = NavigationHistory(ref.watch(routerProvider));
+  final h = NavigationHistory(
+    ref.watch(routerProvider),
+    popups: ref.watch(popupTrackerProvider),
+  );
   ref.onDispose(h.dispose);
   return h;
 });

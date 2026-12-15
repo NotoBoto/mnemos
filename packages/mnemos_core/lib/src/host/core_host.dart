@@ -219,12 +219,16 @@ final class ProfileConfig {
   final Duration restrictionRecheck;
 
   /// The same profile with another device id, keys or backend (a reconnect,
-  /// SYNC-7.5-a).
+  /// SYNC-7.5-a), or with what the app's settings decide. [loginKeys] is
+  /// not carried over: it belongs to the first opening after a login.
   ProfileConfig copyWith({
     Uint8List? deviceId,
     KeyRing? keys,
     ChannelBackend? backend,
     AcceptedKeys? loginKeys,
+    TransferPolicy? policy,
+    MaintenanceSchedule? schedule,
+    Duration? restrictionRecheck,
   }) => ProfileConfig(
     id: id,
     db: db,
@@ -238,13 +242,13 @@ final class ProfileConfig {
     sinks: sinks,
     platform: platform,
     appVersion: appVersion,
-    policy: policy,
+    policy: policy ?? this.policy,
     log: log,
     batchDelay: batchDelay,
-    schedule: schedule,
+    schedule: schedule ?? this.schedule,
     channelRef: channelRef,
     loginKeys: loginKeys,
-    restrictionRecheck: restrictionRecheck,
+    restrictionRecheck: restrictionRecheck ?? this.restrictionRecheck,
   );
 }
 
@@ -489,6 +493,14 @@ final class Profile {
   /// Changes the transfer settings on the fly (parallelism, speed limits,
   /// gentle mode, retries).
   void setTransferPolicy(TransferPolicy policy) => scheduler.setPolicy(policy);
+
+  /// Changes «Данные и обслуживание» on the fly: the next maintenance run
+  /// follows it.
+  void setSchedule(MaintenanceSchedule schedule) => _schedule = schedule;
+  late MaintenanceSchedule _schedule = config.schedule;
+
+  /// The schedule the next maintenance run follows.
+  MaintenanceSchedule get schedule => _schedule;
 
   /// Changes `restriction_recheck_hours` on the fly (SYNC-13-c).
   void setRestrictionRecheck(Duration recheck) => guard.recheck = recheck;
@@ -1775,7 +1787,7 @@ final class Profile {
       final ops = await maintenance.run(_nowSeconds);
       await flush();
       await maintenance.runDeletions();
-      final schedule = config.schedule;
+      final schedule = _schedule;
       if (_due('last_fsck_s', schedule.integrityEveryDays)) {
         await fsck();
         engine.sql.setLocal('last_fsck_s', _nowSeconds);

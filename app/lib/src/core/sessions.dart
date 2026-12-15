@@ -8,6 +8,7 @@
 //   - synced settings ↔ the default profile.
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:mnemos_core/mnemos_core.dart';
@@ -29,6 +30,7 @@ final class ProfileSessions extends ChangeNotifier {
     required this.host,
     required this.settings,
     required this.onAccountState,
+    this.onClosed,
   });
 
   final CoreHost host;
@@ -37,8 +39,19 @@ final class ProfileSessions extends ChangeNotifier {
   /// To the account notices of the interface.
   final void Function(AccountStateChanged e) onAccountState;
 
+  /// A profile closed: its notices go away with it.
+  final void Function(String id)? onClosed;
+
   final Map<String, OpenProfile> _open = {};
+
+  /// Being opened: their events (emitted while the host opens them) count.
+  final Set<String> _opening = {};
   final Set<String> _loggingOut = {};
+
+  /// The synced values last given to the settings (review: refresh only on
+  /// a change, not after every sync pass).
+  String? _syncedSeen;
+  late MaintenanceSchedule _schedule = maintenanceScheduleOf(settings);
   StreamSubscription<HostEvent>? _events;
   String? _defaultId;
   late TransferPolicy _policy = transferPolicyOf(settings);
@@ -57,22 +70,7 @@ final class ProfileSessions extends ChangeNotifier {
 
   /// The config a profile opens with: the base from the opener plus
   /// everything the settings decide.
-  ProfileConfig configure(ProfileConfig base) => ProfileConfig(
-    id: base.id,
-    db: base.db,
-    sqlite: base.sqlite,
-    backend: base.backend,
-    keys: base.keys,
-    storageId: base.storageId,
-    deviceId: base.deviceId,
-    deviceName: base.deviceName,
-    sources: base.sources,
-    sinks: base.sinks,
-    platform: base.platform,
-    appVersion: base.appVersion,
-    log: base.log,
-    batchDelay: base.batchDelay,
-    channelRef: base.channelRef,
+  ProfileConfig configure(ProfileConfig base) => base.copyWith(
     loginKeys: base.loginKeys,
     policy: transferPolicyOf(settings),
     restrictionRecheck: restrictionRecheckOf(settings),
@@ -90,7 +88,13 @@ final class ProfileSessions extends ChangeNotifier {
     bool newStorage = false,
   }) async {
     _start();
-    final p = await host.openProfile(configure(base));
+    _opening.add(record.id);
+    final Profile p;
+    try {
+      p = await host.openProfile(configure(base));
+    } finally {
+      _opening.remove(record.id);
+    }
     _open[record.id] = OpenProfile(record, p);
     if (isDefault) {
       _defaultId = record.id;
@@ -98,6 +102,7 @@ final class ProfileSessions extends ChangeNotifier {
         ProfileSyncedSettings(p),
         newStorage: newStorage,
       );
+      _syncedSeen = _syncedOf(p);
     }
     notifyListeners();
     return p;
@@ -109,32 +114,49 @@ final class ProfileSessions extends ChangeNotifier {
     if (was == null) return;
     if (_defaultId == id) {
       _defaultId = null;
+      _syncedSeen = null;
       settings.detachStorage();
     }
     await host.closeProfile(id);
     _loggingOut.remove(id);
+    onClosed?.call(id);
     notifyListeners();
   }
 
   /// The user logs out of Telegram in [id]: the session end that follows is
-  /// not an account problem (review of 3d).
+  /// not an account problem (review of 3d). Call [logoutEnded] when the
+  /// logout finished or failed: a later revoke is shown again.
   void expectLogout(String id) => _loggingOut.add(id);
+
+  void logoutEnded(String id) => _loggingOut.remove(id);
 
   void _onEvent(HostEvent e) {
     switch (e) {
       case AccountStateChanged(:final profile, :final status):
+        // A late event of a closed profile is not shown (review).
+        if (!_open.containsKey(profile) && !_opening.contains(profile)) {
+          return;
+        }
         if (status == AccountStatus.sessionEnded &&
             _loggingOut.contains(profile)) {
           return;
         }
         onAccountState(e);
-        // SYNC-13-c: lifted — what waited goes out now.
+        // SYNC-13-c: lifted — the host syncs the held records itself;
+        // queued transfers (uploads waiting in the queue) start here.
+        // Their own failures stay in the queue for the next chance.
         if (status == AccountStatus.ok) {
           final p = _open[profile]?.profile;
           if (p != null) unawaited(p.runTransfers().catchError((_) => 0));
         }
       case SyncProgress(:final profile) when profile == _defaultId:
-        unawaited(settings.refreshFromStorage());
+        final p = _open[profile]?.profile;
+        if (p == null) return;
+        final now = _syncedOf(p);
+        if (now != _syncedSeen) {
+          _syncedSeen = now;
+          unawaited(settings.refreshFromStorage());
+        }
       default:
         break;
     }
@@ -148,6 +170,14 @@ final class ProfileSessions extends ChangeNotifier {
         o.profile.setTransferPolicy(policy);
       }
     }
+    final schedule = maintenanceScheduleOf(settings);
+    if (schedule.integrityEveryDays != _schedule.integrityEveryDays ||
+        schedule.compactEveryDays != _schedule.compactEveryDays) {
+      _schedule = schedule;
+      for (final o in _open.values) {
+        o.profile.setSchedule(schedule);
+      }
+    }
     final recheck = restrictionRecheckOf(settings);
     if (recheck != _recheck) {
       _recheck = recheck;
@@ -156,6 +186,9 @@ final class ProfileSessions extends ChangeNotifier {
       }
     }
   }
+
+  static String _syncedOf(Profile p) =>
+      jsonEncode([p.settings('app'), p.settings('profile')]);
 
   static bool _samePolicy(TransferPolicy a, TransferPolicy b) =>
       a.maxParallel == b.maxParallel &&
@@ -176,6 +209,7 @@ final class ProfileSessions extends ChangeNotifier {
   @override
   void dispose() {
     unawaited(_events?.cancel());
+    if (_defaultId != null) settings.detachStorage();
     if (_started) settings.removeListener(_onSettings);
     super.dispose();
   }

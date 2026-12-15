@@ -231,6 +231,9 @@ void main() {
 
     test('only https links are opened', () async {
       for (final bad in [
+        'https://evil.example/t.me',
+        'https://t.me.evil.example/x',
+        'https://nottelegram.org/x',
         'http://t.me/SpamBot',
         'tg://resolve?domain=SpamBot',
         'javascript:alert(1)',
@@ -239,6 +242,9 @@ void main() {
         'not a link',
       ]) {
         expect(await openExternalLink(bad), isFalse, reason: bad);
+      }
+      for (final good in ['t.me', 'telegram.org', 'www.telegram.org']) {
+        expect(telegramHost(good), isTrue, reason: good);
       }
     });
   });

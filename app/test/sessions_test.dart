@@ -7,6 +7,7 @@
 //   - «Данные и обслуживание» → MaintenanceSchedule;
 //   - synced settings ↔ the default profile.
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -171,6 +172,75 @@ void main() {
     expect(account, isEmpty);
   });
 
+  test('after the logout ends (or fails), a revoke is shown again', () async {
+    final (r, c) = await newProfile('p1');
+    await sessions.openProfile(r, c, isDefault: true);
+    sessions
+      ..expectLogout('p1')
+      ..logoutEnded('p1');
+    channel.endSession();
+    await settle();
+    expect(account.map((e) => e.status), [AccountStatus.sessionEnded]);
+  });
+
+  test('events of a closed profile are dropped; closing clears its '
+      'notice', () async {
+    final closed = <String>[];
+    sessions.dispose();
+    sessions = ProfileSessions(
+      host: host,
+      settings: store,
+      onAccountState: account.add,
+      onClosed: closed.add,
+    );
+    final (r, c) = await newProfile('p1');
+    await sessions.openProfile(r, c, isDefault: true);
+    // The user's logout: the session ends and the profile closes before
+    // the host's event is delivered.
+    sessions.expectLogout('p1');
+    channel.endSession();
+    await sessions.closeProfile('p1');
+    expect(closed, ['p1']);
+    await settle();
+    expect(account, isEmpty);
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final n = container.read(accountNoticesProvider.notifier)
+      ..onEvent(const AccountStateChanged('p1', AccountStatus.spam))
+      ..clear('p1');
+    expect(container.read(accountNoticesProvider), isEmpty);
+    n.clear('p1'); // nothing to clear: fine
+  });
+
+  test('«Данные и обслуживание» apply to the open profile at once', () async {
+    final (r, c) = await newProfile('p1');
+    final p = await sessions.openProfile(r, c, isDefault: true);
+    expect(p.schedule.integrityEveryDays, 7);
+    await store.set('integrity_every_days', 0);
+    await store.set('compact_yearly', false);
+    expect(p.schedule.integrityEveryDays, 0);
+    expect(p.schedule.compactEveryDays, 0);
+  });
+
+  test('settings are re-read only when synced values changed, not after '
+      'every sync pass (review)', () async {
+    final (r, c) = await newProfile('p1');
+    final p = await sessions.openProfile(r, c, isDefault: true);
+    var notified = 0;
+    store.addListener(() => notified++);
+    for (var i = 0; i < 5; i++) {
+      await p.sync();
+    }
+    await settle();
+    expect(notified, 0);
+    // Another device changes a synced setting: it arrives.
+    p.setSetting('profile', 'trash_days', 90);
+    await p.flush();
+    await p.sync();
+    await settle();
+    expect(store.value('trash_days'), 90);
+  });
+
   test('a revoked session is shown', () async {
     final (r, c) = await newProfile('p1');
     await sessions.openProfile(r, c, isDefault: true);
@@ -204,8 +274,8 @@ void main() {
     final p = await sessions.openProfile(r, c, isDefault: false);
     expect(p.scheduler.policy.parallel, 4);
     expect(p.guard.recheck, const Duration(hours: 24));
-    expect(p.config.schedule.integrityEveryDays, 30);
-    expect(p.config.schedule.compactEveryDays, 0);
+    expect(p.schedule.integrityEveryDays, 30);
+    expect(p.schedule.compactEveryDays, 0);
   });
 
   test('maintenanceScheduleOf: defaults are 7 days and once a year', () {
@@ -246,7 +316,11 @@ void main() {
       final ring = KeyRing(crypto, currentVersion: 2)
         ..addMaster(1, crypto.randomKey())
         ..addMaster(2, crypto.randomKey());
-      await keys.saveMasters('p1', ring);
+      await keys.saveMasters('p1', ring, strict: false);
+      expect(
+        () => keys.saveMasters('p1', ring, strict: true),
+        throwsStateError,
+      );
       final back = (await keys.loadMasters('p1'))!;
       expect(back.currentVersion, 2);
       for (final v in [1, 2]) {
@@ -259,14 +333,23 @@ void main() {
       expect(vault.values.keys.where((k) => k.contains('.mk.')), isEmpty);
     });
 
-    test('random keys are made once and kept; deleting a profile removes '
+    test('random keys are made only for a new profile and then kept; a '
+        'missing key is an error, never silently a new key (review: a '
+        'restored backup without the key store); deleting a profile removes '
         'all of its keys and no other', () async {
       final vault = MemoryKeyVault();
       final keys = ProfileKeyStore(vault, crypto);
-      final db1 = await keys.databaseKey('p1');
+      await expectLater(
+        keys.databaseKey('p1'),
+        throwsA(isA<ProfileKeyMissing>()),
+      );
+      await expectLater(keys.tdlibKey('p1'), throwsA(isA<ProfileKeyMissing>()));
+      final db1 = await keys.databaseKey('p1', create: true);
       expect(await keys.databaseKey('p1'), db1);
-      expect(await keys.tdlibKey('p1'), isNot(db1));
-      await keys.databaseKey('p11');
+      expect(await keys.tdlibKey('p1', create: true), isNot(db1));
+      vault.values['mnemos.p1.tdlib'] = Uint8List(5); // damaged
+      await expectLater(keys.tdlibKey('p1'), throwsA(isA<ProfileKeyMissing>()));
+      await keys.databaseKey('p11', create: true);
       await keys.deleteAll('p1');
       expect(vault.values.keys, ['mnemos.p11.db']);
     });
@@ -292,15 +375,22 @@ void main() {
       deviceId: Uint8List(16),
     );
 
-    test('ids are p1, p2…; the first profile is the default', () {
+    test('ids are random and never reused; the first profile is the '
+        'default; order is kept', () {
       var l = ProfileList.empty;
-      expect(l.nextId(), 'p1');
-      l = l.put(rec('p1'));
-      expect(l.nextId(), 'p2');
-      l = l.put(rec('p2'));
-      expect(l.defaultProfile!.id, 'p1');
-      l = l.withDefault('p2').remove('p2');
-      expect(l.defaultProfile!.id, 'p1');
+      final id = l.newId(crypto.randomBytes);
+      expect(id, matches(RegExp(r'^p-[0-9a-f]{8}$')));
+      l = l.put(rec('p-b')).put(rec('p-a')).put(rec('p-0000000b'));
+      expect(l.profiles.map((p) => p.id), ['p-b', 'p-a', 'p-0000000b']);
+      expect(l.defaultProfile!.id, 'p-b');
+      l = l.withDefault('p-a').remove('p-a');
+      expect(l.defaultProfile!.id, 'p-b');
+      // A taken id is drawn again.
+      var n = 0;
+      final again = l.newId(
+        (k) => n++ == 0 ? hexDecode('0000000b') : crypto.randomBytes(k),
+      );
+      expect(again, isNot('p-0000000b'));
     });
 
     test('round trip; broken entries are skipped', () {
@@ -310,7 +400,35 @@ void main() {
       final j = l.toJson();
       (j['profiles']! as List).add({'id': 'p3'});
       expect(ProfileList.fromJson(j).profiles.length, 2);
-      expect(ProfileList.fromJson({'x': 1}).isEmpty, isTrue);
+      // Another format or version is never «no profiles» (review).
+      expect(
+        () => ProfileList.fromJson({'x': 1}),
+        throwsA(isA<ProfilesDamaged>()),
+      );
+      expect(
+        () => ProfileList.fromJson({
+          'mnemos_profiles': 2,
+          'profiles': <Object>[],
+        }),
+        throwsA(isA<ProfilesDamaged>()),
+      );
+    });
+
+    test('a damaged or non-UTF-8 file is an error and stays on disk; a '
+        'missing file is an empty list', () async {
+      final dir = Directory.systemTemp.createTempSync('mnemos-profiles');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final path = '${dir.path}${Platform.pathSeparator}profiles.json';
+      final f = JsonProfilesFile(path);
+      expect((await f.read()).isEmpty, isTrue);
+      File(path).writeAsStringSync('{"mnemos_profiles": 1, "profiles": [');
+      await expectLater(f.read(), throwsA(isA<ProfilesDamaged>()));
+      File(path).writeAsBytesSync([0xff, 0xfe, 0x00]);
+      await expectLater(f.read(), throwsA(isA<ProfilesDamaged>()));
+      expect(File(path).existsSync(), isTrue);
+      await f.write(ProfileList.empty.put(rec('p-1')));
+      expect((await f.read()).profiles.single.id, 'p-1');
+      expect(File('$path.tmp').existsSync(), isFalse);
     });
   });
 }

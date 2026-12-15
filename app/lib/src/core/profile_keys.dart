@@ -13,6 +13,16 @@ import 'package:mnemos_core/mnemos_core.dart';
 
 import 'key_vault.dart';
 
+/// A key the profile needs is not in the system key store (a restored
+/// backup without the store, a store reset): never replaced silently by a
+/// new one, which would lose the data it protects.
+final class ProfileKeyMissing implements Exception {
+  const ProfileKeyMissing(this.what);
+  final String what;
+  @override
+  String toString() => 'ProfileKeyMissing: $what';
+}
+
 final class ProfileKeyStore {
   ProfileKeyStore(this.vault, this.crypto);
 
@@ -22,8 +32,14 @@ final class ProfileKeyStore {
   static String prefix(String profile) => 'mnemos.$profile.';
   static String _name(String profile, String what) => '${prefix(profile)}$what';
 
-  /// Saves every MK version of [ring] and the current version.
-  Future<void> saveMasters(String profile, KeyRing ring) async {
+  /// Saves every MK version of [ring] and the current version. Never for a
+  /// strict profile: its MK lives only in memory (INVARIANTS.md #7).
+  Future<void> saveMasters(
+    String profile,
+    KeyRing ring, {
+    required bool strict,
+  }) async {
+    if (strict) throw StateError('strict mode: the MK is never stored');
     final versions = ring.versions.toList()..sort();
     for (final v in versions) {
       final bytes = ring.master(v).extractBytes();
@@ -84,23 +100,29 @@ final class ProfileKeyStore {
     await vault.delete(_name(profile, 'mk.current'));
   }
 
-  Future<Uint8List> _random(String profile, String what) async {
+  Future<Uint8List> _random(String profile, String what, bool create) async {
     final name = _name(profile, what);
     final have = await vault.read(name);
     if (have != null && have.length == 32) return have;
+    if (!create) throw ProfileKeyMissing(what);
     final k = crypto.randomBytes(32);
     await vault.write(name, k);
     return k;
   }
 
   /// SQLCipher key of the profile database; the caller wipes the copy.
-  Future<Uint8List> databaseKey(String profile) => _random(profile, 'db');
+  /// [create]: only when the profile is new (no database yet); otherwise a
+  /// missing key throws [ProfileKeyMissing].
+  Future<Uint8List> databaseKey(String profile, {bool create = false}) =>
+      _random(profile, 'db', create);
 
   /// TDLib `database_encryption_key`; the caller wipes the copy.
-  Future<Uint8List> tdlibKey(String profile) => _random(profile, 'tdlib');
+  Future<Uint8List> tdlibKey(String profile, {bool create = false}) =>
+      _random(profile, 'tdlib', create);
 
-  /// Local cache and diagnostics key; the caller wipes the copy.
-  Future<Uint8List> cacheKey(String profile) => _random(profile, 'cache');
+  /// Local cache and diagnostics key; the caller wipes the copy. The cache
+  /// can be rebuilt, so a lost key is simply made again.
+  Future<Uint8List> cacheKey(String profile) => _random(profile, 'cache', true);
 
   /// Every key of the profile (deleting a profile, wiping local data).
   Future<void> deleteAll(String profile) => vault.deletePrefix(prefix(profile));

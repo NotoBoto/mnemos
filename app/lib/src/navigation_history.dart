@@ -4,6 +4,7 @@
 // keeps its own list of places.
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:go_router/go_router.dart';
 
@@ -11,7 +12,8 @@ import 'package:go_router/go_router.dart';
 /// new location is recorded; going back or forward is not recorded again;
 /// a new location after «back» drops «forward».
 final class NavigationHistory extends ChangeNotifier {
-  NavigationHistory(this.router) {
+  NavigationHistory(this.router, {PopupTracker? popups})
+    : popups = popups ?? PopupTracker() {
     _current = _location;
     router.routerDelegate.addListener(_onChange);
   }
@@ -25,8 +27,13 @@ final class NavigationHistory extends ChangeNotifier {
   String? _current;
 
   /// The location a [back] or [forward] asked for, until the router gets
-  /// there (a redirect may land elsewhere: that is not a new place).
+  /// there or the frame ends (a redirect may land elsewhere, or nowhere new:
+  /// neither is a new place).
   String? _expected;
+
+  /// Counts dialogs and other popups of the root navigator: a side button
+  /// closes the popup instead of navigating under it (review of 3b PR 1).
+  final PopupTracker popups;
 
   bool get canGoBack => _back.isNotEmpty;
   bool get canGoForward => _forward.isNotEmpty;
@@ -38,13 +45,15 @@ final class NavigationHistory extends ChangeNotifier {
 
   void _onChange() {
     final loc = _location;
-    if (loc == null || loc == _current) return;
+    if (loc == null) return;
     if (_expected != null) {
+      // Where back/forward was going (or a redirect of it): not new.
       _expected = null;
       _current = loc;
       notifyListeners();
       return;
     }
+    if (loc == _current) return;
     final previous = _current;
     if (previous != null) {
       _back.add(previous);
@@ -76,9 +85,27 @@ final class NavigationHistory extends ChangeNotifier {
   }
 
   void _goTo(String location) {
+    // The target is current at once: a second click before the router
+    // arrives goes one step further, not to the same place again.
+    _current = location;
     _expected = location;
     router.go(location);
+    SchedulerBinding.instance
+      ..addPostFrameCallback((_) => _expected = null)
+      ..ensureVisualUpdate();
     notifyListeners();
+  }
+
+  /// Side button «back»: closes an open popup first.
+  void mouseBack() {
+    if (popups.closeTop()) return;
+    back();
+  }
+
+  /// Side button «forward»: ignored while a popup is open.
+  void mouseForward() {
+    if (popups.open) return;
+    forward();
   }
 
   @override
@@ -111,12 +138,46 @@ class MouseBackForward extends StatelessWidget {
       onPointerDown: (e) {
         if (e.kind != PointerDeviceKind.mouse) return;
         if (e.buttons & kBackMouseButton != 0) {
-          history.back();
+          history.mouseBack();
         } else if (e.buttons & kForwardMouseButton != 0) {
-          history.forward();
+          history.mouseForward();
         }
       },
       child: child,
     );
+  }
+}
+
+/// Popups (dialogs, menus, sheets) of the navigator it observes.
+final class PopupTracker extends NavigatorObserver {
+  final List<Route<dynamic>> _popups = [];
+
+  bool get open => _popups.isNotEmpty;
+
+  /// Closes the newest popup like the system «back»; false if none.
+  bool closeTop() {
+    if (_popups.isEmpty) return false;
+    final r = _popups.last;
+    r.navigator?.maybePop();
+    return true;
+  }
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is PopupRoute) _popups.add(route);
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      _popups.remove(route);
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      _popups.remove(route);
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    if (oldRoute != null) _popups.remove(oldRoute);
+    if (newRoute is PopupRoute) _popups.add(newRoute);
   }
 }
