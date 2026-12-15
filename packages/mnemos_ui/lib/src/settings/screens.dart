@@ -151,7 +151,10 @@ class SettingsHomeScreenState extends State<SettingsHomeScreen> {
                 for (final c in categories)
                   ListTile(
                     key: ValueKey('category-${c.id}'),
-                    leading: Icon(c.icon, color: c.color),
+                    leading: Icon(
+                      c.icon,
+                      color: c.iconColor(Theme.of(context).brightness),
+                    ),
                     title: Text(categoryTitle(l, c)),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => widget.onOpenCategory(context, c),

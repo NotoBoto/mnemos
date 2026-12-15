@@ -54,6 +54,20 @@ void main() {
     }
   });
 
+  test('category icons are visible (3:1) on every Muse background', () {
+    for (final c in SettingCategory.values) {
+      for (final m in MuseTheme.values) {
+        for (final b in Brightness.values) {
+          expect(
+            contrastRatio(c.iconColor(b), m.background(b)),
+            greaterThanOrEqualTo(3),
+            reason: '${c.id} on ${m.id} ${b.name}',
+          );
+        }
+      }
+    }
+  });
+
   test('contrast ratio formula', () {
     expect(
       contrastRatio(const Color(0xFF000000), const Color(0xFFFFFFFF)),

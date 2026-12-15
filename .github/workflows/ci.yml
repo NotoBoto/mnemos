@@ -81,6 +81,9 @@ jobs:
         env:
           MNEMOS_TDJSON: ${{ github.workspace }}/packages/mnemos_tdlib/linux/lib/libtdjson.so
         run: flutter test
+      - name: Test mnemos_ui (themes, settings, shortcuts, goldens)
+        working-directory: packages/mnemos_ui
+        run: flutter test
       - name: Test app
         working-directory: app
         run: flutter test

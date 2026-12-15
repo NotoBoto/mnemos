@@ -26,8 +26,15 @@ enum SettingCategory {
   const SettingCategory(this.icon, this.color);
   final IconData icon;
 
-  /// Icon tint of the category list (colored icons, as in Mihon).
+  /// Icon tint of the category list (colored icons, as in Mihon), as for a
+  /// dark background; see [iconColor].
   final Color color;
+
+  /// [color] for [b]: darkened on light backgrounds to stay visible
+  /// (at least 3:1 against the light Muse backgrounds).
+  Color iconColor(Brightness b) => b == Brightness.dark
+      ? color
+      : Color.lerp(color, const Color(0xFF000000), 0.45)!;
 
   /// Stable id used in routes (`/settings/<id>`).
   String get id => name;
