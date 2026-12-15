@@ -419,6 +419,18 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     defaultValue: false,
     platforms: const {_P.phone},
   ),
+  // The first-run wizard's answer (docs/ARCHITECTURE.md 10); stage 5
+  // acts on it.
+  SettingDef(
+    key: 'first_run_backup',
+    category: _C.photoBackup,
+    kind: _K.choice,
+    title: (l) => l.sFirstRunBackup,
+    defaultValue: 'ask',
+    options: const ['ask', 'yes', 'later'],
+    optionLabel: _firstRunAnswer,
+    platforms: const {_P.phone},
+  ),
   SettingDef(
     key: 'backup_folders',
     category: _C.photoBackup,
@@ -1284,6 +1296,17 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     kind: _K.action,
     title: (l) => l.sCompactNow,
   ),
+  // The first-run wizard's answer (docs/ARCHITECTURE.md 10); stage 7
+  // acts on it.
+  SettingDef(
+    key: 'first_run_mirror',
+    category: _C.data,
+    kind: _K.choice,
+    title: (l) => l.sFirstRunMirror,
+    defaultValue: 'ask',
+    options: const ['ask', 'yes', 'later'],
+    optionLabel: _firstRunAnswer,
+  ),
   SettingDef(
     key: 'disk_mirror',
     category: _C.data,
@@ -1451,3 +1474,9 @@ SettingDef? settingByKey(String key) => _byKey[key];
 /// Settings of [c], in registry order.
 Iterable<SettingDef> settingsOf(SettingCategory c) =>
     settingsRegistry.where((d) => d.category == c);
+
+String _firstRunAnswer(MnemosL10n l, Object v) => switch (v) {
+  'yes' => l.oFirstRunYes,
+  'later' => l.oFirstRunLater,
+  _ => l.oFirstRunAsk,
+};

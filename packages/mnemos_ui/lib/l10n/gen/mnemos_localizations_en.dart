@@ -1350,4 +1350,395 @@ class MnemosL10nEn extends MnemosL10n {
   String accBannerOfProfile(String profile, String title) {
     return '$profile: $title';
   }
+
+  @override
+  String get frNoTelegram =>
+      'This build has no Telegram keys; logging in is not possible.';
+
+  @override
+  String get frWelcomeTitle => 'Welcome to Mnemos';
+
+  @override
+  String get frWelcomeText =>
+      'Mnemos keeps your files and photos encrypted in a private channel of your own Telegram account. Only you hold the key: neither Telegram nor we can read them.';
+
+  @override
+  String get frStart => 'Start';
+
+  @override
+  String get frNext => 'Next';
+
+  @override
+  String get frBack => 'Back';
+
+  @override
+  String get frCancel => 'Cancel';
+
+  @override
+  String get frCancelTitle => 'Cancel the setup?';
+
+  @override
+  String get frCancelText =>
+      'Mnemos logs out on this device and removes what was started. A storage already created in Telegram stays.';
+
+  @override
+  String get frStay => 'Stay';
+
+  @override
+  String get frPhoneTitle => 'Log in to Telegram';
+
+  @override
+  String get frPhoneText =>
+      'Enter the phone number of your Telegram account in international format. The code comes in Telegram or by SMS.';
+
+  @override
+  String get frPhone => 'Phone number';
+
+  @override
+  String get frUseQr => 'Log in with a QR code';
+
+  @override
+  String get frCodeTitle => 'Confirmation code';
+
+  @override
+  String get frCodeInTelegram =>
+      'The code was sent to Telegram on your other device.';
+
+  @override
+  String get frCodeBySms => 'The code was sent by SMS.';
+
+  @override
+  String get frCodeByCall => 'The code comes in a phone call.';
+
+  @override
+  String get frCodeOther => 'The code was sent.';
+
+  @override
+  String get frCode => 'Code';
+
+  @override
+  String get frResend => 'Send the code another way';
+
+  @override
+  String get frTwoFaTitle => 'Cloud password';
+
+  @override
+  String get frTwoFaText =>
+      'Two-step verification is on for this account. Enter your Telegram cloud password (not the Mnemos password).';
+
+  @override
+  String get frTwoFa => 'Cloud password';
+
+  @override
+  String frHint(String hint) {
+    return 'Hint: $hint';
+  }
+
+  @override
+  String get frQrTitle => 'Log in with a QR code';
+
+  @override
+  String get frQrText =>
+      'Open Telegram on your phone: Settings → Devices → Link Desktop Device, and point the camera at the code.';
+
+  @override
+  String get frQrLabel => 'QR code to log in to Telegram';
+
+  @override
+  String get frNoAccountTitle => 'No account';
+
+  @override
+  String get frNoAccountText =>
+      'There is no Telegram account with this number. Sign up in the official Telegram app and come back.';
+
+  @override
+  String get frOfficialTitle => 'The official app is needed';
+
+  @override
+  String get frOfficialText =>
+      'Telegram asks to confirm an email address. Do it in the official Telegram app and log in again.';
+
+  @override
+  String get frCheckFailedTitle => 'No connection to Telegram';
+
+  @override
+  String get frRetry => 'Retry';
+
+  @override
+  String get frRefusedTitle => 'This account cannot be used';
+
+  @override
+  String get frRefusedText =>
+      'This build does not work with this account. The session on this device was removed.';
+
+  @override
+  String get frBadPhone => 'Invalid number.';
+
+  @override
+  String get frBadCode => 'Wrong code.';
+
+  @override
+  String get frCodeExpired => 'The code expired; ask for a new one.';
+
+  @override
+  String frTooMany(int minutes) {
+    return 'Too many attempts. Try again in $minutes min.';
+  }
+
+  @override
+  String get frPhoneBanned => 'This number is banned in Telegram.';
+
+  @override
+  String get frNetwork =>
+      'No connection to Telegram. Check the network and retry.';
+
+  @override
+  String get frOther => 'Something went wrong. Try again later.';
+
+  @override
+  String get frSecurityTitle => 'Account security';
+
+  @override
+  String frTtlText(int days) {
+    return 'Telegram deletes the account after $days days without a login. The storage goes with it.';
+  }
+
+  @override
+  String get frTtlLengthen => 'Lengthen to the maximum';
+
+  @override
+  String get frTwoFaOn =>
+      'The cloud password is on: a code alone is not enough to log in.';
+
+  @override
+  String get frTwoFaOff =>
+      'There is no cloud password. We suggest turning it on in Telegram: Settings → Privacy → Two-Step Verification.';
+
+  @override
+  String get frStoragesTitle => 'Storage';
+
+  @override
+  String get frStoragesNone =>
+      'The account has no Mnemos storage. Let\'s create one.';
+
+  @override
+  String get frStorageFound => 'Mnemos storage';
+
+  @override
+  String get frStorageUnfinished => 'Unfinished storage: its creation stopped';
+
+  @override
+  String get frConnect => 'Connect';
+
+  @override
+  String get frFinish => 'Finish';
+
+  @override
+  String get frDelete => 'Delete';
+
+  @override
+  String get frDeleteTitle => 'Delete the channel?';
+
+  @override
+  String frDeleteText(String title) {
+    return 'The channel «$title» will be deleted from Telegram. It holds no files, only the Mnemos notice.';
+  }
+
+  @override
+  String get frCreateNew => 'Create a new storage';
+
+  @override
+  String get frCannotCreate =>
+      'Telegram does not let this account create a channel. Create an empty private channel in the official Telegram app and pick it below.';
+
+  @override
+  String get frRestrictedText => 'Empty channels you own or administer:';
+
+  @override
+  String get frChannelUnfit =>
+      'The channel does not fit: turn off auto-delete and restricted content, allow posting, editing and deleting.';
+
+  @override
+  String get frChannelNotEmpty =>
+      'The channel already has messages. An empty channel is needed.';
+
+  @override
+  String get frChannelEmpty => 'Fits';
+
+  @override
+  String get frNotOwner =>
+      'Fits, but another account owns it and can delete it.';
+
+  @override
+  String get frUse => 'Pick';
+
+  @override
+  String get frRefresh => 'Refresh';
+
+  @override
+  String get frPasswordTitle => 'Storage password';
+
+  @override
+  String frPasswordText(int min) {
+    return 'The password encrypts the storage keys. Every new device needs it. At least $min characters; a long phrase of words is stronger than a short complex password.';
+  }
+
+  @override
+  String get frPassword => 'Password';
+
+  @override
+  String get frPasswordAgain => 'Password again';
+
+  @override
+  String get frPasswordsDiffer => 'The passwords differ.';
+
+  @override
+  String get frShow => 'Show';
+
+  @override
+  String get frHide => 'Hide';
+
+  @override
+  String get frSuggest => 'Suggest a phrase';
+
+  @override
+  String frStrength(String level) {
+    return 'Strength: $level';
+  }
+
+  @override
+  String get frStrength0 => 'very weak';
+
+  @override
+  String get frStrength1 => 'weak';
+
+  @override
+  String get frStrength2 => 'fair';
+
+  @override
+  String get frStrength3 => 'good';
+
+  @override
+  String get frStrength4 => 'strong';
+
+  @override
+  String get frKeyTitle => 'Recovery key';
+
+  @override
+  String get frKeyText =>
+      'If you forget the password, only these 24 words open the storage. Write them on paper or keep them somewhere safe. They are not shown again.';
+
+  @override
+  String get frKeyQrLabel => 'QR code of the recovery key';
+
+  @override
+  String get frKeySave => 'Save to a file';
+
+  @override
+  String get frKeyCopy => 'Copy';
+
+  @override
+  String get frKeyWritten => 'I wrote the key down';
+
+  @override
+  String get frKeyFileHeader => 'Mnemos recovery key. Keep it secret.';
+
+  @override
+  String get frVerifyTitle => 'Check the key';
+
+  @override
+  String get frVerifyText => 'Type two words of the key you wrote down.';
+
+  @override
+  String frWordNo(int n) {
+    return 'Word $n';
+  }
+
+  @override
+  String get frWrongWords =>
+      'The words do not match. Check the key you wrote down.';
+
+  @override
+  String get frCreate => 'Create the storage';
+
+  @override
+  String get frUnlockTitle => 'Connect to the storage';
+
+  @override
+  String get frKeyWords => 'Recovery key';
+
+  @override
+  String get frKeyWordsHint => '24 words separated by spaces';
+
+  @override
+  String get frWrongPassword => 'Wrong password.';
+
+  @override
+  String get frWrongRecoveryKey => 'The key does not fit. Check the words.';
+
+  @override
+  String get frWorking => 'Preparing the storage…';
+
+  @override
+  String get frBackupTitle => 'Photo backup';
+
+  @override
+  String get frBackupText =>
+      'Back up photos and videos from this device to the storage? Folders and network can be set in the settings.';
+
+  @override
+  String get frMirrorTitle => 'Mirror';
+
+  @override
+  String get frMirrorText =>
+      'A mirror is a second copy of the storage on a disk or in a second Telegram account, in case the account is lost. Set up a mirror?';
+
+  @override
+  String get frYes => 'Yes';
+
+  @override
+  String get frLater => 'Later';
+
+  @override
+  String get sFirstRunBackup => 'First-run answer: photo backup';
+
+  @override
+  String get sFirstRunMirror => 'First-run answer: mirror';
+
+  @override
+  String get oFirstRunAsk => 'not asked';
+
+  @override
+  String get oFirstRunYes => 'yes';
+
+  @override
+  String get oFirstRunLater => 'later';
+
+  @override
+  String get frOpenFailed => 'The storage could not be opened on this device.';
+
+  @override
+  String get frSessionLost =>
+      'The Telegram session on this device has ended. A new login is needed.';
+
+  @override
+  String get frWelcomeRisks =>
+      'Mnemos uses the Telegram API and logs in to your account as one more device. Telegram may restrict or delete an account, so:\n• a separate account for Mnemos is better;\n• Mnemos must not be the only copy of important data.';
+
+  @override
+  String get frKeyFileWarning =>
+      'If you save the key to a file, move it to a USB stick or another safe place and delete it from this device.';
+
+  @override
+  String get frKeySaveFailed => 'The file could not be saved.';
+
+  @override
+  String get frKeyPrint => 'Print or PDF';
+
+  @override
+  String get frKeyPrintFailed => 'Could not open printing.';
+
+  @override
+  String get frKeyPrintWarning =>
+      'If you save the key as a PDF, move the file to a USB drive or another safe place and delete it from the phone.';
 }

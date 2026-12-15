@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'src/app.dart';
 import 'src/core/core_providers.dart';
 import 'src/core/profiles.dart';
+import 'src/first_run/first_run_providers.dart';
 import 'src/providers.dart';
 import 'src/settings/settings_file.dart';
 
@@ -22,6 +23,7 @@ Future<void> main() async {
     ProviderScope(
       overrides: [
         settingsStoreProvider.overrideWithValue(store),
+        supportDirProvider.overrideWithValue(dir.path),
         profilesFileProvider.overrideWithValue(
           JsonProfilesFile('${dir.path}${_sep}profiles.json'),
         ),

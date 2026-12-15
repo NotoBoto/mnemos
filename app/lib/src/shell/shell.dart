@@ -5,6 +5,8 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../account/account_state.dart';
 import '../core/core_providers.dart';
+import '../core/profile_opener.dart';
+import '../first_run/first_run_providers.dart';
 import '../providers.dart';
 import '../transfer_settings.dart';
 import 'destinations.dart';
@@ -76,6 +78,26 @@ class AccountBannerArea extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final notices = ref.watch(accountNoticesProvider);
+    final startup = ref.watch(startupProvider);
+    if (startup.hasError && !startup.isLoading) {
+      final l = MnemosL10n.of(context);
+      final lost = startup.error is SessionLost;
+      return Column(
+        children: [
+          MaterialBanner(
+            key: const ValueKey('startup-error'),
+            content: Text(lost ? l.frSessionLost : l.frOpenFailed),
+            actions: [
+              TextButton(
+                onPressed: () => ref.invalidate(startupProvider),
+                child: Text(l.frRetry),
+              ),
+            ],
+          ),
+          Expanded(child: child),
+        ],
+      );
+    }
     if (notices.isEmpty) return child;
     final MapEntry(key: profileId, value: n) = notices.entries.first;
     // Named when the device has several profiles (review of 3d).

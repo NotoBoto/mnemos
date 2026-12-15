@@ -5,6 +5,10 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 
 import 'about/about_screen.dart';
 import 'app_shortcuts.dart';
+import 'core/core_providers.dart';
+import 'core/profiles.dart';
+import 'first_run/first_run_providers.dart';
+import 'first_run/first_run_screen.dart';
 import 'providers.dart';
 import 'sections/sections.dart';
 import 'settings/settings_actions.dart';
@@ -44,10 +48,32 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
   final start = Section.byId(store.value('start_section'));
   Page<void> page(GoRouterState s, Widget child) =>
       MaterialPage<void>(key: s.pageKey, child: child);
+  // First run: while this device has no profile (and the build can log
+  // in), every place leads to the wizard (docs/ARCHITECTURE.md 10).
+  final noProfiles = ValueNotifier<bool>(false);
+  void gate(AsyncValue<ProfileList>? _, AsyncValue<ProfileList> next) {
+    noProfiles.value =
+        ref.read(telegramBuildProvider) != null &&
+        next.value?.profiles.isEmpty == true;
+  }
+
+  ref
+    ..listen(profilesProvider, gate, fireImmediately: true)
+    ..onDispose(noProfiles.dispose);
   return GoRouter(
     initialLocation: initialLocation ?? start.path,
     observers: [ref.read(popupTrackerProvider)],
+    refreshListenable: noProfiles,
+    redirect: (context, s) {
+      final inWizard = s.matchedLocation == '/welcome';
+      if (noProfiles.value && !inWizard) return '/welcome';
+      return null;
+    },
     routes: [
+      GoRoute(
+        path: '/welcome',
+        pageBuilder: (c, s) => page(s, const FirstRunScreen()),
+      ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, shell) => AppShell(shell: shell),
         branches: [

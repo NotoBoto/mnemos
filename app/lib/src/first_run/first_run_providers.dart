@@ -1,0 +1,133 @@
+// Providers of the first run and of opening profiles at start
+// (docs/ARCHITECTURE.md, section 10).
+
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mnemos_core/mnemos_core.dart';
+
+import '../core/core_providers.dart';
+import '../core/profile_opener.dart';
+import '../core/profiles.dart';
+import '../providers.dart';
+import 'first_run.dart';
+import 'telegram_session.dart';
+
+/// `<support>`: overridden in `main` (application support directory).
+final supportDirProvider = Provider<String>(
+  (ref) => throw UnimplementedError('supportDirProvider not overridden'),
+);
+
+/// The build's Telegram keys; null in builds without them (tests, CI):
+/// then there is no first run and no profile opens.
+final telegramBuildProvider = Provider<TelegramBuild?>(
+  (ref) => TelegramBuild.fromEnvironment(),
+);
+
+final telegramSessionsProvider = Provider<TelegramSessions?>((ref) {
+  final build = ref.watch(telegramBuildProvider);
+  if (build == null) return null;
+  return TdlibTelegramSessions(ref.watch(tdJsonProvider), build);
+});
+
+final profileOpenerProvider = FutureProvider<ProfileOpener?>((ref) async {
+  final build = ref.watch(telegramBuildProvider);
+  if (build == null) return null;
+  return TdlibProfileOpener(
+    td: ref.watch(tdJsonProvider),
+    build: build,
+    keys: await ref.watch(profileKeysProvider.future),
+    supportDir: ref.watch(supportDirProvider),
+  );
+});
+
+final firstRunCryptoProvider = cryptoProvider;
+
+/// Tests: fast Argon2id.
+final firstRunKeysServiceProvider = Provider<KeysService?>((ref) => null);
+
+/// The wizard: made when its screen opens, gone when it closes (an
+/// unfinished profile is removed then).
+final firstRunProvider = FutureProvider.autoDispose<FirstRun>((ref) async {
+  final telegram = ref.watch(telegramSessionsProvider);
+  if (telegram == null) throw StateError('no Telegram keys in this build');
+  final keys = await ref.watch(profileKeysProvider.future);
+  final crypto = await ref.watch(cryptoProvider.future);
+  final support = ref.watch(supportDirProvider);
+  final list = await ref.read(profilesProvider.future);
+  await cleanupOrphans(support, list, keys);
+  final w = FirstRun(
+    telegram: telegram,
+    keys: keys,
+    crypto: crypto,
+    supportDir: support,
+    existing: list,
+    keysService: ref.watch(firstRunKeysServiceProvider),
+    askBackup: !ref.read(platformProvider).isDesktop,
+    finish: (record, storage, {required newStorage}) =>
+        openNewProfile(ref, record, storage, newStorage: newStorage),
+  );
+  ref.onDispose(() {
+    if (w.stage.index < FirstRunStage.backup.index) {
+      unawaited(w.abandon().whenComplete(w.dispose));
+    } else {
+      w.dispose();
+    }
+  });
+  return w;
+});
+
+/// `loginKeys` of profiles the wizard just made, for their first opening
+/// (CRYPTO-4.3-f); taken once the profile opens.
+final pendingLoginKeysProvider = Provider<Map<String, AcceptedKeys>>(
+  (ref) => {},
+);
+
+/// The wizard's last step: the profile is listed (after its keys) and made
+/// the default; the start-up path opens it, one way for every opening.
+Future<void> openNewProfile(
+  Ref ref,
+  ProfileRecord record,
+  OpenedStorage storage, {
+  required bool newStorage,
+}) async {
+  ref.read(pendingLoginKeysProvider)[record.id] = AcceptedKeys(
+    hash: storage.keysHash,
+    keyVersion: storage.keys.currentVersion,
+  );
+  if (newStorage) ref.read(newStorageIdsProvider).add(record.id);
+  final profiles = ref.read(profilesProvider.notifier);
+  await profiles.put(record);
+  final list = await ref.read(profilesProvider.future);
+  if (list.defaultId == null) await profiles.setDefault(record.id);
+}
+
+/// Profiles whose storage this device just created (their settings start
+/// from the local values, ProfileSessions.openProfile).
+final newStorageIdsProvider = Provider<Set<String>>((ref) => {});
+
+/// Opens the default profile at start; null: nothing to open. Not retried
+/// by itself (a lost session or key does not come back): «Повторить».
+final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
+  ref,
+) async {
+  final opener = await ref.watch(profileOpenerProvider.future);
+  if (opener == null) return null;
+  final list = await ref.watch(profilesProvider.future);
+  final id = list.defaultId;
+  final record = id == null ? null : list.byId(id);
+  if (record == null) return null;
+  final sessions = await ref.read(sessionsProvider.future);
+  if (sessions[record.id] != null) return record.id;
+  final pending = ref.read(pendingLoginKeysProvider);
+  final fresh = ref.read(newStorageIdsProvider);
+  await sessions.openProfile(
+    record,
+    await opener.config(record, loginKeys: pending[record.id]),
+    isDefault: true,
+    newStorage: fresh.contains(record.id),
+  );
+  pending.remove(record.id);
+  fresh.remove(record.id);
+  return record.id;
+});

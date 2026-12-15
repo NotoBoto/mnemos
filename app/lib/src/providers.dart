@@ -2,6 +2,7 @@ import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mnemos_tdlib/mnemos_tdlib.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -31,9 +32,20 @@ final wallpaperAccentProvider = FutureProvider<Color?>((ref) async {
 });
 
 /// Library versions and checks for «О программе → Компоненты».
-final diagnosticsProvider = FutureProvider<Diagnostics>(
-  (ref) => Diagnostics.run(),
-);
+final diagnosticsProvider = FutureProvider<Diagnostics>((ref) {
+  try {
+    return Diagnostics.run(ref.watch(tdJsonProvider));
+  } on Object catch (e) {
+    return Diagnostics.run(null, e);
+  }
+});
+
+/// TDLib of the process: one instance, it owns the only `td_receive` loop.
+final tdJsonProvider = Provider<TdJson>((ref) {
+  final td = TdJson.open();
+  ref.onDispose(td.dispose);
+  return td;
+});
 
 /// Opens a link outside the app (owner's decision 15.12.2026: ＠SpamBot and
 /// the appeal link of a frozen account). Only `https` links to Telegram's

@@ -278,4 +278,21 @@ void main() {
       expect(_at(tester), '/more');
     });
   });
+
+  testWidgets('a place apart (the wizard) forgets the history on the way '
+      'in and out', (tester) async {
+    await pumpApp(tester, size: desktop, platform: UiPlatform.windows);
+    final history = ProviderScope.containerOf(
+      tester.element(find.byType(MnemosApp)),
+    ).read(navigationHistoryProvider);
+    await _go(tester, '/files');
+    expect(history.canGoBack, isTrue);
+    await _go(tester, '/welcome');
+    expect(history.canGoBack, isFalse);
+    await _go(tester, '/photos');
+    expect(history.canGoBack, isFalse, reason: 'not back into the wizard');
+    await _go(tester, '/files');
+    await _mouse(tester, kBackMouseButton);
+    expect(_at(tester), '/photos');
+  });
 }
