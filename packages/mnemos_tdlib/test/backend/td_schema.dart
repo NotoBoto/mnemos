@@ -91,6 +91,7 @@ const excerptNames = [
   'createChatInviteLink',
   'downloadFile',
   'readFilePart',
+  'deleteFile',
   'getActiveSessions',
   'terminateSession',
   'getOption',

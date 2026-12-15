@@ -562,6 +562,9 @@ downloadFile file_id:int32 priority:int32 offset:int53 limit:int53 synchronous:B
 //-Pass 0 to read all available data from the specified position
 readFilePart file_id:int32 offset:int53 count:int53 = Data;
 
+//@description Deletes a file from the TDLib file cache @file_id Identifier of the file to delete
+deleteFile file_id:int32 = Ok;
+
 //@description Creates a new invite link for a chat. Available in basic groups, supergroups, and channels. Requires administrator privileges and can_invite_users right in the chat
 //@chat_id Chat identifier
 //@name Invite link name; 0-32 characters

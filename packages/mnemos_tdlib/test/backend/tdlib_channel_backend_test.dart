@@ -370,6 +370,43 @@ void main() {
     expect(await backend.topMessageId(), ids.last);
   });
 
+  test(
+    'after a send TDLib forgets the temp file as the local copy '
+    '(deleteFile); a read right after downloads (live run 15.12.2026)',
+    () async {
+      final data = bytes(5000);
+      final sent = await backend.sendDocumentMessage('k.bin', data);
+      final edited = await backend.sendDocumentMessage('e.bin', data);
+      await backend.replaceDocument(edited.id, 'e2.bin', bytes(300, 3));
+      expect(tg.localPaths, isEmpty);
+      final deleted = [
+        for (final r in tg.requests)
+          if (r['@type'] == 'deleteFile') r['file_id'],
+      ];
+      expect(deleted, hasLength(3));
+      expect(await backend.readRange(sent.id, 10, 100), data.sublist(10, 110));
+      expect(await backend.downloadDocument(edited.id), bytes(300, 3));
+    },
+  );
+
+  test('a temp file left by an interrupted run (no deleteFile): the read '
+      'is tried once more; a second failure is an error', () async {
+    final data = bytes(2000);
+    final sent = await backend.sendDocumentMessage('k.bin', data);
+    final fileId = tg.files.keys.last;
+    final gone = '${temp.path}${Platform.pathSeparator}gone.bin';
+    tg.localPaths[fileId] = gone;
+    expect(await backend.readRange(sent.id, 0, 50), data.sublist(0, 50));
+    tg.faults['downloadFile'] = [
+      for (var i = 0; i < 2; i++)
+        {'code': 400, 'message': 'File download has failed or was canceled'},
+    ];
+    await expectLater(
+      backend.readRange(sent.id, 0, 50),
+      throwsA(isA<ChannelError>()),
+    );
+  });
+
   test('history after an id that is no message id (live run 15.12.2026: '
       'TDLib refuses it as from_message_id)', () async {
     final a = await backend.sendText('a');

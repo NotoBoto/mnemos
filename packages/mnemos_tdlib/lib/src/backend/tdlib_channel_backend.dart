@@ -187,14 +187,49 @@ final class TdlibChannelBackend
     'entities': <Object>[],
   };
 
-  Future<SentMessage> _send(TdObject content) async {
+  Future<TdObject> _sendMessage(TdObject content) async {
     final temp = await _call({
       '@type': 'sendMessage',
       'chat_id': chatId,
       'input_message_content': content,
     });
-    final m = await _awaitSent(temp);
+    return _awaitSent(temp);
+  }
+
+  Future<SentMessage> _send(TdObject content) async {
+    final m = await _sendMessage(content);
     return SentMessage(m['id'] as int, m['date'] as int);
+  }
+
+  /// Sends [file] as a document and lets TDLib forget it as the local copy.
+  Future<SentMessage> _sendDocument(File file, String? caption) async {
+    final m = await _sendMessage(_document(file, caption));
+    await _dropLocal(m, file);
+    return SentMessage(m['id'] as int, m['date'] as int);
+  }
+
+  /// After an upload TDLib keeps [source] itself as the local copy of the
+  /// file; once the temp folder is gone it notices that only on the next
+  /// access, and a download in flight then fails («File download has
+  /// failed or was canceled», live run 15.12.2026; the Lab of stage 1a
+  /// does the same). So the source goes first, then `deleteFile`: the next
+  /// read downloads from Telegram. Best effort: [readRange] retries once.
+  Future<void> _dropLocal(TdObject message, File source) async {
+    try {
+      if (await source.exists()) await source.delete();
+    } on FileSystemException {
+      // The temp folder goes anyway.
+    }
+    final content = message['content'] as TdObject?;
+    if (content?['@type'] != 'messageDocument') return;
+    final file = (content!['document'] as TdObject)['document'] as TdObject;
+    try {
+      await client.send({'@type': 'deleteFile', 'file_id': file['id']});
+    } on TdError {
+      // Only the cache: the read retries.
+    } on StateError {
+      // Closed client.
+    }
   }
 
   /// Runs [body] with a fresh folder in [tempDir] for one file named
@@ -263,7 +298,7 @@ final class TdlibChannelBackend
     if (written != length) {
       throw StateError('part stream gave $written bytes, expected $length');
     }
-    return _send(_document(file, await caption()));
+    return _sendDocument(file, await caption());
   });
 
   @override
@@ -273,7 +308,7 @@ final class TdlibChannelBackend
     String? caption,
   }) => _withTempFile(fileName, (file) async {
     await file.writeAsBytes(bytes, flush: true);
-    return _send(_document(file, caption));
+    return _sendDocument(file, caption);
   });
 
   @override
@@ -291,12 +326,13 @@ final class TdlibChannelBackend
     String? caption,
   }) => _withTempFile(fileName, (file) async {
     await file.writeAsBytes(bytes, flush: true);
-    await _call({
+    final m = await _call({
       '@type': 'editMessageMedia',
       'chat_id': chatId,
       'message_id': msgId,
       'input_message_content': _document(file, caption),
     });
+    await _dropLocal(m, file);
   });
 
   @override
@@ -455,7 +491,10 @@ final class TdlibChannelBackend
         }
         return data;
       } on TdError catch (e) {
-        if (attempt == 0 && isFileReferenceExpired(e)) continue;
+        if (attempt == 0 &&
+            (isFileReferenceExpired(e) || isDownloadCanceled(e))) {
+          continue;
+        }
         throw channelErrorOf(e);
       } on StateError catch (e) {
         throw NetworkError(e.message);
