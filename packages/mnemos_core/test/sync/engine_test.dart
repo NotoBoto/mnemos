@@ -93,6 +93,27 @@ void main() {
         expect(liveNodes(a.engine.sql).keys, ['new epoch']);
       },
     );
+
+    test('a real switch record starts with checkpoint(S\'): a device of epoch '
+        'E fails it and rebuilds from S\' (decision of 15.12.2026); no '
+        'exception in the check', () async {
+      await a.run([folder(net.id(), null, 'до переезда')]);
+      await b.settle();
+      // S' has the same rows and the new epoch: its state_hash differs.
+      b.engine.sql.setMeta('channel_epoch', 1);
+      final sPrime = b.engine.stateHash();
+      post([
+        KnownOp('checkpoint', {
+          'upto_msg': a.engine.appliedUpto,
+          'rules_version': 1,
+          'state_hash': sPrime,
+        }),
+        sw(1),
+      ], 1);
+      await a.pull();
+      expect(a.stopped?.reason, StopReason.hashMismatch);
+      expect(a.engine.channelEpoch, 0, reason: 'the record rolled back');
+    });
   });
 
   group('one record in flight (SYNC-4.1-c)', () {
