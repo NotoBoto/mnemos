@@ -3,6 +3,7 @@
 // (SYNC-6.2-a), retention (SYNC-6.2-b), joining from a snapshot and falling
 // back (SYNC-6.4-a, SYNC-6.5-a), and the own snapshot after a rotation
 // (SYNC-4.1-e point 4, CRYPTO-4.5-f).
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -124,6 +125,18 @@ void main() {
           throwsA(isA<SnapshotRejected>()),
         );
       }
+      // Members of other encoders are accepted: FEXTRA, FNAME and FCOMMENT
+      // in the header, and gzip of nothing.
+      final plain = gzipBytes(Uint8List.fromList(utf8.encode('μνήμη')));
+      final flagged = Uint8List.fromList([
+        0x1f, 0x8b, 8, 0x1c, ...plain.sublist(4, 10), //
+        2, 0, 0xaa, 0xbb, // FEXTRA
+        ...utf8.encode('f.db'), 0, // FNAME
+        ...utf8.encode('note'), 0, // FCOMMENT
+        ...plain.sublist(10),
+      ]);
+      expect(utf8.decode(gunzipBounded(flagged, 100)), 'μνήμη');
+      expect(gunzipBounded(gzipBytes(Uint8List(0)), 100), isEmpty);
       // A UTF-16 database is refused before anything is read from it.
       final dir = Directory.systemTemp.createTempSync('mnemos-utf16-');
       addTearDown(() => dir.deleteSync(recursive: true));

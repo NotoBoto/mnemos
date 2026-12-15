@@ -43,7 +43,8 @@ void _encode(BytesBuilder b, Object? v, int depth) {
       b.addByte(0xf5);
     case int():
       if (v > cborMaxInt || v < -cborMaxInt) {
-        throw CryptoUsageError('CBOR integer beyond 2^53 - 1');
+        // A bug of the caller, not a crypto failure (not caught as one).
+        throw ArgumentError.value(v, 'value', 'CBOR integer beyond 2^53 - 1');
       }
       if (v >= 0) {
         _head(b, 0, v);

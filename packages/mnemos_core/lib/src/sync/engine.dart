@@ -238,6 +238,7 @@ final class SyncEngine {
       // another epoch must not open while the state is rebuilt.
       if (epoch > 0) _sql.setMeta('channel_epoch', epoch);
       _sql.setLocal('last_journal_msg', null);
+      _sql.setLocal('block_stop_msg', null);
       _sql.setLocal('ops_since_checkpoint', null);
       _sql.setLocal('snapshot_upto', null);
       _sql.setLocal('snapshot_key_version', null);
@@ -370,23 +371,30 @@ final class SyncEngine {
       if (loader == null) {
         throw StateError('a journal block needs a JournalBlockLoader');
       }
-      if (_sql.local('skip_block_msg') == m.id) {
-        // The user chose to skip it: no seen_ops, the next checkpoint
-        // tells whether the state diverged (6.6).
-        _tx(() {
-          _sql.setLocal('skip_block_msg', null);
-          _sql.setLocal('block_stop_msg', null);
-          _advance(m.id);
-        });
-        return const Skipped('unavailable journal block skipped by the user');
-      }
-      final Uint8List plain;
+      Uint8List? plain;
+      String? unavailable;
       try {
         plain = await loader(block);
+      } on NeedsNewerVersionException catch (e) {
+        // Not understood is not unavailable: update the app (SYNC-4.2-u).
+        return _stopReadOnly(e.toString());
       } on MnemosCryptoException catch (e) {
-        return _blockUnavailable(m, e.toString());
+        unavailable = e.toString();
       } on ChannelNotFound catch (e) {
-        return _blockUnavailable(m, e.toString());
+        unavailable = e.toString();
+      }
+      if (plain == null) {
+        if (_sql.local('skip_block_msg') == m.id) {
+          // The user chose to skip it (kept for a replay after a rebuild):
+          // no seen_ops; the next checkpoint tells whether the state
+          // diverged (6.6).
+          _tx(() {
+            _sql.setLocal('block_stop_msg', null);
+            _advance(m.id);
+          });
+          return const Skipped('unavailable journal block skipped by the user');
+        }
+        return _blockUnavailable(m, unavailable!);
       }
       if (_sql.local('block_stop_msg') == m.id) {
         _sql.setLocal('block_stop_msg', null);
@@ -537,7 +545,10 @@ final class SyncEngine {
 
   /// SYNC-4.4-b: the message apply stopped on because its journal block is
   /// unavailable, if any.
-  int? get unavailableBlockMsg => _sql.local('block_stop_msg') as int?;
+  int? get unavailableBlockMsg {
+    final id = _sql.local('block_stop_msg') as int?;
+    return id != null && id > appliedUpto ? id : null;
+  }
 
   /// SYNC-4.4-b, «Пропустить недоступную запись»: the user skips the record
   /// apply stopped on. It is not added to `seen_ops`.
