@@ -434,8 +434,12 @@ final class LabSession {
 
   static TdObject document(String path, {String caption = ''}) => {
     '@type': 'inputMessageDocument',
-    'document': {'@type': 'inputFileLocal', 'path': path},
-    'disable_content_type_detection': true,
+    // TDLib 1.8.71: the file and its options sit in an inputDocument.
+    'document': {
+      '@type': 'inputDocument',
+      'document': {'@type': 'inputFileLocal', 'path': path},
+      'disable_content_type_detection': true,
+    },
     'caption': {'@type': 'formattedText', 'text': caption},
   };
 
