@@ -1018,10 +1018,6 @@ final class SyncEngine {
     });
   }
 
-  /// Own operations not yet confirmed (in queue order).
-  /// SYNC-7.5-a: this device was retired (`device.retire` with its id, in
-  /// the journal or in a loaded snapshot). Its records are ignored by
-  /// everyone, so it sends none; reading goes on.
   /// CRYPTO-4.3-f: the device logged in with a `keys.bin` the journal does
   /// not announce (a rollback or a planted file): it sends nothing until
   /// the user enters the password of the current file.
@@ -1047,6 +1043,14 @@ final class SyncEngine {
   /// journal (CRYPTO-4.3-c item 3), null if there is none.
   Uint8List? get announcedKeysHash => _sql.meta('keys_hash') as Uint8List?;
 
+  /// Nothing may be written to the channel: read-only, without the MK of
+  /// the current version, or with a `keys.bin` not accepted
+  /// (CRYPTO-4.3-f: «профиль не пишет до решения пользователя»).
+  bool get writesBlocked => readOnly || needsPassword || keysHeld;
+
+  /// SYNC-7.5-a: this device was retired (`device.retire` with its id, in
+  /// the journal or in a loaded snapshot). Its records are ignored by
+  /// everyone, so it sends none; reading goes on.
   bool get retired => _sql.exists(
     'SELECT 1 FROM devices WHERE device_id = ? AND retired = 1',
     [_deviceId],

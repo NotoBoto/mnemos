@@ -87,6 +87,10 @@ Future<OpenedStorage> createStorage({
 /// plus 1000 `old_keys` entries of 76 bytes (CRYPTO-4.3-b, CRYPTO-4.3-f).
 const int maxKeysFileBytes = 233 + 76 * 1000;
 
+/// CRYPTO-4.3-f: at most this many candidates are tried at login (each
+/// costs one Argon2id); planted files cannot make a login endless.
+const int maxKeysAttempts = 16;
+
 /// Opens an existing storage with the [password] or the [recoveryKey]
 /// (exactly one), CRYPTO-4.3-f: candidates are the pinned `keys.bin`
 /// copies, then (if none of them opens) the copies found in the history of
@@ -126,8 +130,10 @@ Future<OpenedStorage> openStorage({
     );
   }
 
+  var attempts = 0;
   OpenedStorage? tryOpen(List<KeysCandidate> found) {
     for (final (c, file) in orderKeysCandidates(found)) {
+      if (attempts++ >= maxKeysAttempts) return null;
       try {
         final ring = password != null
             ? ks.openWithPassword(file, password)
@@ -166,14 +172,17 @@ Future<OpenedStorage> openStorage({
   final fromPinned = tryOpen(pinnedFound);
   if (fromPinned != null) return fromPinned;
 
-  final history = <KeysCandidate>[...pinnedFound];
+  // Pinned copies were tried already; newest copies first on a tie.
+  final history = <KeysCandidate>[];
   await for (final e in readWholeChannel(channel)) {
     final c = await candidate(e, pinned: false);
     if (c != null) history.add(c);
   }
   final fromHistory = tryOpen(history);
   if (fromHistory != null) return fromHistory;
-  if (history.isEmpty) throw StateError('no keys.bin in the channel');
+  if (history.isEmpty && pinnedFound.isEmpty) {
+    throw StateError('no keys.bin in the channel');
+  }
   final f = failure;
   if (f is WrongPasswordException || f is WrongRecoveryKeyException) throw f!;
   throw StateError('no readable keys.bin');

@@ -75,9 +75,9 @@ Uint8List keysFileHash(CryptoPrimitives crypto, Uint8List bytes) =>
 }
 
 /// CRYPTO-4.3-f: every candidate that parses, best first by the order of
-/// CRYPTO-4.3-c item 2 (no journal yet). Only files of the storage of the
-/// best file are kept (item 1): the storage id comes from the best pinned
-/// file if there is one.
+/// CRYPTO-4.3-c item 2. Not filtered by `storage_id` at login: the storage
+/// is the one of the file that opens (a planted file of another storage
+/// with a huge version must not hide the real ones).
 List<(KeysCandidate, KeysFile)> orderKeysCandidates(
   List<KeysCandidate> candidates,
 ) {
@@ -94,15 +94,7 @@ List<(KeysCandidate, KeysFile)> orderKeysCandidates(
     if (_better(y.$1, y.$2, x.$1, x.$2)) return 1;
     return 0;
   });
-  if (parsed.isEmpty) return parsed;
-  final anchor = parsed.firstWhere(
-    (p) => p.$1.pinned,
-    orElse: () => parsed.first,
-  );
-  return [
-    for (final p in parsed)
-      if (bytesEqual(p.$2.storageId, anchor.$2.storageId)) p,
-  ];
+  return parsed;
 }
 
 bool _better(KeysCandidate c, KeysFile f, KeysCandidate bc, KeysFile bf) {
