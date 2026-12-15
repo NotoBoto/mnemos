@@ -12,6 +12,28 @@ import 'disk_channel.dart';
 import 'file_io.dart';
 import 'mirror_dir.dart';
 
+/// The tdjson library that `tools/fetch_tdlib.sh` installs into the checkout
+/// (Windows: `packages/mnemos_tdlib/windows/bin/tdjson.dll`, Linux:
+/// `packages/mnemos_tdlib/linux/lib/libtdjson.so`), looked for in [start] and
+/// its parents. Null if there is none: then the system library path is used.
+/// MNEMOS_TDJSON, when set, wins over it.
+String? checkoutTdjson(Directory start, {String? os}) {
+  final rel = switch (os ?? Platform.operatingSystem) {
+    'windows' => 'packages/mnemos_tdlib/windows/bin/tdjson.dll',
+    'linux' => 'packages/mnemos_tdlib/linux/lib/libtdjson.so',
+    _ => null,
+  };
+  if (rel == null) return null;
+  var dir = start.absolute;
+  while (true) {
+    final file = File('${dir.path}/$rel');
+    if (file.existsSync()) return file.path;
+    final parent = dir.parent;
+    if (parent.path == dir.path) return null;
+    dir = parent;
+  }
+}
+
 const usage = '''
 Mnemos command-line tool (developer tool, docs/ARCHITECTURE.md section 8).
 
@@ -41,6 +63,8 @@ Commands:
                         given channel (empty), a new epoch (12.6); then
                         use this data folder as usual
 
+TDLib (--account) is MNEMOS_TDJSON, else the copy tools/fetch_tdlib.sh put
+into the checkout (found from the current folder up), else the system one.
 The storage password comes from MNEMOS_PASSWORD or is asked for; restore
 also takes the 24 recovery words from MNEMOS_RECOVERY_KEY.
 ''';
@@ -284,7 +308,9 @@ final class _Run {
 
   Future<TdClient> _tdClient({bool login = false}) async {
     final config = devSessionConfig(opts.account!, environment: env);
-    final td = _td = TdJson.open(libraryPath: env[tdjsonPathVariable]);
+    final td = _td = TdJson.open(
+      libraryPath: env[tdjsonPathVariable] ?? checkoutTdjson(Directory.current),
+    );
     final client = await td.createClient();
     try {
       final id = await authorize(

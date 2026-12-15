@@ -6,6 +6,7 @@ library;
 
 export 'src/backend/account_status.dart';
 export 'src/backend/channel_backend.dart';
+export 'src/backend/channel_check.dart';
 export 'src/backend/channel_errors.dart';
 export 'src/backend/in_memory_backend.dart';
 export 'src/backend/storage_channel.dart';

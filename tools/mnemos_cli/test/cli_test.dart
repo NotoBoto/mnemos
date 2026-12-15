@@ -211,4 +211,18 @@ void main() {
     expect(next.id, greaterThan(b.id), reason: 'ids are never reused');
     expect(next.date, greaterThan(page.last.date));
   });
+
+  test('tdjson of the checkout is found from a subfolder', () {
+    final deep = Directory('${root.path}/a/b')..createSync(recursive: true);
+    expect(checkoutTdjson(deep, os: 'windows'), isNull);
+    final dll = File(
+      '${root.path}/packages/mnemos_tdlib/windows/bin/tdjson.dll',
+    )..createSync(recursive: true);
+    expect(
+      File(checkoutTdjson(deep, os: 'windows')!).absolute.path,
+      dll.absolute.path,
+    );
+    expect(checkoutTdjson(deep, os: 'linux'), isNull);
+    expect(checkoutTdjson(deep, os: 'macos'), isNull);
+  });
 }

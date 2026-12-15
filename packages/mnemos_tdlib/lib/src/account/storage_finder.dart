@@ -1,0 +1,249 @@
+/// The first run's search for storages and the account's security check
+/// (docs/ARCHITECTURE.md, section 10, «Первый запуск»).
+library;
+
+import 'dart:io';
+
+import 'package:mnemos_core/mnemos_core.dart';
+
+import '../backend/td_errors.dart';
+import '../backend/tdlib_channel_backend.dart';
+import '../client.dart';
+
+/// A channel of the account where it may write: its title (shown on the
+/// screen only, never logged), what it is and whether the account owns it.
+final class FoundChannel {
+  const FoundChannel({
+    required this.chatId,
+    required this.title,
+    required this.kind,
+    required this.isOwner,
+    required this.check,
+  });
+  final int chatId;
+  final String title;
+  final StorageChannelKind kind;
+  final bool isOwner;
+
+  /// SYNC-13-b as of the search.
+  final ChannelCheck check;
+}
+
+/// Finds the channels of the account (main list and archive) where it is
+/// the owner or an administrator, and what each of them holds.
+final class StorageFinder {
+  StorageFinder(this.client, {this.maxChats = 500});
+
+  final TdClient client;
+
+  /// The search stops after this many chats of each list.
+  final int maxChats;
+
+  Future<TdObject> _call(TdObject r) async {
+    try {
+      return await client.send(r);
+    } on TdError catch (e) {
+      throw channelErrorOf(e);
+    }
+  }
+
+  /// The chat ids of [list] (`chatListMain` or `chatListArchive`): chats
+  /// are loaded until TDLib says there are no more (404) or [maxChats].
+  Future<List<int>> _chatIds(String list) async {
+    final l = {'@type': list};
+    for (var loaded = 0; loaded < maxChats; loaded += 100) {
+      try {
+        await client.send({'@type': 'loadChats', 'chat_list': l, 'limit': 100});
+      } on TdError catch (e) {
+        if (e.code == 404) break; // all chats are known
+        throw channelErrorOf(e);
+      }
+    }
+    final chats = await _call({
+      '@type': 'getChats',
+      'chat_list': l,
+      'limit': maxChats,
+    });
+    return (chats['chat_ids'] as List).cast<int>();
+  }
+
+  /// Every channel the account owns or administers, storages first.
+  Future<List<FoundChannel>> find() async {
+    final ids = <int>{
+      ...await _chatIds('chatListMain'),
+      ...await _chatIds('chatListArchive'),
+    };
+    final found = <FoundChannel>[];
+    for (final id in ids) {
+      final chat = await _call({'@type': 'getChat', 'chat_id': id});
+      final type = chat['type'] as TdObject?;
+      if (type?['@type'] != 'chatTypeSupergroup' ||
+          type?['is_channel'] != true) {
+        continue;
+      }
+      final sg = await _call({
+        '@type': 'getSupergroup',
+        'supergroup_id': type!['supergroup_id'],
+      });
+      final status = (sg['status'] as TdObject?)?['@type'];
+      if (status != 'chatMemberStatusCreator' &&
+          status != 'chatMemberStatusAdministrator') {
+        continue;
+      }
+      final check = TdlibChannelBackend.channelCheckOf(chat, sg);
+      var kind = await _kind(id);
+      // Review of PR 2: keys.bin sent but not pinned (a crash between the
+      // two, or unpinned by hand) is still a storage: openStorage finds it
+      // in the history (CRYPTO-4.3-f).
+      if (kind == StorageChannelKind.unfinished &&
+          (await _whole(id)).any((e) => e.fileName == keysFileName)) {
+        kind = StorageChannelKind.storage;
+      }
+      found.add(
+        FoundChannel(
+          chatId: id,
+          title: (chat['title'] ?? '') as String,
+          kind: kind,
+          isOwner: check.isOwner,
+          check: check,
+        ),
+      );
+    }
+    found.sort((a, b) => a.kind.index.compareTo(b.kind.index));
+    return found;
+  }
+
+  /// What the pinned messages of [chatId] say: pages are read until
+  /// `keys.bin` is found or [maxPinned] were seen.
+  Future<StorageChannelKind> _kind(int chatId) async {
+    final seen = <ChannelEntry>[];
+    var from = 0;
+    while (seen.length < maxPinned) {
+      final r = await _call({
+        '@type': 'searchChatMessages',
+        'chat_id': chatId,
+        'query': '',
+        'from_message_id': from,
+        'offset': 0,
+        'limit': 20,
+        'filter': {'@type': 'searchMessagesFilterPinned'},
+      });
+      final page = [
+        for (final m in (r['messages'] as List).cast<TdObject>())
+          TdlibChannelBackend.entryOf(m),
+      ];
+      seen.addAll(page);
+      if (storageKindOf(page) == StorageChannelKind.storage) break;
+      final next = (r['next_from_message_id'] ?? 0) as int;
+      if (page.isEmpty || next == 0 || next == from) break;
+      from = next;
+    }
+    return storageKindOf(seen);
+  }
+
+  /// Pinned messages read per channel at most.
+  static const maxPinned = 100;
+
+  /// Every message of [chatId] (an unfinished channel holds few).
+  Future<List<ChannelEntry>> _whole(int chatId) async {
+    final b = TdlibChannelBackend(
+      client,
+      chatId: chatId,
+      tempDir: Directory.systemTemp,
+      ownsClient: false,
+    );
+    try {
+      return await readWholeChannel(b).toList();
+    } finally {
+      await b.close();
+    }
+  }
+
+  /// Deletes a channel Mnemos created with this account and left
+  /// unfinished (INVARIANTS.md #38: never another chat). Checked again
+  /// right before `deleteChat`, not taken from [channel] (review of PR 2:
+  /// a storage whose keys.bin was unpinned, or finished meanwhile by
+  /// another device, must never be deleted): the account still owns it and
+  /// the only messages are the notice of Mnemos and Telegram service
+  /// messages. Throws [StateError] otherwise.
+  Future<void> deleteUnfinished(FoundChannel channel) async {
+    if (channel.kind != StorageChannelKind.unfinished || !channel.isOwner) {
+      throw ArgumentError('only an unfinished channel of this account');
+    }
+    final id = channel.chatId;
+    final chat = await _call({'@type': 'getChat', 'chat_id': id});
+    final type = chat['type'] as TdObject?;
+    if (type?['@type'] != 'chatTypeSupergroup') {
+      throw StateError('not a channel');
+    }
+    final sg = await _call({
+      '@type': 'getSupergroup',
+      'supergroup_id': type!['supergroup_id'],
+    });
+    if ((sg['status'] as TdObject?)?['@type'] != 'chatMemberStatusCreator') {
+      throw StateError('the account does not own the channel');
+    }
+    var notice = false;
+    for (final e in await _whole(id)) {
+      if (e.text == storageNotice) {
+        notice = true;
+      } else if (e.text != null || e.fileName != null || e.caption != null) {
+        throw StateError('the channel holds more than the notice');
+      }
+    }
+    if (!notice) throw StateError('no notice of Mnemos');
+    await _call({'@type': 'deleteChat', 'chat_id': id});
+  }
+}
+
+/// Telegram's longest account TTL in days (documentation); a server that
+/// refuses it gets [fallbackAccountTtlDays] (exact value: a live check).
+const maxAccountTtlDays = 730;
+const fallbackAccountTtlDays = 365;
+
+/// The account's protection the first run explains (requirements, 6).
+final class AccountSecurity {
+  const AccountSecurity({required this.ttlDays, required this.hasPassword});
+
+  /// The account is deleted after this many days without a login.
+  final int ttlDays;
+
+  /// A cloud password (2FA) is set.
+  final bool hasPassword;
+
+  /// Worth offering a longer TTL.
+  bool get shortTtl => ttlDays < fallbackAccountTtlDays;
+
+  static Future<AccountSecurity> read(TdClient client) async {
+    try {
+      final ttl = await client.send({'@type': 'getAccountTtl'});
+      final pw = await client.send({'@type': 'getPasswordState'});
+      return AccountSecurity(
+        ttlDays: ttl['days'] as int,
+        hasPassword: (pw['has_password'] ?? false) as bool,
+      );
+    } on TdError catch (e) {
+      throw channelErrorOf(e);
+    }
+  }
+
+  /// Sets the longest TTL Telegram accepts: [maxAccountTtlDays], else
+  /// [fallbackAccountTtlDays]. Only on the user's tap (INVARIANTS.md #23).
+  /// Returns the days set.
+  static Future<int> lengthenTtl(TdClient client) async {
+    for (final days in const [maxAccountTtlDays, fallbackAccountTtlDays]) {
+      try {
+        await client.send({
+          '@type': 'setAccountTtl',
+          'ttl': {'@type': 'accountTtl', 'days': days},
+        });
+        return days;
+      } on TdError catch (e) {
+        if (e.code != 400 || days == fallbackAccountTtlDays) {
+          throw channelErrorOf(e);
+        }
+      }
+    }
+    throw StateError('unreachable');
+  }
+}

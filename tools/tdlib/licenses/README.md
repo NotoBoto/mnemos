@@ -8,10 +8,10 @@
 | android | OpenSSL 3.5.10 LTS (`common.sh`) | `OpenSSL-3.txt` (Apache 2.0) |
 | web | OpenSSL 3.5.10 LTS (`common.sh`) | `OpenSSL-3.txt` (Apache 2.0) |
 | windows | OpenSSL 3.x, zlib (vcpkg) | `OpenSSL-3.txt` (Apache 2.0), `zlib.txt` |
-| apple | OpenSSL 3.1.5 (Python-Apple-support) | `OpenSSL-3.txt` (Apache 2.0) |
+| apple | OpenSSL 3.5.10 LTS (`common.sh`) | `OpenSSL-3.txt` (Apache 2.0) |
 | linux | — (system OpenSSL and zlib, linked dynamically) | — |
 
 OpenSSL 1.1 is not used since release `tdlib-b04fce4-r2`: it is end-of-life, and its
 OpenSSL/SSLeay license is incompatible with GPL-3.0 (review of stage 0, finding V1).
-The apple archive still carries OpenSSL 3.1.5 from TDLib's pinned Python-Apple-support:
-Apache 2.0 (GPL-compatible), but the 3.1 branch is end-of-life (see `plan/PROGRESS.md`).
+Since release `tdlib-b04fce4-r3` the apple archive carries OpenSSL 3.5.10 as well (before it,
+3.1.5 from TDLib's pinned Python-Apple-support: Apache 2.0, but the 3.1 branch is end-of-life).
