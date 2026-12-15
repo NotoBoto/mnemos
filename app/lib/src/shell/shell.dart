@@ -1,0 +1,198 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+
+import '../providers.dart';
+import 'destinations.dart';
+import 'drop.dart';
+
+/// Narrower than this: bottom tabs (phone); otherwise a side panel
+/// (requirements 8.2, 8.3).
+const double compactWidth = 600;
+
+/// The shell around the five section branches.
+class AppShell extends ConsumerWidget {
+  const AppShell({super.key, required this.shell});
+
+  final StatefulNavigationShell shell;
+
+  void _go(int index) =>
+      shell.goBranch(index, initialLocation: index == shell.currentIndex);
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = MnemosL10n.of(context);
+    final wide = MediaQuery.sizeOf(context).width >= compactWidth;
+    if (!wide) {
+      return Scaffold(
+        body: shell,
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: shell.currentIndex,
+          onDestinationSelected: _go,
+          destinations: [
+            for (final s in Section.values)
+              NavigationDestination(
+                icon: Icon(s.icon),
+                selectedIcon: Icon(s.selectedIcon),
+                label: s.label(l),
+              ),
+          ],
+        ),
+      );
+    }
+    final desktop = ref.watch(platformProvider).isDesktop;
+    return Scaffold(
+      body: Row(
+        children: [
+          SidePanel(
+            currentIndex: shell.currentIndex,
+            onSection: _go,
+            desktop: desktop,
+          ),
+          const VerticalDivider(width: 1),
+          Expanded(
+            child: DropZone(spec: DropTargetSpec.none, child: shell),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// PC and tablet navigation: sections, quick access, then transfers
+/// indicator and settings at the bottom (requirements 8.3).
+class SidePanel extends StatelessWidget {
+  const SidePanel({
+    super.key,
+    required this.currentIndex,
+    required this.onSection,
+    required this.desktop,
+  });
+
+  final int currentIndex;
+  final void Function(int) onSection;
+  final bool desktop;
+
+  static const double width = 232;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final theme = Theme.of(context);
+    final location = GoRouterState.of(context).uri.path;
+    final quick = [
+      Extra.favorites,
+      Extra.recent,
+      if (desktop) Extra.pcBackup else Extra.deviceBackup,
+      Extra.hidden,
+      Extra.trash,
+    ];
+    Widget item({
+      required IconData icon,
+      required String label,
+      required bool selected,
+      required VoidCallback onTap,
+      Key? key,
+    }) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+      child: ListTile(
+        key: key,
+        dense: true,
+        selected: selected,
+        selectedTileColor: theme.colorScheme.secondaryContainer,
+        selectedColor: theme.colorScheme.onSecondaryContainer,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        leading: Icon(icon),
+        title: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+        onTap: onTap,
+      ),
+    );
+    return Material(
+      color: theme.colorScheme.surfaceContainerLow,
+      child: SizedBox(
+        width: width,
+        child: SafeArea(
+          child: Column(
+            children: [
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 4, 16, 12),
+                      child: Text(
+                        'Mnemos',
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          color: theme.colorScheme.primary,
+                        ),
+                      ),
+                    ),
+                    for (final s in Section.values.take(4))
+                      item(
+                        key: ValueKey('side-${s.name}'),
+                        icon: currentIndex == s.index ? s.selectedIcon : s.icon,
+                        label: s.label(l),
+                        selected:
+                            currentIndex == s.index &&
+                            !location.startsWith('/more'),
+                        onTap: () => onSection(s.index),
+                      ),
+                    const Divider(indent: 16, endIndent: 16, height: 24),
+                    for (final e in quick)
+                      item(
+                        key: ValueKey('side-${e.id}'),
+                        icon: e.icon,
+                        label: e.label(l),
+                        selected: location == e.path,
+                        onTap: () => context.go(e.path),
+                      ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              const _TransfersIndicator(),
+              item(
+                key: const ValueKey('side-settings'),
+                icon: Icons.settings_outlined,
+                label: l.navSettings,
+                selected: location.startsWith('/settings'),
+                onTap: () => context.go('/settings'),
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Mini transfers indicator (real progress — stage 4a).
+class _TransfersIndicator extends StatelessWidget {
+  const _TransfersIndicator();
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final s = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 10, 16, 6),
+      child: Row(
+        children: [
+          Icon(Icons.cloud_done_outlined, size: 18, color: s.onSurfaceVariant),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              l.emptyTransfers,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: s.onSurfaceVariant),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -81,6 +81,19 @@ jobs:
         env:
           MNEMOS_TDJSON: ${{ github.workspace }}/packages/mnemos_tdlib/linux/lib/libtdjson.so
         run: flutter test
+      - name: Test mnemos_ui (themes, settings, shortcuts, goldens)
+        working-directory: packages/mnemos_ui
+        run: flutter test
+      # Goldens are compared on this Linux runner only; on a mismatch the
+      # rendered images are kept so new goldens come from the same place.
+      - name: Keep golden failures
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: golden-failures
+          path: packages/mnemos_ui/test/failures/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Test app
         working-directory: app
         run: flutter test

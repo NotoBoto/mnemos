@@ -3,7 +3,7 @@ import 'package:mnemos_tdlib/mnemos_tdlib.dart';
 import 'package:sodium/sodium_sumo.dart';
 import 'package:sqlite3/sqlite3.dart';
 
-/// Versions and checks shown on the stage-0 placeholder screen.
+/// Versions and checks shown in «О программе → Компоненты».
 final class Diagnostics {
   const Diagnostics({
     required this.sodiumVersion,
@@ -11,7 +11,7 @@ final class Diagnostics {
     required this.sqliteVersion,
     required this.sqlcipherVersion,
     required this.tdlibVersion,
-    required this.tdlibClient,
+    required this.tdlibClientError,
   });
 
   final String sodiumVersion;
@@ -26,9 +26,11 @@ final class Diagnostics {
   /// TDLib could not be loaded.
   final String? tdlibVersion;
 
-  /// Result of a client round trip through the receiver isolate:
-  /// `ok`, or the error.
-  final String tdlibClient;
+  /// Result of a client round trip through the receiver isolate: null when
+  /// it worked, otherwise the error.
+  final String? tdlibClientError;
+
+  bool get tdlibClientOk => tdlibClientError == null;
 
   static Future<Diagnostics> run() async {
     final sodium = await SodiumSumoInit.init();
@@ -40,7 +42,7 @@ final class Diagnostics {
       sqliteVersion: sqlite3.version.libVersion,
       sqlcipherVersion: readSqlcipherVersion(),
       tdlibVersion: tdlib.version,
-      tdlibClient: tdlib.client,
+      tdlibClientError: tdlib.error,
     );
   }
 }
@@ -48,14 +50,14 @@ final class Diagnostics {
 /// Loads TDLib, reads its version and checks that a client answers through the
 /// receiver isolate. Sends no TDLib parameters, so nothing touches the network
 /// or the disk.
-Future<({String? version, String client})> checkTdlib() async {
+Future<({String? version, String? error})> checkTdlib() async {
   final TdJson td;
   final String version;
   try {
     td = TdJson.open();
     version = '${td.version()} (${td.commitHash().substring(0, 7)})';
   } on Object catch (e) {
-    return (version: null, client: 'ОШИБКА: $e');
+    return (version: null, error: '$e');
   }
   try {
     final client = await td.createClient();
@@ -65,9 +67,9 @@ Future<({String? version, String client})> checkTdlib() async {
     await client.close().timeout(const Duration(seconds: 20));
     await td.dispose();
     final ok = answer['value'] == td.version();
-    return (version: version, client: ok ? 'ок' : 'ОШИБКА: $answer');
+    return (version: version, error: ok ? null : '$answer');
   } on Object catch (e) {
-    return (version: version, client: 'ОШИБКА: $e');
+    return (version: version, error: '$e');
   }
 }
 
