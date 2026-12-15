@@ -143,7 +143,8 @@ void main() {
   });
 
   group('journal blocks (4.4)', () {
-    test('a block failing its integrity check is skipped', () async {
+    test('SYNC-4.4-b a block failing its integrity check stops apply, '
+        'it is not skipped', () async {
       final c = SimDevice(net, 'C');
       final failing = SimDevice(net, 'D');
       try {
@@ -161,13 +162,16 @@ void main() {
         await a.run([
           for (var i = 0; i < 300; i++) folder(net.id(), null, 'g$i'),
         ]);
-        var skipped = 0;
+        Stopped? stop;
         for (final m in net.messages) {
           final r = await engine.ingest(m);
-          expect(r, isNot(isA<Stopped>()));
-          if (r is Skipped) skipped++;
+          expect(r, isNot(isA<Skipped>()));
+          if (r is Stopped) {
+            stop = r;
+            break;
+          }
         }
-        expect(skipped, greaterThan(0));
+        expect(stop?.reason, StopReason.blockUnavailable);
         expect(engine.integrityWarnings, greaterThan(0));
         expect(engine.readOnly, isFalse);
         engine.dispose();
@@ -179,13 +183,14 @@ void main() {
       }
     });
 
-    test('a transient loader error does not move the position', () async {
+    test('a missing block does not move the position', () async {
       await a.run([
         for (var i = 0; i < 300; i++) folder(net.id(), null, 'h$i'),
       ]);
       final saved = Map.of(net.blocks);
-      net.blocks.clear(); // SimNet.loadBlock throws a plain error
-      await expectLater(b.pull(), throwsA(anything));
+      net.blocks.clear(); // SimNet.loadBlock throws ChannelNotFound
+      await b.pull();
+      expect(b.stopped?.reason, StopReason.blockUnavailable);
       final at = b.engine.appliedUpto;
       net.blocks.addAll(saved);
       await b.pull();
@@ -216,7 +221,7 @@ void main() {
     postRaw({
       'v': 1,
       'dev': dev,
-      'seq': 1 << 60,
+      'seq': cborMaxInt,
       'at': 0,
       'ops': [folder(net.id(), null, 'прыжок').toCbor()],
     });
