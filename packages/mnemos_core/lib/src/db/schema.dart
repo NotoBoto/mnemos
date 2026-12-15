@@ -8,6 +8,8 @@ library;
 
 import 'package:sqlite3/common.dart';
 
+import '../format/cbor.dart';
+
 /// `meta.schema_version` written by this code (section 9).
 const int schemaVersion = 1;
 
@@ -364,6 +366,7 @@ void createSchema(CommonDatabase db) {
     db.execute(_localDdl2c);
     db.execute(_localDdl2d);
     db.execute(_localDdl2e);
+    seedSyncedState(db);
     return;
   }
   db.execute('BEGIN');
@@ -377,12 +380,22 @@ void createSchema(CommonDatabase db) {
       "INSERT INTO sync_state(key, value) VALUES ('schema_version', ?)",
       [schemaVersion],
     );
+    seedSyncedState(db);
     db.execute('COMMIT');
   } catch (_) {
     db.execute('ROLLBACK');
     rethrow;
   }
 }
+
+/// Rows every synchronised state has from the start (SYNC-5.8-a, format
+/// change of 15.12.2026 by question Q13 of the independent reader):
+/// `meta.rules_version = 1`, so it is always in `state_hash` and in every
+/// snapshot. Idempotent; never lowers an upgraded version.
+void seedSyncedState(CommonDatabase db) => db.execute(
+  "INSERT OR IGNORE INTO meta(key, value) VALUES ('rules_version', ?)",
+  [cborEncode(1)],
+);
 
 /// Deletes the synchronised state (rebuild from scratch, SYNC-6.6-a reaction)
 /// and the local tables derived from it. Pending own operations stay.

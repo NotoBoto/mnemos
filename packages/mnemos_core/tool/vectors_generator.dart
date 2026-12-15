@@ -10,7 +10,10 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_core/src/text/unicode_tables.g.dart';
 import 'package:sodium/sodium_sumo.dart';
+
+import 'negative_vectors.dart';
 
 /// Plaintext pattern of object vectors: byte i = (i × 7 + seed) mod 256.
 Uint8List vectorPattern(int length, int seed) {
@@ -39,6 +42,9 @@ Future<Map<String, String>> generateVectors(SodiumSumo sodium) async {
     'link_wrap': _link(sodium),
     'recovery_key': _recovery(sodium),
     'layouts': _layouts(),
+    'manifest': await _manifest(sodium),
+    'negative': await negativeVectors(sodium),
+    'nfkc': _nfkc(),
   };
   return {for (final e in out.entries) e.key: '${_encoder.convert(e.value)}\n'};
 }
@@ -237,7 +243,7 @@ Map<String, Object?> _envelopes(SodiumSumo sodium) {
       'caption': {
         'object_id': _hex(objectId),
         'part_index': 3,
-        'plaintext': _hex(capPlain),
+        'payload': _hex(capPlain),
         'text': codec.sealCaption(
           objectId: objectId,
           partIndex: 3,
@@ -362,8 +368,9 @@ Map<String, Object?> _captions() {
         partIndex: 0,
         partCount: 1,
         size: 4096,
-        mtime: 0,
-        mime: 'application/x-sqlite3',
+        // SYNC-6.1-a: m = created_at × 1000, mi = application/octet-stream.
+        mtime: 1765700000000,
+        mime: 'application/octet-stream',
         fkWrapped: vectorPattern(76, 5),
       ).encode(),
     ),
@@ -397,8 +404,17 @@ Map<String, Object?> _link(SodiumSumo sodium) {
       memLimitKiB: 65536,
     );
     const password = 'пароль ссылки 2026';
+    final wrapped = wrapLinkKey(
+      crypto: c,
+      password: Uint8List.fromList(utf8.encode(password)),
+      params: params,
+      invite: 'invite-hash-example',
+      msgId: 504,
+      manifestKey: mfk,
+    );
     return {
-      'description': 'Password link wrap (CRYPTO-11-b)',
+      'description':
+          'Password link wrap (CRYPTO-11-b) and link fragments (SHARE-5.1-a)',
       'password_utf8': _hex(utf8.encode(password)),
       'salt': _hex(params.salt),
       'opslimit': 2,
@@ -406,16 +422,177 @@ Map<String, Object?> _link(SodiumSumo sodium) {
       'invite': 'invite-hash-example',
       'msg_id': 504,
       'mfk': _hex(mfk.extractBytes()),
-      'wrapped': _hex(
-        wrapLinkKey(
-          crypto: c,
-          password: Uint8List.fromList(utf8.encode(password)),
-          params: params,
-          invite: 'invite-hash-example',
-          msgId: 504,
-          manifestKey: mfk,
-        ),
+      'wrapped': _hex(wrapped),
+      // SHARE-5.1-a: the ready fragments (after `#`) of both link kinds.
+      'fragment_k': ShareLinkFragment.plain(
+        invite: 'invite-hash-example',
+        msgId: 504,
+        manifestKey: mfk.extractBytes(),
+      ).encode(),
+      'fragment_p': ShareLinkFragment.password(
+        invite: 'invite-hash-example',
+        msgId: 504,
+        password: PasswordLinkPart(params, wrapped),
+      ).encode(),
+    };
+  } finally {
+    mfk.dispose();
+  }
+}
+
+/// NFKC with the pinned Unicode 15.1 tables (CRYPTO-4.1-a, CRYPTO-11-b):
+/// every code point with a decomposition or a combining class, in runs of
+/// 32, then mixed strings of starters, marks, Hangul and compatibility
+/// characters from a fixed pseudo-random sequence. The web page compares
+/// its own NFKC (web/src/format/nfkc.ts) with these outputs.
+Map<String, Object?> _nfkc() {
+  final cps = <int>{};
+  final tables = [cccTable, canonicalTable, compatTable];
+  for (final t in tables) {
+    for (final e in t.split(';')) {
+      if (e.isNotEmpty) cps.add(int.parse(e.split(':').first, radix: 16));
+    }
+  }
+  final sorted = cps.toList()..sort();
+  final cases = <Map<String, String>>[];
+  void add(String s) => cases.add({'in': s, 'out': nfkc(s)});
+  for (var i = 0; i < sorted.length; i += 32) {
+    add(
+      String.fromCharCodes(
+        sorted.sublist(i, i + 32 < sorted.length ? i + 32 : sorted.length),
       ),
+    );
+  }
+  // Fixed linear congruential sequence: the same strings every run.
+  var x = 12345;
+  int next(int n) {
+    x = (x * 1103515245 + 12345) & 0x7fffffff;
+    return x % n;
+  }
+
+  final pool = [
+    ...sorted,
+    for (var c = 0x41; c <= 0x5a; c++) c,
+    for (var c = 0x430; c <= 0x44f; c++) c,
+    0x1100, 0x1161, 0x11a8, 0xac00, 0xd7a3, 0x20, 0x1f600, //
+  ];
+  for (var i = 0; i < 300; i++) {
+    add(
+      String.fromCharCodes([
+        for (var j = 0; j < 1 + next(8); j++) pool[next(pool.length)],
+      ]),
+    );
+  }
+  for (final s in [
+    '',
+    'пароль ссылки 2026',
+    'ﬁ ① ㎏ Ⅻ ｶﾞ ﾊﾟ',
+    'e\u0301\u0323 \u1e0b\u0323 q\u0307\u0323',
+    '\u1100\u1161\u11a8 \uac00\u11a8',
+    'Å Å Å',
+    '\u0344 \u0f73 \u2126',
+  ]) {
+    add(s);
+  }
+  return {
+    'description':
+        'NFKC with the pinned Unicode $unicodeTablesVersion tables '
+        '(CRYPTO-4.1-a, CRYPTO-11-b): in -> out',
+    'unicode_version': unicodeTablesVersion,
+    'cases': cases,
+  };
+}
+
+/// The share manifest (SHARE-4-a): CBOR of a manifest with every optional
+/// field and the type-5 object sealed with `FK = MfK`.
+Future<Map<String, Object?>> _manifest(SodiumSumo sodium) async {
+  final c = _det(sodium, 8);
+  final mfk = c.randomKey();
+  try {
+    final full = ShareManifest(
+      kind: 'folder',
+      title: 'Отпуск 2026',
+      created: 1765700000000,
+      updated: 1765700500000,
+      expires: 1768300000000,
+      live: true,
+      owner: 'Анна',
+      note: 'Фото с моря',
+      allowSave: true,
+      entries: [
+        ManifestEntry(
+          path: 'Пляж/IMG_0001.jpg',
+          size: 3000000,
+          mime: 'image/jpeg',
+          mtime: 1765600000000,
+          fk: vectorPattern(32, 40),
+          objectId: vectorPattern(16, 41),
+          msgs: [501],
+          hashes: [vectorPattern(32, 42)],
+          thumb: 17,
+          thumbPack: 0,
+          media: const ManifestMedia(
+            width: 4000,
+            height: 3000,
+            takenAt: -86400000,
+          ),
+        ),
+        ManifestEntry(
+          path: 'Пляж/VID_0002.mp4',
+          size: 2200000000,
+          mime: 'video/mp4',
+          mtime: 1765600100000,
+          fk: vectorPattern(32, 43),
+          objectId: vectorPattern(16, 44),
+          msgs: [502, 503, 504],
+          hashes: [
+            vectorPattern(32, 45),
+            vectorPattern(32, 46),
+            vectorPattern(32, 47),
+          ],
+          media: const ManifestMedia(durationMs: 61500),
+        ),
+      ],
+      thumbPacks: [
+        ManifestPack(
+          objectId: vectorPattern(16, 48),
+          fk: vectorPattern(32, 49),
+          size: 12000,
+          msgs: [505],
+          hashes: [vectorPattern(32, 50)],
+        ),
+      ],
+    );
+    final minimal = ShareManifest(
+      kind: 'file',
+      title: 'a.txt',
+      created: 0,
+      live: false,
+      allowSave: false,
+      entries: [
+        ManifestEntry(
+          path: 'a.txt',
+          size: 0,
+          mime: 'text/plain',
+          mtime: 0,
+          fk: vectorPattern(32, 51),
+          objectId: vectorPattern(16, 52),
+          msgs: [7],
+          hashes: [vectorPattern(32, 53)],
+        ),
+      ],
+    );
+    final part = await sealManifestObject(crypto: c, mfk: mfk, manifest: full);
+    return {
+      'description':
+          'Share manifest (SHARE-4-a): deterministic CBOR (before gzip) and '
+          'the type-5 object of one part sealed with FK = MfK. gzip output '
+          'is not compared: a reader opens the part, gunzips one member and '
+          'compares the CBOR.',
+      'full_cbor': _hex(full.encodeCbor()),
+      'minimal_cbor': _hex(minimal.encodeCbor()),
+      'mfk': _hex(mfk.extractBytes()),
+      'object_part': _hex(part),
     };
   } finally {
     mfk.dispose();

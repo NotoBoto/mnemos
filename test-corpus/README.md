@@ -8,7 +8,9 @@
 |---|---|
 | `journal-v1-rules1-all-ops.json` | все типы операций v1 (кроме `rules.upgrade`: второй версии правил ещё нет), три режима конфликтов, «Потерянные», блок журнала, дубль записи, ротация ключа с записью старой версии, выведенное устройство |
 | `journal-v1-rules1-unknown-op.json` | неизвестная операция: применение останавливается, запись откатывается целиком |
-| `snapshot-v1-schema1.json` | файл снапшота v1 (gzip, base64), построенный из `journal-v1-rules1-all-ops`: открывается, `state_hash` равен записанному и хешу журнала после `applied_upto_msg` (SYNC-6.1-b, SYNC-9-a) |
+| `journal-v1-rules1-channel-switch.json` | путь записи эпохи E+1 (`CRYPTO-6-d`): запись E+1 без `channel.switch` пропускается, запись с `channel.switch` в `ops` открывается, применение кончается сверкой `checkpoint` и перестройкой от S' (здесь — остановка `hashMismatch`) |
+| `snapshot-v1-schema1.json` | файл снапшота v1 (gzip, base64), построенный из `journal-v1-rules1-all-ops`: открывается, `state_hash` равен записанному и хешу журнала после `applied_upto_msg` (SYNC-6.1-b, SYNC-9-a). С 15.12.2026 в `meta` всегда есть `rules_version` (`SYNC-6.1-c`) |
+| `snapshot-v1-schema1-negative.json` | файлы снапшота, которые читатель отвергает (`SYNC-6.1-c`, `SYNC-6.1-d`): замороженный снапшот, изменённый SQL из поля `sql` (нет `rules_version`, лишняя таблица, представление, триггер, лишний и недостающий столбец, нет таблицы, значение REAL). Байты зависят от версии SQLite, поэтому записаны один раз |
 
 Формат файла: `storage_id`, `masters` (тестовые MK по версиям, не настоящие ключи), `messages` (`id`, `date`, `text`
 или `null` для документа), `blocks` (открытый текст блоков журнала, base64), `expect`.

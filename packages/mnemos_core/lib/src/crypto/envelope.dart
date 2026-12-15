@@ -281,6 +281,24 @@ final class EnvelopeCodec {
     required Uint8List storageId,
     required int channelEpoch,
     required int minKeyVersion,
+  }) => unpadJournalPayload(
+    openJournalPadded(
+      text,
+      storageId: storageId,
+      channelEpoch: channelEpoch,
+      minKeyVersion: minKeyVersion,
+    ),
+  );
+
+  /// [openJournal] without removing the padding: the AEAD plaintext
+  /// `length(u32) || gzip(CBOR) || zeros`. A bad padding inside an authentic
+  /// envelope is a record not understood, not an unauthentic one (CRYPTO-6-c,
+  /// SYNC-4.2-u), so the journal reader unpads it itself.
+  Uint8List openJournalPadded(
+    String text, {
+    required Uint8List storageId,
+    required int channelEpoch,
+    required int minKeyVersion,
   }) {
     if (text.length > EnvelopeFormat.textMaxChars) {
       throw const MalformedDataException('journal record too long');
@@ -290,13 +308,12 @@ final class EnvelopeCodec {
     );
     checkMinKeyVersion(h.keyVersion, minKeyVersion);
     final key = _keys.journalKey(h.keyVersion);
-    final plain = _crypto.aeadDecrypt(
+    return _crypto.aeadDecrypt(
       key: key,
       nonce: h.nonce,
       ciphertext: h.ciphertext,
       ad: journalAd(h.keyVersion, storageId, channelEpoch),
     );
-    return unpadJournalPayload(plain);
   }
 }
 

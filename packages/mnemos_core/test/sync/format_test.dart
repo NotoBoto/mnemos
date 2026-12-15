@@ -292,7 +292,9 @@ void main() {
       expect(stateHash(x, crypto), stateHash(y, crypto));
       x.setMeta('applied_upto_msg', 5);
       expect(stateHash(x, crypto), stateHash(y, crypto));
-      x.setMeta('rules_version', 1);
+      // rules_version is always in the state (SYNC-5.8-a) and hashed.
+      expect(x.meta('rules_version'), 1);
+      x.setMeta('rules_version', 2);
       expect(stateHash(x, crypto), isNot(stateHash(y, crypto)));
       x.db.close();
       y.db.close();

@@ -80,6 +80,10 @@ final class Caption {
     if (cid != null && cid!.length != 32) {
       throw const MalformedDataException('caption: bad cid');
     }
+    // CRYPTO-7-f: only user files have a cid (section 8).
+    if (cid != null && type != ObjectType.file) {
+      throw const MalformedDataException('caption: cid on a non-file');
+    }
     if (partCount < 1 ||
         partCount > ObjectFormat.maxPartCount ||
         partIndex < 0 ||
@@ -152,7 +156,7 @@ final class Caption {
   }
 
   /// Strict decoding: deterministic CBOR, known keys only, right types
-  /// (CRYPTO-7-a).
+  /// (CRYPTO-7-a); the full list of checks is CRYPTO-7-f.
   static Caption decode(Uint8List bytes) {
     if (bytes.length > EnvelopeFormat.captionPlaintextBudget) {
       throw const MalformedDataException('caption over budget');

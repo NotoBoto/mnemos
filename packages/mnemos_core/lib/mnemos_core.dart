@@ -42,6 +42,8 @@ export 'src/mirror/mirror_copier.dart';
 export 'src/mirror/mirror_map.dart';
 export 'src/mirror/mirror_store.dart';
 export 'src/mirror/mirror_view.dart';
+export 'src/share/manifest.dart';
+export 'src/share/share_link.dart';
 export 'src/sync/apply.dart';
 export 'src/sync/engine.dart';
 export 'src/sync/journal_record.dart';
