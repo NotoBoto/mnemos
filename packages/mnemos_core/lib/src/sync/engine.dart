@@ -276,16 +276,32 @@ final class SyncEngine {
       // No winning rotation to this version: unreadable, skipped (CRYPTO-6).
       return _skip(m, 'unknown key_version $kv');
     }
-    final Uint8List payload;
+    // CRYPTO-6-d: sealed in the epoch of the state E; E + 1 only for the
+    // record that switches to it (checked once decoded).
+    final epoch = channelEpoch;
+    final codec = EnvelopeCodec(_crypto, _keys);
+    Uint8List payload;
+    var nextEpoch = false;
     try {
-      payload = EnvelopeCodec(
-        _crypto,
-        _keys,
-      ).openJournal(text, storageId: _storageId, minKeyVersion: min);
+      payload = codec.openJournal(
+        text,
+        storageId: _storageId,
+        channelEpoch: epoch,
+        minKeyVersion: min,
+      );
     } on MnemosCryptoException {
-      return _skip(m, 'not authentic');
+      try {
+        payload = codec.openJournal(
+          text,
+          storageId: _storageId,
+          channelEpoch: epoch + 1,
+          minKeyVersion: min,
+        );
+        nextEpoch = true;
+      } on MnemosCryptoException {
+        return _skip(m, 'not authentic');
+      }
     }
-    _noteMax('hw_record', m.id);
 
     // ---- decode the record (SYNC-4.4-a) --------------------------------
     final JournalRecord record;
@@ -294,6 +310,16 @@ final class SyncEngine {
     } on RecordFormatException catch (e) {
       return _stopReadOnly(e.message);
     }
+    if (nextEpoch &&
+        !(record.ops ?? const <Op>[]).any(
+          (o) =>
+              o is KnownOp &&
+              o.type == 'channel.switch' &&
+              o['epoch'] == epoch + 1,
+        )) {
+      return _skip(m, 'channel epoch ${epoch + 1} without channel.switch');
+    }
+    _noteMax('hw_record', m.id);
     final keyVersionBefore = keyVersion;
 
     // ---- duplicates and retired devices first (5.1, 5.5) --------------
@@ -445,10 +471,12 @@ final class SyncEngine {
     if (_sql.changes > 0 || !_keys.hasVersion(kv)) return;
     try {
       final r = decodeRecordPayload(
-        EnvelopeCodec(
-          _crypto,
-          _keys,
-        ).openJournal(text, storageId: _storageId, minKeyVersion: kv),
+        EnvelopeCodec(_crypto, _keys).openJournal(
+          text,
+          storageId: _storageId,
+          channelEpoch: channelEpoch,
+          minKeyVersion: kv,
+        ),
       );
       if (!bytesEqual(r.dev, _deviceId)) return;
       _noteOwnSeq(r.seq);
@@ -704,21 +732,34 @@ final class SyncEngine {
   /// the keys of this device (SYNC-7.4-b: blocks of records at or after the
   /// start of history are kept, even when this device joined from a
   /// snapshot and never applied those records). Null for anything else.
+  /// Records of the current epoch and of the one before (copies kept in a
+  /// channel that became the main one) are read: keeping more is harmless.
   JournalBlockRef? blockRefOf(String text) {
+    final int kv;
     try {
-      final kv = journalKeyVersionOf(text);
-      if (!_keys.hasVersion(kv)) return null;
-      return decodeRecordPayload(
-        EnvelopeCodec(
-          _crypto,
-          _keys,
-        ).openJournal(text, storageId: _storageId, minKeyVersion: kv),
-      ).block;
+      kv = journalKeyVersionOf(text);
     } on MnemosCryptoException {
       return null;
-    } on RecordFormatException {
-      return null;
     }
+    if (!_keys.hasVersion(kv)) return null;
+    final e = channelEpoch;
+    for (final epoch in [e, if (e > 0) e - 1]) {
+      try {
+        return decodeRecordPayload(
+          EnvelopeCodec(_crypto, _keys).openJournal(
+            text,
+            storageId: _storageId,
+            channelEpoch: epoch,
+            minKeyVersion: kv,
+          ),
+        ).block;
+      } on MnemosCryptoException {
+        continue;
+      } on RecordFormatException {
+        return null;
+      }
+    }
+    return null;
   }
 
   /// Date of an applied journal message, if this device applied it.
@@ -1065,7 +1106,7 @@ final class SyncEngine {
         key: _keys.journalKey(kv),
         keyVersion: kv,
         plaintext: plain,
-        ad: EnvelopeCodec.journalAd(kv, _storageId),
+        ad: EnvelopeCodec.journalAd(kv, _storageId, channelEpoch),
       );
       return envelopeToText(EnvelopeFormat.journalPrefix, env);
     } finally {

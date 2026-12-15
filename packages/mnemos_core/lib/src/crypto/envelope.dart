@@ -219,15 +219,26 @@ final class EnvelopeCodec {
 
   // ----------------------------------------------------------- journal
 
-  /// AD of a journal record: `"jrn" || key_version(u32) || storage_id`
-  /// (CRYPTO-6-b table). `dev` and `seq` are authenticated inside the
-  /// plaintext (INDEX_SYNC_SPEC.md 4.1): a reader cannot know them before
-  /// decryption (decision of session 2a, see CRYPTO_SPEC.md section 6).
-  static Uint8List journalAd(int keyVersion, Uint8List storageId) {
+  /// AD of a journal record: `"jrn" || key_version(u32) || storage_id ||
+  /// channel_epoch(u32)` (CRYPTO-6-b table, CRYPTO-6-d). `dev` and `seq`
+  /// are authenticated inside the plaintext (INDEX_SYNC_SPEC.md 4.1): a
+  /// reader cannot know them before decryption (decision of session 2a,
+  /// see CRYPTO_SPEC.md section 6). A record of one channel epoch does not
+  /// open in another (its message ids belong to its own channel).
+  static Uint8List journalAd(
+    int keyVersion,
+    Uint8List storageId,
+    int channelEpoch,
+  ) {
     if (storageId.length != EnvelopeFormat.storageIdSize) {
       throw const CryptoUsageError('storage_id must be 16 bytes');
     }
-    return concatBytes([label('jrn'), u32(keyVersion), storageId]);
+    return concatBytes([
+      label('jrn'),
+      u32(keyVersion),
+      storageId,
+      u32(channelEpoch),
+    ]);
   }
 
   /// Seals a journal record with JK of the current key version. [payload] is
@@ -235,6 +246,7 @@ final class EnvelopeCodec {
   /// (CRYPTO-6-c).
   String sealJournal({
     required Uint8List storageId,
+    required int channelEpoch,
     required Uint8List payload,
     Uint8List? nonce,
   }) {
@@ -246,7 +258,7 @@ final class EnvelopeCodec {
         key: _keys.journalKey(kv),
         keyVersion: kv,
         plaintext: plain,
-        ad: journalAd(kv, storageId),
+        ad: journalAd(kv, storageId, channelEpoch),
         nonce: nonce,
       );
       return envelopeToText(EnvelopeFormat.journalPrefix, env);
@@ -255,8 +267,9 @@ final class EnvelopeCodec {
     }
   }
 
-  /// Opens a journal record of storage [storageId]; returns the payload.
-  /// A record of another storage fails authentication. [minKeyVersion]: as
+  /// Opens a journal record of storage [storageId] sealed in channel epoch
+  /// [channelEpoch]; returns the payload. A record of another storage or
+  /// another epoch fails authentication (CRYPTO-6-d). [minKeyVersion]: as
   /// in [openCaption] (CRYPTO-4.5-e). After a successful open,
   /// [journalKeyVersionOf] gives the authenticated sealing version (needed for
   /// `keys.rotate`, CRYPTO-4.5-d).
@@ -266,6 +279,7 @@ final class EnvelopeCodec {
   Uint8List openJournal(
     String text, {
     required Uint8List storageId,
+    required int channelEpoch,
     required int minKeyVersion,
   }) {
     if (text.length > EnvelopeFormat.textMaxChars) {
@@ -280,7 +294,7 @@ final class EnvelopeCodec {
       key: key,
       nonce: h.nonce,
       ciphertext: h.ciphertext,
-      ad: journalAd(h.keyVersion, storageId),
+      ad: journalAd(h.keyVersion, storageId, channelEpoch),
     );
     return unpadJournalPayload(plain);
   }

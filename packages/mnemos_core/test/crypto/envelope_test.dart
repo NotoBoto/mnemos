@@ -89,12 +89,18 @@ void main() {
       final other = KeyRing(crypto, currentVersion: 3)
         ..addMaster(3, crypto.randomKey());
       addTearDown(other.dispose);
-      final text = EnvelopeCodec(
-        crypto,
-        other,
-      ).sealJournal(storageId: storageId, payload: Uint8List(10));
+      final text = EnvelopeCodec(crypto, other).sealJournal(
+        storageId: storageId,
+        channelEpoch: 0,
+        payload: Uint8List(10),
+      );
       expect(
-        () => codec.openJournal(minKeyVersion: 1, text, storageId: storageId),
+        () => codec.openJournal(
+          minKeyVersion: 1,
+          text,
+          storageId: storageId,
+          channelEpoch: 0,
+        ),
         throwsA(
           isA<KeyVersionUnavailableException>().having(
             (e) => e.keyVersion,
@@ -115,7 +121,11 @@ void main() {
       );
       expect(text, startsWith('μ1:'));
       expect(text.substring(3), matches(RegExp(r'^[A-Za-z0-9_-]+$')));
-      final j = codec.sealJournal(storageId: storageId, payload: Uint8List(1));
+      final j = codec.sealJournal(
+        storageId: storageId,
+        channelEpoch: 0,
+        payload: Uint8List(1),
+      );
       expect(j, startsWith('μj1:'));
     });
 
@@ -146,14 +156,18 @@ void main() {
       ]);
     });
 
-    test('journal AD = "jrn"||kv||storage_id', () {
-      expect(EnvelopeCodec.journalAd(2, storageId), [
+    test('journal AD = "jrn"||kv||storage_id||channel_epoch (CRYPTO-6-d)', () {
+      expect(EnvelopeCodec.journalAd(2, storageId, 5), [
         ...'jrn'.codeUnits,
         0,
         0,
         0,
         2,
         ...storageId,
+        0,
+        0,
+        0,
+        5,
       ]);
     });
 
@@ -249,7 +263,11 @@ void main() {
     });
 
     test('wrong prefix', () {
-      final j = codec.sealJournal(storageId: storageId, payload: Uint8List(1));
+      final j = codec.sealJournal(
+        storageId: storageId,
+        channelEpoch: 0,
+        payload: Uint8List(1),
+      );
       expect(
         () => codec.openCaption(
           minKeyVersion: 1,
@@ -273,9 +291,14 @@ void main() {
     });
 
     test('envelope length does not reveal the payload length', () {
-      final a = codec.sealJournal(storageId: storageId, payload: Uint8List(3));
+      final a = codec.sealJournal(
+        storageId: storageId,
+        channelEpoch: 0,
+        payload: Uint8List(3),
+      );
       final b = codec.sealJournal(
         storageId: storageId,
+        channelEpoch: 0,
         payload: Uint8List(200),
       );
       expect(a.length, b.length);
@@ -283,14 +306,27 @@ void main() {
 
     test('round trip; a full record fits 4096 chars', () {
       final payload = patternBytes(2812);
-      final text = codec.sealJournal(storageId: storageId, payload: payload);
+      final text = codec.sealJournal(
+        storageId: storageId,
+        channelEpoch: 0,
+        payload: payload,
+      );
       expect(text.length, lessThanOrEqualTo(4096));
       expect(
-        codec.openJournal(minKeyVersion: 1, text, storageId: storageId),
+        codec.openJournal(
+          minKeyVersion: 1,
+          text,
+          storageId: storageId,
+          channelEpoch: 0,
+        ),
         payload,
       );
       expect(
-        () => codec.sealJournal(storageId: storageId, payload: Uint8List(2813)),
+        () => codec.sealJournal(
+          storageId: storageId,
+          channelEpoch: 0,
+          payload: Uint8List(2813),
+        ),
         throwsA(isA<CryptoUsageError>()),
       );
     });

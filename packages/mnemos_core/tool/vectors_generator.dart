@@ -243,7 +243,11 @@ Map<String, Object?> _envelopes(SodiumSumo sodium) {
       'journal': {
         'storage_id': _hex(storageId),
         'payload': _hex(jrnPayload),
-        'text': codec.sealJournal(storageId: storageId, payload: jrnPayload),
+        'text': codec.sealJournal(
+          storageId: storageId,
+          channelEpoch: 0,
+          payload: jrnPayload,
+        ),
       },
     };
   } finally {

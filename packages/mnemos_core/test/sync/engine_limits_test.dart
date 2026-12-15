@@ -39,7 +39,7 @@ void main() {
           key: a.ring.journalKey(1),
           keyVersion: 1,
           plaintext: padJournalPayload(gzipBytes(cborEncode(recordMap))),
-          ad: EnvelopeCodec.journalAd(1, net.storageId),
+          ad: EnvelopeCodec.journalAd(1, net.storageId, 0),
         ),
       ),
     );

@@ -133,6 +133,7 @@ void main() {
         minKeyVersion: 1,
         j['text']! as String,
         storageId: h(j['storage_id']),
+        channelEpoch: 0,
       ),
       h(j['payload']),
     );

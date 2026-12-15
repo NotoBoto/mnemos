@@ -456,7 +456,7 @@ Future<SimNet> _allOpsScenario() async {
           key: c.ring.journalKey(2),
           keyVersion: 2,
           plaintext: padJournalPayload(encodeRecordPayload(ignored)),
-          ad: EnvelopeCodec.journalAd(2, net.storageId),
+          ad: EnvelopeCodec.journalAd(2, net.storageId, 0),
         ),
       ),
     );
@@ -524,7 +524,7 @@ Future<SimNet> _unknownOpScenario() async {
           key: a.ring.journalKey(1),
           keyVersion: 1,
           plaintext: padJournalPayload(payload),
-          ad: EnvelopeCodec.journalAd(1, net.storageId),
+          ad: EnvelopeCodec.journalAd(1, net.storageId, 0),
         ),
       ),
     );

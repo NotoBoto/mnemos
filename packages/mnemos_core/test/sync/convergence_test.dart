@@ -401,7 +401,7 @@ void _postNewerVersion(_Sim s) {
         key: ring.journalKey(kv),
         keyVersion: kv,
         plaintext: padJournalPayload(payload),
-        ad: EnvelopeCodec.journalAd(kv, s.net.storageId),
+        ad: EnvelopeCodec.journalAd(kv, s.net.storageId, 0),
       ),
     ),
   );

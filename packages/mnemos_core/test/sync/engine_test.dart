@@ -18,7 +18,7 @@ String sealRecord(SimNet net, KeyRing ring, JournalRecord record, {int? kv}) {
       key: ring.journalKey(v),
       keyVersion: v,
       plaintext: padJournalPayload(encodeRecordPayload(record)),
-      ad: EnvelopeCodec.journalAd(v, net.storageId),
+      ad: EnvelopeCodec.journalAd(v, net.storageId, 0),
     ),
   );
 }
@@ -65,10 +65,12 @@ void main() {
       await b.settle();
       final seqs = <int>[];
       for (final m in net.messages.where((m) => m.text != null)) {
-        final payload = EnvelopeCodec(
-          crypto,
-          a.ring,
-        ).openJournal(m.text!, storageId: net.storageId, minKeyVersion: 1);
+        final payload = EnvelopeCodec(crypto, a.ring).openJournal(
+          m.text!,
+          storageId: net.storageId,
+          channelEpoch: 0,
+          minKeyVersion: 1,
+        );
         final r = decodeRecordPayload(payload);
         if (bytesEqualTest(r.dev, a.deviceId)) seqs.add(r.seq);
       }
@@ -174,7 +176,7 @@ void main() {
             key: a.ring.journalKey(1),
             keyVersion: 1,
             plaintext: padJournalPayload(payload),
-            ad: EnvelopeCodec.journalAd(1, net.storageId),
+            ad: EnvelopeCodec.journalAd(1, net.storageId, 0),
           ),
         ),
       );
@@ -381,10 +383,12 @@ bool bytesEqualTest(Uint8List x, Uint8List y) =>
 bool _isRecord(SimNet net, SimDevice d, ChannelMessage m, int seq) {
   try {
     final r = decodeRecordPayload(
-      EnvelopeCodec(
-        crypto,
-        d.ring,
-      ).openJournal(m.text!, storageId: net.storageId, minKeyVersion: 1),
+      EnvelopeCodec(crypto, d.ring).openJournal(
+        m.text!,
+        storageId: net.storageId,
+        channelEpoch: 0,
+        minKeyVersion: 1,
+      ),
     );
     return bytesEqualTest(r.dev, d.deviceId) && r.seq == seq;
   } on Object {
