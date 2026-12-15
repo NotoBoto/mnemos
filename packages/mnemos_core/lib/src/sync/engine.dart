@@ -378,7 +378,7 @@ final class SyncEngine {
           ((_sql.local('ops_since_checkpoint') as int?) ?? 0) + ops.length,
         );
         _advance(m.id);
-        if (own) _confirmOwn(record.seq);
+        if (own) _confirmOwn(record.seq, msgId: m.id);
       });
     } on StopApply catch (e) {
       return _stopReadOnly(e.reason);
@@ -387,6 +387,10 @@ final class SyncEngine {
   }
 
   IngestResult? _verifyCheckpoint(KnownOp c, int at) {
+    // SYNC-12.2-b: a state restored through an emergency mirror map has
+    // other message dates; its checkpoints cannot match and are skipped
+    // until the channel switch writes a new one.
+    if (_sql.local('skip_checkpoints') == 1) return null;
     final upto = c.integer('upto_msg');
     final last = (_sql.local('last_journal_msg') as int?) ?? 0;
     // SYNC-6.6-b: only when no record was applied after upto_msg, and under
@@ -587,6 +591,13 @@ final class SyncEngine {
         _sql.setLocal('compact_snapshot', [m.id, op.id('snapshot_object')]);
       }
     }
+    for (final op in ops.where((o) => o.type == 'object.gc')) {
+      // SYNC-12.1-c: where each object was collected (rotation status).
+      _sql.exec(
+        'INSERT OR REPLACE INTO gc_msgs(object_id, msg_id) VALUES (?, ?)',
+        [op.id('object_id'), m.id],
+      );
+    }
     if (own) {
       for (final op in ops.where((o) => o.type == 'object.gc')) {
         final o = _sql.one(
@@ -595,6 +606,9 @@ final class SyncEngine {
         );
         if (o == null || o['state'] != 3) continue;
         for (final id in cborDecode(o['part_msg_ids']! as Uint8List)! as List) {
+          // 0: a part that was not in the mirror a channel switch came
+          // from (SYNC-12.1-d): nothing to delete.
+          if ((id as int) <= 0) continue;
           _sql.exec('INSERT OR IGNORE INTO part_deletions(msg_id) VALUES (?)', [
             id,
           ]);
@@ -688,6 +702,7 @@ final class SyncEngine {
       _sql.setLocal('snapshot_upto', info.appliedUpto);
       _sql.setLocal('snapshot_key_version', info.keyVersion);
       _sql.setLocal('mismatch_open', null);
+      noteKnownEpoch(info.channelEpoch);
       _bumpHighWater(info.appliedUpto);
       for (final r in _sql.select(
         'SELECT node_id, name FROM nodes WHERE purged = 0',
@@ -798,7 +813,7 @@ final class SyncEngine {
   /// the end ([caughtUp], SYNC-4.1-e), in read-only mode or without the MK
   /// of the current key version.
   OutgoingRecord? nextOutgoing({required bool caughtUp, required int nowMs}) {
-    if (!caughtUp || readOnly || needsPassword) return null;
+    if (!caughtUp || readOnly || needsPassword || behindEpoch) return null;
     var rec = _sql.one('SELECT * FROM pending_records ORDER BY seq LIMIT 1');
     if (rec == null) {
       final candidates = _sql.select(
@@ -932,10 +947,118 @@ final class SyncEngine {
     return n;
   }
 
-  void _confirmOwn(int seq) {
+  void _confirmOwn(int seq, {int? msgId}) {
+    if (msgId != null && _keepOwnRecords) {
+      // SYNC-12.6-e: kept while a mirror may not have it yet.
+      final ops = [
+        for (final r in _sql.select(
+          'SELECT op FROM pending_ops WHERE seq = ? ORDER BY local_id',
+          [seq],
+        ))
+          cborDecode(r['op']! as Uint8List),
+      ];
+      if (ops.isNotEmpty) {
+        _sql.exec(
+          'INSERT OR REPLACE INTO own_records(seq, msg_id, ops) '
+          'VALUES (?, ?, ?)',
+          [seq, msgId, cborEncode(ops)],
+        );
+      }
+    }
     _sql.exec('DELETE FROM pending_ops WHERE seq = ?', [seq]);
     _sql.exec('DELETE FROM pending_records WHERE seq = ?', [seq]);
+    pruneOwnRecords();
   }
+
+  bool get _keepOwnRecords =>
+      _sql.exists('SELECT 1 FROM mirrors WHERE enabled = 1');
+
+  /// SYNC-12.6-e: own confirmed records are kept only above the smallest
+  /// `seen_upto_msg` of the enabled mirrors (none without mirrors; all
+  /// while a mirror has not reported yet).
+  void pruneOwnRecords() {
+    final enabled = _sql.select(
+      'SELECT seen_upto_msg FROM mirrors WHERE enabled = 1',
+    );
+    if (enabled.isEmpty) {
+      _sql.exec('DELETE FROM own_records');
+      return;
+    }
+    if (enabled.any((r) => r['seen_upto_msg'] == null)) return;
+    final min = enabled
+        .map((r) => r['seen_upto_msg']! as int)
+        .reduce((a, b) => a < b ? a : b);
+    _sql.exec('DELETE FROM own_records WHERE msg_id <= ?', [min]);
+  }
+
+  // ================================================================ epochs
+
+  /// `meta.channel_epoch` of the state (12.6).
+  int get channelEpoch => _sql.metaInt('channel_epoch', 0);
+
+  /// The highest channel epoch this device knows (SYNC-12.6-a).
+  int get knownEpoch {
+    final k = (_sql.local('known_epoch') as int?) ?? 0;
+    return k > channelEpoch ? k : channelEpoch;
+  }
+
+  /// SYNC-12.6-a: the bound channel belongs to an older epoch than one
+  /// this device knows: nothing is written there.
+  bool get behindEpoch => knownEpoch > channelEpoch;
+
+  void noteKnownEpoch(int epoch) {
+    if (epoch > ((_sql.local('known_epoch') as int?) ?? 0)) {
+      _sql.setLocal('known_epoch', epoch);
+    }
+  }
+
+  /// The channel the profile is bound to (`sync_state.channel_ref`).
+  Object? get channelRef => _sql.local('channel_ref');
+  set channelRef(Object? ref) => _sql.setLocal('channel_ref', ref);
+
+  /// Own records go on after the highest own `seq` the state has seen, so
+  /// a reused device id never repeats a number (restore, SYNC-12.6-e).
+  void adoptSeqFromSeen() {
+    final top = seenOps.maxSeq(_deviceId);
+    if (top > _lastSeq) _sql.setLocal('last_seq', top);
+  }
+
+  /// SYNC-12.2-b: apply the journal of an emergency mirror map without
+  /// checkpoints, from the start of the copies (duplicates of the loaded
+  /// snapshot are skipped by `seen_ops`).
+  void rewindForEmergency() => _tx(() {
+    _sql.setLocal('skip_checkpoints', 1);
+    _sql.setMeta('applied_upto_msg', 0);
+    _sql.setLocal('last_journal_msg', 0);
+  });
+
+  void stopSkippingCheckpoints() => _sql.setLocal('skip_checkpoints', null);
+
+  /// SYNC-12.6-e: forgets every local fact that holds message ids of the
+  /// channel the profile was bound to (a new epoch numbers anew).
+  void forgetChannelPositions() => _tx(() {
+    for (final t in channelPositionTables) {
+      _sql.exec('DELETE FROM $t');
+    }
+    for (final k in const [
+      'high_water',
+      'mismatch_open',
+      'mismatch_at',
+      'rebuilt_for',
+      'reencrypt_progress_msg',
+      'compact_snapshot',
+      'compact_from_s',
+      'compaction_done',
+      'loaded_snapshot',
+      'bad_snapshots',
+      'own_snapshots',
+      'integrity_cursor',
+      'last_checkpoint_ok',
+      'skip_checkpoints',
+    ]) {
+      _sql.setLocal(k, null);
+    }
+  });
 
   // ============================================================ optimistic
 

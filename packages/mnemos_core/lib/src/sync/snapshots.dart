@@ -411,6 +411,17 @@ final class SnapshotService {
         _markBad(c.objectId);
         continue;
       }
+      // SYNC-12.6-a: an authentic snapshot tells the epoch of the channel
+      // even if it is not the one loaded (newest first: S' of a switch is
+      // seen before the old copies, and a later rejection keeps the epoch).
+      engine.noteKnownEpoch(snap.info.channelEpoch);
+      if (snap.info.channelEpoch < engine.knownEpoch) {
+        // A copy of an older epoch (a mirror that became the main channel
+        // holds the old snapshots too).
+        snap.close();
+        _markBad(c.objectId);
+        continue;
+      }
       try {
         engine.loadSnapshot(snap);
         engine.sql.setLocal('loaded_snapshot', c.objectId);

@@ -5,3 +5,4 @@ library;
 export 'src/cli.dart';
 export 'src/disk_channel.dart';
 export 'src/file_io.dart';
+export 'src/mirror_dir.dart';

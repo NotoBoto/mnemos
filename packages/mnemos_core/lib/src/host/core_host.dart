@@ -22,6 +22,8 @@ import '../crypto/key_hierarchy.dart';
 import '../crypto/primitives.dart';
 import '../diag/diag_log.dart';
 import '../format/part_header.dart';
+import '../mirror/mirror_copier.dart';
+import '../mirror/mirror_store.dart';
 import '../sync/apply.dart' show maxRulesVersion;
 import '../sync/compaction.dart';
 import '../sync/engine.dart';
@@ -32,6 +34,8 @@ import '../sync/maintenance.dart';
 import '../sync/names.dart';
 import '../sync/object_io.dart';
 import '../sync/ops.dart';
+import '../sync/reencrypt.dart';
+import '../sync/relocation.dart';
 import '../sync/snapshots.dart';
 import '../transfer/file_transfers.dart';
 import '../transfer/local_io.dart';
@@ -71,6 +75,22 @@ final class IntegrityWarning extends HostEvent {
   final int count;
 }
 
+/// The profile moved to the channel of a new epoch (INDEX_SYNC_SPEC.md
+/// 12.6): [notMoved] files stayed in the old channel without a local
+/// source («не перенесено в новый канал»).
+final class ChannelMoved extends HostEvent {
+  const ChannelMoved(super.profile, this.epoch, this.notMoved);
+  final int epoch;
+  final List<NotMovedFile> notMoved;
+}
+
+/// This channel belongs to an older epoch than one the device knows:
+/// nothing is written here (SYNC-12.6-a); the storage lives elsewhere.
+final class ChannelOutdated extends HostEvent {
+  const ChannelOutdated(super.profile, this.knownEpoch);
+  final int knownEpoch;
+}
+
 /// An error the UI should show; [kind] is a short machine word, never
 /// personal data (the details are in the diagnostic log).
 final class HostError extends HostEvent {
@@ -99,6 +119,7 @@ final class ProfileConfig {
     this.log,
     this.batchDelay = const Duration(seconds: 2),
     this.schedule = const MaintenanceSchedule(),
+    this.channelRef,
   });
 
   /// Local profile id (folder name), never shown to Telegram.
@@ -126,6 +147,11 @@ final class ProfileConfig {
   /// Own operations wait this long to go out in one record (4.1).
   final Duration batchDelay;
   final MaintenanceSchedule schedule;
+
+  /// Identity of the channel [backend] talks to (its chat id). A profile
+  /// opened on another channel than before moves there if it holds a
+  /// newer epoch (SYNC-12.6-e). Null: not checked.
+  final int? channelRef;
 }
 
 /// What [Profile.runMaintenance] runs besides the daily work (trash, GC,
@@ -329,9 +355,49 @@ final class Profile {
     _live = backend.newMessages.listen((e) {
       // SYNC-5.7-c: a message from the live stream is fresh.
       maintenance.noteFreshMessage(date: e.date, nowSeconds: _nowSeconds);
+      if (_holdLive > 0) {
+        _liveMissed = true;
+        return;
+      }
       _spawn('live', sync);
     });
     _spawn('open', sync);
+  }
+
+  int _holdLive = 0;
+  bool _liveMissed = false;
+
+  /// Runs [body] without syncing on live messages, then catches up: the
+  /// snapshot S of «Сжать историю» is checked against the state at its
+  /// own position (SYNC-7.4-a), so its own parts must not be applied while
+  /// it is made.
+  Future<T> _withoutLive<T>(Future<T> Function() body) async {
+    _holdLive++;
+    try {
+      return await body();
+    } finally {
+      if (--_holdLive == 0 && _liveMissed) {
+        _liveMissed = false;
+        _spawn('live', sync);
+      }
+    }
+  }
+
+  /// «Сжать историю» now (7.4, a user action): makes and checks S and
+  /// sends `checkpoint` + `history.compact`. Returns false when it has to
+  /// be tried again (a checkpoint was asked for first, or a record came
+  /// in meanwhile).
+  Future<bool> compactNow() async {
+    _activeTasks++;
+    try {
+      await sync();
+      if (_outdated || engine.behindEpoch) return false;
+      final ok = await _withoutLive(compaction.start);
+      await flush();
+      return ok;
+    } finally {
+      _activeTasks--;
+    }
   }
 
   void _ensureRegistered() {
@@ -416,6 +482,7 @@ final class Profile {
   }
 
   Future<void> _syncOnce() async {
+    if (!await _bindChannel()) return;
     if (engine.appliedUpto == 0 && engine.loadedSnapshotUpto == null) {
       // A new device: the newest usable snapshot first (6.4).
       try {
@@ -460,6 +527,86 @@ final class Profile {
       SyncProgress(id, engine.appliedUpto, engine.pendingOps().length),
     );
   }
+
+  /// In the move's transaction: files with a local source are queued for
+  /// upload into the new channel, the rest is kept for [ChannelMoved].
+  void _queueMovedFiles(RelocationReport report) {
+    final notMoved = [...report.notMoved];
+    for (final f in report.files) {
+      final asset = f.assetKey;
+      if (asset == null) continue;
+      if (config.sources(asset) == null) {
+        notMoved.add(f); // the local file is gone
+        continue;
+      }
+      transfers.enqueueUpload(
+        assetKey: asset,
+        name: f.name ?? '',
+        parentId: f.parentId,
+        nodeId: f.isVersion ? null : f.nodeId,
+        replaceNodeId: f.isVersion ? f.nodeId : null,
+        baseObjectId: f.baseObjectId,
+        mtimeMs: f.modifiedAt,
+      );
+    }
+    engine.sql.setLocal('moved_report', {
+      'epoch': report.epoch,
+      'files': [for (final f in notMoved) f.encode()],
+    });
+  }
+
+  /// SYNC-12.6-a/e: the first channel is remembered; another one is a new
+  /// home only with a newer epoch. Returns whether sync may go on.
+  Future<bool> _bindChannel() async {
+    final ref = config.channelRef;
+    if (ref != null) {
+      final stored = engine.channelRef;
+      if (stored == null) {
+        engine.channelRef = ref;
+      } else if (stored != ref) {
+        final RelocationReport report;
+        try {
+          report = await relocate(
+            engine: engine,
+            channel: _Paced(backend, scheduler),
+            sqlite: config.sqlite,
+            channelRef: ref,
+            inTransaction: _queueMovedFiles,
+          );
+        } on NoNewerEpoch {
+          // Not a newer home of this storage (an old channel, or another
+          // one): nothing is read into this profile or written there.
+          _outdated = true;
+          host._emit(ChannelOutdated(id, engine.knownEpoch));
+          return false;
+        }
+        _resetSends = false;
+        log?.info('channel moved', {'epoch': report.epoch});
+      }
+    }
+    // The list of a move is kept until it is shown (a crash right after
+    // the move loses nothing).
+    final moved = engine.sql.local('moved_report') as Map?;
+    if (moved != null) {
+      host._emit(
+        ChannelMoved(id, moved['epoch']! as int, [
+          for (final f in moved['files']! as List)
+            NotMovedFile.decode(f as Map),
+        ]),
+      );
+      engine.sql.setLocal('moved_report', null);
+    }
+    _outdated = engine.behindEpoch;
+    if (_outdated) {
+      host._emit(ChannelOutdated(id, engine.knownEpoch));
+      return false;
+    }
+    return true;
+  }
+
+  /// The channel of this profile is not the storage's current one
+  /// (SYNC-12.6-a): set by the last binding check.
+  bool _outdated = false;
 
   void _stopped(Stopped s) {
     log?.warning('apply stopped', {'reason': s.reason});
@@ -747,6 +894,8 @@ final class Profile {
     _activeTasks++;
     try {
       await sync();
+      // SYNC-12.6-a: nothing is deleted or written in an older epoch.
+      if (_outdated || engine.behindEpoch) return const [];
       final ops = await maintenance.run(_nowSeconds);
       await flush();
       await maintenance.runDeletions();
@@ -763,7 +912,7 @@ final class Profile {
         schedule.compactEveryDays,
         firstRunDue: false,
       )) {
-        if (await compaction.start()) {
+        if (await _withoutLive(compaction.start)) {
           engine.sql.setLocal('compact_from_s', _nowSeconds);
         }
         await flush();
@@ -830,6 +979,107 @@ final class Profile {
     await scheduler.request(
       () => (b as AccountSessions).terminateSession(sessionId),
     );
+  }
+
+  /// SYNC-12.6-f: before the user confirms a move to [newBackend] (a
+  /// channel of a newer epoch): the files that would stay behind — no
+  /// local file to upload again. Nothing is written. Throws
+  /// [NoNewerEpoch] when [newBackend] is not a newer home of the storage.
+  Future<List<NotMovedFile>> previewChannelMove(
+    ChannelBackend newBackend,
+  ) async {
+    final report = await previewRelocation(
+      engine: engine,
+      channel: _Paced(newBackend, scheduler),
+      sqlite: config.sqlite,
+    );
+    return [
+      for (final f in report.files)
+        if (f.assetKey == null || config.sources(f.assetKey!) == null) f,
+    ];
+  }
+
+  // ============================================================= mirrors
+
+  /// Enables, changes or disables a mirror led by this device (12.1):
+  /// sends `mirror.set`. A new mirror gets a random id.
+  Future<Uint8List> setMirror({
+    Uint8List? mirrorId,
+    required int kind,
+    required bool enabled,
+    MirrorFilter filter = MirrorFilter.all,
+    Uint8List? target,
+  }) async {
+    final mid = mirrorId ?? host.crypto.randomBytes(16);
+    _queue([
+      MirrorCopier.setOp(
+        mirrorId: mid,
+        kind: kind,
+        enabled: enabled,
+        filter: filter,
+        target: target,
+      ),
+    ]);
+    await flush();
+    return mid;
+  }
+
+  /// Copies the channel into the mirror [mirrorId] (in the maintenance
+  /// window or on a user action, INVARIANTS.md #32, #33) and sends
+  /// `mirror.seen` when due ([forceSeen]: the user asked). Only the
+  /// leading device of an enabled mirror copies.
+  Future<MirrorRun> runMirror(
+    Uint8List mirrorId,
+    MirrorStore store, {
+    bool forceSeen = false,
+    int maxBlocks = 1 << 30,
+  }) async {
+    _activeTasks++;
+    try {
+      await sync();
+      final m = engine.sql.one(
+        'SELECT owner_device, enabled FROM mirrors WHERE mirror_id = ?',
+        [mirrorId],
+      );
+      if (m == null ||
+          m['enabled'] != 1 ||
+          !bytesEqual(m['owner_device']! as Uint8List, config.deviceId)) {
+        throw StateError('this device does not lead an enabled mirror');
+      }
+      if (_outdated || engine.behindEpoch) {
+        throw StateError('the channel is outdated');
+      }
+      final copier = MirrorCopier(
+        engine: engine,
+        source: _Paced(backend, scheduler),
+        store: store,
+        mirrorId: mirrorId,
+      );
+      final run = await copier.run(maxBlocks: maxBlocks);
+      // SYNC-12.1-c: `mirror.seen` says the mirror holds the channel up to
+      // there and nothing more; sent only when every removal it allows is
+      // done (a rotation completes on it).
+      if (!run.caughtUp || run.removeFailed > 0) return run;
+      final seen = copier.seenOp(
+        nowSeconds: _nowSeconds,
+        force: forceSeen || (run.caughtUp && _rotationWaits()),
+      );
+      if (seen != null) {
+        _queue([seen]);
+        await flush();
+      }
+      return run;
+    } finally {
+      _activeTasks--;
+    }
+  }
+
+  bool _rotationWaits() {
+    final status = Reencryptor(
+      engine: engine,
+      channel: _Paced(backend, scheduler),
+    ).status();
+    return status.mirrorsWaiting.isNotEmpty;
   }
 
   /// Builds, uploads and pins a snapshot now (SYNC-6.1-a); queues its

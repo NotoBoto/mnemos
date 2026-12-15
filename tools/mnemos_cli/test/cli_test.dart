@@ -29,13 +29,19 @@ void main() {
   Future<(int, String, String)> cli(
     List<String> args, {
     String password = 'demo pass',
+    String channel = 'chan',
+    String? recoveryWords,
   }) async {
     final out = StringBuffer(), err = StringBuffer();
     final code = await runCli(
-      ['--channel-dir', p('chan'), ...args],
+      ['--channel-dir', p(channel), ...args],
       out: out,
       err: err,
-      environment: {'MNEMOS_PASSWORD': password, 'LOCALAPPDATA': p('lad')},
+      environment: {
+        'MNEMOS_PASSWORD': password,
+        'LOCALAPPDATA': p('lad'),
+        'MNEMOS_RECOVERY_KEY': ?recoveryWords,
+      },
       prompts: _NoPrompts(),
       keysService: (c) => KeysService(
         c,
@@ -85,6 +91,101 @@ void main() {
       reason: 'SQLCipher',
     );
   });
+
+  test(
+    'restore drill from a mirror folder (12.3, 12.6): the mirror holds '
+    'no plain names; the new channel serves every file intact to a new '
+    'device; the old device moves over; the recovery words work too',
+    () async {
+      final files = {
+        'Docs/a.bin': Uint8List.fromList(
+          List.generate(300000, (i) => i * 13 & 255),
+        ),
+        'b.txt': Uint8List.fromList('hello mirror'.codeUnits),
+      };
+      for (final e in files.entries) {
+        File(p('src/${e.key}'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(e.value);
+      }
+      var r = await cli(['--data', p('A'), 'init']);
+      expect(r.$1, 0, reason: r.$3);
+      final words = RegExp(
+        r'^  (.+)$',
+        multiLine: true,
+      ).allMatches(r.$2).map((m) => m.group(1)!).join(' ');
+      expect(words.split(' '), hasLength(24));
+      expect((await cli(['--data', p('A'), 'put', p('src'), 'Backup'])).$1, 0);
+      expect((await cli(['--data', p('A'), 'snapshot'])).$1, 0);
+      r = await cli(['--data', p('A'), 'mirror', p('mirror')]);
+      expect(r.$1, 0, reason: r.$3);
+      expect(r.$2, contains('copied'));
+      // Neutral names only.
+      for (final f in Directory(p('mirror')).listSync(recursive: true)) {
+        expect(f.path, isNot(contains('a.bin')));
+        expect(f.path, isNot(contains('Backup')));
+        expect(f.path, isNot(endsWith('.tmp')));
+      }
+
+      // The channel is lost: restore into a new one.
+      r = await cli(['--data', p('R'), 'restore', p('mirror')], channel: 'new');
+      expect(r.$1, 0, reason: r.$3);
+      expect(r.$2, contains('new epoch: 1'));
+      expect(r.$2, contains('objects missing from the mirror: 0'));
+      expect(
+        (await cli([
+          '--data',
+          p('R'),
+          'restore',
+          p('mirror'),
+        ], channel: 'new')).$1,
+        64,
+        reason: 'the data folder already has a storage',
+      );
+
+      // A new device on the new channel: every file, byte for byte.
+      for (final e in files.entries) {
+        final dest = p('out/${e.key.replaceAll('/', '_')}');
+        r = await cli([
+          '--data',
+          p('D'),
+          'get',
+          'Backup/src/${e.key}',
+          dest,
+        ], channel: 'new');
+        expect(r.$1, 0, reason: r.$3);
+        expect(File(dest).readAsBytesSync(), e.value, reason: e.key);
+      }
+      r = await cli(['--data', p('D'), 'fsck'], channel: 'new');
+      expect(r.$1, 0, reason: r.$3);
+      expect(r.$2, contains('damaged objects: 0'));
+
+      // The old device follows the storage into the new channel.
+      File(p('src/c.txt')).writeAsStringSync('after the move');
+      r = await cli([
+        '--data',
+        p('A'),
+        'put',
+        p('src/c.txt'),
+        'Later',
+      ], channel: 'new');
+      expect(r.$1, 0, reason: r.$3);
+      r = await cli(['--data', p('D'), 'ls', 'Later'], channel: 'new');
+      expect(r.$2, contains('c.txt'));
+      // ... and does not go back to the old one.
+      r = await cli(['--data', p('A'), 'ls'], channel: 'chan');
+      expect(r.$1, isNot(0));
+
+      // The same drill with the recovery words instead of the password.
+      r = await cli(
+        ['--data', p('R2'), 'restore', p('mirror')],
+        channel: 'newer',
+        password: '',
+        recoveryWords: words,
+      );
+      expect(r.$1, 0, reason: r.$3);
+    },
+  );
 
   test('bad arguments', () async {
     expect((await cli(['frobnicate'])).$1, 64);
