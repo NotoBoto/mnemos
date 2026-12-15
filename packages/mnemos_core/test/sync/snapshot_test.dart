@@ -3,6 +3,7 @@
 // (SYNC-6.2-a), retention (SYNC-6.2-b), joining from a snapshot and falling
 // back (SYNC-6.4-a, SYNC-6.5-a), and the own snapshot after a rotation
 // (SYNC-4.1-e point 4, CRYPTO-4.5-f).
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
@@ -97,6 +98,50 @@ void main() {
           gz: Uint8List.fromList([1, 2, 3]),
         ),
         throwsA(isA<SnapshotRejected>()),
+      );
+    });
+
+    test('SYNC-6.1-a UTF-8 only; gzip of exactly one member, nothing after '
+        '(review F, before the freeze)', () {
+      final gz = a.engine.buildSnapshot(sqlite3, appVersion: 'test');
+      openSnapshotFile(sqlite: sqlite3, crypto: crypto, gz: gz).close();
+      final file = gunzipBounded(gz, 1 << 30);
+      for (final bad in [
+        Uint8List.fromList([...gz, ...gzipBytes(Uint8List(0))]),
+        Uint8List.fromList([...gzipBytes(Uint8List(0)), ...gz]),
+        Uint8List.fromList([
+          ...gzipBytes(file.sublist(0, 4096)),
+          ...gzipBytes(file.sublist(4096)),
+        ]),
+        Uint8List.fromList([...gz, 0]),
+      ]) {
+        expect(
+          () => gunzipBounded(bad, 1 << 30),
+          throwsA(isA<RecordFormatException>()),
+        );
+        expect(
+          () => openSnapshotFile(sqlite: sqlite3, crypto: crypto, gz: bad),
+          throwsA(isA<SnapshotRejected>()),
+        );
+      }
+      // A UTF-16 database is refused before anything is read from it.
+      final dir = Directory.systemTemp.createTempSync('mnemos-utf16-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final path = '${dir.path}/u.db';
+      final t = sqlite3.open(path);
+      t.execute("PRAGMA encoding = 'UTF-16le'");
+      t.execute('CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB)');
+      t.close();
+      final utf16 = gzipBytes(File(path).readAsBytesSync());
+      expect(
+        () => openSnapshotFile(sqlite: sqlite3, crypto: crypto, gz: utf16),
+        throwsA(
+          isA<SnapshotRejected>().having(
+            (e) => e.toString(),
+            'reason',
+            contains('encoding'),
+          ),
+        ),
       );
     });
 

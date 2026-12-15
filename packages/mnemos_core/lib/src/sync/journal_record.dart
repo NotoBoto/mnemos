@@ -4,7 +4,8 @@ library;
 
 import 'dart:typed_data';
 
-import 'package:archive/archive.dart' show GZipDecoder, GZipEncoder;
+import 'package:archive/archive.dart'
+    show GZipDecoder, GZipEncoder, Inflate, InputMemoryStream;
 
 import '../crypto/envelope.dart';
 import '../crypto/errors.dart';
@@ -129,11 +130,15 @@ const int maxBlockPlainBytes = 64 << 20;
 Uint8List gzipBytes(Uint8List data) =>
     GZipEncoder().encodeBytes(data, level: 9);
 
-/// gunzip with a hard output limit (no gzip bomb). Throws
-/// [RecordFormatException] on bad data or when the output is too large.
+/// gunzip with a hard output limit (no gzip bomb). Exactly one gzip member
+/// and nothing after it (INDEX_SYNC_SPEC.md 6.1, changed 15.12.2026 by the
+/// stage 2 review: readers in other languages may stop after the first
+/// member). Throws [RecordFormatException] on bad data or when the output
+/// is too large.
 Uint8List gunzipBounded(Uint8List data, int limit) {
+  final Uint8List out;
   try {
-    return GZipDecoder().decodeBytes(
+    out = GZipDecoder().decodeBytes(
       data,
       verify: true,
       throwOnError: true,
@@ -141,6 +146,43 @@ Uint8List gunzipBounded(Uint8List data, int limit) {
     );
   } on Object {
     throw const RecordFormatException('bad or too large gzip');
+  }
+  if (!_singleGzipMember(data, out.length)) {
+    throw const RecordFormatException('gzip must be one member');
+  }
+  return out;
+}
+
+/// Whether [data] is one gzip member (RFC 1952) whose output is [length]
+/// bytes, with nothing after its trailer.
+bool _singleGzipMember(Uint8List data, int length) {
+  try {
+    if (data.length < 18 || data[0] != 0x1f || data[1] != 0x8b) return false;
+    if (data[2] != 8) return false;
+    final flg = data[3];
+    if (flg & 0xe0 != 0) return false;
+    var pos = 10;
+    if (flg & 0x04 != 0) pos += 2 + (data[pos] | (data[pos + 1] << 8));
+    for (final bit in const [0x08, 0x10]) {
+      if (flg & bit != 0) {
+        while (data[pos] != 0) {
+          pos++;
+        }
+        pos++;
+      }
+    }
+    if (flg & 0x02 != 0) pos += 2;
+    final input = InputMemoryStream(Uint8List.sublistView(data, pos));
+    final first = Inflate.stream(input).getBytes();
+    final end = pos + input.position;
+    if (data.length - end != 8 || first.length != length) return false;
+    final isize = ByteData.sublistView(
+      data,
+      end + 4,
+    ).getUint32(0, Endian.little);
+    return isize == (length & 0xffffffff);
+  } on Object {
+    return false;
   }
 }
 
