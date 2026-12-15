@@ -42,8 +42,12 @@ final class TapNet extends SimNet {
       return x;
     });
     Stream<List<int>> recorded() async* {
-      yield* tapped;
-      attempts.add((fileName, b.toBytes()));
+      try {
+        yield* tapped;
+      } finally {
+        // Also a send cut off in the middle: those bytes may have arrived.
+        attempts.add((fileName, b.toBytes()));
+      }
     }
 
     return super.sendPart(fileName, length, recorded(), caption: caption);
@@ -270,6 +274,50 @@ void main() {
     d.dispose();
   });
 
+  test('SYNC-4.3-e: a file that changes during the resend, after the check, '
+      'is caught block by block before encryption (review H1)', () async {
+    final tap = TapNet(seed: 24);
+    final d = SimDevice(tap, 'T');
+    await d.run([register(d)]);
+    final src = _SwitchingSource(file(300000, 12), file(300000, 13), at: 3);
+    files['log'] = src;
+    FileTransfers mk() => FileTransfers(
+      engine: d.engine,
+      backend: tap,
+      scheduler: scheduler(),
+      sources: (k) => files[k],
+      sinks: (k, {required resumeAt}) async =>
+          sinks.putIfAbsent(k, MemorySink.new),
+      nowMs: () => clockMs,
+    );
+    final id = mk().enqueueUpload(assetKey: 'log', name: 'app.log');
+    tap.injectFailure(const ChannelError(400, 'X'), op: 'sendPart');
+    await expectLater(mk().runUpload(id), throwsA(isA<ChannelError>()));
+    // Open 2 is the check (still the old bytes), open 3 the resend.
+    try {
+      await mk().runUpload(id);
+    } on Object {
+      // The aborted resend may surface as an error; a later run goes on.
+    }
+    await mk().runUpload(id);
+    await d.settle();
+    expect(src.opens, greaterThanOrEqualTo(3));
+    // No two attempts with the same object header carry other bytes.
+    final h = ObjectFormat.objectHeaderSize;
+    for (final (n1, c1) in tap.attempts) {
+      for (final (n2, c2) in tap.attempts) {
+        if (n1 != n2 || c1.length < h || c2.length < h) continue;
+        final k = c1.length < c2.length ? c1.length : c2.length;
+        expect(
+          hexOf(c1.sublist(0, k)) == hexOf(c2.sublist(0, k)),
+          isTrue,
+          reason: 'same key and nonces over other plaintext',
+        );
+      }
+    }
+    d.dispose();
+  });
+
   test(
     'SYNC-4.3-e: an unchanged file resends the in-flight part as is',
     () async {
@@ -460,4 +508,18 @@ void main() {
     expect(stats[NetworkType.mobile], greaterThanOrEqualTo(50000));
     expect(stats[NetworkType.wifi], isNull);
   });
+}
+
+/// Serves [before] for the first `at - 1` opens, then [after] (a file that
+/// changes between two reads).
+final class _SwitchingSource extends MemorySource {
+  _SwitchingSource(super.before, this.after, {required this.at});
+  final Uint8List after;
+  final int at;
+  int opens = 0;
+  @override
+  Stream<List<int>> open([int offset = 0]) {
+    if (++opens == at) bytes = after;
+    return super.open(offset);
+  }
 }
