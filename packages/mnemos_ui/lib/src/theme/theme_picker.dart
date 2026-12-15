@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/gen/mnemos_localizations.dart';
@@ -42,20 +44,11 @@ class ThemePickerScreen extends StatelessWidget {
                   horizontal: 16,
                   vertical: 8,
                 ),
-                child: SegmentedButton<String>(
-                  segments: [
-                    for (final m in const ['system', 'light', 'dark'])
-                      ButtonSegment(
-                        value: m,
-                        label: Text(
-                          store.definition('theme_mode')!.labelOf(l, m),
-                        ),
-                      ),
-                  ],
-                  selected: {mode},
-                  showSelectedIcon: false,
-                  onSelectionChanged: (s) =>
-                      changeSetting(context, store, 'theme_mode', s.first),
+                child: _ModeChoice(
+                  mode: mode,
+                  label: (m) => store.definition('theme_mode')!.labelOf(l, m),
+                  onChanged: (m) =>
+                      changeSetting(context, store, 'theme_mode', m),
                 ),
               ),
               Padding(
@@ -276,6 +269,84 @@ class _Miniature extends StatelessWidget {
             child: Icon(Icons.check_circle, size: 18, color: s.primary),
           ),
       ],
+    );
+  }
+}
+
+/// «Как в системе / Светлая / Тёмная»: a segmented button while every
+/// label fits on one line; otherwise chips that wrap whole (live phone:
+/// «Как в системе» broke into two lines at 110% font).
+class _ModeChoice extends StatelessWidget {
+  const _ModeChoice({
+    required this.mode,
+    required this.label,
+    required this.onChanged,
+  });
+
+  final String mode;
+  final String Function(String) label;
+  final void Function(String) onChanged;
+
+  static const _modes = ['system', 'light', 'dark'];
+
+  /// Padding of a segment's label, its border and a little slack.
+  static const _segmentPadding = 2 * 12.0 + 2 + 8;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme.labelLarge;
+    final scaler = MediaQuery.textScalerOf(context);
+    final dir = Directionality.of(context);
+    double widthOf(String text) {
+      final p = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: dir,
+        textScaler: scaler,
+        maxLines: 1,
+      )..layout();
+      final w = p.width;
+      p.dispose();
+      return w;
+    }
+
+    return LayoutBuilder(
+      builder: (context, c) {
+        final widest = _modes.map((m) => widthOf(label(m))).reduce(max);
+        final fits = (widest + _segmentPadding) * _modes.length <= c.maxWidth;
+        if (fits) {
+          return SegmentedButton<String>(
+            key: const ValueKey('theme-mode-segments'),
+            segments: [
+              for (final m in _modes)
+                ButtonSegment(
+                  value: m,
+                  label: Text(
+                    label(m),
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+            ],
+            selected: {mode},
+            showSelectedIcon: false,
+            onSelectionChanged: (s) => onChanged(s.first),
+          );
+        }
+        return Wrap(
+          key: const ValueKey('theme-mode-chips'),
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final m in _modes)
+              ChoiceChip(
+                label: Text(label(m)),
+                selected: m == mode,
+                onSelected: (_) => onChanged(m),
+              ),
+          ],
+        );
+      },
     );
   }
 }
