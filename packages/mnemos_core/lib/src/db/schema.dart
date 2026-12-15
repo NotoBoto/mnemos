@@ -338,6 +338,10 @@ CREATE TABLE IF NOT EXISTS mirror_entries (
 );
 CREATE INDEX IF NOT EXISTS mirror_entries_object
   ON mirror_entries(mirror_id, object_id);
+CREATE TABLE IF NOT EXISTS mirror_blocks (
+  mirror_id BLOB NOT NULL, record_msg INTEGER NOT NULL,
+  part_msg INTEGER NOT NULL, PRIMARY KEY (mirror_id, record_msg, part_msg)
+);
 CREATE TABLE IF NOT EXISTS own_records (
   seq INTEGER PRIMARY KEY, msg_id INTEGER NOT NULL, ops BLOB NOT NULL
 );
@@ -410,5 +414,6 @@ const List<String> channelPositionTables = [
   'gc_msgs',
   'own_records',
   'mirror_entries',
+  'mirror_blocks',
   'mirror_state',
 ];

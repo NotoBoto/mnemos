@@ -23,6 +23,37 @@ final class CountingSource extends MemorySource {
   }
 }
 
+/// A channel that keeps every part attempt that reached the server, even
+/// when the send is then reported failed (SYNC-4.3-e).
+final class TapNet extends SimNet {
+  TapNet({super.seed});
+  final List<(String, Uint8List)> attempts = [];
+
+  @override
+  Future<SentMessage> sendPart(
+    String fileName,
+    int length,
+    Stream<List<int>> bytes, {
+    required Future<String> Function() caption,
+  }) {
+    final b = BytesBuilder();
+    final tapped = bytes.map((x) {
+      b.add(x);
+      return x;
+    });
+    Stream<List<int>> recorded() async* {
+      try {
+        yield* tapped;
+      } finally {
+        // Also a send cut off in the middle: those bytes may have arrived.
+        attempts.add((fileName, b.toBytes()));
+      }
+    }
+
+    return super.sendPart(fileName, length, recorded(), caption: caption);
+  }
+}
+
 void main() {
   setUpAll(initCrypto);
 
@@ -203,6 +234,119 @@ void main() {
     expect(o['size'], 120000);
   });
 
+  test('SYNC-4.3-e: a part that reached the server is never encrypted again '
+      'over a changed file with the same key and nonces (review B1)', () async {
+    final tap = TapNet(seed: 22);
+    final d = SimDevice(tap, 'T');
+    await d.run([register(d)]);
+    final src = CountingSource(file(300000, 9));
+    files['db'] = src;
+    FileTransfers mk() => FileTransfers(
+      engine: d.engine,
+      backend: tap,
+      scheduler: scheduler(),
+      sources: (k) => files[k],
+      sinks: (k, {required resumeAt}) async =>
+          sinks.putIfAbsent(k, MemorySink.new),
+      nowMs: () => clockMs,
+    );
+    final t = mk();
+    final id = t.enqueueUpload(assetKey: 'db', name: 'db.sqlite');
+    // The part is streamed to the server, then the send fails for good.
+    tap.injectFailure(const ChannelError(400, 'X'), op: 'sendPart');
+    await expectLater(t.runUpload(id), throwsA(isA<ChannelError>()));
+    expect(tap.attempts, hasLength(1));
+    // Edited in place, same size (a database, a VM image).
+    src.bytes = file(300000, 10);
+    final r = await mk().runUpload(id);
+    await d.settle();
+    expect(tap.attempts, hasLength(2));
+    final (n1, c1) = tap.attempts[0];
+    final (n2, c2) = tap.attempts[1];
+    // Same object header (object_id, nonce_prefix) ⇒ same bytes.
+    final h1 = c1.sublist(0, ObjectFormat.objectHeaderSize);
+    final h2 = c2.sublist(0, ObjectFormat.objectHeaderSize);
+    if (hexOf(h1) == hexOf(h2)) {
+      expect(c2, c1, reason: 'same key and nonces over other plaintext');
+    }
+    expect(n2, isNot(n1), reason: 'a changed file is a new object');
+    expect(hexOf(r!.objectId), isNot(n1.split('.').first));
+    d.dispose();
+  });
+
+  test('SYNC-4.3-e: a file that changes during the resend, after the check, '
+      'is caught block by block before encryption (review H1)', () async {
+    final tap = TapNet(seed: 24);
+    final d = SimDevice(tap, 'T');
+    await d.run([register(d)]);
+    final src = _SwitchingSource(file(300000, 12), file(300000, 13), at: 3);
+    files['log'] = src;
+    FileTransfers mk() => FileTransfers(
+      engine: d.engine,
+      backend: tap,
+      scheduler: scheduler(),
+      sources: (k) => files[k],
+      sinks: (k, {required resumeAt}) async =>
+          sinks.putIfAbsent(k, MemorySink.new),
+      nowMs: () => clockMs,
+    );
+    final id = mk().enqueueUpload(assetKey: 'log', name: 'app.log');
+    tap.injectFailure(const ChannelError(400, 'X'), op: 'sendPart');
+    await expectLater(mk().runUpload(id), throwsA(isA<ChannelError>()));
+    // Open 2 is the check (still the old bytes), open 3 the resend.
+    try {
+      await mk().runUpload(id);
+    } on Object {
+      // The aborted resend may surface as an error; a later run goes on.
+    }
+    await mk().runUpload(id);
+    await d.settle();
+    expect(src.opens, greaterThanOrEqualTo(3));
+    // No two attempts with the same object header carry other bytes.
+    final h = ObjectFormat.objectHeaderSize;
+    for (final (n1, c1) in tap.attempts) {
+      for (final (n2, c2) in tap.attempts) {
+        if (n1 != n2 || c1.length < h || c2.length < h) continue;
+        final k = c1.length < c2.length ? c1.length : c2.length;
+        expect(
+          hexOf(c1.sublist(0, k)) == hexOf(c2.sublist(0, k)),
+          isTrue,
+          reason: 'same key and nonces over other plaintext',
+        );
+      }
+    }
+    d.dispose();
+  });
+
+  test(
+    'SYNC-4.3-e: an unchanged file resends the in-flight part as is',
+    () async {
+      final tap = TapNet(seed: 23);
+      final d = SimDevice(tap, 'T');
+      await d.run([register(d)]);
+      files['same'] = CountingSource(file(200000, 11));
+      FileTransfers mk() => FileTransfers(
+        engine: d.engine,
+        backend: tap,
+        scheduler: scheduler(),
+        sources: (k) => files[k],
+        sinks: (k, {required resumeAt}) async =>
+            sinks.putIfAbsent(k, MemorySink.new),
+        nowMs: () => clockMs,
+      );
+      final t = mk();
+      final id = t.enqueueUpload(assetKey: 'same', name: 'same.bin');
+      tap.injectFailure(const ChannelError(400, 'X'), op: 'sendPart');
+      await expectLater(t.runUpload(id), throwsA(isA<ChannelError>()));
+      await mk().runUpload(id);
+      await d.settle();
+      expect(tap.attempts, hasLength(2));
+      expect(tap.attempts[1].$1, tap.attempts[0].$1);
+      expect(tap.attempts[1].$2, tap.attempts[0].$2);
+      d.dispose();
+    },
+  );
+
   test('a download goes on from the first segment not written', () async {
     final data = file(3 * 1024 * 1024 + 5, 9);
     final r = await upload(a, 'd', data);
@@ -222,6 +366,79 @@ void main() {
     net.onDownload = null;
     expect(await transfers(b).runDownload(id), isTrue);
     expect(Uint8List.fromList(sinks['dl']!.bytes), data);
+  });
+
+  group('CRYPTO-5.3-c: a twin part is caught on a whole download (review '
+      'B2)', () {
+    /// Replaces the only part of [r]'s object with a twin: the same header
+    /// and FK, other content, so every segment still opens.
+    Future<void> swapForTwin(UploadResult r, int size) async {
+      final o = objectRow(a, r.objectId);
+      final msg = (cborDecode(o['part_msg_ids']! as Uint8List)! as List)
+          .cast<int>()
+          .single;
+      final h = ObjectHeader.decode(
+        Uint8List.sublistView(
+          net.documents[msg]!,
+          0,
+          ObjectFormat.objectHeaderSize,
+        ),
+      );
+      final fk = crypto.secureCopy(Uint8List.fromList(o['fk']! as Uint8List));
+      addTearDown(fk.dispose);
+      final b = BytesBuilder();
+      await for (final c in ObjectEncryptor(crypto).encrypt(
+        fk: fk,
+        header: h,
+        dataLength: size,
+        data: Stream.value(file(size, 77)),
+      )) {
+        b.add(c.bytes);
+      }
+      final twin = b.takeBytes();
+      expect(twin.length, net.documents[msg]!.length);
+      net.documents[msg] = twin;
+    }
+
+    test('from the start', () async {
+      const size = 200000;
+      final r = await upload(a, 't', file(size, 5));
+      await swapForTwin(r, size);
+      await b.pull();
+      final tb = transfers(b);
+      final id = tb.enqueueDownload(nodeId: r.nodeId, destKey: 'tw');
+      await expectLater(tb.runDownload(id), throwsA(isA<IntegrityException>()));
+      expect(sinks['tw']!.finished, isFalse);
+    });
+
+    test('resumed in the middle of the part: the bytes before it are read '
+        'again for the hash', () async {
+      final size = 3 * 1024 * 1024 + 5;
+      final r = await upload(a, 't', file(size, 6));
+      await b.pull();
+      final s = scheduler(policy: const TransferPolicy(networkRetries: 0));
+      final id = transfers(
+        b,
+        s: s,
+      ).enqueueDownload(nodeId: r.nodeId, destKey: 'tw');
+      var reads = 0;
+      net.onDownload = (msg, bytes) {
+        if (++reads == 4) throw const NetworkError('dropped');
+        return bytes;
+      };
+      await expectLater(
+        transfers(b, s: s).runDownload(id),
+        throwsA(isA<NetworkError>()),
+      );
+      net.onDownload = null;
+      expect(transfers(b).list().single.done, greaterThan(0));
+      await swapForTwin(r, size);
+      await expectLater(
+        transfers(b).runDownload(id),
+        throwsA(isA<IntegrityException>()),
+      );
+      expect(sinks['tw']!.finished, isFalse);
+    });
   });
 
   test('priorities: interactive before backup before maintenance', () async {
@@ -291,4 +508,18 @@ void main() {
     expect(stats[NetworkType.mobile], greaterThanOrEqualTo(50000));
     expect(stats[NetworkType.wifi], isNull);
   });
+}
+
+/// Serves [before] for the first `at - 1` opens, then [after] (a file that
+/// changes between two reads).
+final class _SwitchingSource extends MemorySource {
+  _SwitchingSource(super.before, this.after, {required this.at});
+  final Uint8List after;
+  final int at;
+  int opens = 0;
+  @override
+  Stream<List<int>> open([int offset = 0]) {
+    if (++opens == at) bytes = after;
+    return super.open(offset);
+  }
 }

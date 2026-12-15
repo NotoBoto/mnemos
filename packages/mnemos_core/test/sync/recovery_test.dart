@@ -123,6 +123,92 @@ void main() {
       expect(c.hash, a.hash);
     });
 
+    test('SYNC-7.4-b: a block whose parts lie before upto and whose record '
+        'after it is kept, also by a device that joined from a later '
+        'snapshot (review C4)', () async {
+      await allSeen([a, b]);
+      await a.snapshots.publish();
+      await a.settle();
+      await b.pull();
+      // B's big record: the block document goes out first…
+      b.enqueue([
+        for (var i = 0; i < 400; i++)
+          folder(net.id(), null, hexOf(net.bytes(16))),
+      ]);
+      final out = b.engine.nextOutgoing(caughtUp: true, nowMs: 0)!;
+      expect(out.blockPlaintext, isNotNull);
+      // A real block caption: the old code deleted such parts by type.
+      final blockId = net.id();
+      final blockHash = net.bytes(32);
+      final caption = Caption(
+        objectId: blockId,
+        type: ObjectType.journalBlock,
+        partIndex: 0,
+        partCount: 1,
+        size: out.blockPlaintext!.length,
+        mtime: 0,
+        mime: 'application/octet-stream',
+        partHash: blockHash,
+        fk: net.bytes(32),
+      );
+      final blockMsg = net.post(
+        null,
+        fileName: partFileName(blockId, 0),
+        caption: EnvelopeCodec(crypto, b.ring).sealCaption(
+          objectId: blockId,
+          partIndex: 0,
+          plaintext: caption.encode(),
+        ),
+      );
+      final ref = JournalBlockRef(
+        objectId: blockId,
+        fk: net.bytes(32),
+        partMsgIds: [blockMsg],
+        partHashes: [blockHash],
+        size: out.blockPlaintext!.length,
+      );
+      net.blocks[hexOf(ref.objectId)] = out.blockPlaintext!;
+      b.engine.attachBlock(out.seq, ref);
+      // …meanwhile A writes after it and makes S past the block document…
+      await a.run([folder(net.id(), null, 'после блока')]);
+      await a.pull();
+      expect(await comp(a).start(), isTrue);
+      await a.settle();
+      final upto = a.engine.sql.meta('history_start_msg')! as int;
+      expect(blockMsg, lessThan(upto));
+      // …and the record itself lands after upto.
+      await b.settle();
+      final record = net.messages.last.id;
+      expect(record, greaterThan(upto));
+      // D joins from a snapshot after the record: it never saw the block.
+      await a.pull();
+      await a.snapshots.publish();
+      await a.settle();
+      final d = device('D');
+      expect(await d.join(), isNotNull);
+      await d.run([register(d)]);
+      expect(
+        d.engine.sql.select('SELECT * FROM journal_blocks'),
+        isEmpty,
+        reason: 'D joined after the record',
+      );
+      await allSeen([a, b, d]);
+      expect(comp(d).devicesCaughtUp, isTrue);
+      await comp(d).finish();
+      expect(net.byId(blockMsg), isNotNull, reason: 'record $record uses it');
+      // A device joining from S reads the record with its block.
+      final e = device('E');
+      for (final c in await e.snapshots.findSnapshots(scanAll: true)) {
+        if (hexOf(c.objectId) != hexOf(a.snapshots.compactionSnapshot!)) {
+          await net.deleteMessages(c.msgIds);
+        }
+      }
+      expect(await e.join(), isNotNull);
+      expect(e.stopped, isNull);
+      await a.pull();
+      expect(e.hash, a.hash);
+    });
+
     test('S that does not read back is not used and nothing is sent '
         '(SYNC-7.4-a)', () async {
       net.onDownload = (id, bytes) {

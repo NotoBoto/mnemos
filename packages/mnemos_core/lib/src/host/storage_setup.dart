@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import '../backend/channel_backend.dart';
 import '../backend/storage_channel.dart';
+import '../crypto/envelope.dart';
 import '../crypto/errors.dart';
 import '../crypto/key_hierarchy.dart';
 import '../crypto/keys_file.dart';
@@ -35,16 +36,37 @@ final class OpenedStorage {
   final RecoveryKey? recoveryKey;
 }
 
+/// SYNC-13-a: a message Mnemos writes (a journal record, a part or block
+/// with its caption, `keys.bin`, the notice). Telegram service messages
+/// ("channel created", a new title or photo) and other foreign messages are
+/// not.
+bool isMnemosMessage(ChannelEntry e) {
+  final text = e.text;
+  final name = e.fileName;
+  final caption = e.caption;
+  return (text != null &&
+          (text.startsWith(EnvelopeFormat.journalPrefix) ||
+              text.startsWith(EnvelopeFormat.captionPrefix) ||
+              text == storageNotice)) ||
+      name == keysFileName ||
+      (name != null && name.endsWith('.mnm')) ||
+      (caption != null && caption.startsWith(EnvelopeFormat.captionPrefix));
+}
+
 /// Creates a storage in an empty channel: `keys.bin` (pinned) and the
-/// notice (pinned first).
+/// notice (pinned first). Empty means without Mnemos messages (SYNC-13-a):
+/// the "channel created" service message of Telegram, or a channel the user
+/// made in the official app, is fine. Throws [StateError] otherwise.
 Future<OpenedStorage> createStorage({
   required CryptoPrimitives crypto,
   required ChannelBackend channel,
   required Uint8List password,
   KeysService? keysService,
 }) async {
-  if ((await channel.history(limit: 1)).isNotEmpty) {
-    throw StateError('the channel is not empty');
+  await for (final e in readWholeChannel(channel)) {
+    if (isMnemosMessage(e)) {
+      throw StateError('the channel already holds Mnemos data');
+    }
   }
   final ks = keysService ?? KeysService(crypto);
   final s = ks.create(password);

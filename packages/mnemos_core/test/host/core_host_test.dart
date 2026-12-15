@@ -114,6 +114,136 @@ void main() {
     s.recoveryKey!.dispose();
   });
 
+  test('SYNC-1-a, SYNC-13-a: a channel with Telegram service messages and '
+      'foreign '
+      'posts is empty for a new storage; one with Mnemos data is not (review '
+      'C6)', () async {
+    channel.post(null); // "channel created" (messageSupergroupChatCreate)
+    channel.post('a post of the channel owner');
+    final s = await create();
+    final j = await join();
+    expect(j.storageId, s.storageId);
+    for (final mnemos in <void Function(InMemoryChannelBackend)>[
+      (c) => c.post('μj1:AAAA'),
+      (c) => c.post(storageNotice),
+      (c) => c.post(null, fileName: keysFileName, bytes: Uint8List(10)),
+      (c) => c.post(null, fileName: '00.0.mnm', bytes: Uint8List(10)),
+      (c) => c.post(null, fileName: 'x', caption: 'μ1:AAAA'),
+    ]) {
+      final other = InMemoryChannelBackend(random: null, chatId: -1009);
+      other.post(null);
+      mnemos(other);
+      await expectLater(
+        createStorage(
+          crypto: crypto,
+          channel: other,
+          password: pw('correct horse battery'),
+          keysService: fastKeys(),
+        ),
+        throwsStateError,
+      );
+    }
+    s.keys.dispose();
+    j.keys.dispose();
+    s.recoveryKey!.dispose();
+  });
+
+  group('SYNC-5.5-r: a rollback of the channel is seen at each sync '
+      '(review C3)', () {
+    /// Ids of journal records in the channel, oldest first.
+    List<int> records() => [
+      for (final m in channel.messages)
+        if (m.text?.startsWith('μj1:') ?? false) m.id,
+    ];
+
+    test('the newest record vanished, then new messages came: the warning '
+        'stays until the user decides', () async {
+      final s = await create();
+      final a = await open('A', s);
+      final b = await open('B', await join());
+      await a.flush();
+      await b.flush();
+      b.mkdirs('Из B/1');
+      await b.flush();
+      await a.flush();
+      expect(a.rollbackSuspected, isFalse);
+      // Telegram (or someone) drops the tail; then B writes again.
+      final tail = records().last;
+      events.clear();
+      await channel.deleteMessages([tail]);
+      b.mkdirs('Из B/2');
+      await b.flush();
+      await a.flush();
+      expect(a.rollbackSuspected, isTrue);
+      // B's own record vanished too.
+      expect(
+        events.whereType<RollbackSuspected>().map((e) => e.profile).toSet(),
+        {'A', 'B'},
+      );
+      // Another sync: no new event, the mark stays.
+      events.clear();
+      await a.flush();
+      expect(a.rollbackSuspected, isTrue);
+      expect(events.whereType<RollbackSuspected>(), isEmpty);
+      // The user sends the state anew.
+      final snapsBefore = channel.messages.length;
+      await a.resolveRollback(republish: true);
+      expect(a.rollbackSuspected, isFalse);
+      expect(channel.messages.length, greaterThan(snapsBefore));
+      await a.flush();
+      expect(a.rollbackSuspected, isFalse);
+    });
+
+    test('an own record vanished under newer ones of another device', () async {
+      final s = await create();
+      final a = await open('A', s);
+      final b = await open('B', await join());
+      await a.flush();
+      await b.flush();
+      a.mkdirs('Из A');
+      await a.flush();
+      final own = records().last;
+      b.mkdirs('Из B');
+      await b.flush();
+      await a.flush();
+      await channel.deleteMessages([own]);
+      await a.flush();
+      expect(a.rollbackSuspected, isTrue);
+      await a.resolveRollback(republish: false);
+      expect(a.rollbackSuspected, isFalse);
+    });
+
+    test('missing seq of another device is warned at sync, not only in '
+        'the integrity check (SYNC-5.5-g)', () async {
+      final s = await create();
+      final a = await open('A', s);
+      final b = await open('B', await join());
+      await a.flush();
+      await b.flush();
+      await a.flush();
+      // A misses the live stream while B writes two records; the first one
+      // is lost before A reads the history.
+      channel.liveEvents = false;
+      b.mkdirs('Из B/1');
+      await b.flush();
+      final lost = records().last;
+      b.mkdirs('Из B/2');
+      await b.flush();
+      await channel.deleteMessages([lost]);
+      channel.liveEvents = true;
+      await a.flush();
+      expect(events.whereType<SeqGapsWarning>(), isEmpty);
+      expect(a.rollbackSuspected, isFalse, reason: 'A never saw it');
+      nowMs += 11 * 60 * 1000;
+      channel.clock += 11 * 60;
+      b.mkdirs('Из B/3');
+      await b.flush();
+      await a.flush();
+      final w = events.whereType<SeqGapsWarning>().single;
+      expect(w.devices.values.single, 1);
+    });
+  });
+
   test('two devices: folders, upload, download, rename, trash', () async {
     final s = await create();
     final a = await open('A', s);
@@ -424,6 +554,83 @@ void main() {
       isTrue,
     );
   });
+  test('SYNC-7.5-a: a retired device that still works sends nothing, says '
+      'so, and reconnects as a new device with the password without losing '
+      'its operations (review C2)', () async {
+    final s = await create();
+    final a = await open('A', s);
+    final b = await open('B', await join());
+    await a.flush();
+    await b.flush();
+    await a.flush();
+    final oldId = b.config.deviceId;
+    events.clear();
+    await a.reportLostDevice(oldId);
+    await b.flush();
+    expect(b.retired, isTrue);
+    expect(events.whereType<DeviceRetired>().map((e) => e.profile), ['B']);
+    // Its new work stays local: nothing goes out.
+    final before = channel.messages.length;
+    b.mkdirs('Сделано после отключения');
+    await b.flush();
+    expect(channel.messages.length, before);
+    expect(b.engine.pendingOps().map((o) => o.type), ['node.create']);
+    await a.flush();
+    expect(a.children(null).map((n) => n.name), isEmpty);
+    // The master key on the device is not enough: the password is asked.
+    await expectLater(
+      b.prepareReconnect(
+        password: pw('not the password at all'),
+        keysService: fastKeys(),
+      ),
+      throwsA(isA<WrongPasswordException>()),
+    );
+    expect(() => a.prepareReconnect(password: pw('x')), throwsStateError);
+    final r = await b.prepareReconnect(
+      password: pw('correct horse battery'),
+      keysService: fastKeys(),
+    );
+    expect(r.keptOps, 1);
+    expect(b.engine.sql.select('SELECT 1 FROM own_records'), isEmpty);
+    expect(hexOf(r.deviceId), isNot(hexOf(oldId)));
+    // The app keeps the new id and opens the profile again.
+    final config = b.config;
+    await host.closeProfile('B');
+    await host.closeProfile('A');
+    final again = channel.reopen();
+    final b2 = await host.openProfile(
+      config.copyWith(
+        deviceId: r.deviceId,
+        keys: r.storage.keys,
+        backend: again,
+      ),
+    );
+    await b2.flush();
+    expect(b2.retired, isFalse);
+    expect(b2.engine.pendingOps(), isEmpty);
+    final a2 = await open(
+      'A2',
+      await openStorage(
+        crypto: crypto,
+        channel: again,
+        password: pw('correct horse battery'),
+        keysService: fastKeys(),
+      ),
+      on: again,
+    );
+    await a2.flush();
+    expect(a2.children(null).map((n) => n.name), ['Сделано после отключения']);
+    final devices = {
+      for (final d in a2.engine.sql.select(
+        'SELECT device_id, retired FROM devices',
+      ))
+        hexOf(d['device_id']! as Uint8List): d['retired'],
+    };
+    expect(devices[hexOf(oldId)], 1);
+    expect(devices[hexOf(r.deviceId)], 0);
+    expect(a2.engine.stateHash(), b2.engine.stateHash());
+  });
+
   test('a failing open-time sync does not hang callers in another zone; '
       'the profile goes idle', () async {
     final s = await create();
@@ -486,5 +693,81 @@ void main() {
       later.messages.where((m) => m.text?.startsWith('μj1:') ?? false),
       isNotEmpty,
     );
+  });
+
+  test('SYNC-6.6-c: a state_hash mismatch after «Сжать историю» rebuilds from '
+      'S, not from message 0 (review A2)', () async {
+    final s = await create();
+    final a = await open('A', s);
+    await a.flush();
+    final b = await open('B', await join());
+    await b.flush();
+    a.mkdirs('Old');
+    await a.flush();
+    await b.sync();
+    var started = false;
+    for (var k = 0; k < 3 && !started; k++) {
+      started = await a.compactNow(); // the first asks for a checkpoint
+      await b.sync();
+    }
+    expect(started, isTrue);
+    await b.runMaintenance(unmeteredOrPc: true); // device.seen after compact
+    await a.runMaintenance(unmeteredOrPc: true); // step 5: old journal gone
+    final start = a.engine.sql.meta('history_start_msg')! as int;
+    expect(
+      channel.messages.where(
+        (m) => m.id < start && (m.text?.startsWith('μj1:') ?? false),
+      ),
+      isEmpty,
+      reason: 'the journal before S is deleted',
+    );
+    a.mkdirs('New');
+    await a.flush();
+    await b.sync();
+
+    // B's database goes wrong (for example a broken copy): its state no
+    // longer matches the next checkpoint.
+    b.engine.sql.exec("UPDATE nodes SET name = 'broken' WHERE name = 'Old'");
+    await a.snapshotNow(); // snapshot + checkpoint
+    events.clear();
+    await b.sync();
+    expect(b.engine.readOnly, isFalse, reason: '${b.engine.readOnlyReason}');
+    expect(b.engine.stateHash(), a.engine.stateHash());
+    expect(b.list('').map((n) => n.name), containsAll(['Old', 'New']));
+
+    // Pending work of B still goes out after the rebuild.
+    b.mkdirs('From B');
+    await b.flush();
+    await a.sync();
+    expect(a.list('').map((n) => n.name), contains('From B'));
+  });
+
+  test('SYNC-6.6-c: no snapshot left after the compaction → read-only, not '
+      'a rebuild from message 0', () async {
+    final s = await create();
+    final a = await open('A', s);
+    await a.flush();
+    a.mkdirs('Old');
+    await a.flush();
+    var started = false;
+    for (var k = 0; k < 3 && !started; k++) {
+      started = await a.compactNow();
+    }
+    expect(started, isTrue);
+    await a.runMaintenance(unmeteredOrPc: true);
+    final b = await open('B', await join());
+    await b.flush();
+    await a.sync();
+    a.engine.sql.exec("UPDATE nodes SET name = 'broken' WHERE name = 'Old'");
+    await b.snapshotNow(); // snapshot + checkpoint
+    // Every snapshot in the channel is gone (deleted outside Mnemos).
+    for (final m in [...channel.messages]) {
+      if (m.fileName?.endsWith('.mnm') ?? false) {
+        await channel.deleteMessages([m.id]);
+      }
+    }
+    await a.sync();
+    expect(a.engine.readOnly, isTrue);
+    expect(a.engine.readOnlyReason, contains('no snapshot left'));
   });
 }
