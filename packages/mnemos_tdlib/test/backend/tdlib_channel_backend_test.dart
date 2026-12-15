@@ -31,6 +31,9 @@ void main() {
   tearDown(() async {
     await backend.close();
     await td.dispose();
+    // Every request, answer and update, closing included, had the shape
+    // of TDLib 1.8.71 (td_schema.dart).
+    expect(tg.schemaErrors, isEmpty);
     await temp.delete(recursive: true);
   });
 
@@ -50,7 +53,11 @@ void main() {
     expect(d.id, 2 << 20);
     final sent = tg.requests.where((r) => r['@type'] == 'sendMessage').last;
     final content = sent['input_message_content'] as Map<String, dynamic>;
-    expect(content['disable_content_type_detection'], isTrue);
+    // TDLib 1.8.71: inputMessageDocument → inputDocument → inputFileLocal.
+    final document = content['document'] as Map<String, dynamic>;
+    expect(document['@type'], 'inputDocument');
+    expect(document['disable_content_type_detection'], isTrue);
+    expect((document['document'] as Map)['@type'], 'inputFileLocal');
     expect((content['caption'] as Map)['text'], 'cap');
 
     final entries = await backend.getMessages([t.id, d.id, 999]);
@@ -363,6 +370,25 @@ void main() {
     expect(await backend.topMessageId(), ids.last);
   });
 
+  test('history after an id that is no message id (live run 15.12.2026: '
+      'TDLib refuses it as from_message_id)', () async {
+    final a = await backend.sendText('a');
+    final b = await backend.sendText('b');
+    for (final after in [a.id - 1, a.id + 3, b.id - 2]) {
+      expect(isValidMessageId(after), isFalse);
+      final page = await backend.history(afterId: after);
+      expect(page.map((e) => e.id), [
+        for (final id in [a.id, b.id])
+          if (id > after) id,
+      ], reason: 'after $after');
+    }
+    final from = [
+      for (final r in tg.requests)
+        if (r['@type'] == 'getChatHistory') r['from_message_id'] as int,
+    ];
+    expect(from.every(isValidMessageId), isTrue);
+  });
+
   test('pins page through searchChatMessages; deletes revoke', () async {
     final ids = [
       for (var i = 0; i < 5; i++) await backend.sendDocument('p$i', bytes(1)),
@@ -458,6 +484,54 @@ void main() {
       apiId: 1,
       apiHash: 'h',
     );
+
+    test('files/temp is a folder before TDLib starts: TDLib 1.8.71 on '
+        'Windows writes the first temporary file of a fresh database to '
+        'files/temp itself, and every later download fails (live run '
+        '15.12.2026)', () async {
+      final sep = Platform.pathSeparator;
+      final data = '${temp.path}${sep}acct';
+      final tempPath = '$data${sep}files${sep}temp';
+      // A fresh data folder: nothing there yet.
+      prepareTdlibFiles(data);
+      expect(FileSystemEntity.isDirectorySync(tempPath), isTrue);
+      // A folder that hit the TDLib bug: a file where the folder goes.
+      Directory(tempPath).deleteSync();
+      File(tempPath).writeAsBytesSync(List.filled(64, 1));
+      prepareTdlibFiles(data);
+      expect(FileSystemEntity.isDirectorySync(tempPath), isTrue);
+      // A good folder keeps its content.
+      File('$tempPath${sep}5').writeAsBytesSync([1]);
+      prepareTdlibFiles(data);
+      expect(File('$tempPath${sep}5').existsSync(), isTrue);
+
+      // authorize prepares it before setTdlibParameters.
+      File(tempPath).parent.deleteSync(recursive: true);
+      File(tempPath).createSync(recursive: true);
+      final login = authorize(
+        client,
+        TdlibSessionConfig(
+          account: config.account,
+          dataDir: data,
+          apiId: 1,
+          apiHash: 'h',
+        ),
+      );
+      tg.push({
+        '@type': 'updateAuthorizationState',
+        'authorization_state': {
+          '@type': 'authorizationStateWaitTdlibParameters',
+        },
+      });
+      await pumpEventQueue();
+      expect(tg.requests.last['@type'], 'setTdlibParameters');
+      expect(FileSystemEntity.isDirectorySync(tempPath), isTrue);
+      tg.push({
+        '@type': 'updateAuthorizationState',
+        'authorization_state': {'@type': 'authorizationStateReady'},
+      });
+      expect(await login, 77);
+    });
 
     test('the whitelist is read from test_accounts.json; slugs are safe', () {
       final list = readDevAccounts(
