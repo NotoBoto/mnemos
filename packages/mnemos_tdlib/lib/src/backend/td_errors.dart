@@ -44,11 +44,6 @@ int? floodWaitSeconds(int code, String message) {
 bool isFileReferenceExpired(TdError e) =>
     e.message.contains('FILE_REFERENCE_') && e.message.contains('EXPIRED');
 
-/// A download TDLib dropped, e.g. when the local copy of a file (the
-/// uploaded temp file) turned out to be gone: worth one more try.
-bool isDownloadCanceled(TdError e) =>
-    e.message == 'File download has failed or was canceled';
-
 /// An account problem behind a TDLib error, or null (SYNC-13-c,
 /// docs/ARCHITECTURE.md, section 2). The message given to the exception
 /// is the bare Telegram code, never the rest of the text.

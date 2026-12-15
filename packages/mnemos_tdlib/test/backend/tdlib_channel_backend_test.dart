@@ -370,43 +370,6 @@ void main() {
     expect(await backend.topMessageId(), ids.last);
   });
 
-  test(
-    'after a send TDLib forgets the temp file as the local copy '
-    '(deleteFile); a read right after downloads (live run 15.12.2026)',
-    () async {
-      final data = bytes(5000);
-      final sent = await backend.sendDocumentMessage('k.bin', data);
-      final edited = await backend.sendDocumentMessage('e.bin', data);
-      await backend.replaceDocument(edited.id, 'e2.bin', bytes(300, 3));
-      expect(tg.localPaths, isEmpty);
-      final deleted = [
-        for (final r in tg.requests)
-          if (r['@type'] == 'deleteFile') r['file_id'],
-      ];
-      expect(deleted, hasLength(3));
-      expect(await backend.readRange(sent.id, 10, 100), data.sublist(10, 110));
-      expect(await backend.downloadDocument(edited.id), bytes(300, 3));
-    },
-  );
-
-  test('a temp file left by an interrupted run (no deleteFile): the read '
-      'is tried once more; a second failure is an error', () async {
-    final data = bytes(2000);
-    final sent = await backend.sendDocumentMessage('k.bin', data);
-    final fileId = tg.files.keys.last;
-    final gone = '${temp.path}${Platform.pathSeparator}gone.bin';
-    tg.localPaths[fileId] = gone;
-    expect(await backend.readRange(sent.id, 0, 50), data.sublist(0, 50));
-    tg.faults['downloadFile'] = [
-      for (var i = 0; i < 2; i++)
-        {'code': 400, 'message': 'File download has failed or was canceled'},
-    ];
-    await expectLater(
-      backend.readRange(sent.id, 0, 50),
-      throwsA(isA<ChannelError>()),
-    );
-  });
-
   test('history after an id that is no message id (live run 15.12.2026: '
       'TDLib refuses it as from_message_id)', () async {
     final a = await backend.sendText('a');
@@ -521,6 +484,54 @@ void main() {
       apiId: 1,
       apiHash: 'h',
     );
+
+    test('files/temp is a folder before TDLib starts: TDLib 1.8.71 on '
+        'Windows writes the first temporary file of a fresh database to '
+        'files/temp itself, and every later download fails (live run '
+        '15.12.2026)', () async {
+      final sep = Platform.pathSeparator;
+      final data = '${temp.path}${sep}acct';
+      final tempPath = '$data${sep}files${sep}temp';
+      // A fresh data folder: nothing there yet.
+      prepareTdlibFiles(data);
+      expect(FileSystemEntity.isDirectorySync(tempPath), isTrue);
+      // A folder that hit the TDLib bug: a file where the folder goes.
+      Directory(tempPath).deleteSync();
+      File(tempPath).writeAsBytesSync(List.filled(64, 1));
+      prepareTdlibFiles(data);
+      expect(FileSystemEntity.isDirectorySync(tempPath), isTrue);
+      // A good folder keeps its content.
+      File('$tempPath${sep}5').writeAsBytesSync([1]);
+      prepareTdlibFiles(data);
+      expect(File('$tempPath${sep}5').existsSync(), isTrue);
+
+      // authorize prepares it before setTdlibParameters.
+      File(tempPath).parent.deleteSync(recursive: true);
+      File(tempPath).createSync(recursive: true);
+      final login = authorize(
+        client,
+        TdlibSessionConfig(
+          account: config.account,
+          dataDir: data,
+          apiId: 1,
+          apiHash: 'h',
+        ),
+      );
+      tg.push({
+        '@type': 'updateAuthorizationState',
+        'authorization_state': {
+          '@type': 'authorizationStateWaitTdlibParameters',
+        },
+      });
+      await pumpEventQueue();
+      expect(tg.requests.last['@type'], 'setTdlibParameters');
+      expect(FileSystemEntity.isDirectorySync(tempPath), isTrue);
+      tg.push({
+        '@type': 'updateAuthorizationState',
+        'authorization_state': {'@type': 'authorizationStateReady'},
+      });
+      expect(await login, 77);
+    });
 
     test('the whitelist is read from test_accounts.json; slugs are safe', () {
       final list = readDevAccounts(

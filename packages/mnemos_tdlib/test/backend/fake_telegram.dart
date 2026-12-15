@@ -46,13 +46,6 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   /// Paths of files that were uploaded (TDLib reads the file).
   final uploadedPaths = <String>[];
 
-  /// The local copy TDLib keeps of an uploaded file, by file id: the
-  /// uploaded file itself until `deleteFile`. When it is gone, the next
-  /// `downloadFile` fails once while TDLib notices that (live run
-  /// 15.12.2026; the Lab, stage 1a: «TDLib notices that on the next
-  /// access»), then downloads from Telegram.
-  final localPaths = <int, String>{};
-
   /// Send outcomes come before the answer to `sendMessage`.
   var updatesFirst = false;
 
@@ -154,7 +147,6 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
         final bytes = File(path).readAsBytesSync();
         final fileId = _nextFile++;
         files[fileId] = bytes;
-        localPaths[fileId] = path;
         return {
           '@type': 'messageDocument',
           'document': {
@@ -230,6 +222,8 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
     switch (r['@type']) {
       case 'getOption':
         return {'@type': 'optionValueString', 'value': '1.8.71'};
+      case 'setTdlibParameters':
+        return {'@type': 'ok'};
       case 'getMe':
         return {'@type': 'user', 'id': meId};
       case 'close':
@@ -318,11 +312,6 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
       case 'downloadFile':
         final file = files[r['file_id']];
         if (file == null) throw _Err(400, 'FILE_ID_INVALID');
-        final local = localPaths[r['file_id']];
-        if (local != null && !File(local).existsSync()) {
-          localPaths.remove(r['file_id']);
-          throw _Err(400, 'File download has failed or was canceled');
-        }
         return {'@type': 'file', 'id': r['file_id'], 'size': file.length};
       case 'readFilePart':
         final file = files[r['file_id']]!;
@@ -353,13 +342,6 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
           '@type': 'chatInviteLink',
           'invite_link': 'https://t.me/+fakeinvite',
         };
-      case 'deleteFile':
-        // TDLib drops its local copy, here the uploaded file itself.
-        final local = localPaths.remove(r['file_id']);
-        if (local != null && File(local).existsSync()) {
-          File(local).deleteSync();
-        }
-        return {'@type': 'ok'};
       case 'openChat' || 'closeChat':
         return {'@type': 'ok'};
       case 'getActiveSessions':

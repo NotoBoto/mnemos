@@ -62,6 +62,7 @@ const excerptNames = [
   'authorizationStateClosed',
   'authorizationStateLoggingOut',
   'authorizationStateWaitPhoneNumber',
+  'authorizationStateWaitTdlibParameters',
   // Functions.
   'setTdlibParameters',
   'setAuthenticationPhoneNumber',
@@ -91,7 +92,6 @@ const excerptNames = [
   'createChatInviteLink',
   'downloadFile',
   'readFilePart',
-  'deleteFile',
   'getActiveSessions',
   'terminateSession',
   'getOption',

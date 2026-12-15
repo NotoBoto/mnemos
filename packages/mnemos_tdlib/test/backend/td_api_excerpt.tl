@@ -17,6 +17,9 @@ ok = Ok;
 //-All other entities can't contain each other
 formattedText text:string entities:vector<textEntity> = FormattedText;
 
+//@description Initialization parameters are needed. Call setTdlibParameters to provide them
+authorizationStateWaitTdlibParameters = AuthorizationState;
+
 //@description TDLib needs the user's phone number to authorize. Call setAuthenticationPhoneNumber to provide the phone number,
 //-or use requestQrCodeAuthentication, getAuthenticationPasskeyParameters, checkAuthenticationWebToken, or checkAuthenticationBotToken for other authentication options
 authorizationStateWaitPhoneNumber = AuthorizationState;
@@ -561,9 +564,6 @@ downloadFile file_id:int32 priority:int32 offset:int53 limit:int53 synchronous:B
 //@count Number of bytes to read. An error will be returned if there are not enough bytes available in the file from the specified position.
 //-Pass 0 to read all available data from the specified position
 readFilePart file_id:int32 offset:int53 count:int53 = Data;
-
-//@description Deletes a file from the TDLib file cache @file_id Identifier of the file to delete
-deleteFile file_id:int32 = Ok;
 
 //@description Creates a new invite link for a chat. Available in basic groups, supergroups, and channels. Requires administrator privileges and can_invite_users right in the chat
 //@chat_id Chat identifier
