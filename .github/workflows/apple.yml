@@ -15,6 +15,7 @@ on:
       - app/pubspec.yaml
       - pubspec.lock
       - tools/fetch_tdlib.sh
+      - tools/tdlib/**
       - tools/tdlib.inputs
       - tools/tdlib.sha256
       - .flutter-version

@@ -7,6 +7,9 @@ secrets/
 **/lab-defines.json
 keys.bin
 *.mnm
+# The compatibility corpus keeps real objects on purpose (INVARIANTS.md #19).
+!/test-corpus/**/keys.bin
+!/test-corpus/**/*.mnm
 *.jks
 *.keystore
 *.p12

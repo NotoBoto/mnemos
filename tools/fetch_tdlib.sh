@@ -33,6 +33,10 @@ targets=("$@")
 # (review of stage 0, V2): otherwise a branch that changed tools/tdlib.version or a build
 # script would silently be built and tested with the old TDLib. TDLIB_SKIP_INPUTS_CHECK=1
 # skips it (local work on a new TDLib build before its pre-release exists).
+if [ "${TDLIB_SKIP_INPUTS_CHECK:-}" = 1 ] && [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
+  echo "fetch_tdlib: TDLIB_SKIP_INPUTS_CHECK is for local work only, not in CI" >&2
+  exit 1
+fi
 if [ "${TDLIB_SKIP_INPUTS_CHECK:-}" != 1 ]; then
   bash "$root/tools/tdlib/check-release.sh" "${targets[@]}"
 fi

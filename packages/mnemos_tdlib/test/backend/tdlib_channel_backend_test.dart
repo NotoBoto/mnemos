@@ -372,12 +372,24 @@ void main() {
         }),
       );
       expect(accounts.first.forbiddenUserIds, {77});
+      final noList = readDevAccounts(
+        jsonEncode({
+          'production': [
+            {'label': 'p', 'user_id': 5},
+          ],
+        }),
+      ).single;
       TdlibSessionConfig cfg(DevAccount a) =>
           TdlibSessionConfig(account: a, dataDir: 'D', apiId: 1, apiHash: 'h');
 
       final before = tg.requests.length;
       await expectLater(
         authorize(client, cfg(accounts[1]), allowProduction: true),
+        throwsA(isA<AccountRefused>()),
+      );
+      // Normal-server accounts need the list at all.
+      await expectLater(
+        authorize(client, cfg(noList), allowProduction: true),
         throwsA(isA<AccountRefused>()),
       );
       expect(tg.requests.length, before);

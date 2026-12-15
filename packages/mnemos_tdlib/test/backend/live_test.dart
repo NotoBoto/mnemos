@@ -34,15 +34,17 @@ void main() {
       final td = TdJson.open();
       final client = await td.createClient();
       await authorize(client, config, allowProduction: liveProductionAllowed());
-      final chatId = await createStorageChannel(client, 'Mnemos live test');
-      final backend = await TdlibChannelBackend.open(
-        client,
-        chatId: chatId,
-        tempDir: Directory(
-          '${config.dataDir}${Platform.pathSeparator}upload-tmp',
-        ),
-      );
+      int? chatId;
+      TdlibChannelBackend? backend;
       try {
+        chatId = await createStorageChannel(client, 'Mnemos live test');
+        backend = await TdlibChannelBackend.open(
+          client,
+          chatId: chatId,
+          tempDir: Directory(
+            '${config.dataDir}${Platform.pathSeparator}upload-tmp',
+          ),
+        );
         final text = await backend.sendText('μj1:live');
         final data = Uint8List.fromList(List.generate(70000, (i) => i & 0xff));
         final part = await backend.sendPart(
@@ -62,8 +64,18 @@ void main() {
         await backend.deleteMessages([text.id, part.id]);
         expect(await backend.getMessages([text.id]), [null]);
       } finally {
-        await client.send({'@type': 'deleteChat', 'chat_id': chatId});
-        await backend.close();
+        // One channel per run, deleted afterwards (INVARIANTS.md #22): a
+        // failed delete is reported loudly, and the client is closed anyway.
+        if (chatId != null) {
+          try {
+            await client.send({'@type': 'deleteChat', 'chat_id': chatId});
+          } catch (e) {
+            // ignore: avoid_print
+            print('!!! live channel NOT deleted ($e): delete it by hand !!!');
+          }
+        }
+        await backend?.close();
+        if (!client.isClosed) await client.close();
         await td.dispose();
       }
     },

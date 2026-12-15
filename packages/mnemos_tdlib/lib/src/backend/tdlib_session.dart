@@ -158,6 +158,12 @@ Future<int> authorize(
   if (!account.testDc && !allowProduction) {
     throw const AccountRefused('only test-server accounts are allowed');
   }
+  if (!account.testDc && account.forbiddenUserIds.isEmpty) {
+    // Without it a mistyped login number could land in the main account.
+    throw const AccountRefused(
+      'never_user_ids is empty: write the id of the main account there first',
+    );
+  }
   final done = Completer<void>();
   late final StreamSubscription<TdObject> sub;
 
@@ -216,9 +222,14 @@ Future<int> authorize(
   final id = me['id'] as int;
   if (account.forbiddenUserIds.contains(id)) {
     await client.close();
+    // The session files are the tool's own local data: never keep a session
+    // of the main account on disk. The session itself stays in the account's
+    // device list until the user ends it there (no request to that account).
+    final dir = Directory(config.dataDir);
+    if (dir.existsSync()) dir.deleteSync(recursive: true);
     throw const AccountRefused(
-      'logged in as an account that is never allowed: '
-      'delete this account\'s session folder',
+      'logged in as an account that is never allowed: its local session was '
+      'deleted; end the session in that account\'s Devices list',
     );
   }
   if (account.userId != 0 && id != account.userId) {
