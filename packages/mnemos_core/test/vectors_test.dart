@@ -137,6 +137,65 @@ void main() {
       ),
       h(j['payload']),
     );
+    final e3 = v['journal_epoch_3']! as Map<String, Object?>;
+    expect(
+      codec.openJournal(
+        minKeyVersion: 1,
+        e3['text']! as String,
+        storageId: h(e3['storage_id']),
+        channelEpoch: 3,
+      ),
+      h(e3['payload']),
+    );
+    expect(
+      () => codec.openJournal(
+        minKeyVersion: 1,
+        e3['text']! as String,
+        storageId: h(e3['storage_id']),
+        channelEpoch: 0,
+      ),
+      throwsA(isA<MnemosCryptoException>()),
+    );
+  });
+
+  test('layout vectors: packs, journal block, mirror map and paths', () {
+    final v = load('layouts');
+    final thumbs = decodeThumbPack(
+      gzipBytes(h((v['thumb_pack']! as Map)['plaintext'])),
+    );
+    expect(thumbs.map((t) => hexOf(t.$2)), ['ffd8ff', '']);
+    final texts = decodeTextPack(
+      gzipBytes(h((v['text_pack']! as Map)['cbor'])),
+    );
+    expect(texts.map((t) => t.$2), ['заметка', '']);
+    final jb = v['journal_block']! as Map<String, Object?>;
+    final ops = decodeBlockPlaintext(gzipBytes(h(jb['cbor'])));
+    expect(ops.map((o) => o.type), jb['op_types']);
+    expect((ops.first as KnownOp)['modified_at'], -86400000);
+    final mm = v['mirror_map_batch']! as Map<String, Object?>;
+    final batch = MirrorMapBatch.decode(h(mm['cbor']));
+    expect(hexOf(batch.mirrorId), mm['mirror_id']);
+    expect(batch.entries.map((e) => e.loc), [
+      'meta/5-keys.bin',
+      'journal/6.mnj',
+      startsWith('objects/'),
+      41,
+      null,
+    ]);
+    for (final p in (v['mirror_paths']! as List).cast<Map<String, Object?>>()) {
+      final e = ChannelEntry(
+        id: p['id']! as int,
+        date: 0,
+        text: p['text'] as String?,
+        fileName: p['file_name'] as String?,
+      );
+      expect(DiskMirrorStore.pathFor(e), p['path']);
+    }
+    final pf = v['part_file_name']! as Map<String, Object?>;
+    expect(parsePartFileName(pf['name']! as String), (
+      pf['object_id'],
+      pf['part_index'],
+    ));
   });
 
   test('CRYPTO-9 fk_wrapped vectors open', () {
