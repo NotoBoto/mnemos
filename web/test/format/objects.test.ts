@@ -54,8 +54,11 @@ function wholePart(o: Vec): Uint8Array {
 describe('object vectors', () => {
   for (const o of V.objects) {
     describe(o.name, () => {
-      const part = wholePart(o);
       const fk = fromHex(o.fk);
+      let part: Uint8Array = new Uint8Array();
+      beforeAll(() => {
+        part = wholePart(o);
+      });
       it('part hash and length (CRYPTO-5.3-c)', () => {
         expect(part.length).toBe(o.part_length);
         expect(toHex(blake2b256(part))).toBe(o.part_blake2b);
@@ -99,8 +102,11 @@ describe('object vectors', () => {
 
 describe('attacks on segments (CRYPTO-5.1)', () => {
   const o = V.objects.find((x) => x.name === 'two segments, padded')!;
-  const part = wholePart(o);
   const fk = fromHex(o.fk);
+  let part: Uint8Array = new Uint8Array();
+  beforeAll(() => {
+    part = wholePart(o);
+  });
   it('truncated tail: dropping the final segment', () => {
     expect(() => readObject([part.subarray(0, HEADER_LEN + SEG_CT)], fk)).toThrow(/obj-segment/);
   });
