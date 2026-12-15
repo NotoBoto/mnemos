@@ -14,6 +14,18 @@ class EmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = Theme.of(context).colorScheme;
+    // Scrolls when it does not fit (font 200% under a banner, 8.7).
+    return LayoutBuilder(
+      builder: (context, box) => SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: box.maxHeight),
+          child: Center(child: _content(context, s)),
+        ),
+      ),
+    );
+  }
+
+  Widget _content(BuildContext context, ColorScheme s) {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),

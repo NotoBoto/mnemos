@@ -1243,4 +1243,90 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get componentsTdlibClient => 'TDLib client';
+
+  @override
+  String get sRestrictionRecheck => 'Account restriction recheck';
+
+  @override
+  String get dRestrictionRecheck =>
+      'If Telegram restricts the account, Mnemos checks whether the restriction is lifted no more often than this, and only while it is online anyway';
+
+  @override
+  String get accSpamTitle => 'Telegram restricted the account';
+
+  @override
+  String get accSpamWhat =>
+      'Telegram found the account suspicious and does not let it post. New files and changes wait on this device and will not be lost.';
+
+  @override
+  String get accFrozenTitle => 'Telegram froze the account';
+
+  @override
+  String get accFrozenWhat =>
+      'A frozen account can only view. New files and changes wait on this device and will not be lost.';
+
+  @override
+  String get accGoneTitle => 'The Telegram account is unavailable';
+
+  @override
+  String get accGoneWhat =>
+      'Telegram banned or deleted the account. The storage in it cannot be opened any more.';
+
+  @override
+  String get accSessionTitle => 'The Telegram session has ended';
+
+  @override
+  String get accSessionWhat =>
+      'The Mnemos session in Telegram was closed, for example from another device.';
+
+  @override
+  String get accWorksLabel => 'What still works';
+
+  @override
+  String accSpamWorks(String hours) {
+    return 'Viewing and downloading. Every $hours Mnemos carefully checks whether the restriction is lifted and then sends everything that waits by itself.';
+  }
+
+  @override
+  String get accFrozenWorks =>
+      'Viewing and downloading, while Telegram allows them. Once the freeze is lifted, Mnemos sends everything that waits by itself.';
+
+  @override
+  String get accGoneWorks =>
+      'Files already saved on the device stay where they are.';
+
+  @override
+  String get accSessionWorks =>
+      'Data on the device and in the channel are not affected.';
+
+  @override
+  String get accTodoLabel => 'What to do';
+
+  @override
+  String get accSpamTodo =>
+      'Check the status with the official @SpamBot in Telegram. If the restriction is a mistake, appeal there. It often goes away by itself in a few days. Do not create new accounts or repeat actions: that makes it last longer.';
+
+  @override
+  String get accFrozenTodo =>
+      'Appeal in Telegram, with the link below or through @SpamBot. Without an appeal Telegram may delete the account: save what matters to a disk (export or mirror).';
+
+  @override
+  String get accGoneTodo =>
+      'Restore the storage from a mirror if you set one up. Telegram support can tell the reason.';
+
+  @override
+  String get accSessionTodo =>
+      'Log in to Telegram again. The storage opens where it left off.';
+
+  @override
+  String get accCopyAppeal => 'Copy the appeal link';
+
+  @override
+  String get accCopySpamBot => 'Copy the @SpamBot link';
+
+  @override
+  String get accCopied => 'Link copied';
+
+  @override
+  String get accDetails => 'Details';
 }

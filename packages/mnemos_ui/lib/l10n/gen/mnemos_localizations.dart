@@ -2386,6 +2386,150 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Клиент TDLib'**
   String get componentsTdlibClient;
+
+  /// No description provided for @sRestrictionRecheck.
+  ///
+  /// In ru, this message translates to:
+  /// **'Перепроверка ограничений аккаунта'**
+  String get sRestrictionRecheck;
+
+  /// No description provided for @dRestrictionRecheck.
+  ///
+  /// In ru, this message translates to:
+  /// **'Если Telegram ограничил аккаунт, Mnemos проверяет, снято ли ограничение, не чаще этого и только когда и так на связи'**
+  String get dRestrictionRecheck;
+
+  /// No description provided for @accSpamTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Telegram ограничил аккаунт'**
+  String get accSpamTitle;
+
+  /// No description provided for @accSpamWhat.
+  ///
+  /// In ru, this message translates to:
+  /// **'Telegram посчитал аккаунт подозрительным и запретил ему публиковать. Новые файлы и изменения ждут на этом устройстве и не потеряются.'**
+  String get accSpamWhat;
+
+  /// No description provided for @accFrozenTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Telegram заморозил аккаунт'**
+  String get accFrozenTitle;
+
+  /// No description provided for @accFrozenWhat.
+  ///
+  /// In ru, this message translates to:
+  /// **'В замороженном аккаунте можно только смотреть. Новые файлы и изменения ждут на этом устройстве и не потеряются.'**
+  String get accFrozenWhat;
+
+  /// No description provided for @accGoneTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Аккаунт Telegram недоступен'**
+  String get accGoneTitle;
+
+  /// No description provided for @accGoneWhat.
+  ///
+  /// In ru, this message translates to:
+  /// **'Telegram заблокировал или удалил аккаунт. Хранилище в нём больше не открыть.'**
+  String get accGoneWhat;
+
+  /// No description provided for @accSessionTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сеанс Telegram завершён'**
+  String get accSessionTitle;
+
+  /// No description provided for @accSessionWhat.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сеанс Mnemos в Telegram закрыт — например, его завершили на другом устройстве.'**
+  String get accSessionWhat;
+
+  /// No description provided for @accWorksLabel.
+  ///
+  /// In ru, this message translates to:
+  /// **'Что работает'**
+  String get accWorksLabel;
+
+  /// No description provided for @accSpamWorks.
+  ///
+  /// In ru, this message translates to:
+  /// **'Просмотр и скачивание. Раз в {hours} Mnemos осторожно проверяет, снято ли ограничение, и сам отправит всё, что ждёт.'**
+  String accSpamWorks(String hours);
+
+  /// No description provided for @accFrozenWorks.
+  ///
+  /// In ru, this message translates to:
+  /// **'Просмотр и скачивание, пока Telegram их разрешает. Когда заморозку снимут, Mnemos сам отправит всё, что ждёт.'**
+  String get accFrozenWorks;
+
+  /// No description provided for @accGoneWorks.
+  ///
+  /// In ru, this message translates to:
+  /// **'Файлы, уже сохранённые на устройстве, остаются на месте.'**
+  String get accGoneWorks;
+
+  /// No description provided for @accSessionWorks.
+  ///
+  /// In ru, this message translates to:
+  /// **'Данные на устройстве и в канале не пострадали.'**
+  String get accSessionWorks;
+
+  /// No description provided for @accTodoLabel.
+  ///
+  /// In ru, this message translates to:
+  /// **'Что делать'**
+  String get accTodoLabel;
+
+  /// No description provided for @accSpamTodo.
+  ///
+  /// In ru, this message translates to:
+  /// **'Узнайте статус у официального бота @SpamBot в Telegram. Если ограничение ошибочное, подайте там апелляцию. Часто оно снимается само через несколько дней. Не создавайте новые аккаунты и не повторяйте действия — это продлевает ограничение.'**
+  String get accSpamTodo;
+
+  /// No description provided for @accFrozenTodo.
+  ///
+  /// In ru, this message translates to:
+  /// **'Подайте апелляцию в Telegram — по ссылке ниже или через бота @SpamBot. Без апелляции Telegram может удалить аккаунт: сохраните важное на диск (экспорт или зеркало).'**
+  String get accFrozenTodo;
+
+  /// No description provided for @accGoneTodo.
+  ///
+  /// In ru, this message translates to:
+  /// **'Восстановите хранилище из зеркала, если оно настроено. Причину можно узнать в поддержке Telegram.'**
+  String get accGoneTodo;
+
+  /// No description provided for @accSessionTodo.
+  ///
+  /// In ru, this message translates to:
+  /// **'Войдите в Telegram заново. Хранилище откроется с того же места.'**
+  String get accSessionTodo;
+
+  /// No description provided for @accCopyAppeal.
+  ///
+  /// In ru, this message translates to:
+  /// **'Скопировать ссылку на апелляцию'**
+  String get accCopyAppeal;
+
+  /// No description provided for @accCopySpamBot.
+  ///
+  /// In ru, this message translates to:
+  /// **'Скопировать ссылку на @SpamBot'**
+  String get accCopySpamBot;
+
+  /// No description provided for @accCopied.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ссылка скопирована'**
+  String get accCopied;
+
+  /// No description provided for @accDetails.
+  ///
+  /// In ru, this message translates to:
+  /// **'Подробнее'**
+  String get accDetails;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

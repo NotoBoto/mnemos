@@ -1250,4 +1250,90 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get componentsTdlibClient => 'Клиент TDLib';
+
+  @override
+  String get sRestrictionRecheck => 'Перепроверка ограничений аккаунта';
+
+  @override
+  String get dRestrictionRecheck =>
+      'Если Telegram ограничил аккаунт, Mnemos проверяет, снято ли ограничение, не чаще этого и только когда и так на связи';
+
+  @override
+  String get accSpamTitle => 'Telegram ограничил аккаунт';
+
+  @override
+  String get accSpamWhat =>
+      'Telegram посчитал аккаунт подозрительным и запретил ему публиковать. Новые файлы и изменения ждут на этом устройстве и не потеряются.';
+
+  @override
+  String get accFrozenTitle => 'Telegram заморозил аккаунт';
+
+  @override
+  String get accFrozenWhat =>
+      'В замороженном аккаунте можно только смотреть. Новые файлы и изменения ждут на этом устройстве и не потеряются.';
+
+  @override
+  String get accGoneTitle => 'Аккаунт Telegram недоступен';
+
+  @override
+  String get accGoneWhat =>
+      'Telegram заблокировал или удалил аккаунт. Хранилище в нём больше не открыть.';
+
+  @override
+  String get accSessionTitle => 'Сеанс Telegram завершён';
+
+  @override
+  String get accSessionWhat =>
+      'Сеанс Mnemos в Telegram закрыт — например, его завершили на другом устройстве.';
+
+  @override
+  String get accWorksLabel => 'Что работает';
+
+  @override
+  String accSpamWorks(String hours) {
+    return 'Просмотр и скачивание. Раз в $hours Mnemos осторожно проверяет, снято ли ограничение, и сам отправит всё, что ждёт.';
+  }
+
+  @override
+  String get accFrozenWorks =>
+      'Просмотр и скачивание, пока Telegram их разрешает. Когда заморозку снимут, Mnemos сам отправит всё, что ждёт.';
+
+  @override
+  String get accGoneWorks =>
+      'Файлы, уже сохранённые на устройстве, остаются на месте.';
+
+  @override
+  String get accSessionWorks =>
+      'Данные на устройстве и в канале не пострадали.';
+
+  @override
+  String get accTodoLabel => 'Что делать';
+
+  @override
+  String get accSpamTodo =>
+      'Узнайте статус у официального бота @SpamBot в Telegram. Если ограничение ошибочное, подайте там апелляцию. Часто оно снимается само через несколько дней. Не создавайте новые аккаунты и не повторяйте действия — это продлевает ограничение.';
+
+  @override
+  String get accFrozenTodo =>
+      'Подайте апелляцию в Telegram — по ссылке ниже или через бота @SpamBot. Без апелляции Telegram может удалить аккаунт: сохраните важное на диск (экспорт или зеркало).';
+
+  @override
+  String get accGoneTodo =>
+      'Восстановите хранилище из зеркала, если оно настроено. Причину можно узнать в поддержке Telegram.';
+
+  @override
+  String get accSessionTodo =>
+      'Войдите в Telegram заново. Хранилище откроется с того же места.';
+
+  @override
+  String get accCopyAppeal => 'Скопировать ссылку на апелляцию';
+
+  @override
+  String get accCopySpamBot => 'Скопировать ссылку на @SpamBot';
+
+  @override
+  String get accCopied => 'Ссылка скопирована';
+
+  @override
+  String get accDetails => 'Подробнее';
 }

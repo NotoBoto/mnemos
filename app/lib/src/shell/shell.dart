@@ -3,7 +3,9 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
+import '../account/account_state.dart';
 import '../providers.dart';
+import '../transfer_settings.dart';
 import 'destinations.dart';
 import 'drop.dart';
 
@@ -26,7 +28,7 @@ class AppShell extends ConsumerWidget {
     final wide = MediaQuery.sizeOf(context).width >= compactWidth;
     if (!wide) {
       return Scaffold(
-        body: shell,
+        body: AccountBannerArea(child: shell),
         bottomNavigationBar: NavigationBar(
           selectedIndex: shell.currentIndex,
           onDestinationSelected: _go,
@@ -52,10 +54,44 @@ class AppShell extends ConsumerWidget {
           ),
           const VerticalDivider(width: 1),
           Expanded(
-            child: DropZone(spec: DropTargetSpec.none, child: shell),
+            child: AccountBannerArea(
+              child: DropZone(spec: DropTargetSpec.none, child: shell),
+            ),
           ),
         ],
       ),
+    );
+  }
+}
+
+/// [child] with the banner of an account problem above it, if a profile
+/// has one (SYNC-13-c; requirements 3.9). «Подробнее» opens the full
+/// message: what happened, what works, what to do.
+class AccountBannerArea extends ConsumerWidget {
+  const AccountBannerArea({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final notices = ref.watch(accountNoticesProvider);
+    if (notices.isEmpty) return child;
+    final n = notices.values.first;
+    final hours = restrictionRecheckOf(ref.watch(settingsStoreProvider))
+        .inHours;
+    return Column(
+      children: [
+        AccountBanner(
+          kind: n.kind,
+          onDetails: () => showAccountNotice(
+            context,
+            kind: n.kind,
+            recheckHours: hours,
+            appealLink: n.appealLink,
+          ),
+        ),
+        Expanded(child: child),
+      ],
     );
   }
 }
