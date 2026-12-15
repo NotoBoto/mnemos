@@ -310,7 +310,15 @@ final class FileTransfers {
           as Uint8List?;
 
   void _restart(Map<String, Object?> item) {
+    // Parts sent under the abandoned key are of no object: own channel
+    // messages, deleted so they are never adopted as orphans (SYNC-10-b).
+    final sent = [
+      for (final p in (item['parts'] as List?) ?? const [])
+        (p as Map)['m']! as int,
+    ];
+    if (sent.isNotEmpty) engine.queuePartDeletions(sent);
     item
+      ..remove('inflight')
       ..remove('oid')
       ..remove('hdr')
       ..remove('fk')
@@ -420,6 +428,20 @@ final class FileTransfers {
       }
       while (parts.length < layout.partCount) {
         final p = parts.length;
+        // SYNC-4.3-e (INVARIANTS rule 5): an earlier attempt at this part
+        // may have reached Telegram. Encrypting it again with the same key
+        // and nonces is safe only over the same plaintext: the hashes of
+        // the blocks it streamed are compared, otherwise a new object.
+        final inflight = item['inflight'] as Map?;
+        if (inflight != null && inflight['p'] == p) {
+          final hs = (inflight['hs']! as List).cast<Uint8List>();
+          if (!await _sameBlocks(src, p, size, hs)) {
+            throw const _SourceChanged();
+          }
+        } else {
+          item['inflight'] = {'p': p, 'hs': <Uint8List>[]};
+          _save('upload_queue', id, item);
+        }
         final (sent, hash) = await scheduler.request(
           () => _sendPart(
             header: header,
@@ -430,11 +452,20 @@ final class FileTransfers {
             size: size,
             item: item,
             tee: tee,
+            record: (hs) {
+              // A resend never shortens the list: blocks streamed by the
+              // earlier attempt stay covered (they were checked equal).
+              final prior = ((item['inflight'] as Map?)?['hs'] as List?) ?? [];
+              if (hs.length < prior.length) return;
+              item['inflight'] = {'p': p, 'hs': hs};
+              _save('upload_queue', id, item);
+            },
           ),
         );
         final kv = engine.keys.currentVersion;
         parts.add({'m': sent.id, 'h': hash, 'k': kv});
         item['parts'] = parts;
+        item.remove('inflight');
         engine.recordOwnPart(objectId, p, sent.id, kv);
         _save('upload_queue', id, item);
         _traffic(upload: true, bytes: layout.partLength(p));
@@ -480,6 +511,7 @@ final class FileTransfers {
     required int size,
     required Map<String, Object?> item,
     required _CidTee? tee,
+    required void Function(List<Uint8List> blockHashes) record,
   }) async {
     if (src.length != size) throw const _SourceChanged();
     const partBytes = ObjectFormat.chunksPerPart * ObjectFormat.chunkSize;
@@ -490,11 +522,16 @@ final class FileTransfers {
     final hashIn = StreamController<List<int>>();
     final hashF = crypto.blake2bStream(hashIn.stream);
     var pos = offset;
-    final data = src.open(offset).map((b) {
-      tee?.feed(pos, b, end);
-      pos += b.length;
-      return b;
-    });
+    final data = _recordAhead(
+      src.open(offset).map((b) {
+        tee?.feed(pos, b, end);
+        pos += b.length;
+        return b;
+      }),
+      offset: offset,
+      end: end,
+      record: record,
+    );
     final it = StreamIterator(
       ObjectEncryptor(crypto).encrypt(
         fk: fk,
@@ -541,6 +578,97 @@ final class FileTransfers {
       fk.dispose();
       if (!hashIn.isClosed) unawaited(hashIn.close());
     }
+  }
+
+  /// SYNC-4.3-e: the plaintext of a part is recorded block by block
+  /// ([inflightBlock] bytes, keyed BLAKE2b-256) BEFORE the block enters
+  /// encryption, in the same pass as the upload (SYNC-4.3-c): every byte
+  /// that can reach Telegram is covered by a stored hash. Bytes past the
+  /// end of the part (read ahead by the encryptor, never sent) pass as is.
+  Stream<List<int>> _recordAhead(
+    Stream<List<int>> data, {
+    required int offset,
+    required int end,
+    required void Function(List<Uint8List>) record,
+  }) async* {
+    final hashes = <Uint8List>[];
+    var pos = offset;
+    final buf = BytesBuilder(copy: true);
+    Future<Uint8List> flush() async {
+      final block = buf.takeBytes();
+      hashes.add(await _blockHash(block));
+      record(List.of(hashes));
+      return block;
+    }
+
+    await for (final b in data) {
+      var piece = b;
+      while (piece.isNotEmpty) {
+        if (pos >= end) {
+          yield piece;
+          break;
+        }
+        final room = inflightBlock - buf.length;
+        final inPart = end - pos;
+        final take = [
+          piece.length,
+          room,
+          inPart,
+        ].reduce((x, y) => x < y ? x : y);
+        buf.add(piece.sublist(0, take));
+        pos += take;
+        piece = piece.sublist(take);
+        if (buf.length == inflightBlock || pos == end) yield await flush();
+      }
+    }
+    if (buf.isNotEmpty) yield await flush();
+  }
+
+  Future<Uint8List> _blockHash(List<int> block) =>
+      engine.crypto.blake2bStream(Stream.value(block), key: engine.keys.dupKey);
+
+  /// SYNC-4.3-e: whether the first `hashes.length` blocks of part [part]
+  /// read now as they were recorded (read only on resume).
+  Future<bool> _sameBlocks(
+    LocalSource src,
+    int part,
+    int size,
+    List<Uint8List> hashes,
+  ) async {
+    if (hashes.isEmpty) return true; // nothing of it was streamed
+    if (src.length != size) return false;
+    const partBytes = ObjectFormat.chunksPerPart * ObjectFormat.chunkSize;
+    final offset = part * partBytes;
+    final end = offset + partBytes < size ? offset + partBytes : size;
+    final it = StreamIterator(src.open(offset));
+    final buf = BytesBuilder(copy: true);
+    var pos = offset;
+    var i = 0;
+    try {
+      while (i < hashes.length && await it.moveNext()) {
+        var piece = it.current;
+        while (piece.isNotEmpty && i < hashes.length) {
+          final blockEnd = offset + (i + 1) * inflightBlock < end
+              ? offset + (i + 1) * inflightBlock
+              : end;
+          final take = piece.length < blockEnd - pos
+              ? piece.length
+              : blockEnd - pos;
+          buf.add(piece.sublist(0, take));
+          pos += take;
+          piece = piece.sublist(take);
+          if (pos == blockEnd) {
+            if (!bytesEqual(await _blockHash(buf.takeBytes()), hashes[i])) {
+              return false;
+            }
+            i++;
+          }
+        }
+      }
+    } finally {
+      await it.cancel();
+    }
+    return i == hashes.length;
   }
 
   /// The part_hash of part [part] as encryption gives it now (encryption is
@@ -785,6 +913,10 @@ final class _CidTee {
     }
   }
 }
+
+/// SYNC-4.3-e: plaintext recorded per block before upload (16 MiB: about
+/// 125 small database writes per 2 GB part, bounded memory on phones).
+const int inflightBlock = 16 * 1024 * 1024;
 
 final class _SourceChanged implements Exception {
   const _SourceChanged();

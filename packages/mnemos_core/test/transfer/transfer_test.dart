@@ -23,6 +23,33 @@ final class CountingSource extends MemorySource {
   }
 }
 
+/// A channel that keeps every part attempt that reached the server, even
+/// when the send is then reported failed (SYNC-4.3-e).
+final class TapNet extends SimNet {
+  TapNet({super.seed});
+  final List<(String, Uint8List)> attempts = [];
+
+  @override
+  Future<SentMessage> sendPart(
+    String fileName,
+    int length,
+    Stream<List<int>> bytes, {
+    required Future<String> Function() caption,
+  }) {
+    final b = BytesBuilder();
+    final tapped = bytes.map((x) {
+      b.add(x);
+      return x;
+    });
+    Stream<List<int>> recorded() async* {
+      yield* tapped;
+      attempts.add((fileName, b.toBytes()));
+    }
+
+    return super.sendPart(fileName, length, recorded(), caption: caption);
+  }
+}
+
 void main() {
   setUpAll(initCrypto);
 
@@ -201,6 +228,73 @@ void main() {
     await a.settle();
     final o = objectRow(a, r!.objectId);
     expect(o['size'], 120000);
+  });
+
+  test('SYNC-4.3-e: a part that reached the server is never encrypted again '
+      'over a changed file with the same key and nonces (review B1)', () async {
+    final tap = TapNet(seed: 22);
+    final d = SimDevice(tap, 'T');
+    await d.run([register(d)]);
+    final src = CountingSource(file(300000, 9));
+    files['db'] = src;
+    FileTransfers mk() => FileTransfers(
+      engine: d.engine,
+      backend: tap,
+      scheduler: scheduler(),
+      sources: (k) => files[k],
+      sinks: (k, {required resumeAt}) async =>
+          sinks.putIfAbsent(k, MemorySink.new),
+      nowMs: () => clockMs,
+    );
+    final t = mk();
+    final id = t.enqueueUpload(assetKey: 'db', name: 'db.sqlite');
+    // The part is streamed to the server, then the send fails for good.
+    tap.injectFailure(const ChannelError(400, 'X'), op: 'sendPart');
+    await expectLater(t.runUpload(id), throwsA(isA<ChannelError>()));
+    expect(tap.attempts, hasLength(1));
+    // Edited in place, same size (a database, a VM image).
+    src.bytes = file(300000, 10);
+    final r = await mk().runUpload(id);
+    await d.settle();
+    expect(tap.attempts, hasLength(2));
+    final (n1, c1) = tap.attempts[0];
+    final (n2, c2) = tap.attempts[1];
+    // Same object header (object_id, nonce_prefix) ⇒ same bytes.
+    final h1 = c1.sublist(0, ObjectFormat.objectHeaderSize);
+    final h2 = c2.sublist(0, ObjectFormat.objectHeaderSize);
+    if (hexOf(h1) == hexOf(h2)) {
+      expect(c2, c1, reason: 'same key and nonces over other plaintext');
+    }
+    expect(n2, isNot(n1), reason: 'a changed file is a new object');
+    expect(hexOf(r!.objectId), isNot(n1.split('.').first));
+    d.dispose();
+  });
+
+  test('SYNC-4.3-e: an unchanged file resends the in-flight part as is',
+      () async {
+    final tap = TapNet(seed: 23);
+    final d = SimDevice(tap, 'T');
+    await d.run([register(d)]);
+    files['same'] = CountingSource(file(200000, 11));
+    FileTransfers mk() => FileTransfers(
+      engine: d.engine,
+      backend: tap,
+      scheduler: scheduler(),
+      sources: (k) => files[k],
+      sinks: (k, {required resumeAt}) async =>
+          sinks.putIfAbsent(k, MemorySink.new),
+      nowMs: () => clockMs,
+    );
+    final t = mk();
+    final id = t.enqueueUpload(assetKey: 'same', name: 'same.bin');
+    tap.injectFailure(const ChannelError(400, 'X'), op: 'sendPart');
+    await expectLater(t.runUpload(id), throwsA(isA<ChannelError>()));
+    await mk().runUpload(id);
+    await d.settle();
+    expect(tap.attempts, hasLength(2));
+    expect(tap.attempts[1].$1, tap.attempts[0].$1);
+    expect(tap.attempts[1].$2, tap.attempts[0].$2);
+    d.dispose();
   });
 
   test('a download goes on from the first segment not written', () async {
