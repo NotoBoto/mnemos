@@ -1,0 +1,147 @@
+// Side mouse buttons go back and forward through the app's history, like
+// in a browser (requirements 8.3; owner's decision 15.12.2026), and the
+// setting «Боковые кнопки мыши» turns them off.
+import 'package:flutter/gestures.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mnemos/src/app.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+
+import 'support.dart';
+
+GoRouter _router(WidgetTester tester) =>
+    ProviderScope.containerOf(tester.element(find.byType(MnemosApp)))
+        .read(routerProvider);
+
+String _at(WidgetTester tester) =>
+    _router(tester).routerDelegate.currentConfiguration.uri.toString();
+
+Future<void> _go(WidgetTester tester, String location) async {
+  _router(tester).go(location);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _mouse(WidgetTester tester, int buttons) async {
+  final g = await tester.createGesture(
+    kind: PointerDeviceKind.mouse,
+    buttons: buttons,
+  );
+  await g.down(tester.getCenter(find.byType(Scaffold).first));
+  await g.up();
+  await g.removePointer();
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('XButton1 goes back, XButton2 goes forward', (tester) async {
+    await pumpApp(tester, size: desktop, platform: UiPlatform.windows);
+    expect(_at(tester), '/photos');
+    await _go(tester, '/files');
+    await _go(tester, '/settings');
+    await _go(tester, '/about');
+
+    await _mouse(tester, kBackMouseButton);
+    expect(_at(tester), '/settings');
+    await _mouse(tester, kBackMouseButton);
+    expect(_at(tester), '/files');
+    await _mouse(tester, kForwardMouseButton);
+    expect(_at(tester), '/settings');
+    await _mouse(tester, kForwardMouseButton);
+    expect(_at(tester), '/about');
+    // Nothing further: stays.
+    await _mouse(tester, kForwardMouseButton);
+    expect(_at(tester), '/about');
+  });
+
+  testWidgets('a new place after «back» drops «forward»', (tester) async {
+    await pumpApp(tester, size: desktop, platform: UiPlatform.windows);
+    await _go(tester, '/files');
+    await _go(tester, '/settings');
+    await _mouse(tester, kBackMouseButton);
+    expect(_at(tester), '/files');
+    await _go(tester, '/shared');
+    await _mouse(tester, kForwardMouseButton);
+    expect(_at(tester), '/shared');
+    await _mouse(tester, kBackMouseButton);
+    expect(_at(tester), '/files');
+    await _mouse(tester, kBackMouseButton);
+    expect(_at(tester), '/photos');
+    // At the start: back does nothing.
+    await _mouse(tester, kBackMouseButton);
+    expect(_at(tester), '/photos');
+  });
+
+  testWidgets('navigation through the side panel is recorded too', (
+    tester,
+  ) async {
+    await pumpApp(tester, size: desktop, platform: UiPlatform.windows);
+    await tester.tap(find.byKey(const ValueKey('side-files')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('side-settings')));
+    await tester.pumpAndSettle();
+    expect(_at(tester), '/settings');
+    await _mouse(tester, kBackMouseButton);
+    expect(_at(tester), '/files');
+  });
+
+  testWidgets('the main button and touches do not navigate', (tester) async {
+    await pumpApp(tester, size: desktop, platform: UiPlatform.windows);
+    await _go(tester, '/files');
+    await _mouse(tester, kPrimaryMouseButton);
+    await _mouse(tester, kSecondaryMouseButton);
+    expect(_at(tester), '/files');
+  });
+
+  testWidgets('the setting turns the buttons off', (tester) async {
+    final store = await newStore();
+    await store.set('mouse_back_forward', false);
+    await pumpApp(
+      tester,
+      size: desktop,
+      platform: UiPlatform.windows,
+      store: store,
+    );
+    await _go(tester, '/files');
+    await _mouse(tester, kBackMouseButton);
+    expect(_at(tester), '/files');
+    // On again: works at once, with the history kept.
+    await store.set('mouse_back_forward', true);
+    await tester.pumpAndSettle();
+    await _mouse(tester, kBackMouseButton);
+    expect(_at(tester), '/photos');
+  });
+
+  testWidgets('the setting is on by default and only on a PC', (tester) async {
+    final d = settingsRegistry.firstWhere((d) => d.key == 'mouse_back_forward');
+    expect(d.defaultValue, isTrue);
+    expect(d.category, SettingCategory.interface);
+    expect(d.availableOn(UiPlatform.windows), isTrue);
+    expect(d.availableOn(UiPlatform.android), isFalse);
+    // A phone with a mouse: Android sends its own «back»; the app does not
+    // add a second one.
+    await pumpApp(tester, platform: UiPlatform.android);
+    await _go(tester, '/files');
+    await _mouse(tester, kBackMouseButton);
+    expect(_at(tester), '/files');
+  });
+
+  testWidgets('the history keeps the last 100 places', (tester) async {
+    await pumpApp(tester, size: desktop, platform: UiPlatform.windows);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(MnemosApp)),
+    );
+    final h = container.read(navigationHistoryProvider);
+    const places = ['/files', '/shared', '/transfers', '/photos'];
+    for (var i = 0; i < 120; i++) {
+      await _go(tester, places[i % places.length]);
+    }
+    var steps = 0;
+    while (h.back()) {
+      steps++;
+      await tester.pumpAndSettle();
+    }
+    expect(steps, 100);
+  });
+}

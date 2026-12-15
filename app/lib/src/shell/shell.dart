@@ -88,6 +88,7 @@ class AccountBannerArea extends ConsumerWidget {
             kind: n.kind,
             recheckHours: hours,
             appealLink: n.appealLink,
+            onOpenLink: ref.read(linkOpenerProvider),
           ),
         ),
         Expanded(child: child),

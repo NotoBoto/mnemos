@@ -306,6 +306,18 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     options: const ['always', 'destructive', 'never'],
     optionLabel: _opt,
   ),
+  // Requirements 8.3 (owner's decision 15.12.2026): XButton1/XButton2 go
+  // back and forward through the app's history, like in a browser.
+  SettingDef(
+    key: 'mouse_back_forward',
+    category: _C.interface,
+    kind: _K.toggle,
+    title: (l) => l.sMouseBackForward,
+    description: (l) => l.dMouseBackForward,
+    defaultValue: true,
+    platforms: const {_P.desktop},
+    ready: true,
+  ),
 
   // 3. Photos ----------------------------------------------------------------
   SettingDef(

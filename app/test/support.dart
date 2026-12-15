@@ -33,6 +33,7 @@ Future<SettingsStore> pumpApp(
   Size size = phone,
   UiPlatform platform = UiPlatform.android,
   SettingsStore? store,
+  LinkOpener? openLink,
 }) async {
   tester.view
     ..physicalSize = size
@@ -49,6 +50,7 @@ Future<SettingsStore> pumpApp(
         platformProvider.overrideWithValue(platform),
         diagnosticsProvider.overrideWith((ref) async => fakeDiagnostics),
         wallpaperAccentProvider.overrideWith((ref) async => null),
+        linkOpenerProvider.overrideWithValue(openLink ?? (_) async => true),
       ],
       child: const MnemosApp(),
     ),

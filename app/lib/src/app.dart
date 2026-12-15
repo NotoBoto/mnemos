@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import 'app_shortcuts.dart';
+import 'navigation_history.dart';
 import 'providers.dart';
 import 'router.dart';
 
@@ -12,6 +13,13 @@ final routerProvider = Provider<GoRouter>((ref) {
   final r = buildRouter(ref);
   ref.onDispose(r.dispose);
   return r;
+});
+
+/// Back and forward for the side mouse buttons (requirements 8.3).
+final navigationHistoryProvider = Provider<NavigationHistory>((ref) {
+  final h = NavigationHistory(ref.watch(routerProvider));
+  ref.onDispose(h.dispose);
+  return h;
 });
 
 class MnemosApp extends ConsumerWidget {
@@ -96,12 +104,18 @@ class MnemosApp extends ConsumerWidget {
               textScaler: _ScaledTextScaler(mq.textScaler, scale),
               disableAnimations: mq.disableAnimations || !animations,
             ),
-            child: _AppActions(
-              router: router,
-              child: PhysicalShortcuts(
-                platform: platform,
-                bindings: appBindings,
-                child: child!,
+            child: MouseBackForward(
+              history: ref.read(navigationHistoryProvider),
+              enabled:
+                  platform.isDesktop &&
+                  store.value('mouse_back_forward') == true,
+              child: _AppActions(
+                router: router,
+                child: PhysicalShortcuts(
+                  platform: platform,
+                  bindings: appBindings,
+                  child: child!,
+                ),
               ),
             ),
           );

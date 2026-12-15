@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'diagnostics.dart';
 
@@ -32,3 +33,14 @@ final wallpaperAccentProvider = FutureProvider<Color?>((ref) async {
 final diagnosticsProvider = FutureProvider<Diagnostics>(
   (ref) => Diagnostics.run(),
 );
+
+/// Opens a link outside the app (owner's decision 15.12.2026: ＠SpamBot and
+/// the appeal link of a frozen account). Only `https` links: the appeal
+/// link comes from Telegram and is not trusted to be anything else.
+final linkOpenerProvider = Provider<LinkOpener>((ref) => openExternalLink);
+
+Future<bool> openExternalLink(String url) async {
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return false;
+  return launchUrl(uri, mode: LaunchMode.externalApplication);
+}
