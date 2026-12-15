@@ -42,7 +42,23 @@ Copy-Item (Join-Path $PSScriptRoot 'DESIGNER_NOTES.md') (Join-Path $Out 'README.
 $zip = Join-Path (Split-Path $Out) "mnemos-design-catalog-$(Split-Path $Out -Leaf).zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path (Join-Path $Out '*') -DestinationPath $zip
+# The light version, to send to a phone: index-lite.html and its files.
+$liteDir = Join-Path ([IO.Path]::GetTempPath()) "mnemos-design-catalog-lite"
+if (Test-Path $liteDir) { Remove-Item -Recurse -Force $liteDir }
+New-Item -ItemType Directory -Force $liteDir | Out-Null
+Copy-Item (Join-Path $Out 'index-lite.html') (Join-Path $liteDir 'index.html')
+Copy-Item (Join-Path $Out 'README.md') $liteDir
+foreach ($f in Get-Content (Join-Path $Out 'lite-files.txt')) {
+    $dest = Join-Path $liteDir $f
+    New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+    Copy-Item (Join-Path $Out $f) $dest
+}
+$liteZip = Join-Path (Split-Path $Out) "mnemos-design-catalog-$(Split-Path $Out -Leaf)-lite.zip"
+if (Test-Path $liteZip) { Remove-Item -Force $liteZip }
+Compress-Archive -Path (Join-Path $liteDir '*') -DestinationPath $liteZip
+Remove-Item -Recurse -Force $liteDir
 $count = (Get-ChildItem $screens -Filter *.png).Count
 Write-Output "Catalog: $Out ($count shots)"
 Write-Output "Gallery: $(Join-Path $Out 'index.html')"
-Write-Output "Zip:     $zip"
+Write-Output "Zip:     $zip ($([math]::Round((Get-Item $zip).Length / 1MB)) MB)"
+Write-Output "Lite:    $liteZip ($([math]::Round((Get-Item $liteZip).Length / 1MB)) MB)"

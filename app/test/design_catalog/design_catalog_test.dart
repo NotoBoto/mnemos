@@ -314,10 +314,35 @@ void main() {
         Platform.environment['MNEMOS_DESIGN_CATALOG_DATE'] ??
         DateTime.now().toIso8601String().substring(0, 10);
     File('$out/index.html').writeAsStringSync(galleryHtml(shots, date: date));
+    // The light catalog (to send to a phone): font 100 %, Russian, one
+    // device of each kind, live shots.
+    final lite = [
+      for (final s in shots)
+        if (s.matrix == 'Живые снимки' ||
+            (s.font == 100 &&
+                s.lang == 'ru' &&
+                s.theme == 'mnemosyne' &&
+                (s.matrix == Matrix.base.label ||
+                    (s.matrix == Matrix.sizes.label && s.device == 'tablet'))))
+          s,
+    ];
+    File(
+      '$out/index-lite.html',
+    ).writeAsStringSync(galleryHtml(lite, date: '$date, облегчённая версия'));
+    File('$out/lite-files.txt')
+        .writeAsStringSync([for (final s in lite) s.file].join('\n'));
   });
 
   if (out == null) {
-    test('design catalog (set MNEMOS_DESIGN_CATALOG)', () {}, skip: true);
+    // In CI: a smoke run of a few scenes, nothing written, so a change
+    // of the app that breaks the catalog shows up early.
+    for (final (v, scene) in smokePlan()) {
+      testWidgets('catalog smoke: ${v.fileName(scene.id, null)}', (
+        tester,
+      ) async {
+        await _render(tester, v, scene, null);
+      });
+    }
     return;
   }
   for (final (v, scene) in catalogPlan()) {
@@ -327,11 +352,27 @@ void main() {
   }
 }
 
+/// Three scenes that go through navigation, a dialog and the banner on
+/// both kinds of device.
+List<(Variant, Scene)> smokePlan() => [
+  (
+    const Variant(Matrix.base, Device.phone, 'dark'),
+    _scene('settings-appearance'),
+  ),
+  (const Variant(Matrix.base, Device.pc, 'light'), _scene('dialog-export')),
+  (
+    const Variant(Matrix.base, Device.phone, 'light'),
+    _scene('notice-frozen-appeal'),
+  ),
+];
+
+Scene _scene(String id) => allScenes.firstWhere((s) => s.id == id);
+
 Future<void> _render(
   WidgetTester tester,
   Variant v,
   Scene scene,
-  String out,
+  String? out,
 ) async {
   final d = v.device;
   debugDefaultTargetPlatformOverride = d.target;
@@ -422,6 +463,7 @@ Future<void> _render(
       );
     }
 
+    if (out == null) return; // smoke run: the scene works, no pictures
     final list = v.parts && scene.parts ? _mainList(tester) : null;
     if (list == null) {
       await shot(null);
