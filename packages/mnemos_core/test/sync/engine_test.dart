@@ -9,7 +9,13 @@ import '../support/crypto_env.dart';
 import '../support/sync_sim.dart';
 
 /// Seals [record] like a device would (for hand-made records in tests).
-String sealRecord(SimNet net, KeyRing ring, JournalRecord record, {int? kv}) {
+String sealRecord(
+  SimNet net,
+  KeyRing ring,
+  JournalRecord record, {
+  int? kv,
+  int epoch = 0,
+}) {
   final v = kv ?? ring.currentVersion;
   return envelopeToText(
     EnvelopeFormat.journalPrefix,
@@ -18,7 +24,7 @@ String sealRecord(SimNet net, KeyRing ring, JournalRecord record, {int? kv}) {
       key: ring.journalKey(v),
       keyVersion: v,
       plaintext: padJournalPayload(encodeRecordPayload(record)),
-      ad: EnvelopeCodec.journalAd(v, net.storageId, 0),
+      ad: EnvelopeCodec.journalAd(v, net.storageId, epoch),
     ),
   );
 }
@@ -41,6 +47,51 @@ void main() {
   tearDown(() {
     a.dispose();
     b.dispose();
+  });
+
+  group('CRYPTO-6-d channel epoch in the journal AD', () {
+    var seq = 100;
+    int post(List<KnownOp> ops, int epoch) => net.post(
+      sealRecord(
+        net,
+        b.ring,
+        JournalRecord(dev: b.deviceId, seq: seq++, at: 0, ops: ops),
+        epoch: epoch,
+      ),
+    );
+    KnownOp sw(int epoch) => KnownOp('channel.switch', {
+      'epoch': epoch,
+      'storage_id': net.storageId,
+      'from_upto_msg': 0,
+      'snapshot_object': net.id(),
+      'state_hash': net.bytes(32),
+    });
+
+    test('ATTACK a record of another epoch is not authentic', () async {
+      final w = a.engine.integrityWarnings;
+      post([folder(net.id(), null, 'from epoch 1')], 1);
+      post([folder(net.id(), null, 'from epoch 2')], 2);
+      await a.pull();
+      expect(a.engine.integrityWarnings, w + 2);
+      expect(liveNodes(a.engine.sql), isEmpty);
+      expect(a.engine.channelEpoch, 0);
+    });
+
+    test(
+      'E + 1 opens only with channel.switch to E + 1; then E is foreign',
+      () async {
+        post([sw(2)], 1); // switch to another epoch: not accepted
+        await a.pull();
+        expect(a.engine.channelEpoch, 0);
+        post([sw(1)], 1);
+        await a.pull();
+        expect(a.engine.channelEpoch, 1);
+        post([folder(net.id(), null, 'old epoch copy')], 0);
+        post([folder(net.id(), null, 'new epoch')], 1);
+        await a.pull();
+        expect(liveNodes(a.engine.sql).keys, ['new epoch']);
+      },
+    );
   });
 
   group('one record in flight (SYNC-4.1-c)', () {

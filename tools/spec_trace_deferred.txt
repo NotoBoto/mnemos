@@ -6,6 +6,4 @@ CRYPTO-10-a stage 3b — device key storage, strict mode and app lock live in th
 CRYPTO-11-a stage 6a — same FK only for files shared unchanged (sharing flows)
 SYNC-13-b stage 3b — channel checks (auto-delete, protected content, rights) come with connecting an existing channel
 CRYPTO-4.3-f stage 2 review fixes, PR 2 — login candidates and keys.bin acceptance come with the password and rotation flows
-CRYPTO-6-d stage 2 review fixes, PR 2 — channel epoch in the journal AD (v1 format change)
-CRYPTO-7-d stage 2 review fixes, PR 2 — caption padding to 700 bytes (v1 format change)
 SYNC-4.4-b stage 2 review fixes, PR 2 — an unreadable journal block stops apply (v1 rule change)
