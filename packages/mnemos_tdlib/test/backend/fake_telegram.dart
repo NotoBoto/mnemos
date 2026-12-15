@@ -5,16 +5,25 @@ import 'dart:typed_data';
 
 import 'package:mnemos_tdlib/mnemos_tdlib.dart';
 
+import 'td_schema.dart';
+
 /// A tiny Telegram behind the tdjson interface: one channel, its messages
 /// and files, answering the requests [TdlibChannelBackend] makes the way
 /// TDLib 1.8.71 does (temporary ids, `updateMessageSendSucceeded`,
 /// `getChatHistory` offsets, file parts).
+///
+/// Every request is first checked against the TDLib 1.8.71 schema
+/// ([TdSchema], `td_api_excerpt.tl`); one TDLib would not take is answered
+/// with error 400 and kept in [schemaErrors].
 final class FakeTelegram implements TdJsonApi, TdEventSource {
   FakeTelegram({this.chatId = -1001});
 
   final int chatId;
   final _events = StreamController<Map<String, dynamic>>();
   final requests = <Map<String, dynamic>>[];
+
+  /// Requests refused by the schema check, with the reason.
+  final schemaErrors = <String>[];
 
   /// Messages of the channel by id; ids grow by 1 << 20 like TDLib's.
   final messages = <int, Map<String, dynamic>>{};
@@ -82,7 +91,11 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
     final extra = r['@extra'];
     Map<String, dynamic> answer;
     final queued = faults[r['@type']];
-    if (queued != null && queued.isNotEmpty) {
+    final wrong = TdSchema.excerpt().check(r);
+    if (wrong != null) {
+      schemaErrors.add(wrong);
+      answer = {'@type': 'error', 'code': 400, 'message': 'schema: $wrong'};
+    } else if (queued != null && queued.isNotEmpty) {
       answer = {'@type': 'error', ...queued.removeAt(0)};
     } else {
       try {
@@ -116,8 +129,11 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
       case 'inputMessageText':
         return {'@type': 'messageText', 'text': input['text']};
       case 'inputMessageDocument':
-        final path =
-            (input['document'] as Map<String, dynamic>)['path'] as String;
+        // inputMessageDocument → inputDocument → inputFileLocal.
+        final file =
+            (input['document'] as Map<String, dynamic>)['document']
+                as Map<String, dynamic>;
+        final path = file['path'] as String;
         uploadedPaths.add(path);
         final bytes = File(path).readAsBytesSync();
         final fileId = _nextFile++;
@@ -282,7 +298,7 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
         final offset = r['offset'] as int;
         final count = r['count'] as int;
         return {
-          '@type': 'filePart',
+          '@type': 'data',
           'data': base64.encode(
             file.sublist(offset, (offset + count).clamp(0, file.length)),
           ),

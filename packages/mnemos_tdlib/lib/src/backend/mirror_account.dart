@@ -134,7 +134,6 @@ final class MirrorAccount {
         'member_id': _member(mainUserId),
         'status': {
           '@type': 'chatMemberStatusAdministrator',
-          'custom_title': '',
           'can_be_edited': true,
           'rights': postOnlyRights,
         },

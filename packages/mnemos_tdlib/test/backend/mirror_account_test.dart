@@ -25,6 +25,8 @@ void main() {
   });
 
   tearDown(() async {
+    // Every request had the shape TDLib 1.8.71 takes (td_schema.dart).
+    expect(tg.schemaErrors, isEmpty);
     if (!client.isClosed) await client.close();
     await td.dispose();
   });

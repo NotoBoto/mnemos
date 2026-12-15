@@ -29,6 +29,8 @@ void main() {
   });
 
   tearDown(() async {
+    // Every request had the shape TDLib 1.8.71 takes (td_schema.dart).
+    expect(tg.schemaErrors, isEmpty);
     await backend.close();
     await td.dispose();
     await temp.delete(recursive: true);
@@ -50,7 +52,11 @@ void main() {
     expect(d.id, 2 << 20);
     final sent = tg.requests.where((r) => r['@type'] == 'sendMessage').last;
     final content = sent['input_message_content'] as Map<String, dynamic>;
-    expect(content['disable_content_type_detection'], isTrue);
+    // TDLib 1.8.71: inputMessageDocument → inputDocument → inputFileLocal.
+    final document = content['document'] as Map<String, dynamic>;
+    expect(document['@type'], 'inputDocument');
+    expect(document['disable_content_type_detection'], isTrue);
+    expect((document['document'] as Map)['@type'], 'inputFileLocal');
     expect((content['caption'] as Map)['text'], 'cap');
 
     final entries = await backend.getMessages([t.id, d.id, 999]);

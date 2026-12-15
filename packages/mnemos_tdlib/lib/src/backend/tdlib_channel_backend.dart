@@ -219,10 +219,17 @@ final class TdlibChannelBackend
     }
   }
 
+  /// TDLib 1.8.71: the file and its options sit in an `inputDocument`
+  /// (an `inputFileLocal` right in `document` is read as an empty
+  /// `inputDocument`: «InputFile is not specified»). Checked against
+  /// `td_api.tl` in the tests (test/backend/td_schema.dart).
   static TdObject _document(File file, String? caption) => {
     '@type': 'inputMessageDocument',
-    'document': {'@type': 'inputFileLocal', 'path': file.path},
-    'disable_content_type_detection': true,
+    'document': {
+      '@type': 'inputDocument',
+      'document': {'@type': 'inputFileLocal', 'path': file.path},
+      'disable_content_type_detection': true,
+    },
     if (caption != null) 'caption': _text(caption),
   };
 
