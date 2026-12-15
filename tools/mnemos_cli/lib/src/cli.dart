@@ -540,6 +540,10 @@ final class _Run {
     final errors = <String>[];
     final sub = host.events.listen((ev) {
       if (ev is HostError) errors.add(ev.kind);
+      // SYNC-13-c: writes wait on this device; reading goes on.
+      if (ev is AccountStateChanged && ev.status != AccountStatus.ok) {
+        errors.add('Telegram account ${ev.status.name}: writes wait here');
+      }
       if (ev is SyncStopped) errors.add('sync stopped: ${ev.reason}');
       if (ev is ChannelOutdated) {
         errors.add('the storage moved to a newer channel; use that one');

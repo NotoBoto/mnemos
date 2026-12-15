@@ -180,6 +180,9 @@ void main() {
       expect(of(401, 'AUTH_KEY_UNREGISTERED'), isA<SessionEnded>());
       expect(of(401, 'SESSION_REVOKED'), isA<SessionEnded>());
       expect(of(401, 'Unauthorized'), isA<SessionEnded>());
+      // Another user deactivated, a lowercase word, a file name: no.
+      expect(of(400, 'INPUT_USER_DEACTIVATED'), isA<ChannelError>());
+      expect(of(400, 'path /tmp/frozen_pizza.jpg'), isA<ChannelError>());
       // Not account problems.
       expect(of(429, 'FLOOD_WAIT_7'), isA<FloodWait>());
       expect(of(400, 'MEDIA_EMPTY'), isA<ChannelError>());
@@ -246,6 +249,17 @@ void main() {
       expect(early.status, AccountStatus.frozen);
       expect(early.appealLink, isNull);
       await second.close();
+      // A lift before a backend opened is passed on as well.
+      tg.push({'@type': 'updateFreezeState', 'is_frozen': false});
+      await Future<void>.delayed(Duration.zero);
+      final third = TdlibChannelBackend(
+        client,
+        chatId: tg.chatId,
+        tempDir: backend.tempDir,
+        ownsClient: false,
+      );
+      expect((await third.accountSignals.first).status, AccountStatus.ok);
+      await third.close();
     });
 
     test(

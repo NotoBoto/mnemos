@@ -140,31 +140,35 @@ class AccountBanner extends StatelessWidget {
     final l = MnemosL10n.of(context);
     final s = Theme.of(context).colorScheme;
     final t = AccountNoticeText.of(l, kind);
-    return Material(
-      color: s.errorContainer,
-      child: SafeArea(
-        bottom: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-          child: Row(
-            children: [
-              Icon(Icons.report_outlined, color: s.onErrorContainer),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  t.title,
-                  style: TextStyle(color: s.onErrorContainer),
+    // Announced when it appears (screen readers, 8.7).
+    return Semantics(
+      liveRegion: true,
+      child: Material(
+        color: s.errorContainer,
+        child: SafeArea(
+          bottom: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+            child: Row(
+              children: [
+                Icon(Icons.report_outlined, color: s.onErrorContainer),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    t.title,
+                    style: TextStyle(color: s.onErrorContainer),
+                  ),
                 ),
-              ),
-              TextButton(
-                key: const ValueKey('account-details'),
-                style: TextButton.styleFrom(
-                  foregroundColor: s.onErrorContainer,
+                TextButton(
+                  key: const ValueKey('account-details'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: s.onErrorContainer,
+                  ),
+                  onPressed: onDetails,
+                  child: Text(l.accDetails),
                 ),
-                onPressed: onDetails,
-                child: Text(l.accDetails),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

@@ -277,10 +277,18 @@ final class MaintenanceSchedule {
 
 /// Result of [Profile.reportLostDevice].
 final class LostDeviceReport {
-  const LostDeviceReport({required this.sessions, required this.rotateMainKey});
+  const LostDeviceReport({
+    required this.sessions,
+    required this.rotateMainKey,
+    this.retirePending = false,
+  });
 
   /// Other Mnemos sessions of the account: candidates to end.
   final List<AccountSession> sessions;
+
+  /// SYNC-13-c: `device.retire` waits on this device (the account is
+  /// restricted); it goes out once the restriction is lifted.
+  final bool retirePending;
 
   /// Offer «сменить главный ключ»: the lost device holds the main key.
   final bool rotateMainKey;
@@ -610,9 +618,6 @@ final class Profile {
   }
 
   static String _errorKind(Object e) => switch (e) {
-    AccountRestricted() => 'account_restricted',
-    AccountGone() => 'account_gone',
-    SessionEnded() => 'session_ended',
     FloodWait() => 'flood_wait',
     NetworkError() => 'network',
     ChannelNotFound() => 'not_found',
@@ -698,7 +703,13 @@ final class Profile {
     // only in the maintenance window (its local original may be gone).
     if (!_closed) transfers.requeueLost();
     if (!_closed) await _checkRollback(probes);
-    if (!_closed) await _resolveRotation();
+    if (!_closed) {
+      try {
+        await _resolveRotation();
+      } on AccountProblem {
+        // SYNC-13-c: the pin waits for the next probe; still remembered.
+      }
+    }
     _askPassword();
     if (!_retiredShown && engine.retired) {
       _retiredShown = true;
@@ -1182,12 +1193,16 @@ final class Profile {
       }
       engine.keys.switchCurrent(v);
       engine.acceptedKeys = AcceptedKeys(hash: hash, keyVersion: v);
-      forget();
       _passwordAsked = false;
+      // SYNC-13-c: the pin is a write; the rotation stays remembered until
+      // it is done (pinning again is harmless).
+      if (!guard.mayWrite) return true;
       await scheduler.request(() => backend.setPinned(msg, pinned: true));
-    } else {
       forget();
+    } else {
+      if (!guard.mayWrite) return false;
       await scheduler.request(() => backend.deleteMessages([msg]));
+      forget();
       _askPassword();
     }
     return true;
@@ -1501,10 +1516,15 @@ final class Profile {
   }
 
   /// Sends queued operations now and waits until they are confirmed.
+  /// SYNC-13-c: throws [AccountProblem] when the account holds them (they
+  /// stay queued and go out after the restriction is lifted).
   Future<void> flush() async {
     _flushTimer?.cancel();
     _flushTimer = null;
     await sync();
+    if (guard.status != AccountStatus.ok && engine.pendingOps().isNotEmpty) {
+      throw guard.heldError();
+    }
   }
 
   Uint8List _newId() => newUuidV7(host.crypto, host.nowMs());
@@ -1810,8 +1830,16 @@ final class Profile {
       throw ArgumentError('this device cannot retire itself');
     }
     _queue([maintenance.retireOp(deviceId)]);
-    await flush();
-    log?.info('device retired', const {});
+    var retirePending = false;
+    try {
+      await flush();
+    } on AccountRestricted {
+      retirePending = true; // SYNC-13-c: sessions may still be ended
+    }
+    log?.info(
+      retirePending ? 'device retire held' : 'device retired',
+      const {},
+    );
     final b = config.backend;
     final sessions = b is AccountSessions
         ? [
@@ -1823,7 +1851,11 @@ final class Profile {
                 s,
           ]
         : const <AccountSession>[];
-    return LostDeviceReport(sessions: sessions, rotateMainKey: true);
+    return LostDeviceReport(
+      sessions: sessions,
+      rotateMainKey: true,
+      retirePending: retirePending,
+    );
   }
 
   /// Ends a Telegram session chosen by the user (7.5, step 1).
@@ -1919,7 +1951,13 @@ final class Profile {
         store: store,
         mirrorId: mirrorId,
       );
-      final run = await copier.run(maxBlocks: maxBlocks);
+      final MirrorRun run;
+      try {
+        run = await copier.run(maxBlocks: maxBlocks);
+      } on AccountProblem catch (e) {
+        guard.observe(e); // a write into the mirror channel was refused
+        rethrow;
+      }
       // SYNC-12.1-c: `mirror.seen` says the mirror holds the channel up to
       // there and nothing more; sent only when every removal it allows is
       // done (a rotation completes on it).
@@ -1930,7 +1968,11 @@ final class Profile {
       );
       if (seen != null) {
         _queue([seen]);
-        await flush();
+        try {
+          await flush();
+        } on AccountRestricted {
+          // SYNC-13-c: `mirror.seen` waits with the other held records.
+        }
       }
       return run;
     } finally {

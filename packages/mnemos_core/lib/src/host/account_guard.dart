@@ -25,15 +25,20 @@ final class AccountGuard implements ChannelBackend {
   AccountGuard(
     this.inner, {
     required this.nowMs,
-    this.recheck = defaultRestrictionRecheck,
+    this._recheck = defaultRestrictionRecheck,
   });
 
   final ChannelBackend inner;
   final int Function() nowMs;
 
   /// How long after the last probe the next one may go (setting
-  /// `restriction_recheck_hours`).
-  Duration recheck;
+  /// `restriction_recheck_hours`); never less than [minRecheck].
+  Duration get recheck => _recheck < minRecheck ? minRecheck : _recheck;
+  set recheck(Duration d) => _recheck = d;
+  Duration _recheck;
+
+  /// Telegram is never probed more often than this, whatever is asked.
+  static const minRecheck = Duration(hours: 1);
 
   /// Called after [status] changed (with the status before), and after a
   /// probe time was stored ([onSaved]): the profile stores [toMap] locally.
@@ -87,15 +92,20 @@ final class AccountGuard implements ChannelBackend {
 
   /// Restores [toMap]. A gone account or an ended session is not kept: a
   /// profile opened again runs on a new session (SYNC-13-c).
+  /// Damaged data reads as "fine" (the next write asks Telegram once); a
+  /// probe time in the future (a clock set back) counts as now.
   void restore(Object? saved) {
     if (saved is! Map) return;
     final s = AccountStatus.values
         .where((v) => v.name == saved['s'])
         .firstOrNull;
     if (s == null || !s.restricted) return;
+    final p = saved['p'];
+    final l = saved['l'];
+    final now = nowMs();
     _status = s;
-    _probeAtMs = (saved['p'] as int?) ?? 0;
-    _appealLink = saved['l'] as String?;
+    _probeAtMs = p is int ? (p > now ? now : p) : now;
+    _appealLink = s == AccountStatus.frozen && l is String ? l : null;
   }
 
   /// Starts following the signals of the backend, if it has them.
@@ -116,11 +126,17 @@ final class AccountGuard implements ChannelBackend {
         // by a probe.
         if (_status == AccountStatus.frozen) _set(AccountStatus.ok);
       case AccountStatus.frozen:
-        if (!_status.dead) _set(AccountStatus.frozen, link: s.appealLink);
+        _set(AccountStatus.frozen, link: s.appealLink);
+      case AccountStatus.spam:
+        if (_status != AccountStatus.frozen) _set(AccountStatus.spam);
       case final other:
         _set(other);
     }
   }
+
+  /// An account problem met outside the guard (a write into a mirror
+  /// channel through another backend).
+  void observe(AccountProblem e) => _observe(e);
 
   void _observe(AccountProblem e) {
     switch (e) {
@@ -138,6 +154,9 @@ final class AccountGuard implements ChannelBackend {
 
   void _set(AccountStatus s, {String? link}) {
     final before = _status;
+    // A dead session stays dead until the profile opens again (a late
+    // answer of a request in flight does not reopen it).
+    if (before.dead && !s.dead) return;
     if (s.restricted && !before.restricted) {
       // The refused request counts as the first probe.
       _probeAtMs = nowMs();
@@ -172,6 +191,14 @@ final class AccountGuard implements ChannelBackend {
         onSaved?.call();
         rethrow;
       } on NetworkError {
+        _probeAtMs = before;
+        onSaved?.call();
+        rethrow;
+      } on ChannelException {
+        rethrow; // Telegram answered: the probe counts
+      } catch (_) {
+        // Failed on the device before Telegram answered (the file changed,
+        // a temporary file): no probe.
         _probeAtMs = before;
         onSaved?.call();
         rethrow;

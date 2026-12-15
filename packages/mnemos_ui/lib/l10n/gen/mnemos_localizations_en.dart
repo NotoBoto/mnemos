@@ -1308,7 +1308,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get accFrozenTodo =>
-      'Appeal in Telegram, with the link below or through @SpamBot. Without an appeal Telegram may delete the account: save what matters to a disk (export or mirror).';
+      'Appeal in Telegram, with the link below or through @SpamBot. Without an appeal Telegram may delete the account: save what matters to a disk (export or a disk mirror).';
 
   @override
   String get accGoneTodo =>

@@ -105,6 +105,10 @@ void main() {
       batchDelay: Duration.zero,
       log: log,
       restrictionRecheck: recheck,
+      loginKeys: AcceptedKeys(
+        hash: s.keysHash,
+        keyVersion: s.keys.currentVersion,
+      ),
     ),
   );
 
@@ -135,7 +139,7 @@ void main() {
       channel.restrict(RestrictionKind.spam);
       var w = writes(channel);
       a.rename('Docs/old.bin', 'kept.bin');
-      await a.flush();
+      await expectLater(a.flush(), throwsA(isA<AccountRestricted>()));
       final data = patternBytes(1500 * 1024, 2);
       files['new'] = MemorySource(data);
       a.putFile('new', 'Docs/new.bin');
@@ -159,7 +163,7 @@ void main() {
         await settle();
       }
       a.mkdirs('More');
-      await a.flush();
+      await expectLater(a.flush(), throwsA(isA<AccountRestricted>()));
       expect(writes(channel), w);
       expect(a.engine.appliedUpto, greaterThanOrEqualTo(other));
       expect(a.engine.pendingOps(), isNotEmpty);
@@ -218,7 +222,7 @@ void main() {
     expect(frozen.status, AccountStatus.frozen);
     expect(frozen.appealLink, baits[8]);
     a.mkdirs('Held');
-    await a.flush();
+    await expectLater(a.flush(), throwsA(isA<AccountRestricted>()));
     expect(writes(channel), w);
     expect(a.engine.pendingOps(), isNotEmpty);
 
@@ -242,7 +246,7 @@ void main() {
     await a.flush();
     channel.restrict(RestrictionKind.spam);
     a.mkdirs('x');
-    await a.flush();
+    await expectLater(a.flush(), throwsA(isA<AccountRestricted>()));
     expect(a.accountStatus, AccountStatus.spam);
 
     // 6 h later the probe starts and the process "dies" inside it.
@@ -253,6 +257,10 @@ void main() {
     final storedAtCrash = crashing.storedProbe!;
     expect(storedAtCrash, nowMs); // stored before the request
     await host.closeProfile('A');
+    // The process died there: the database is as it was at that moment.
+    dbA.execute("UPDATE sync_state SET value = ? WHERE key = 'account_state'", [
+      crashing.storedRaw,
+    ]);
 
     // Restart with the same database on a new client: still restricted,
     // the UI hears it, and no write goes out within the recheck time.
@@ -275,7 +283,7 @@ void main() {
         batchDelay: Duration.zero,
       ),
     );
-    await a2.flush();
+    await expectLater(a2.flush(), throwsA(isA<AccountRestricted>()));
     await settle();
     expect(states(), [AccountStatus.spam]);
     expect(writes(c2), 0);
@@ -284,11 +292,11 @@ void main() {
     // A device with an old copy of the database (no restriction known):
     // its first write reaches Telegram once, then it holds too.
     final b = await open('B', await join(c2), on: c2);
-    await b.flush();
+    await expectLater(b.flush(), throwsA(isA<AccountRestricted>()));
     expect(writes(c2), 1);
-    await b.flush();
+    await expectLater(b.flush(), throwsA(isA<AccountRestricted>()));
     b.mkdirs('z');
-    await b.flush();
+    await expectLater(b.flush(), throwsA(isA<AccountRestricted>()));
     expect(writes(c2), 1);
     expect(b.accountStatus, AccountStatus.spam);
   });
@@ -300,7 +308,7 @@ void main() {
     await a.flush();
     channel.restrict(RestrictionKind.spam);
     a.mkdirs('x');
-    await a.flush();
+    await expectLater(a.flush(), throwsA(isA<AccountRestricted>()));
     channel.lift();
     nowMs += 6 * hour;
     // The probe meets a broken connection (after the scheduler's retries).
@@ -364,7 +372,7 @@ void main() {
     await a.flush();
     channel.restrict(RestrictionKind.spam);
     a.mkdirs('x');
-    await a.flush();
+    await expectLater(a.flush(), throwsA(isA<AccountRestricted>()));
     final w = writes(channel);
     await expectLater(
       a.backend.sendDocument('keys.bin', Uint8List(3)),
@@ -409,12 +417,136 @@ void main() {
     await a.flush();
     channel.restrict(RestrictionKind.spam);
     a.mkdirs('x');
-    await a.flush();
+    await expectLater(a.flush(), throwsA(isA<AccountRestricted>()));
     final w = writes(channel);
     expect(await a.runMaintenance(unmeteredOrPc: true), isEmpty);
     await expectLater(a.snapshotNow(), throwsA(isA<AccountRestricted>()));
     expect(await a.compactNow(), isFalse);
     expect(writes(channel), w);
+  });
+
+  test('SYNC-13-c (review M2): a rotation decided while restricted is kept '
+      'until its pin can be written; nothing of it is forgotten', () async {
+    final s = await create();
+    s.recoveryKey!.dispose();
+    final a = await open('A', s);
+    await a.flush();
+    // The pin of the new keys.bin is refused: the account got restricted.
+    channel.injectFailure(
+      const AccountRestricted(RestrictionKind.spam, 'USER_RESTRICTED'),
+      op: 'pin',
+    );
+    final r = await a.rotate(
+      pw('another good password'),
+      keysService: fastKeys(),
+    );
+    r.recoveryKey?.dispose();
+    expect(a.accountStatus, AccountStatus.spam);
+    expect(a.rotationPending, isTrue);
+    expect(a.engine.keyVersion, 2);
+    final pins = channel.pinned.length;
+    await a.sync();
+    expect(a.rotationPending, isTrue);
+    // Lifted: the next probe pins it and only then forgets.
+    channel.lift();
+    nowMs += 6 * hour;
+    a.mkdirs('probe');
+    await a.flush();
+    await a.sync();
+    expect(a.accountStatus, AccountStatus.ok);
+    expect(a.rotationPending, isFalse);
+    expect(channel.pinned.length, greaterThanOrEqualTo(pins));
+  });
+
+  test('SYNC-13-c: a mirror into a channel is refused while restricted, a '
+      'refused copy restricts the profile; a lost device report says the '
+      'retire waits', () async {
+    final s = await create();
+    final a = await open('A', s);
+    await a.flush();
+    final mirror = InMemoryChannelBackend(random: null, chatId: -1003);
+    channel.peers[mirror.chatId] = mirror;
+    final mid = await a.setMirror(
+      kind: MirrorKinds.account,
+      enabled: true,
+      target: cborEncode({'chat': mirror.chatId}),
+    );
+    ChannelMirrorStore store() => ChannelMirrorStore(
+      mirror: mirror,
+      source: a.backend,
+      mirrorChatId: mirror.chatId,
+    );
+    // The copy is refused by Telegram (the source is the guarded backend).
+    channel.injectFailure(
+      const AccountRestricted(RestrictionKind.spam, 'PEER_FLOOD'),
+      op: 'copy',
+    );
+    await expectLater(
+      a.runMirror(mid, store()),
+      throwsA(isA<AccountRestricted>()),
+    );
+    expect(a.accountStatus, AccountStatus.spam);
+    final copies = channel.calls['copy'];
+    await expectLater(
+      a.runMirror(mid, store()),
+      throwsA(isA<AccountRestricted>()),
+    );
+    expect(channel.calls['copy'], copies);
+
+    final report = await a.reportLostDevice(crypto.randomBytes(16));
+    expect(report.retirePending, isTrue);
+    expect(a.engine.pendingOps().map((o) => o.type), contains('device.retire'));
+  });
+
+  test('SYNC-13-c: the guard: damaged or future saved state, a dead session '
+      'stays dead, a spam signal does not hide a freeze, at least 1 h '
+      'between probes; settings change on the fly', () async {
+    final now = 100 * hour;
+    AccountGuard guard() =>
+        AccountGuard(InMemoryChannelBackend(random: null), nowMs: () => now);
+    final g = guard()..restore({'s': 'spam', 'p': 'x', 'l': 5});
+    expect(g.status, AccountStatus.spam);
+    expect(g.probeAtMs, now);
+    expect(g.appealLink, isNull);
+    final f = guard()..restore({'s': 'frozen', 'p': now + 50 * hour});
+    expect(f.probeAtMs, now); // a clock set back does not block probes
+    for (final bad in [
+      null,
+      7,
+      'spam',
+      {'s': 'gone'},
+      {'s': 1},
+    ]) {
+      expect((guard()..restore(bad)).status, AccountStatus.ok);
+    }
+    final m = guard()..recheck = Duration.zero;
+    expect(m.recheck, AccountGuard.minRecheck);
+
+    final c = InMemoryChannelBackend(random: null);
+    final d = AccountGuard(c, nowMs: () => now)..listen();
+    c.restrict(RestrictionKind.frozen, signal: true);
+    c.restrict(RestrictionKind.spam, signal: true);
+    expect(d.status, AccountStatus.frozen);
+    c.endSession();
+    expect(d.status, AccountStatus.sessionEnded);
+    c.restrict(RestrictionKind.frozen, signal: true);
+    c.lift(signal: true);
+    expect(d.status, AccountStatus.sessionEnded);
+    await d.close();
+
+    final s = await create();
+    final a = await open('A', s);
+    await a.flush();
+    a.setTransferPolicy(const TransferPolicy(maxParallel: 9, gentle: true));
+    expect(a.scheduler.policy.parallel, 1);
+    channel.restrict(RestrictionKind.spam);
+    a.mkdirs('x');
+    await expectLater(a.flush(), throwsA(isA<AccountRestricted>()));
+    a.setRestrictionRecheck(const Duration(hours: 24));
+    nowMs += 6 * hour;
+    expect(a.guard.probeDue, isFalse);
+    nowMs += 18 * hour;
+    expect(a.guard.probeDue, isTrue);
   });
 
   test('the log of account changes holds the state only: no appeal link, no '
@@ -484,6 +616,7 @@ final class _CrashOnWrite extends InMemoryChannelBackend {
   final InMemoryChannelBackend inner;
   Database? crashDb;
   int? storedProbe;
+  Uint8List? storedRaw;
 
   Future<T> _maybeCrash<T>(Future<T> Function() f) async {
     final db = crashDb;
@@ -492,7 +625,8 @@ final class _CrashOnWrite extends InMemoryChannelBackend {
       final row = db.select(
         "SELECT value FROM sync_state WHERE key = 'account_state'",
       );
-      final m = cborDecode(row.single['value'] as Uint8List)! as Map;
+      storedRaw = row.single['value'] as Uint8List;
+      final m = cborDecode(storedRaw!)! as Map;
       storedProbe = m['p'] as int;
       throw _Crash();
     }

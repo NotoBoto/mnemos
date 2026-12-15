@@ -48,16 +48,17 @@ bool isFileReferenceExpired(TdError e) =>
 /// docs/ARCHITECTURE.md, section 2). The message given to the exception
 /// is the bare Telegram code, never the rest of the text.
 AccountProblem? accountProblemOf(int code, String message) {
-  final m = message.toUpperCase();
+  // Whole Telegram codes, case as Telegram sends them: `\b` keeps
+  // `INPUT_USER_DEACTIVATED` (another user, review) from matching.
   String? first(List<String> codes) =>
-      codes.where((c) => m.contains(c)).firstOrNull;
+      codes.where((c) => RegExp('\\b$c\\b').hasMatch(message)).firstOrNull;
   final gone = first(const [
     'USER_DEACTIVATED_BAN',
     'USER_DEACTIVATED',
     'PHONE_NUMBER_BANNED',
   ]);
   if (gone != null) return AccountGone(gone);
-  final frozen = RegExp(r'FROZEN_[A-Z_]+').firstMatch(m);
+  final frozen = RegExp(r'\bFROZEN_[A-Z_]+\b').firstMatch(message);
   if (frozen != null) {
     return AccountRestricted(RestrictionKind.frozen, frozen[0]!);
   }

@@ -1315,7 +1315,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get accFrozenTodo =>
-      'Подайте апелляцию в Telegram — по ссылке ниже или через бота @SpamBot. Без апелляции Telegram может удалить аккаунт: сохраните важное на диск (экспорт или зеркало).';
+      'Подайте апелляцию в Telegram — по ссылке ниже или через бота @SpamBot. Без апелляции Telegram может удалить аккаунт: сохраните важное на диск (экспорт или зеркало на диске).';
 
   @override
   String get accGoneTodo =>

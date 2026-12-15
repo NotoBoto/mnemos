@@ -84,11 +84,10 @@ final class TdlibChannelBackend
   /// before, a session that is not logged in), then the changes.
   @override
   Stream<AccountSignal> get accountSignals async* {
+    // A lift reported before the profile opened counts too (review): the
+    // guard lifts only a freeze on it.
     final freeze = client.freezeState;
-    if (freeze != null) {
-      final s = freezeSignalOf(freeze);
-      if (s.status != AccountStatus.ok) yield s;
-    }
+    if (freeze != null) yield freezeSignalOf(freeze);
     final auth = client.authorizationState;
     if (auth != null && sessionEndedBy(auth)) {
       yield const AccountSignal(AccountStatus.sessionEnded);

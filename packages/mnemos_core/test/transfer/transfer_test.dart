@@ -538,15 +538,21 @@ void main() {
       ),
     );
     final start = clockMs;
-    await s.pace(upload: true, bytes: 250000);
-    await s.pace(upload: true, bytes: 125000);
+    await s.pace(upload: true, bytes: 250000, startedMs: clockMs);
+    await s.pace(upload: true, bytes: 125000, startedMs: clockMs);
     expect(clockMs - start, 3000); // 375 000 bytes at 125 000 B/s
-    await s.pace(upload: false, bytes: 500000);
+    await s.pace(upload: false, bytes: 500000, startedMs: clockMs);
     expect(slept.last, const Duration(seconds: 2));
-    // No limit: no wait.
+    // The time the transfer itself took counts (review M3): 1 s of
+    // sending at exactly the limit needs no extra wait.
     slept.clear();
+    final sent = clockMs;
+    clockMs += 1000;
+    await s.pace(upload: true, bytes: 125000, startedMs: sent);
+    expect(slept, isEmpty);
+    // No limit: no wait.
     s.setPolicy(const TransferPolicy());
-    await s.pace(upload: true, bytes: 1 << 30);
+    await s.pace(upload: true, bytes: 1 << 30, startedMs: clockMs);
     expect(slept, isEmpty);
 
     // Through a real upload: 3 parts' worth of bytes take their time.

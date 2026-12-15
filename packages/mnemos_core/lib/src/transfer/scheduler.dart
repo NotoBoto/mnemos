@@ -125,25 +125,29 @@ final class TransferScheduler {
   int _upPaceMs = 0;
   int _downPaceMs = 0;
 
-  /// After [bytes] went out ([upload]) or came in: waits, inside the
-  /// active task, until the average speed of the profile is back under
-  /// the limit (no-op without one). Never faster than the limit; it may
-  /// be slightly slower.
-  Future<void> pace({required bool upload, required int bytes}) async {
+  /// After [bytes] went out ([upload]) or came in, having started at
+  /// [startedMs]: waits, inside the active task, until the average speed
+  /// of the profile is back under the limit (no-op without one). The time
+  /// the transfer itself took counts, so a network as fast as the limit is
+  /// not slowed down; the profile never goes faster than the limit.
+  Future<void> pace({
+    required bool upload,
+    required int bytes,
+    required int startedMs,
+  }) async {
     final rate = upload
         ? policy.uploadBytesPerSecond
         : policy.downloadBytesPerSecond;
     if (rate <= 0 || bytes <= 0) return;
-    final now = nowMs();
     var from = upload ? _upPaceMs : _downPaceMs;
-    if (from < now) from = now;
+    if (from < startedMs) from = startedMs;
     final until = from + (bytes * 1000 + rate - 1) ~/ rate;
     if (upload) {
       _upPaceMs = until;
     } else {
       _downPaceMs = until;
     }
-    final wait = until - now;
+    final wait = until - nowMs();
     if (wait > 0) await sleep(Duration(milliseconds: wait));
   }
 

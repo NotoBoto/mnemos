@@ -461,6 +461,7 @@ final class FileTransfers {
           item['inflight'] = {'p': p, 'hs': <Uint8List>[]};
           _save('upload_queue', id, item);
         }
+        final partStart = nowMs();
         final (sent, hash) = await scheduler.request(
           () => _sendPart(
             header: header,
@@ -497,7 +498,11 @@ final class FileTransfers {
         _save('upload_queue', id, item);
         _traffic(upload: true, bytes: layout.partLength(p));
         onProgress?.call(_info(id, true, item));
-        await scheduler.pace(upload: true, bytes: layout.partLength(p));
+        await scheduler.pace(
+          upload: true,
+          bytes: layout.partLength(p),
+          startedMs: partStart,
+        );
       }
       cid = tee != null ? await tee.finish() : cid;
     } finally {
@@ -832,6 +837,7 @@ final class FileTransfers {
       const step = ObjectFormat.chunkSize;
       while (pos < size) {
         final end = pos + step < size ? pos + step : size;
+        final segStart = nowMs();
         final b = BytesBuilder(copy: false);
         await for (final c in reader.readRange(pos, end)) {
           b.add(c);
@@ -843,7 +849,7 @@ final class FileTransfers {
         item['written'] = pos;
         _save('download_queue', id, item);
         onProgress?.call(_info(id, false, item));
-        await scheduler.pace(upload: false, bytes: got);
+        await scheduler.pace(upload: false, bytes: got, startedMs: segStart);
       }
       await reader.verifyTail();
       // CRYPTO-5.3-c (review B2): every part against its part_hash before

@@ -2492,7 +2492,7 @@ abstract class MnemosL10n {
   /// No description provided for @accFrozenTodo.
   ///
   /// In ru, this message translates to:
-  /// **'Подайте апелляцию в Telegram — по ссылке ниже или через бота @SpamBot. Без апелляции Telegram может удалить аккаунт: сохраните важное на диск (экспорт или зеркало).'**
+  /// **'Подайте апелляцию в Telegram — по ссылке ниже или через бота @SpamBot. Без апелляции Telegram может удалить аккаунт: сохраните важное на диск (экспорт или зеркало на диске).'**
   String get accFrozenTodo;
 
   /// No description provided for @accGoneTodo.
