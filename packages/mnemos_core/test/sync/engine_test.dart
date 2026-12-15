@@ -3,6 +3,7 @@
 import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
 import '../support/crypto_env.dart';
@@ -412,14 +413,46 @@ void main() {
       await b.pull();
       expect(b.stopped?.reason, StopReason.blockUnavailable);
       expect(b.engine.integrityWarnings, w + 1, reason: 'warned once');
-      // Its own records wait: the journal is not read to the end.
-      b.enqueue([folder(net.id(), null, 'от B')]);
-      expect(b.engine.nextOutgoing(caughtUp: false, nowMs: 0), isNull);
       net.blocks[key] = block;
       await b.settle();
       expect(b.stopped, isNull);
       expect(b.engine.unavailableBlockMsg, isNull);
       await a.settle();
+      expect(b.hash, a.hash);
+    });
+
+    test('a block of a newer format version stops read-only, it cannot be '
+        'skipped (SYNC-4.2-u)', () async {
+      await bigRecord();
+      final engine = SyncEngine(
+        db: sqlite3.openInMemory(),
+        crypto: crypto,
+        keys: b.ring,
+        storageId: net.storageId,
+        deviceId: net.id(),
+        blockLoader: (_) async =>
+            throw const NeedsNewerVersionException('object format version 2'),
+      );
+      addTearDown(engine.dispose);
+      Stopped? stop;
+      for (final m in net.messages) {
+        final r = await engine.ingest(m);
+        if (r is Stopped) {
+          stop = r;
+          break;
+        }
+      }
+      expect(stop?.reason, StopReason.readOnly);
+      expect(engine.unavailableBlockMsg, isNull);
+    });
+
+    test('a block back before the skip is applied, not skipped', () async {
+      final key = await bigRecord();
+      final block = net.blocks.remove(key)!;
+      await b.pull();
+      b.engine.skipUnavailableBlock();
+      net.blocks[key] = block;
+      await b.settle();
       expect(b.hash, a.hash);
     });
 

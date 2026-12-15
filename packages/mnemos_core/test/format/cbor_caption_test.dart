@@ -60,7 +60,7 @@ void main() {
       expect(cborDecode(cborEncode(-max)), -max);
       expect(hexOf(cborEncode(max)), '1b001fffffffffffff');
       for (final v in [max + 1, -max - 1, 9223372036854775807]) {
-        expect(() => cborEncode(v), throwsA(isA<CryptoUsageError>()));
+        expect(() => cborEncode(v), throwsArgumentError);
       }
       for (final hex in [
         '1b0020000000000000', // 2^53
