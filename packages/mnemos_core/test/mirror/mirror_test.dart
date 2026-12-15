@@ -702,6 +702,47 @@ void main() {
       await sameFiles(rp);
     });
 
+    test('a keys.bin of another storage left in the new channel is not '
+        'taken for ours (SYNC-13-a, review B6)', () async {
+      final fs = await before();
+      final (engine, _, _, view, keysBin) = await restore(DiskMirrorStore(fs));
+      final fresh = InMemoryChannelBackend(random: null, chatId: -1003);
+      fresh.post(null); // "channel created"
+      fresh.post(
+        null,
+        fileName: keysFileName,
+        bytes: crypto.randomBytes(keysBin.length),
+      );
+      fresh.post(storageNotice);
+      await ChannelSwitch(
+        engine: engine,
+        view: view,
+        sqlite: sqlite3,
+        newChannel: fresh,
+        newChannelRef: 2,
+        keysBin: keysBin,
+        fromMirrorChannel: false,
+        nowMs: () => nowMs,
+      ).run();
+      engine.dispose();
+      expect(
+        fresh.messages.where(
+          (m) =>
+              m.fileName == keysFileName &&
+              hexOf(fresh.documents[m.id]!) == hexOf(keysBin),
+        ),
+        hasLength(1),
+      );
+      final st = await openStorage(
+        crypto: crypto,
+        channel: fresh,
+        password: password,
+        keysService: fastKeys(),
+      );
+      expect(hexOf(st.storageId), hexOf(s.storageId));
+      st.keys.dispose();
+    });
+
     test('an old-epoch mirror stays untouched; it is never written again '
         '(SYNC-12.6-f)', () async {
       final fs = await before();

@@ -114,6 +114,39 @@ void main() {
     s.recoveryKey!.dispose();
   });
 
+  test('SYNC-13-a: a channel with Telegram service messages and foreign '
+      'posts is empty for a new storage; one with Mnemos data is not (review '
+      'C6)', () async {
+    channel.post(null); // "channel created" (messageSupergroupChatCreate)
+    channel.post('a post of the channel owner');
+    final s = await create();
+    final j = await join();
+    expect(j.storageId, s.storageId);
+    for (final mnemos in <void Function(InMemoryChannelBackend)>[
+      (c) => c.post('μj1:AAAA'),
+      (c) => c.post(storageNotice),
+      (c) => c.post(null, fileName: keysFileName, bytes: Uint8List(10)),
+      (c) => c.post(null, fileName: '00.0.mnm', bytes: Uint8List(10)),
+      (c) => c.post(null, fileName: 'x', caption: 'μ1:AAAA'),
+    ]) {
+      final other = InMemoryChannelBackend(random: null, chatId: -1009);
+      other.post(null);
+      mnemos(other);
+      await expectLater(
+        createStorage(
+          crypto: crypto,
+          channel: other,
+          password: pw('correct horse battery'),
+          keysService: fastKeys(),
+        ),
+        throwsStateError,
+      );
+    }
+    s.keys.dispose();
+    j.keys.dispose();
+    s.recoveryKey!.dispose();
+  });
+
   test('two devices: folders, upload, download, rename, trash', () async {
     final s = await create();
     final a = await open('A', s);
