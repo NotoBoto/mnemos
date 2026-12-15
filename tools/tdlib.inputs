@@ -1,11 +1,12 @@
-# Build inputs of the archives in release tdlib-b04fce4-r2 (tools/tdlib.sha256): <target> <id>.
+# Build inputs of the archives in release tdlib-b04fce4-r3 (tools/tdlib.sha256): <target> <id>.
 # The id is tools/tdlib/inputs.sh <target>; CI takes an archive from the release only when
 # it matches (tools/tdlib/from-release.sh). Update together with tools/tdlib.sha256.
 # "release <tag>" names the pre-release; a new release always gets a new tag
-# (r2: Android and web rebuilt with OpenSSL 3.5.10, so every target got new ids).
-release tdlib-b04fce4-r2
+# (r3: Apple rebuilt with OpenSSL 3.5.10, so only the apple id changed; the other
+# archives were taken from r2 and repacked, same files, new checksums).
+release tdlib-b04fce4-r3
 android a213969071c22644d4304880b8280665f59a82a574cf0d8453848993338da602
-apple daa9c88461842669fec7c4e6eb3c64542289b69b5aaf6b6c610dc3c18c6b7b00
+apple c6317dc7b340699c4d8cdfabfb805a3f83ad0dff8887d4f41423da58146389bf
 linux 44f8ff2329aa03a878d0c971e39e69e10244d56a88ed0203ca4a5c87026fdf28
 web 650d374b9c745e15c0f16b91e04438c4ec5da8805d749fcdef27e4f3e9d18242
 windows e3beda6c7e695efab111d13fea2892c316df05152491a62893862b9ee048a35a
