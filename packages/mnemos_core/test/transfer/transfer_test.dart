@@ -270,32 +270,34 @@ void main() {
     d.dispose();
   });
 
-  test('SYNC-4.3-e: an unchanged file resends the in-flight part as is',
-      () async {
-    final tap = TapNet(seed: 23);
-    final d = SimDevice(tap, 'T');
-    await d.run([register(d)]);
-    files['same'] = CountingSource(file(200000, 11));
-    FileTransfers mk() => FileTransfers(
-      engine: d.engine,
-      backend: tap,
-      scheduler: scheduler(),
-      sources: (k) => files[k],
-      sinks: (k, {required resumeAt}) async =>
-          sinks.putIfAbsent(k, MemorySink.new),
-      nowMs: () => clockMs,
-    );
-    final t = mk();
-    final id = t.enqueueUpload(assetKey: 'same', name: 'same.bin');
-    tap.injectFailure(const ChannelError(400, 'X'), op: 'sendPart');
-    await expectLater(t.runUpload(id), throwsA(isA<ChannelError>()));
-    await mk().runUpload(id);
-    await d.settle();
-    expect(tap.attempts, hasLength(2));
-    expect(tap.attempts[1].$1, tap.attempts[0].$1);
-    expect(tap.attempts[1].$2, tap.attempts[0].$2);
-    d.dispose();
-  });
+  test(
+    'SYNC-4.3-e: an unchanged file resends the in-flight part as is',
+    () async {
+      final tap = TapNet(seed: 23);
+      final d = SimDevice(tap, 'T');
+      await d.run([register(d)]);
+      files['same'] = CountingSource(file(200000, 11));
+      FileTransfers mk() => FileTransfers(
+        engine: d.engine,
+        backend: tap,
+        scheduler: scheduler(),
+        sources: (k) => files[k],
+        sinks: (k, {required resumeAt}) async =>
+            sinks.putIfAbsent(k, MemorySink.new),
+        nowMs: () => clockMs,
+      );
+      final t = mk();
+      final id = t.enqueueUpload(assetKey: 'same', name: 'same.bin');
+      tap.injectFailure(const ChannelError(400, 'X'), op: 'sendPart');
+      await expectLater(t.runUpload(id), throwsA(isA<ChannelError>()));
+      await mk().runUpload(id);
+      await d.settle();
+      expect(tap.attempts, hasLength(2));
+      expect(tap.attempts[1].$1, tap.attempts[0].$1);
+      expect(tap.attempts[1].$2, tap.attempts[0].$2);
+      d.dispose();
+    },
+  );
 
   test('a download goes on from the first segment not written', () async {
     final data = file(3 * 1024 * 1024 + 5, 9);

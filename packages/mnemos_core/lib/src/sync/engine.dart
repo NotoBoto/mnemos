@@ -660,6 +660,27 @@ final class SyncEngine {
     _sql.setLocal('last_applied_date', m.date);
   }
 
+  /// The journal block a record in the channel refers to, if it opens with
+  /// the keys of this device (SYNC-7.4-b: blocks of records at or after the
+  /// start of history are kept, even when this device joined from a
+  /// snapshot and never applied those records). Null for anything else.
+  JournalBlockRef? blockRefOf(String text) {
+    try {
+      final kv = journalKeyVersionOf(text);
+      if (!_keys.hasVersion(kv)) return null;
+      return decodeRecordPayload(
+        EnvelopeCodec(
+          _crypto,
+          _keys,
+        ).openJournal(text, storageId: _storageId, minKeyVersion: kv),
+      ).block;
+    } on MnemosCryptoException {
+      return null;
+    } on RecordFormatException {
+      return null;
+    }
+  }
+
   /// Date of an applied journal message, if this device applied it.
   int? messageDate(int msgId) =>
       _sql.one('SELECT date FROM msg_dates WHERE msg_id = ?', [msgId])?['date']
