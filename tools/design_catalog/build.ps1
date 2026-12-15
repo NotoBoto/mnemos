@@ -11,6 +11,13 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+# Zip with forward slashes (Compress-Archive of Windows PowerShell 5.1
+# writes backslashes, which phones and macOS unpack as file names).
+function New-Zip([string]$dir, [string]$zip) {
+    & "$env:SystemRoot\System32\tar.exe" -a -c -f $zip -C $dir *
+    if ($LASTEXITCODE -ne 0) { throw "tar failed ($LASTEXITCODE)" }
+}
+
 $repo = (Resolve-Path "$PSScriptRoot\..\..").Path
 $date = Get-Date -Format 'yyyy-MM-dd'
 if ($Out -eq "") { $Out = Join-Path $env:LOCALAPPDATA "mnemos-dev\design-catalog\$date" }
@@ -41,7 +48,7 @@ Copy-Item (Join-Path $PSScriptRoot 'DESIGNER_NOTES.md') (Join-Path $Out 'README.
 
 $zip = Join-Path (Split-Path $Out) "mnemos-design-catalog-$(Split-Path $Out -Leaf).zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
-Compress-Archive -Path (Join-Path $Out '*') -DestinationPath $zip
+New-Zip $Out $zip
 # The light version, to send to a phone: index-lite.html and its files.
 $liteDir = Join-Path ([IO.Path]::GetTempPath()) "mnemos-design-catalog-lite"
 if (Test-Path $liteDir) { Remove-Item -Recurse -Force $liteDir }
@@ -55,7 +62,7 @@ foreach ($f in Get-Content (Join-Path $Out 'lite-files.txt')) {
 }
 $liteZip = Join-Path (Split-Path $Out) "mnemos-design-catalog-$(Split-Path $Out -Leaf)-lite.zip"
 if (Test-Path $liteZip) { Remove-Item -Force $liteZip }
-Compress-Archive -Path (Join-Path $liteDir '*') -DestinationPath $liteZip
+New-Zip $liteDir $liteZip
 Remove-Item -Recurse -Force $liteDir
 $count = (Get-ChildItem $screens -Filter *.png).Count
 Write-Output "Catalog: $Out ($count shots)"
