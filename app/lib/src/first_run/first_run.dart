@@ -4,6 +4,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -107,6 +108,11 @@ final class FirstRun extends ChangeNotifier {
 
   NewStorage? _draft;
 
+  /// A channel this wizard created whose storage is not finished yet: a
+  /// retry uses it instead of making another one.
+  int? _createdChat;
+  bool _disposed = false;
+
   /// The two words the user must type back (indexes into 0..23).
   List<int> checkWords = const [];
 
@@ -122,6 +128,16 @@ final class FirstRun extends ChangeNotifier {
   String _dir(String id) {
     final sep = Platform.pathSeparator;
     return '$supportDir${sep}profiles$sep$id';
+  }
+
+  /// Marks a profile folder as an unfinished first run: only such folders
+  /// are removed by [cleanupOrphans] (a lost `profiles.json` must not
+  /// wipe real profiles).
+  static const unfinishedMarker = 'first-run.unfinished';
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
   }
 
   void _go(FirstRunStage s) {
@@ -140,6 +156,10 @@ final class FirstRun extends ChangeNotifier {
       problem = FirstRunProblem.network;
     } on FloodWait {
       problem = FirstRunProblem.network;
+    } on Object {
+      // Anything else (a TDLib error, a key store failure): the step
+      // stays and says so; nothing is left hanging.
+      problem = FirstRunProblem.other;
     } finally {
       busy = false;
       notifyListeners();
@@ -159,6 +179,7 @@ final class FirstRun extends ChangeNotifier {
       final sep = Platform.pathSeparator;
       final dir = '${_dir(id)}${sep}tdlib';
       await Directory(dir).create(recursive: true);
+      await File('${_dir(id)}$sep$unfinishedMarker').writeAsString('');
       final key = await keys.tdlibKey(id, create: true);
       final s = await telegram.start(dir, key);
       _session = s;
@@ -206,13 +227,15 @@ final class FirstRun extends ChangeNotifier {
 
   /// A new storage in a channel the user made (the «cannot create»
   /// branch), or the end of an unfinished one.
-  void useChannel(FoundChannel c) {
+  Future<void> useChannel(FoundChannel c) async {
     if (c.check.holdsWrites) {
       problem = FirstRunProblem.channelUnfit;
       notifyListeners();
       return;
     }
     target = c;
+    // After «cannot create»: the key is already shown and checked.
+    if (_draft != null && restricted) return _create();
     _go(FirstRunStage.password);
   }
 
@@ -238,16 +261,30 @@ final class FirstRun extends ChangeNotifier {
   }
 
   /// Password → the recovery key (made now, before the channel).
-  void setPassword(Uint8List password) {
-    if (String.fromCharCodes(password).runes.length < minPasswordLength) {
+  Future<void> setPassword(Uint8List password) async {
+    if (busy) return;
+    final long =
+        utf8.decode(password, allowMalformed: true).runes.length >=
+        minPasswordLength;
+    if (!long) {
+      password.fillRange(0, password.length, 0);
       return;
     }
-    _draft = prepareStorage(
-      crypto: crypto,
-      password: password,
-      keysService: keysService,
-    );
-    password.fillRange(0, password.length, 0);
+    // Argon2id takes a while: the spinner first.
+    busy = true;
+    notifyListeners();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    _dropDraft();
+    try {
+      _draft = prepareStorage(
+        crypto: crypto,
+        password: password,
+        keysService: keysService,
+      );
+    } finally {
+      password.fillRange(0, password.length, 0);
+      busy = false;
+    }
     final a = _random.nextInt(24);
     var b = _random.nextInt(23);
     if (b >= a) b++;
@@ -268,13 +305,22 @@ final class FirstRun extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    await _create();
+  }
+
+  Future<void> _create() async {
+    if (stage == FirstRunStage.working) return;
+    final back = stage;
     _go(FirstRunStage.working);
     final opened = await _run(() async {
       final t = target;
       int chatId;
-      if (t == null) {
+      if (t == null && _createdChat != null) {
+        chatId = _createdChat!;
+      } else if (t == null) {
         try {
           chatId = await _session!.createChannel();
+          _createdChat = chatId;
         } on AccountRestricted {
           restricted = true;
           channels = await _session!.findChannels();
@@ -291,7 +337,9 @@ final class FirstRun extends ChangeNotifier {
           crypto: crypto,
           channel: backend,
           prepared: _draft,
-          reuseNotice: t?.kind == StorageChannelKind.unfinished,
+          reuseNotice:
+              t?.kind == StorageChannelKind.unfinished ||
+              chatId == _createdChat,
         );
         return (s, chatId);
       } on StateError {
@@ -301,15 +349,16 @@ final class FirstRun extends ChangeNotifier {
       }
     });
     if (opened == null) {
-      if (stage == FirstRunStage.working) stage = FirstRunStage.verifyKey;
+      if (stage == FirstRunStage.working) stage = back;
       notifyListeners();
       return;
     }
-    await _finish(opened.$1, opened.$2, newStorage: true);
+    await _finish(opened.$1, opened.$2, newStorage: true, back: back);
   }
 
   /// Opens an existing storage with the password or the 24 words.
   Future<void> unlock({Uint8List? password, List<String>? words}) async {
+    if (busy || stage == FirstRunStage.working) return;
     RecoveryKey? rk;
     if (words != null) {
       try {
@@ -321,6 +370,7 @@ final class FirstRun extends ChangeNotifier {
       }
     }
     final t = target!;
+    _go(FirstRunStage.working);
     final opened = await _run(() async {
       final backend = await _session!.channel(t.chatId);
       try {
@@ -341,41 +391,82 @@ final class FirstRun extends ChangeNotifier {
       }
       return null;
     });
-    if (opened != null) await _finish(opened, t.chatId, newStorage: false);
+    if (opened == null) {
+      stage = FirstRunStage.unlock;
+      notifyListeners();
+      return;
+    }
+    await _finish(
+      opened,
+      t.chatId,
+      newStorage: false,
+      back: FirstRunStage.unlock,
+    );
   }
 
-  /// ARCHITECTURE.md 10: keys to the system store first, `profiles.json` last; a crash
-  /// before that leaves an orphan [cleanupOrphans] removes.
+  /// ARCHITECTURE.md 10: keys to the system store first, `profiles.json`
+  /// last; a crash before that leaves an orphan [cleanupOrphans] removes.
+  /// The profile is opened by the app afterwards (the start-up path).
   Future<void> _finish(
     OpenedStorage s,
     int chatId, {
     required bool newStorage,
+    required FirstRunStage back,
   }) async {
     final id = _profileId!;
     final session = _session!;
-    await keys.saveMasters(id, s.keys, strict: false);
-    await keys.databaseKey(id, create: true);
-    final record = ProfileRecord(
-      id: id,
-      name: 'Mnemos',
-      chatId: chatId,
-      storageId: s.storageId,
-      deviceId: crypto.randomBytes(16),
-      userId: session.userId,
-      testDc: session.testDc,
-    );
-    // One TDLib client per folder: the profile opens its own.
-    await _steps?.cancel();
-    await session.close();
-    _session = null;
-    _draft?.recoveryKey.dispose();
-    _draft = null;
+    busy = true;
+    notifyListeners();
     try {
+      await keys.saveMasters(id, s.keys, strict: false);
+      await keys.databaseKey(id, create: true);
+      final record = ProfileRecord(
+        id: id,
+        name: 'Mnemos',
+        chatId: chatId,
+        storageId: s.storageId,
+        deviceId: crypto.randomBytes(16),
+        userId: session.userId,
+        testDc: session.testDc,
+      );
+      // One TDLib client per folder: the profile opens its own.
+      await _steps?.cancel();
+      _steps = null;
+      await session.close();
+      _session = null;
       await finish(record, s, newStorage: newStorage);
-    } finally {
+    } on Object {
+      // Not listed: the profile does not exist yet. A closed session
+      // cannot go on; [abandon] cleans up.
+      busy = false;
+      stage = back;
+      problem = FirstRunProblem.other;
+      notifyListeners();
       s.keys.dispose();
+      return;
+    }
+    busy = false;
+    _profileId = null;
+    _createdChat = null;
+    _dropDraft(keepRing: true);
+    s.keys.dispose();
+    try {
+      await File('${_dir(id)}${Platform.pathSeparator}$unfinishedMarker')
+          .delete();
+    } on FileSystemException {
+      // Gone already.
     }
     _go(askBackup ? FirstRunStage.backup : FirstRunStage.mirror);
+  }
+
+  /// Wipes the prepared keys. [keepRing]: the ring became the opened
+  /// storage's and is wiped with it.
+  void _dropDraft({bool keepRing = false}) {
+    final d = _draft;
+    _draft = null;
+    if (d == null) return;
+    d.recoveryKey.dispose();
+    if (!keepRing) d.keyRing.dispose();
   }
 
   void toMirror() => _go(FirstRunStage.mirror);
@@ -387,10 +478,9 @@ final class FirstRun extends ChangeNotifier {
     final s = _session;
     final id = _profileId;
     await _steps?.cancel();
-    if (s != null) await s.close(logOut: s.step is LoginReady);
     _session = null;
-    _draft?.recoveryKey.dispose();
-    _draft = null;
+    if (s != null) await s.close(logOut: s.step is LoginReady);
+    _dropDraft();
     if (id != null) {
       await keys.deleteAll(id);
       final d = Directory(_dir(id));
@@ -402,14 +492,16 @@ final class FirstRun extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     unawaited(_steps?.cancel());
-    _draft?.recoveryKey.dispose();
+    _dropDraft();
     super.dispose();
   }
 }
 
-/// Removes what an interrupted first run left: profile folders (and their
-/// keys) that `profiles.json` does not list.
+/// Removes what an interrupted first run left: profile folders marked
+/// [FirstRun.unfinishedMarker] (and their keys) that `profiles.json` does
+/// not list. Unmarked folders are never touched.
 Future<void> cleanupOrphans(
   String supportDir,
   ProfileList list,
@@ -421,6 +513,10 @@ Future<void> cleanupOrphans(
     if (e is! Directory) continue;
     final id = e.uri.pathSegments.where((s) => s.isNotEmpty).last;
     if (list.byId(id) != null) continue;
+    final marker = File(
+      '${e.path}${Platform.pathSeparator}${FirstRun.unfinishedMarker}',
+    );
+    if (!marker.existsSync()) continue;
     await keys.deleteAll(id);
     await e.delete(recursive: true);
   }

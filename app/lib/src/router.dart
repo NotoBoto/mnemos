@@ -53,7 +53,7 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
   final noProfiles = ValueNotifier<bool>(false);
   void gate(AsyncValue<ProfileList>? _, AsyncValue<ProfileList> next) {
     noProfiles.value =
-        ref.read(telegramSessionsProvider) != null &&
+        ref.read(telegramBuildProvider) != null &&
         next.value?.profiles.isEmpty == true;
   }
 

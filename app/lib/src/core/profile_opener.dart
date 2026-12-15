@@ -55,18 +55,18 @@ final class TdlibProfileOpener implements ProfileOpener {
     final dir = dirOf(r.id);
     final ring = await keys.loadMasters(r.id);
     if (ring == null) throw const ProfileKeyMissing('mk');
-    final dbFile = File('$dir${_sep}profile.db');
-    final dbKey = await keys.databaseKey(r.id, create: !dbFile.existsSync());
-    final Database db;
-    try {
-      db = sqlite3.open(dbFile.path);
-      db.execute('PRAGMA key = "x\'${_hex(dbKey)}\'"');
-      db.select('SELECT count(*) FROM sqlite_master'); // A wrong key fails.
-    } finally {
-      dbKey.fillRange(0, dbKey.length, 0);
-    }
+    Database? db;
     TdClient? client;
     try {
+      final dbFile = File('$dir${_sep}profile.db');
+      final dbKey = await keys.databaseKey(r.id, create: !dbFile.existsSync());
+      try {
+        db = sqlite3.open(dbFile.path);
+        db.execute('PRAGMA key = "x\'${_hex(dbKey)}\'"');
+        db.select('SELECT count(*) FROM sqlite_master'); // A wrong key fails.
+      } finally {
+        dbKey.fillRange(0, dbKey.length, 0);
+      }
       final tdKey = await keys.tdlibKey(r.id);
       final tdDir = '$dir${_sep}tdlib';
       client = await td.createClient();
@@ -115,7 +115,7 @@ final class TdlibProfileOpener implements ProfileOpener {
         loginKeys: loginKeys,
       );
     } on Object {
-      db.close();
+      db?.close();
       if (client != null && !client.isClosed) await client.close();
       ring.dispose();
       rethrow;

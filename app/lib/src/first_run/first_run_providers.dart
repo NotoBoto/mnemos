@@ -1,6 +1,8 @@
 // Providers of the first run and of opening profiles at start
 // (docs/ARCHITECTURE.md, section 10).
 
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 
@@ -66,43 +68,49 @@ final firstRunProvider = FutureProvider.autoDispose<FirstRun>((ref) async {
         openNewProfile(ref, record, storage, newStorage: newStorage),
   );
   ref.onDispose(() {
-    if (w.stage.index < FirstRunStage.backup.index) w.abandon();
-    w.dispose();
+    if (w.stage.index < FirstRunStage.backup.index) {
+      unawaited(w.abandon().whenComplete(w.dispose));
+    } else {
+      w.dispose();
+    }
   });
   return w;
 });
 
-/// The wizard's last step: the profile is listed (after its keys), made
-/// the default and opened.
+/// `loginKeys` of profiles the wizard just made, for their first opening
+/// (CRYPTO-4.3-f); taken once the profile opens.
+final pendingLoginKeysProvider = Provider<Map<String, AcceptedKeys>>(
+  (ref) => {},
+);
+
+/// The wizard's last step: the profile is listed (after its keys) and made
+/// the default; the start-up path opens it, one way for every opening.
 Future<void> openNewProfile(
   Ref ref,
   ProfileRecord record,
   OpenedStorage storage, {
   required bool newStorage,
 }) async {
+  ref.read(pendingLoginKeysProvider)[record.id] = AcceptedKeys(
+    hash: storage.keysHash,
+    keyVersion: storage.keys.currentVersion,
+  );
+  if (newStorage) ref.read(newStorageIdsProvider).add(record.id);
   final profiles = ref.read(profilesProvider.notifier);
   await profiles.put(record);
   final list = await ref.read(profilesProvider.future);
   if (list.defaultId == null) await profiles.setDefault(record.id);
-  final opener = await ref.read(profileOpenerProvider.future);
-  final sessions = await ref.read(sessionsProvider.future);
-  final config = await opener!.config(
-    record,
-    loginKeys: AcceptedKeys(
-      hash: storage.keysHash,
-      keyVersion: storage.keys.currentVersion,
-    ),
-  );
-  await sessions.openProfile(
-    record,
-    config,
-    isDefault: true,
-    newStorage: newStorage,
-  );
 }
 
-/// Opens the default profile at start; null: nothing to open.
-final startupProvider = FutureProvider<String?>((ref) async {
+/// Profiles whose storage this device just created (their settings start
+/// from the local values, ProfileSessions.openProfile).
+final newStorageIdsProvider = Provider<Set<String>>((ref) => {});
+
+/// Opens the default profile at start; null: nothing to open. Not retried
+/// by itself (a lost session or key does not come back): «Повторить».
+final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
+  ref,
+) async {
   final opener = await ref.watch(profileOpenerProvider.future);
   if (opener == null) return null;
   final list = await ref.watch(profilesProvider.future);
@@ -111,10 +119,15 @@ final startupProvider = FutureProvider<String?>((ref) async {
   if (record == null) return null;
   final sessions = await ref.read(sessionsProvider.future);
   if (sessions[record.id] != null) return record.id;
+  final pending = ref.read(pendingLoginKeysProvider);
+  final fresh = ref.read(newStorageIdsProvider);
   await sessions.openProfile(
     record,
-    await opener.config(record),
+    await opener.config(record, loginKeys: pending[record.id]),
     isDefault: true,
+    newStorage: fresh.contains(record.id),
   );
+  pending.remove(record.id);
+  fresh.remove(record.id);
   return record.id;
 });

@@ -15,6 +15,7 @@ class FakeSession implements TelegramSession {
   @override
   LoginStep step = const LoginPhone();
   bool restricted = false;
+  int created = 0;
   bool closed = false;
   bool loggedOut = false;
   int ttl = 180;
@@ -57,12 +58,20 @@ class FakeSession implements TelegramSession {
   @override
   Future<int> createChannel() async {
     if (restricted) throw const AccountRestricted(RestrictionKind.spam);
+    created++;
     channels[-200] = InMemoryChannelBackend(chatId: -200);
     return -200;
   }
 
   @override
-  Future<ChannelBackend> channel(int chatId) async => channels[chatId]!;
+  Future<ChannelBackend> channel(int chatId) async {
+    final f = failChannel;
+    if (f != null) throw f;
+    return channels[chatId]!;
+  }
+
+  /// Thrown by [channel] (after [createChannel]).
+  Object? failChannel;
   @override
   Future<void> close({bool logOut = false}) async {
     closed = true;

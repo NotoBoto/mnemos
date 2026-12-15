@@ -1,7 +1,9 @@
 // The wizard's screens: the router gate, login, the storage, the answers.
 
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos/src/core/core_providers.dart';
@@ -10,6 +12,7 @@ import 'package:mnemos/src/core/profile_opener.dart';
 import 'package:mnemos/src/core/profiles.dart';
 import 'package:mnemos/src/first_run/first_run_providers.dart';
 import 'package:mnemos/src/first_run/first_run_screen.dart';
+import 'package:mnemos/src/first_run/telegram_session.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:sodium/sodium_sumo.dart';
@@ -71,6 +74,9 @@ Future<Wizard> startWizard(WidgetTester tester) async {
     tester,
     profiles: profiles,
     overrides: [
+      telegramBuildProvider.overrideWithValue(
+        const TelegramBuild(apiId: 1, apiHash: 'test', testDc: true),
+      ),
       telegramSessionsProvider.overrideWithValue(FakeSessions(tg)),
       supportDirProvider.overrideWithValue(support.path),
       cryptoProvider.overrideWith((ref) async => crypto),
@@ -193,11 +199,26 @@ void main() {
     final list = await profiles.read();
     expect(list.profiles.single.chatId, -200);
     expect(list.defaultId, list.profiles.single.id);
-    expect(opener.opened, [list.profiles.single.id]);
+    expect(opener.opened, isEmpty, reason: 'opened by the start-up path');
     await tap(const ValueKey('fr-yes'));
     expect(find.text(l.frMirrorTitle), findsOneWidget);
     await tap(const ValueKey('fr-later'));
     expect(find.byType(FirstRunScreen), findsNothing);
+    for (var i = 0; i < 40 && opener.opened.isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pump();
+    }
+    expect(opener.opened, [list.profiles.single.id]);
+    expect(find.byKey(const ValueKey('startup-error')), findsNothing);
+    // One host per process: closed for real before the next test.
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(Scaffold).first),
+    );
+    await tester.runAsync(
+      () async => (await container.read(coreHostProvider.future)).dispose(),
+    );
     for (final d in opener.dbs) {
       d.close();
     }
@@ -228,4 +249,60 @@ void main() {
     await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
     handle.dispose();
   });
+
+  testWidgets('a lost Telegram session: a line with «Retry», no retries by '
+      'itself, no wizard while a profile is listed', (tester) async {
+    final record = ProfileRecord(
+      id: 'p-0000000a',
+      name: 'Mnemos',
+      chatId: -1,
+      storageId: Uint8List(16),
+      deviceId: Uint8List(16),
+    );
+    final profiles = MemoryProfilesFile(
+      ProfileList([record], defaultId: record.id),
+    );
+    final opener = _LostOpener();
+    await pumpApp(
+      tester,
+      profiles: profiles,
+      overrides: [
+        telegramBuildProvider.overrideWithValue(
+          const TelegramBuild(apiId: 1, apiHash: 'test'),
+        ),
+        cryptoProvider.overrideWith((ref) async => crypto),
+        profileOpenerProvider.overrideWith((ref) async => opener),
+      ],
+    );
+    for (var i = 0; i < 10; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(seconds: 5));
+    }
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    expect(find.byType(FirstRunScreen), findsNothing);
+    expect(find.text(l.frSessionLost), findsOneWidget);
+    expect(opener.calls, 1, reason: 'no automatic retries');
+    await tester.tap(find.text(l.frRetry));
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump();
+    }
+    expect(opener.calls, 2);
+  });
+}
+
+final class _LostOpener implements ProfileOpener {
+  int calls = 0;
+  @override
+  Future<ProfileConfig> config(
+    ProfileRecord r, {
+    AcceptedKeys? loginKeys,
+  }) async {
+    calls++;
+    throw const SessionLost('LoginPhone');
+  }
 }

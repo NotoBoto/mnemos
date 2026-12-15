@@ -1735,4 +1735,7 @@ class MnemosL10nRu extends MnemosL10n {
   @override
   String get frKeyFileWarning =>
       'Если сохраните ключ в файл, перенесите его на флешку или в другое надёжное место и удалите с этого устройства.';
+
+  @override
+  String get frKeySaveFailed => 'Не удалось сохранить файл.';
 }

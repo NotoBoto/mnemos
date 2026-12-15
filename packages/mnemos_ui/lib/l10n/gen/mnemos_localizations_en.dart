@@ -1728,4 +1728,7 @@ class MnemosL10nEn extends MnemosL10n {
   @override
   String get frKeyFileWarning =>
       'If you save the key to a file, move it to a USB stick or another safe place and delete it from this device.';
+
+  @override
+  String get frKeySaveFailed => 'The file could not be saved.';
 }

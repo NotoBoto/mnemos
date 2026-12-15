@@ -3244,6 +3244,12 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Если сохраните ключ в файл, перенесите его на флешку или в другое надёжное место и удалите с этого устройства.'**
   String get frKeyFileWarning;
+
+  /// No description provided for @frKeySaveFailed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не удалось сохранить файл.'**
+  String get frKeySaveFailed;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

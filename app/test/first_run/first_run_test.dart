@@ -79,9 +79,9 @@ void main() {
     expect(w.security!.ttlDays, 730);
     await w.findStorages();
     w.createNew();
-    w.setPassword(pw('short'));
+    await w.setPassword(pw('short'));
     expect(w.stage, FirstRunStage.password, reason: 'under 12 characters');
-    w.setPassword(pw('correct horse battery'));
+    await w.setPassword(pw('correct horse battery'));
     expect(w.stage, FirstRunStage.recoveryKey);
     final words = w.recoveryWords;
     expect(words, hasLength(24));
@@ -109,7 +109,7 @@ void main() {
     final w = await loggedIn();
     await w.findStorages();
     w.createNew();
-    w.setPassword(pw('correct horse battery'));
+    await w.setPassword(pw('correct horse battery'));
     final words = w.recoveryWords;
     tg.found = [
       FoundChannel(
@@ -132,15 +132,20 @@ void main() {
     expect(w.problem, FirstRunProblem.cannotCreateChannel);
     expect(w.restricted, isTrue);
     expect(finished, isEmpty);
-    w.useChannel(tg.found[0]);
+    await w.useChannel(tg.found[0]);
     expect(w.problem, FirstRunProblem.channelUnfit);
     channels[-301] = InMemoryChannelBackend(chatId: -301);
-    w.useChannel(tg.found[1]);
-    expect(w.stage, FirstRunStage.password);
-    w.setPassword(pw('correct horse battery'));
-    final again = w.recoveryWords;
-    await w.verifyAndCreate(again[w.checkWords[0]], again[w.checkWords[1]]);
+    // The key already shown and checked stays: the storage is made at once.
+    await w.useChannel(tg.found[1]);
+    expect(w.stage, FirstRunStage.backup);
     expect(finished.single.$1.chatId, -301);
+    final opened = await openStorage(
+      crypto: crypto,
+      channel: channels[-301]!,
+      recoveryKey: RecoveryKey.fromWords(crypto, words),
+      keysService: fastKeys(),
+    );
+    expect(opened.storageId, finished.single.$1.storageId);
   });
 
   test('an existing storage opens with the password or the 24 words', () async {
@@ -173,6 +178,65 @@ void main() {
     expect(finished.single.$1.storageId, made.storageId);
   });
 
+  test('a failed creation never hangs and a retry reuses the channel it '
+      'made', () async {
+    final w = await loggedIn();
+    await w.findStorages();
+    w.createNew();
+    await w.setPassword(pw('correct horse battery'));
+    final words = w.recoveryWords;
+    w.toVerify();
+    tg.failChannel = const NetworkError('offline');
+    await w.verifyAndCreate(words[w.checkWords[0]], words[w.checkWords[1]]);
+    expect(w.stage, FirstRunStage.verifyKey);
+    expect(w.problem, FirstRunProblem.network);
+    expect(w.busy, isFalse);
+    tg.failChannel = StateError('TDLib said no');
+    await w.verifyAndCreate(words[w.checkWords[0]], words[w.checkWords[1]]);
+    expect(w.stage, FirstRunStage.verifyKey, reason: 'not stuck on working');
+    expect(w.problem, FirstRunProblem.other);
+    tg.failChannel = null;
+    await w.verifyAndCreate(words[w.checkWords[0]], words[w.checkWords[1]]);
+    expect(w.stage, FirstRunStage.backup);
+    expect(tg.created, 1, reason: 'one channel «Mnemos», not three');
+  });
+
+  test('a second tap on «Connect» while connecting does nothing', () async {
+    final ch = InMemoryChannelBackend(chatId: -400);
+    channels[-400] = ch;
+    await createStorage(
+      crypto: crypto,
+      channel: ch,
+      password: pw('correct horse battery'),
+      keysService: fastKeys(),
+    );
+    final w = await loggedIn();
+    w.connect(
+      const FoundChannel(
+        chatId: -400,
+        title: 'Mnemos',
+        kind: StorageChannelKind.storage,
+        isOwner: true,
+        check: ChannelCheck.fine,
+      ),
+    );
+    final first = w.unlock(password: pw('correct horse battery'));
+    expect(w.stage, FirstRunStage.working);
+    await w.unlock(password: pw('correct horse battery'));
+    await first;
+    expect(finished, hasLength(1));
+  });
+
+  test('a password of 6 Cyrillic letters (12 bytes) is too short', () async {
+    final w = await loggedIn();
+    await w.findStorages();
+    w.createNew();
+    final p = pw('пароль');
+    await w.setPassword(p);
+    expect(w.stage, FirstRunStage.password);
+    expect(p.every((b) => b == 0), isTrue, reason: 'wiped anyway');
+  });
+
   test(
     'leaving the wizard logs out and removes the unfinished profile',
     () async {
@@ -194,6 +258,13 @@ void main() {
       final root = Directory('${support.path}/profiles');
       await Directory('${root.path}/p-00000001').create(recursive: true);
       await Directory('${root.path}/p-00000002').create(recursive: true);
+      await Directory('${root.path}/p-00000003').create(recursive: true);
+      // Only an unfinished first run is removed: a profile whose list
+      // entry was lost (no marker) is kept.
+      for (final id in ['p-00000001', 'p-00000002']) {
+        File('${root.path}/$id/${FirstRun.unfinishedMarker}')
+            .writeAsStringSync('');
+      }
       await keys.tdlibKey('p-00000001', create: true);
       await keys.tdlibKey('p-00000002', create: true);
       final list = ProfileList([
@@ -208,6 +279,7 @@ void main() {
       await cleanupOrphans(support.path, list, keys);
       expect(Directory('${root.path}/p-00000001').existsSync(), isTrue);
       expect(Directory('${root.path}/p-00000002').existsSync(), isFalse);
+      expect(Directory('${root.path}/p-00000003').existsSync(), isTrue);
       expect(await keys.tdlibKey('p-00000001'), hasLength(32));
       expect(
         () => keys.tdlibKey('p-00000002'),

@@ -652,14 +652,17 @@ class _PasswordState extends ConsumerState<_Password> {
   }
 }
 
-class _RecoveryKey extends StatelessWidget {
+class _RecoveryKey extends ConsumerWidget {
   const _RecoveryKey(this.w);
   final FirstRun w;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l = MnemosL10n.of(context);
     final words = w.recoveryWords;
+    // file_selector cannot save on Android: there the key is written down
+    // (saving and printing on a phone need a new dependency).
+    final canSave = ref.watch(platformProvider).isDesktop;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -682,12 +685,13 @@ class _RecoveryKey extends StatelessWidget {
         Wrap(
           spacing: 8,
           children: [
-            OutlinedButton.icon(
-              key: const ValueKey('fr-key-save'),
-              icon: const Icon(Icons.save_alt),
-              label: Text(l.frKeySave),
-              onPressed: () => _save(context),
-            ),
+            if (canSave)
+              OutlinedButton.icon(
+                key: const ValueKey('fr-key-save'),
+                icon: const Icon(Icons.save_alt),
+                label: Text(l.frKeySave),
+                onPressed: () => _save(context),
+              ),
             OutlinedButton.icon(
               icon: const Icon(Icons.copy),
               label: Text(l.frKeyCopy),
@@ -696,8 +700,7 @@ class _RecoveryKey extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 8),
-        Text(l.frKeyFileWarning),
+        if (canSave) ...[const SizedBox(height: 8), Text(l.frKeyFileWarning)],
         _next(l.frKeyWritten, w.toVerify),
       ],
     );
@@ -715,7 +718,16 @@ class _RecoveryKey extends StatelessWidget {
       '',
     ];
     final data = Uint8List.fromList(utf8.encode(lines.join('\n')));
-    await XFile.fromData(data, mimeType: 'text/plain').saveTo(loc.path);
+    try {
+      await XFile.fromData(data, mimeType: 'text/plain').saveTo(loc.path);
+    } on Object {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(l.frKeySaveFailed)));
+      }
+    } finally {
+      data.fillRange(0, data.length, 0);
+    }
   }
 }
 
