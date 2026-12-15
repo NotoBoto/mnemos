@@ -64,7 +64,7 @@ void main() {
         await backend.deleteMessages([text.id, part.id]);
         expect(await backend.getMessages([text.id]), [null]);
       } finally {
-        // One channel per run, deleted afterwards (INVARIANTS.md #22): a
+        // The run's channel is deleted afterwards (INVARIANTS.md #22): a
         // failed delete is reported loudly, and the client is closed anyway.
         if (chatId != null) {
           try {

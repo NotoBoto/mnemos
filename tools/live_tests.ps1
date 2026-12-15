@@ -3,11 +3,11 @@
 #   powershell -File tools/live_tests.ps1 -Account "<label>" -Production
 #   powershell -File tools/live_tests.ps1 -Account "<label>" [-MirrorAccount "<label>"]
 #
-# -Production: the account is a test account of the user on the normal servers
-# ("production" list of test_accounts.json; owner's decision 15.12.2026). Then
-# only live_test.dart runs: it creates one channel and deletes it. The mirror
-# test (two channels, one left behind) stays for test-server accounts.
-# Without -Production: test-server accounts ("test_dc" list).
+# Live checks run on Telegram's test servers ("test_dc" list of test_accounts.json;
+# owner's decision 15.12.2026). -Production: a test account of the user on the
+# normal servers ("production" list), only by a separate decision of the user;
+# then only live_test.dart runs: it creates one channel and deletes it. The mirror
+# test (two channels, the mirror deleted by hand afterwards) is test-server only.
 #
 # Never logs in and never asks for a code: the accounts must be logged in
 # before (`mnemos login`, the user types the code). Refuses to run in CI,
