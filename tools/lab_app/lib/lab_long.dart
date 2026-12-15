@@ -110,6 +110,21 @@ final class LongCheck extends LabCheck {
       final left = interval - cycle.elapsed;
       if (left > Duration.zero) await Future<void>.delayed(left);
     }
+    // The edit of check 15 (48 h after its message) and the last repeats of
+    // check 16 may fall after the last file: wait for them.
+    // At most a day: a check 16 that keeps failing must not hold the run.
+    final waitUntil = DateTime.now().add(const Duration(hours: 24));
+    while (stopped == null &&
+        _delayedPending(c) &&
+        DateTime.now().isBefore(waitUntil)) {
+      try {
+        await _delayedChecks(c);
+      } on Object catch (e) {
+        c.log('long run: delayed check failed: $e');
+      }
+      if (!_delayedPending(c)) break;
+      await Future<void>.delayed(const Duration(minutes: 10));
+    }
     await _hourly(c, s, hourMessages, hourSends);
     final floods = [...?c.state.get<List<dynamic>>('c14.floods')];
     final result = {
@@ -158,6 +173,16 @@ final class LongCheck extends LabCheck {
       if (e is File) total += await e.length();
     }
     return total;
+  }
+
+  static bool _delayedPending(LabContext c) {
+    final c15 =
+        c.state.get<String>('c15.sent_at') != null &&
+        c.state.get<Object>('c15.result') == null;
+    final c16 =
+        c.state.get<String>('c16.last') != null &&
+        (c.state.get<List<dynamic>>('c16.runs')?.length ?? 0) < 4;
+    return c15 || c16;
   }
 
   static Future<void> _delayedChecks(LabContext c) async {

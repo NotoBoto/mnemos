@@ -10,7 +10,6 @@ final class LabLog {
   final File? _file;
   final List<String> lines = [];
   final StreamController<String> _changes = StreamController.broadcast();
-  IOSink? _sink;
 
   Stream<String> get changes => _changes.stream;
 
@@ -21,11 +20,14 @@ final class LabLog {
     if (lines.length > 2000) lines.removeRange(0, 500);
     _changes.add(line);
     final file = _file;
-    if (file != null) {
-      _sink ??= file.openWrite(mode: FileMode.append);
-      _sink!.writeln('${now.toIso8601String()} $message');
-    }
+    // Written at once: a Lab closed with its window or killed must not lose
+    // the lines of a long run (check 14 lost six hours of them that way).
+    file?.writeAsStringSync(
+      '${now.toIso8601String()} $message\n',
+      mode: FileMode.append,
+      flush: true,
+    );
   }
 
-  Future<void> flush() async => _sink?.flush();
+  Future<void> flush() async {}
 }
