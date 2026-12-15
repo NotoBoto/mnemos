@@ -19,7 +19,9 @@ import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
 import '../crypto/errors.dart';
 import '../crypto/key_hierarchy.dart';
+import '../crypto/keys_file.dart' show KeysService;
 import '../crypto/primitives.dart';
+import '../crypto/recovery_key.dart';
 import '../diag/diag_log.dart';
 import '../format/part_header.dart';
 import '../mirror/mirror_copier.dart';
@@ -40,6 +42,7 @@ import '../sync/snapshots.dart';
 import '../transfer/file_transfers.dart';
 import '../transfer/local_io.dart';
 import '../transfer/scheduler.dart';
+import 'storage_setup.dart';
 
 // ================================================================ events
 
@@ -96,6 +99,13 @@ final class ChannelOutdated extends HostEvent {
 /// the state anew or accept ([Profile.resolveRollback]).
 final class RollbackSuspected extends HostEvent {
   const RollbackSuspected(super.profile);
+}
+
+/// SYNC-7.5-a: this device was retired from the storage («Это устройство
+/// отключено от хранилища»): it sends nothing; reading goes on. It may
+/// reconnect as a new device with the password ([Profile.prepareReconnect]).
+final class DeviceRetired extends HostEvent {
+  const DeviceRetired(super.profile);
 }
 
 /// SYNC-5.5-g: records of these devices (hex id → count) are missing for
@@ -166,6 +176,44 @@ final class ProfileConfig {
   /// opened on another channel than before moves there if it holds a
   /// newer epoch (SYNC-12.6-e). Null: not checked.
   final int? channelRef;
+
+  /// The same profile with another device id, keys or backend (a reconnect,
+  /// SYNC-7.5-a).
+  ProfileConfig copyWith({
+    Uint8List? deviceId,
+    KeyRing? keys,
+    ChannelBackend? backend,
+  }) => ProfileConfig(
+    id: id,
+    db: db,
+    sqlite: sqlite,
+    backend: backend ?? this.backend,
+    keys: keys ?? this.keys,
+    storageId: storageId,
+    deviceId: deviceId ?? this.deviceId,
+    deviceName: deviceName,
+    sources: sources,
+    sinks: sinks,
+    platform: platform,
+    appVersion: appVersion,
+    policy: policy,
+    log: log,
+    batchDelay: batchDelay,
+    schedule: schedule,
+    channelRef: channelRef,
+  );
+}
+
+/// A reconnect prepared by [Profile.prepareReconnect]: the app stores
+/// [deviceId], closes the profile and opens it again with
+/// `config.copyWith(deviceId: deviceId, keys: storage.keys)`.
+final class Reconnect {
+  const Reconnect(this.deviceId, this.storage, this.keptOps);
+  final Uint8List deviceId;
+  final OpenedStorage storage;
+
+  /// Own operations that will be sent again from the new device id.
+  final int keptOps;
 }
 
 /// What [Profile.runMaintenance] runs besides the daily work (trash, GC,
@@ -530,6 +578,10 @@ final class Profile {
     // only in the maintenance window (its local original may be gone).
     if (!_closed) transfers.requeueLost();
     if (!_closed) await _checkRollback(probes);
+    if (!_retiredShown && engine.retired) {
+      _retiredShown = true;
+      host._emit(DeviceRetired(id));
+    }
     final gaps = engine.gapWarnings(_nowSeconds);
     final gapsKey = gaps.toString();
     if (gaps.isNotEmpty && gapsKey != _lastGaps) {
@@ -547,6 +599,47 @@ final class Profile {
   }
 
   String _lastGaps = '{}';
+  bool _retiredShown = false;
+
+  /// SYNC-7.5-a: this device was retired; it sends nothing.
+  bool get retired => engine.retired;
+
+  /// SYNC-7.5-a: prepares a reconnect of a retired device as a new device.
+  /// The storage password (or the recovery key; exactly one) must open the
+  /// current `keys.bin` of the channel: the master key kept on the device
+  /// is not enough, and after a rotation the old password does not open it
+  /// ([WrongPasswordException], [WrongRecoveryKeyException]). Own
+  /// operations not confirmed yet are kept for the new device id, after
+  /// its `device.register`; decisions of the old device are dropped.
+  Future<Reconnect> prepareReconnect({
+    Uint8List? password,
+    RecoveryKey? recoveryKey,
+    KeysService? keysService,
+  }) async {
+    if (!engine.retired) throw StateError('the device is not retired');
+    final opened = await openStorage(
+      crypto: host.crypto,
+      channel: backend,
+      password: password,
+      recoveryKey: recoveryKey,
+      keysService: keysService,
+    );
+    if (!bytesEqual(opened.storageId, config.storageId)) {
+      opened.keys.dispose();
+      throw StateError('the channel holds another storage');
+    }
+    final deviceId = host.crypto.randomBytes(16);
+    final kept = engine.prepareReconnect(
+      KnownOp('device.register', {
+        'device_id': deviceId,
+        'name': config.deviceName,
+        'platform': config.platform,
+        'app_version': config.appVersion,
+        'rules_max': maxRulesVersion,
+      }),
+    );
+    return Reconnect(deviceId, opened, kept);
+  }
 
   /// SYNC-5.5-r (review C3): after the channel is read, the newest record
   /// seen before and after reading and the last own record must still be

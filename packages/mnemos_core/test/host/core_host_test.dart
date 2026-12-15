@@ -529,6 +529,82 @@ void main() {
       isTrue,
     );
   });
+  test('SYNC-7.5-a: a retired device that still works sends nothing, says '
+      'so, and reconnects as a new device with the password without losing '
+      'its operations (review C2)', () async {
+    final s = await create();
+    final a = await open('A', s);
+    final b = await open('B', await join());
+    await a.flush();
+    await b.flush();
+    await a.flush();
+    final oldId = b.config.deviceId;
+    events.clear();
+    await a.reportLostDevice(oldId);
+    await b.flush();
+    expect(b.retired, isTrue);
+    expect(events.whereType<DeviceRetired>().map((e) => e.profile), ['B']);
+    // Its new work stays local: nothing goes out.
+    final before = channel.messages.length;
+    b.mkdirs('Сделано после отключения');
+    await b.flush();
+    expect(channel.messages.length, before);
+    expect(b.engine.pendingOps().map((o) => o.type), ['node.create']);
+    await a.flush();
+    expect(a.children(null).map((n) => n.name), isEmpty);
+    // The master key on the device is not enough: the password is asked.
+    await expectLater(
+      b.prepareReconnect(
+        password: pw('not the password at all'),
+        keysService: fastKeys(),
+      ),
+      throwsA(isA<WrongPasswordException>()),
+    );
+    expect(() => a.prepareReconnect(password: pw('x')), throwsStateError);
+    final r = await b.prepareReconnect(
+      password: pw('correct horse battery'),
+      keysService: fastKeys(),
+    );
+    expect(r.keptOps, 1);
+    expect(hexOf(r.deviceId), isNot(hexOf(oldId)));
+    // The app keeps the new id and opens the profile again.
+    final config = b.config;
+    await host.closeProfile('B');
+    await host.closeProfile('A');
+    final again = channel.reopen();
+    final b2 = await host.openProfile(
+      config.copyWith(
+        deviceId: r.deviceId,
+        keys: r.storage.keys,
+        backend: again,
+      ),
+    );
+    await b2.flush();
+    expect(b2.retired, isFalse);
+    expect(b2.engine.pendingOps(), isEmpty);
+    final a2 = await open(
+      'A2',
+      await openStorage(
+        crypto: crypto,
+        channel: again,
+        password: pw('correct horse battery'),
+        keysService: fastKeys(),
+      ),
+      on: again,
+    );
+    await a2.flush();
+    expect(a2.children(null).map((n) => n.name), ['Сделано после отключения']);
+    final devices = {
+      for (final d in a2.engine.sql.select(
+        'SELECT device_id, retired FROM devices',
+      ))
+        hexOf(d['device_id']! as Uint8List): d['retired'],
+    };
+    expect(devices[hexOf(oldId)], 1);
+    expect(devices[hexOf(r.deviceId)], 0);
+    expect(a2.engine.stateHash(), b2.engine.stateHash());
+  });
+
   test('a failing open-time sync does not hang callers in another zone; '
       'the profile goes idle', () async {
     final s = await create();

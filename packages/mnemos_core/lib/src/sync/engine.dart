@@ -905,6 +905,68 @@ final class SyncEngine {
   }
 
   /// Own operations not yet confirmed (in queue order).
+  /// SYNC-7.5-a: this device was retired (`device.retire` with its id, in
+  /// the journal or in a loaded snapshot). Its records are ignored by
+  /// everyone, so it sends none; reading goes on.
+  bool get retired => _sql.exists(
+    'SELECT 1 FROM devices WHERE device_id = ? AND retired = 1',
+    [_deviceId],
+  );
+
+  /// Operations a reconnected device does not send again: decisions and
+  /// positions of the retired device (SYNC-7.5-a).
+  static const reconnectDropped = {
+    'checkpoint',
+    'device.register',
+    'device.seen',
+    'mirror.seen',
+    'mirror.take',
+    'object.gc',
+    'history.compact',
+    'keys.update',
+    'keys.rotate',
+    'rules.upgrade',
+  };
+
+  /// SYNC-7.5-a: the local queue for a reconnect under a new device id:
+  /// [register] (the new device's `device.register`) first, then every own
+  /// operation not confirmed yet, in order, without a seq; nothing in
+  /// flight; the seq counter from 1. Returns how many operations are kept.
+  int prepareReconnect(KnownOp register) {
+    var n = 0;
+    _tx(() => n = _prepareReconnect(register));
+    return n;
+  }
+
+  int _prepareReconnect(KnownOp register) {
+    final kept = [
+      for (final r in _sql.select(
+        'SELECT op, queued_at FROM pending_ops ORDER BY local_id',
+      ))
+        if (!reconnectDropped.contains(
+          Op.fromCbor(cborDecode(r['op']! as Uint8List)).type,
+        ))
+          r,
+    ];
+    _sql.exec('DELETE FROM pending_ops');
+    _sql.exec('DELETE FROM pending_records');
+    final now = kept.isEmpty ? 0 : kept.first['queued_at']! as int;
+    _sql.exec('INSERT INTO pending_ops(op, queued_at) VALUES (?, ?)', [
+      cborEncode(register.toCbor()),
+      now,
+    ]);
+    for (final r in kept) {
+      _sql.exec('INSERT INTO pending_ops(op, queued_at) VALUES (?, ?)', [
+        r['op'],
+        r['queued_at'],
+      ]);
+    }
+    for (final k in const ['last_seq', 'last_own_msg']) {
+      _sql.setLocal(k, null);
+    }
+    return kept.length;
+  }
+
   List<KnownOp> pendingOps() => [
     for (final r in _sql.select('SELECT op FROM pending_ops ORDER BY local_id'))
       Op.fromCbor(cborDecode(r['op']! as Uint8List)) as KnownOp,
@@ -918,7 +980,9 @@ final class SyncEngine {
   /// the end ([caughtUp], SYNC-4.1-e), in read-only mode or without the MK
   /// of the current key version.
   OutgoingRecord? nextOutgoing({required bool caughtUp, required int nowMs}) {
-    if (!caughtUp || readOnly || needsPassword || behindEpoch) return null;
+    if (!caughtUp || readOnly || needsPassword || behindEpoch || retired) {
+      return null;
+    }
     var rec = _sql.one('SELECT * FROM pending_records ORDER BY seq LIMIT 1');
     if (rec == null) {
       final candidates = _sql.select(
