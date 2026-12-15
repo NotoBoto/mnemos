@@ -47,7 +47,8 @@ export interface JournalRecord {
  * decompresses one gzip member.
  */
 export function recordCborFromPlaintext(pt: Uint8Array): Uint8Array {
-  if (pt.length < 4) fail('jrn-padding');
+  // CRYPTO-6-c, question Q8 (strict): a multiple of 256 bytes, never empty.
+  if (pt.length === 0 || pt.length % 256 !== 0) fail('jrn-padding', 'not a multiple of 256');
   const len = readU32(pt, 0);
   if (len > pt.length - 4) fail('jrn-padding', 'length beyond plaintext');
   for (let i = 4 + len; i < pt.length; i++) if (pt[i] !== 0) fail('jrn-padding', 'non-zero padding');
@@ -62,8 +63,11 @@ function isUint(v: CborValue | undefined): v is number {
   return typeof v === 'number' && v >= 0;
 }
 
-/** Parses the record map `{v, dev, seq, at, ops | blk}` (SYNC-4.4-a). */
-export function parseRecord(cbor: Uint8Array): Omit<JournalRecord, 'keyVersion' | 'epoch'> {
+/**
+ * Parses the record map `{v, dev, seq, at, ops | blk}` (SYNC-4.4-a). With `checkOps`
+ * false, operations are only checked to be maps (the caller validates them later).
+ */
+export function parseRecord(cbor: Uint8Array, checkOps = true): Omit<JournalRecord, 'keyVersion' | 'epoch'> {
   let v: CborValue;
   try {
     v = decodeCbor(cbor, { maxItems: 100_000 });
@@ -87,7 +91,7 @@ export function parseRecord(cbor: Uint8Array): Omit<JournalRecord, 'keyVersion' 
   if (hasOps === v.has('blk')) nu('ops-or-blk');
   const rec: Omit<JournalRecord, 'keyVersion' | 'epoch'> = { v: 1, dev, seq, at };
   if (hasOps) {
-    rec.ops = parseOps(v.get('ops')!);
+    rec.ops = parseOps(v.get('ops')!, checkOps);
   } else {
     const b = v.get('blk');
     if (!(b instanceof CborMap)) return nu('blk');
@@ -106,14 +110,18 @@ export function parseRecord(cbor: Uint8Array): Omit<JournalRecord, 'keyVersion' 
 }
 
 /** A list of operations, each checked by its type (unknown type → not understood). */
-export function parseOps(v: CborValue): CborMap[] {
+export function parseOps(v: CborValue, check = true): CborMap[] {
   if (!Array.isArray(v) || v.length === 0 || v.length > MAX_OPS) throw new RecordError('not-understood', 'ops');
   return v.map((op) => {
     if (!(op instanceof CborMap)) throw new RecordError('not-understood', 'op-not-map');
-    const problem = validateOp(op);
-    if (problem) throw new RecordError('not-understood', problem);
+    if (check) checkOp(op);
     return op;
   });
+}
+
+function checkOp(op: CborMap): void {
+  const problem = validateOp(op);
+  if (problem) throw new RecordError('not-understood', problem);
 }
 
 /**
@@ -193,24 +201,20 @@ export function openRecord(text: string, ctx: OpenRecordContext): JournalRecord 
     opened = tryEpoch(epoch);
     if (!opened) throw new RecordError('unauthentic', 'envelope');
   }
-  let rec: JournalRecord;
+  // The envelope is authentic: whatever is wrong inside (padding, gzip, CBOR, record
+  // fields) is "not understood", in epoch E + 1 too (CRYPTO-6-c, 6-d; questions Q8, Q9).
+  let cbor: Uint8Array;
   try {
-    let cbor: Uint8Array;
-    try {
-      cbor = recordCborFromPlaintext(opened.plaintext);
-    } catch {
-      throw new RecordError('not-understood', 'padding-or-gzip');
-    }
-    rec = { ...parseRecord(cbor), keyVersion: opened.keyVersion, epoch };
-  } catch (e) {
-    // A record that opened only with E + 1 is authentic only with channel.switch in it;
-    // if it cannot even be parsed it is skipped as unauthentic, not a stop (CRYPTO-6-d).
-    if (epoch !== ctx.epoch && e instanceof RecordError) throw new RecordError('unauthentic', `next-epoch:${e.code}`);
-    throw e;
+    cbor = recordCborFromPlaintext(opened.plaintext);
+  } catch {
+    throw new RecordError('not-understood', 'padding-or-gzip');
   }
+  const rec: JournalRecord = { ...parseRecord(cbor, false), keyVersion: opened.keyVersion, epoch };
   if (epoch !== ctx.epoch) {
-    const ok = rec.ops?.some((op) => op.get('t') === 'channel.switch' && op.get('epoch') === epoch);
+    // Taken only with a valid channel.switch{epoch = E + 1} in `ops` (not in a block).
+    const ok = rec.ops?.some((op) => validateOp(op) === null && op.get('t') === 'channel.switch' && op.get('epoch') === epoch);
     if (!ok) throw new RecordError('unauthentic', 'next-epoch-without-channel-switch');
   }
+  rec.ops?.forEach(checkOp);
   return rec;
 }

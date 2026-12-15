@@ -64,8 +64,11 @@ abstract final class ObjectFormat {
   /// Largest object we accept: 2^40 bytes (1 TiB). Keeps all arithmetic far
   /// from overflow and bounds `part_count` for untrusted headers.
   static const maxObjectSize = 1 << 40;
+
+  /// Parts of an object of [maxObjectSize]: ⌈2^20 segments / 1984⌉ = 529
+  /// (CRYPTO-5.2-a, CRYPTO-7-f).
   static const maxPartCount =
-      (maxObjectSize ~/ chunkSize + 1 + chunksPerPart - 1) ~/ chunksPerPart + 1;
+      (maxObjectSize ~/ chunkSize + chunksPerPart - 1) ~/ chunksPerPart;
 }
 
 /// First 80 bytes of every part: the same in all parts of an object and part
@@ -129,9 +132,16 @@ final class ObjectHeader {
     if (r.u32() != ObjectFormat.chunkSize) {
       throw const MalformedDataException('unsupported chunk size');
     }
+    final padded = flags & ObjectFormat.flagPadded != 0;
+    // CRYPTO-5.6-e, CRYPTO-5.3-b: every type but a user file is padded; a
+    // reader rejects one without the flag before decrypting (question Q5 of
+    // the independent reader, strict variant).
+    if (type.alwaysPadded && !padded) {
+      throw const MalformedDataException('object type must be padded');
+    }
     return ObjectHeader(
       type: type,
-      padded: flags & ObjectFormat.flagPadded != 0,
+      padded: padded,
       objectId: r.bytes(16),
       noncePrefix: r.bytes(16),
       keyCommit: r.bytes(32),

@@ -155,3 +155,21 @@ describe('operation schema (SYNC-4.4-a, 4.4-t)', () => {
     for (const o of ops) expect(validateOp(o)).toBeNull();
   });
 });
+
+describe('corpus journal-v1-rules1-channel-switch (CRYPTO-6-d, question Q19)', () => {
+  let res: Outcome[] = [];
+  beforeAll(() => {
+    res = readCorpus(V.corpusChannelSwitch as unknown as Corpus);
+  });
+  it('epoch E record opens; E + 1 without channel.switch is skipped; E + 1 with it opens', () => {
+    expect(res.map((r) => r.id)).toEqual([2, 3, 5]);
+    expect(res[0]!.rec?.epoch).toBe(0);
+    expect(res[1]!.error?.kind).toBe('unauthentic');
+    expect(res[1]!.error?.code).toBe('next-epoch-without-channel-switch');
+    const sw = res[2]!.rec!;
+    expect(sw.epoch).toBe(1);
+    expect(sw.ops!.map((o) => o.get('t'))).toContain('channel.switch');
+    // The core stops there on the checkpoint (rebuild from S', CRYPTO-6-d).
+    expect(V.corpusChannelSwitch.expect.stopped_at).toBe('5:hashMismatch');
+  });
+});

@@ -11,6 +11,7 @@ import 'package:mnemos_core/mnemos_core.dart';
 import 'package:test/test.dart';
 
 import '../tool/vectors_generator.dart';
+import '../tool/web_unicode_tables.dart';
 import 'support/crypto_env.dart';
 
 Map<String, Object?> load(String name) =>
@@ -32,6 +33,25 @@ void main() {
         e.value,
         reason: '${e.key}.json differs: run tools/gen_vectors.sh and review',
       );
+    }
+  });
+
+  test('CRYPTO-11-b web NFKC tables equal the core tables', () {
+    final file = File(webUnicodeTablesPath);
+    expect(file.existsSync(), isTrue);
+    expect(
+      file.readAsStringSync().replaceAll('\r\n', '\n'),
+      webUnicodeTables(),
+      reason:
+          'web/src/format/unicode_tables.g.ts differs: run '
+          'tools/gen_vectors.sh',
+    );
+  });
+
+  test('CRYPTO-4.1-a NFKC vector', () {
+    final v = load('nfkc');
+    for (final c in (v['cases']! as List).cast<Map<String, Object?>>()) {
+      expect(nfkc(c['in']! as String), c['out']);
     }
   });
 
@@ -125,7 +145,7 @@ void main() {
         objectId: h(cap['object_id']),
         partIndex: cap['part_index']! as int,
       ),
-      h(cap['plaintext']),
+      h(cap['payload']),
     );
     final j = v['journal']! as Map<String, Object?>;
     expect(
@@ -272,6 +292,43 @@ void main() {
     );
     expect(hexOf(k.extractBytes()), v['mfk']);
     k.dispose();
+  });
+
+  test('SHARE-5.1-a link fragment vectors parse and round-trip', () {
+    final v = load('link_wrap');
+    final fk = ShareLinkFragment.parse(v['fragment_k']! as String);
+    expect(fk.invite, v['invite']);
+    expect(fk.msgId, v['msg_id']);
+    expect(hexOf(fk.manifestKey!), v['mfk']);
+    expect(fk.password, isNull);
+    expect(fk.encode(), v['fragment_k']);
+    final fp = ShareLinkFragment.parse(v['fragment_p']! as String);
+    expect(fp.manifestKey, isNull);
+    expect(hexOf(fp.password!.params.salt), v['salt']);
+    expect(fp.password!.params.opsLimit, v['opslimit']);
+    expect(fp.password!.params.memLimitKiB, v['memlimit_kib']);
+    expect(hexOf(fp.password!.wrapped), v['wrapped']);
+    expect(fp.encode(), v['fragment_p']);
+  });
+
+  test('SHARE-4-a manifest vectors decode and the object opens', () async {
+    final v = load('manifest');
+    for (final name in ['full_cbor', 'minimal_cbor']) {
+      final m = ShareManifest.decodeCbor(h(v[name]));
+      expect(hexOf(m.encodeCbor()), v[name], reason: name);
+    }
+    final full = ShareManifest.decodeCbor(h(v['full_cbor']));
+    expect(full.live, isTrue);
+    expect(full.entries[1].msgs, [502, 503, 504]);
+    expect(full.thumbPacks!.single.msgs, [505]);
+    final mfk = crypto.secureCopy(h(v['mfk']));
+    addTearDown(mfk.dispose);
+    final opened = await openManifestObject(
+      crypto: crypto,
+      mfk: mfk,
+      part: h(v['object_part']),
+    );
+    expect(hexOf(opened.encodeCbor()), v['full_cbor']);
   });
 
   test('CRYPTO-4.2-a recovery key vectors', () {

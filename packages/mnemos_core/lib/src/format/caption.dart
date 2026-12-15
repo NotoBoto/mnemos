@@ -80,6 +80,10 @@ final class Caption {
     if (cid != null && cid!.length != 32) {
       throw const MalformedDataException('caption: bad cid');
     }
+    // CRYPTO-7-f: only user files have a cid (section 8).
+    if (cid != null && type != ObjectType.file) {
+      throw const MalformedDataException('caption: cid on a non-file');
+    }
     if (partCount < 1 ||
         partCount > ObjectFormat.maxPartCount ||
         partIndex < 0 ||
@@ -152,7 +156,7 @@ final class Caption {
   }
 
   /// Strict decoding: deterministic CBOR, known keys only, right types
-  /// (CRYPTO-7-a).
+  /// (CRYPTO-7-a); the full list of checks is CRYPTO-7-f.
   static Caption decode(Uint8List bytes) {
     if (bytes.length > EnvelopeFormat.captionPlaintextBudget) {
       throw const MalformedDataException('caption over budget');
@@ -181,6 +185,10 @@ final class Caption {
         throw const MalformedDataException('caption: unknown key');
       }
     }
+    // CRYPTO-7-f: the type right after the key set, so a type-7 caption is
+    // "needs a newer version" whatever else it holds.
+    final t = v['t'];
+    if (t is int) ObjectType.fromCode(t);
     T req<T>(String k) {
       final x = v[k];
       if (x is! T) throw MalformedDataException('caption: bad field $k');

@@ -1,6 +1,6 @@
 // Spec ↔ code ↔ test trace (CRYPTO_SPEC.md section 13, plan/STAGE_02.md).
 //
-// Collects rule IDs (`CRYPTO-…`, `SYNC-…`) from the specifications, finds
+// Collects rule IDs (`CRYPTO-…`, `SYNC-…`, `SHARE-…`) from the specifications, finds
 // where code (`packages/*/lib`) and tests (`packages/*/test`) mention them,
 // prints a Markdown table and fails if
 //   - an ID with a required prefix has no test and is not deferred
@@ -8,12 +8,16 @@
 //   - code or tests mention an ID that is not in any specification.
 //
 // Usage (from the repository root):
-//   dart run tools/spec_trace.dart [--require CRYPTO[,SYNC]] [--out file.md]
+//   dart run tools/spec_trace.dart [--require CRYPTO[,SYNC][,SHARE]] [--out file.md]
 import 'dart:io';
 
-final idPattern = RegExp(r'\b(CRYPTO|SYNC)-\d+(?:\.\d+)?-[a-z]+\b');
+final idPattern = RegExp(r'\b(CRYPTO|SYNC|SHARE)-\d+(?:\.\d+)?-[a-z]+\b');
 
-const specs = ['docs/CRYPTO_SPEC.md', 'docs/INDEX_SYNC_SPEC.md'];
+const specs = [
+  'docs/CRYPTO_SPEC.md',
+  'docs/INDEX_SYNC_SPEC.md',
+  'docs/SHARING_SPEC.md',
+];
 
 void main(List<String> args) {
   var require = <String>{'CRYPTO'};

@@ -4,6 +4,7 @@ import { bytesEqual, fail, readU32 } from './bytes';
 import { CborMap, decodeCbor } from './cbor';
 import { KeyRing } from './keys';
 import { openCaptionText } from './envelope';
+import { MAX_OBJECT, MAX_PARTS } from './object';
 
 export const CAPTION_PLAINTEXT = 700;
 export const CAPTION_CBOR_MAX = 696;
@@ -58,7 +59,8 @@ export function parseCaptionCbor(cbor: Uint8Array): Caption {
   if (!(v instanceof CborMap)) fail('cap-not-map');
   for (const k of v.textKeys()) if (!KNOWN.has(k)) fail('cap-unknown-key', k);
   const type = intField(v, 't');
-  if (type < 1 || type > 8 || type === 7) fail('cap-type');
+  if (type === 7) fail('cap-container', 'needs a newer Mnemos (CRYPTO-5.7-a)');
+  if (type < 1 || type > 8) fail('cap-type');
   const hasK = v.has('k');
   const hasKw = v.has('kw');
   if (hasK === hasKw) fail('cap-key', 'exactly one of k and kw');
@@ -66,9 +68,9 @@ export function parseCaptionCbor(cbor: Uint8Array): Caption {
   if (hasKw && !KW_TYPES.has(type)) fail('cap-key', 'kw for this type');
   const partIndex = intField(v, 'pi');
   const partCount = intField(v, 'pc');
-  if (partIndex < 0 || partCount < 1 || partIndex >= partCount) fail('cap-part');
+  if (partIndex < 0 || partCount < 1 || partCount > MAX_PARTS || partIndex >= partCount) fail('cap-part');
   const size = intField(v, 's');
-  if (size < 0) fail('cap-size');
+  if (size < 0 || size > MAX_OBJECT) fail('cap-size');
   const mtime = intField(v, 'm');
   if (Math.abs(mtime) > DATE_LIMIT_MS) fail('cap-mtime-range'); // CRYPTO-7-e
   const mime = v.get('mi');
@@ -92,6 +94,8 @@ export function parseCaptionCbor(cbor: Uint8Array): Caption {
   if (hasK) c.fk = bytesField(v, 'k', 32)!;
   if (hasKw) c.fkWrapped = bytesField(v, 'kw', 76)!;
   const cid = bytesField(v, 'c', 32, true);
+  // CRYPTO-7-f: `c` only on user files (type 1).
+  if (cid && type !== 1) fail('cap-field', 'c only for type 1');
   if (cid) c.cid = cid;
   if (path !== undefined) c.path = path;
   return c;

@@ -50,3 +50,27 @@ describe('snapshot-v1-schema1', () => {
     expect(() => readSnapshot(z)).toThrow(/state-hash-mismatch/);
   });
 });
+
+describe('snapshot-v1-schema1-negative (SYNC-6.1-c, SYNC-6.1-d)', () => {
+  // The reason each case must be refused for (not just any failure).
+  const reason: Record<string, RegExp> = {
+    'no-rules-version': /snap-rules-version/,
+    'extra-table': /snap-extra-table/,
+    view: /snap-schema-object/,
+    trigger: /snap-schema-object/,
+    'extra-column': /snap-columns/,
+    'missing-column': /snap-columns/,
+    'missing-table': /snap-missing-table/,
+    'real-value': /sqlite-real/,
+    'generated-column': /snap-columns/,
+    'reordered-columns': /snap-columns/,
+    'without-rowid': /snap-without-rowid/,
+    'virtual-table': /snap-virtual-table/,
+  };
+  for (const c of V.corpusSnapshotNegative.cases) {
+    it(`${c.rule} ${c.id} is refused`, () => {
+      expect(reason[c.id], `no expected reason for ${c.id}`).toBeDefined();
+      expect(() => readSnapshot(fromBase64(c.snapshot_gz))).toThrow(reason[c.id]!);
+    });
+  }
+});
