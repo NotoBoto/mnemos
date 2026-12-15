@@ -1,5 +1,5 @@
 {
-  "$comment": "Copy to secrets/test_accounts.json (git-ignored). Whitelist of Telegram accounts that the Lab, tools and tests may act on. Anything not listed here is refused. See CLAUDE.md, section 'Безопасность разработки'.",
+  "$comment": "Copy to %MNEMOS_SECRETS%\\test_accounts.json (outside the repository; plan/README.md, section 4). Whitelist of Telegram accounts that the Lab, tools and tests may act on. Anything not listed here is refused. See CLAUDE.md, section 'Безопасность разработки'.",
   "version": 1,
   "production": [
     {

@@ -15,9 +15,11 @@ on:
 permissions:
   contents: read
 
+# A newer push cancels a branch's older run; on main every merge is checked to the end
+# (two quick merges must not cancel the first one's run: review of stage 0, V4).
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   secrets:
@@ -74,6 +76,10 @@ jobs:
         run: dart test
       - name: Spec trace (every CRYPTO and SYNC rule ID has a test)
         run: dart run tools/spec_trace.dart --require CRYPTO,SYNC
+      - name: TDLib release matches tools/tdlib.version and the build scripts
+        # A branch that changes TDLib or its build scripts needs a new pre-release first
+        # (plan/README.md, section 6); otherwise CI would test the old TDLib.
+        run: bash tools/tdlib/check-release.sh
       - name: Fetch TDLib (Linux, for the tdjson tests)
         run: bash tools/fetch_tdlib.sh linux
       - name: Test mnemos_tdlib (with the real tdjson)
@@ -118,7 +124,8 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '17'
+          # The same major as Android Studio's bundled JBR on the dev machine.
+          java-version: '21'
       - name: Cache Gradle
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
