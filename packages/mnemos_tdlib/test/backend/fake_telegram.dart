@@ -50,6 +50,9 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   final createdChats = <int>[];
   var loggedOut = false;
 
+  /// User id answered by `getMe`.
+  var meId = 77;
+
   /// `setChatMemberStatus` keeps only these rights (a server that grants
   /// less than asked); null keeps everything.
   Set<String>? grantedRights;
@@ -194,6 +197,8 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
     switch (r['@type']) {
       case 'getOption':
         return {'@type': 'optionValueString', 'value': '1.8.71'};
+      case 'getMe':
+        return {'@type': 'user', 'id': meId};
       case 'close':
         _after.add({
           '@type': 'updateAuthorizationState',

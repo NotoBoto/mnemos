@@ -11,6 +11,7 @@ final class DevAccount {
     required this.label,
     required this.userId,
     required this.testDc,
+    this.forbiddenUserIds = const {},
   });
 
   final String label;
@@ -20,6 +21,11 @@ final class DevAccount {
 
   /// The account lives on Telegram's test servers (`use_test_dc`).
   final bool testDc;
+
+  /// User ids no tool may ever act as: the user's main account
+  /// (`never_user_ids` of `test_accounts.json`). Checked again after login,
+  /// so a wrong account typed at the login prompt is refused at once.
+  final Set<int> forbiddenUserIds;
 
   /// Folder name of the TDLib session: the label reduced to `[a-z0-9-]`.
   String get slug {
@@ -31,15 +37,19 @@ final class DevAccount {
   }
 }
 
-/// Reads the whitelist (`%MNEMOS_SECRETS%\test_accounts.json`).
+/// Reads the whitelist (`%MNEMOS_SECRETS%\test_accounts.json`): test
+/// accounts on the normal servers (`production`), on the test servers
+/// (`test_dc`), and the ids that are never allowed (`never_user_ids`).
 List<DevAccount> readDevAccounts(String json) {
   final d = jsonDecode(json) as Map<String, dynamic>;
+  final never = {...(d['never_user_ids'] as List? ?? const []).cast<int>()};
   List<DevAccount> list(String key, {required bool testDc}) => [
     for (final a in (d[key] as List? ?? const []).cast<Map<String, dynamic>>())
       DevAccount(
         label: a['label'] as String,
         userId: (a['user_id'] ?? 0) as int,
         testDc: testDc,
+        forbiddenUserIds: never,
       ),
   ];
   return [
@@ -63,6 +73,22 @@ abstract interface class LoginPrompts {
   Future<String> phoneNumber();
   Future<String> code();
   Future<String> password(String hint);
+}
+
+/// Name of the variable that lets the development tools and live tests use
+/// test accounts on the normal servers (`production` of `test_accounts.json`).
+const liveProductionVariable = 'MNEMOS_LIVE_PRODUCTION';
+
+/// Whether accounts on the normal servers may be used: only when
+/// [liveProductionVariable] is `1` and not in CI (`CI`, `GITHUB_ACTIONS`).
+/// Live checks are run by hand, never in CI (owner's decision 15.12.2026,
+/// INVARIANTS.md #22, docs/LIVE_TESTS.md).
+bool liveProductionAllowed([Map<String, String>? environment]) {
+  final env = environment ?? Platform.environment;
+  bool set(String k) => (env[k] ?? '').isNotEmpty;
+  return env[liveProductionVariable] == '1' &&
+      !set('CI') &&
+      !set('GITHUB_ACTIONS');
 }
 
 /// Settings of a TDLib session for the development tools.
@@ -109,10 +135,12 @@ final class TdlibSessionConfig {
 ///
 /// Without [prompts] (normal runs) a session that is not logged in yet is
 /// an error: logging in is the separate `login` command. Refuses accounts
-/// whose user id is unknown, and accounts outside the test servers unless
-/// [allowProduction] (INVARIANTS.md #22, plan 2d). [login] lets an account
+/// whose user id is unknown or forbidden (the user's main account), and
+/// accounts outside the test servers unless [allowProduction]
+/// (see [liveProductionAllowed]; INVARIANTS.md #22). [login] lets an account
 /// with an unknown id log in to learn it; nothing else may be done then.
-/// Returns the user id.
+/// After login, a forbidden or unexpected user id closes the client before
+/// any other request. Returns the user id.
 Future<int> authorize(
   TdClient client,
   TdlibSessionConfig config, {
@@ -124,8 +152,17 @@ Future<int> authorize(
   if (account.userId == 0 && !login) {
     throw const AccountRefused('user_id is not known yet');
   }
+  if (account.forbiddenUserIds.contains(account.userId)) {
+    throw const AccountRefused('this account is never allowed');
+  }
   if (!account.testDc && !allowProduction) {
     throw const AccountRefused('only test-server accounts are allowed');
+  }
+  if (!account.testDc && account.forbiddenUserIds.isEmpty) {
+    // Without it a mistyped login number could land in the main account.
+    throw const AccountRefused(
+      'never_user_ids is empty: write the id of the main account there first',
+    );
   }
   final done = Completer<void>();
   late final StreamSubscription<TdObject> sub;
@@ -183,6 +220,18 @@ Future<int> authorize(
   }
   final me = await client.send({'@type': 'getMe'});
   final id = me['id'] as int;
+  if (account.forbiddenUserIds.contains(id)) {
+    await client.close();
+    // The session files are the tool's own local data: never keep a session
+    // of the main account on disk. The session itself stays in the account's
+    // device list until the user ends it there (no request to that account).
+    final dir = Directory(config.dataDir);
+    if (dir.existsSync()) dir.deleteSync(recursive: true);
+    throw const AccountRefused(
+      'logged in as an account that is never allowed: its local session was '
+      'deleted; end the session in that account\'s Devices list',
+    );
+  }
   if (account.userId != 0 && id != account.userId) {
     await client.close();
     throw const AccountRefused('logged in as an account not in the list');
@@ -192,7 +241,8 @@ Future<int> authorize(
 
 /// Session settings of the development account labelled [label], from
 /// `%MNEMOS_SECRETS%` (`test_accounts.json`, `telegram.json`); the session
-/// lives in `%LOCALAPPDATA%\mnemos-dev\tdlib-data\<slug>` (CLAUDE.md).
+/// lives in `%LOCALAPPDATA%\mnemos-dev\tdlib-data\<slug>` (CLAUDE.md,
+/// «Безопасность разработки»; plan/README.md, section 4).
 TdlibSessionConfig devSessionConfig(
   String label, {
   Map<String, String>? environment,

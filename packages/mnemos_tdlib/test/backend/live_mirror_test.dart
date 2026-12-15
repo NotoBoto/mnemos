@@ -3,6 +3,9 @@
 // of test_accounts.json, both logged in with `mnemos login`:
 // MNEMOS_LIVE_ACCOUNT (main) and MNEMOS_LIVE_MIRROR_ACCOUNT (second), plus
 // MNEMOS_SECRETS and MNEMOS_TDJSON; skipped otherwise, not run in CI.
+// Test-server accounts only: it creates two channels and leaves the mirror
+// channel behind; the second account deletes it by hand after the run
+// (channels of a run are deleted afterwards, docs/LIVE_TESTS.md, section 0).
 //
 // The second account sets the mirror up and logs out (its session is not
 // kept, INVARIANTS.md #36): the next run asks for its login code again.

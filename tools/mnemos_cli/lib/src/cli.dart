@@ -19,7 +19,7 @@ Mnemos command-line tool (developer tool, docs/ARCHITECTURE.md section 8).
 
 Channel (one of):
   --channel-dir <dir>   channel kept in a folder (demonstration, no network)
-  --account <label>     Telegram test-server account from test_accounts.json
+  --account <label>     Telegram test account from test_accounts.json
 
 Options:
   --data <dir>          this device's data (database, keys, logs)
@@ -292,6 +292,9 @@ final class _Run {
         config,
         prompts: login ? prompts : null,
         login: login,
+        // Test accounts on the normal servers: only by hand, never in CI
+        // (MNEMOS_LIVE_PRODUCTION=1; INVARIANTS.md #22, docs/LIVE_TESTS.md).
+        allowProduction: liveProductionAllowed(env),
       );
       if (login) out.writeln('logged in; user id $id');
     } catch (_) {

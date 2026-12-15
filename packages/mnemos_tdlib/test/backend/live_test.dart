@@ -1,8 +1,10 @@
-// Live check of TdlibChannelBackend on Telegram's test servers
-// (docs/ARCHITECTURE.md, section 7). Needs MNEMOS_LIVE_ACCOUNT (a test_dc
-// label of test_accounts.json, logged in with `mnemos_cli login`),
-// MNEMOS_SECRETS and MNEMOS_TDJSON; skipped otherwise, not run in CI.
-// Creates one channel, works in it and deletes it.
+// Live check of TdlibChannelBackend (docs/LIVE_TESTS.md). Needs
+// MNEMOS_LIVE_ACCOUNT (a label of test_accounts.json, logged in with
+// `mnemos_cli login`), MNEMOS_SECRETS and MNEMOS_TDJSON; skipped otherwise.
+// A test account on the normal servers (`production`) also needs
+// MNEMOS_LIVE_PRODUCTION=1 and is refused in CI (INVARIANTS.md #22).
+// Run by tools/live_tests.ps1, by hand. Creates one channel, works in it and
+// deletes it.
 @TestOn('vm')
 @Tags(['live'])
 library;
@@ -31,16 +33,18 @@ void main() {
       final config = devSessionConfig(account!);
       final td = TdJson.open();
       final client = await td.createClient();
-      await authorize(client, config);
-      final chatId = await createStorageChannel(client, 'Mnemos live test');
-      final backend = await TdlibChannelBackend.open(
-        client,
-        chatId: chatId,
-        tempDir: Directory(
-          '${config.dataDir}${Platform.pathSeparator}upload-tmp',
-        ),
-      );
+      await authorize(client, config, allowProduction: liveProductionAllowed());
+      int? chatId;
+      TdlibChannelBackend? backend;
       try {
+        chatId = await createStorageChannel(client, 'Mnemos live test');
+        backend = await TdlibChannelBackend.open(
+          client,
+          chatId: chatId,
+          tempDir: Directory(
+            '${config.dataDir}${Platform.pathSeparator}upload-tmp',
+          ),
+        );
         final text = await backend.sendText('μj1:live');
         final data = Uint8List.fromList(List.generate(70000, (i) => i & 0xff));
         final part = await backend.sendPart(
@@ -60,8 +64,18 @@ void main() {
         await backend.deleteMessages([text.id, part.id]);
         expect(await backend.getMessages([text.id]), [null]);
       } finally {
-        await client.send({'@type': 'deleteChat', 'chat_id': chatId});
-        await backend.close();
+        // The run's channel is deleted afterwards (INVARIANTS.md #22): a
+        // failed delete is reported loudly, and the client is closed anyway.
+        if (chatId != null) {
+          try {
+            await client.send({'@type': 'deleteChat', 'chat_id': chatId});
+          } catch (e) {
+            // ignore: avoid_print
+            print('!!! live channel NOT deleted ($e): delete it by hand !!!');
+          }
+        }
+        await backend?.close();
+        if (!client.isClosed) await client.close();
         await td.dispose();
       }
     },

@@ -39,6 +39,25 @@ cd web && npm ci && npm test
 
 Flutter version: [.flutter-version](.flutter-version). Never-break rules: [docs/INVARIANTS.md](docs/INVARIANTS.md).
 
+### Build from scratch
+
+The same steps as [.github/workflows/ci.yml](.github/workflows/ci.yml). TDLib is never built locally: `tools/fetch_tdlib.sh` downloads the pinned pre-release and checks it against `tools/tdlib.sha256` and `tools/tdlib.inputs`. Run it before the first build of a platform, and again after these files change.
+
+Tools for every platform:
+- Flutter exactly as in `.flutter-version` (`flutter --version` must print it; Dart comes with it);
+- Git with Git Bash on Windows (the shell scripts, and the libsodium build hook of the `sodium` package needs `bash` and GNU `make` on `PATH`);
+- `curl`, `tar`, `sha256sum` (or `shasum`); `gitleaks` 8.30 for the pre-commit hook; `minisign` for `tools/verify_libsodium.sh`.
+
+| Platform | Extra tools | Commands (from the repository root) |
+|---|---|---|
+| Android | JDK 21 (Android Studio's bundled JBR), Android SDK; the NDK version comes from Flutter (`flutter.ndkVersion`) | `bash tools/fetch_tdlib.sh android`, then `cd app && flutter build apk --debug` |
+| Windows | Visual Studio 2022 (Build Tools) with C++ | `bash tools/fetch_tdlib.sh windows` (Git Bash), then `cd app && flutter build windows --release` |
+| Linux | Ubuntu 22.04 or newer: `sudo apt-get install clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev` | `bash tools/fetch_tdlib.sh linux`, then `cd app && flutter build linux --release` |
+| macOS, iOS | Xcode, CocoaPods | `bash tools/fetch_tdlib.sh apple` (needs macOS), then `cd app && flutter build macos --release` or `flutter build ios --release --no-codesign` |
+| Web page | Node as in `web/.nvmrc` | `cd web && npm ci && npm test && npm run build` |
+
+Tests: `cd packages/mnemos_core && dart test`; `cd packages/mnemos_tdlib && flutter test` (the tdjson tests need `MNEMOS_TDJSON` pointing to the fetched library); `cd app && flutter test`.
+
 ## License
 
 [GPL-3.0](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md) before opening issues or pull requests.

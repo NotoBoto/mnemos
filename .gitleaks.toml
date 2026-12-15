@@ -38,3 +38,16 @@ description = "Specs describe formats with placeholder values"
 paths = [
   '''^LICENSE$''',
 ]
+
+# Phone numbers next to a "phone" key (INVARIANTS.md #24; review of stage 0, M5).
+# Telegram test-server numbers (99966XYYYY) are not personal and are allowed.
+[[rules]]
+id = "phone-number"
+description = "Phone number next to a phone key"
+regex = '''(?i)\bphone(?:[_-]?number)?["'\s]{0,2}[:=]\s*["']?(\+?[0-9][0-9 ()-]{6,18}[0-9])'''
+secretGroup = 1
+keywords = ["phone"]
+
+[[rules.allowlists]]
+description = "Telegram test-server numbers"
+regexes = ['''^\+?99966[0-9]{5}$''']
