@@ -647,6 +647,18 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     options: const [3, 5, 10],
     optionLabel: _plain,
   ),
+  // SYNC-13-c (requirements 3.9): one probe write per N hours while the
+  // account is restricted.
+  SettingDef(
+    key: 'restriction_recheck_hours',
+    category: _C.transfer,
+    kind: _K.choice,
+    title: (l) => l.sRestrictionRecheck,
+    description: (l) => l.dRestrictionRecheck,
+    defaultValue: 6,
+    options: const [3, 6, 12, 24],
+    optionLabel: _hours,
+  ),
   SettingDef(
     key: 'download_folder',
     category: _C.transfer,

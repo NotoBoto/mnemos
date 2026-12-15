@@ -3,6 +3,7 @@
 library;
 
 export 'l10n/gen/mnemos_localizations.dart';
+export 'src/account/account_notice.dart';
 export 'src/settings/model.dart';
 export 'src/settings/registry.dart';
 export 'src/settings/screens.dart';
