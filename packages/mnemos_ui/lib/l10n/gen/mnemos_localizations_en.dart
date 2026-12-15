@@ -1731,4 +1731,14 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get frKeySaveFailed => 'The file could not be saved.';
+
+  @override
+  String get frKeyPrint => 'Print or PDF';
+
+  @override
+  String get frKeyPrintFailed => 'Could not open printing.';
+
+  @override
+  String get frKeyPrintWarning =>
+      'If you save the key as a PDF, move the file to a USB drive or another safe place and delete it from the phone.';
 }

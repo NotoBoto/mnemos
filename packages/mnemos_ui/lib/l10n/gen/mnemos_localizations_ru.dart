@@ -1738,4 +1738,14 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frKeySaveFailed => 'Не удалось сохранить файл.';
+
+  @override
+  String get frKeyPrint => 'Печать или PDF';
+
+  @override
+  String get frKeyPrintFailed => 'Не удалось открыть печать.';
+
+  @override
+  String get frKeyPrintWarning =>
+      'Если сохраните ключ в PDF, перенесите файл на флешку или в другое надёжное место и удалите с телефона.';
 }

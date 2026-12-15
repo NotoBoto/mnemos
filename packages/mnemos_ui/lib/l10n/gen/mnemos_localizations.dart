@@ -3250,6 +3250,24 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Не удалось сохранить файл.'**
   String get frKeySaveFailed;
+
+  /// No description provided for @frKeyPrint.
+  ///
+  /// In ru, this message translates to:
+  /// **'Печать или PDF'**
+  String get frKeyPrint;
+
+  /// No description provided for @frKeyPrintFailed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не удалось открыть печать.'**
+  String get frKeyPrintFailed;
+
+  /// No description provided for @frKeyPrintWarning.
+  ///
+  /// In ru, this message translates to:
+  /// **'Если сохраните ключ в PDF, перенесите файл на флешку или в другое надёжное место и удалите с телефона.'**
+  String get frKeyPrintWarning;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

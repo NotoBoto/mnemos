@@ -1,5 +1,6 @@
 // The wizard's screens: the router gate, login, the storage, the answers.
 
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -11,6 +12,7 @@ import 'package:mnemos/src/core/profile_keys.dart';
 import 'package:mnemos/src/core/profile_opener.dart';
 import 'package:mnemos/src/core/profiles.dart';
 import 'package:mnemos/src/first_run/first_run_providers.dart';
+import 'package:mnemos/src/first_run/key_printer.dart';
 import 'package:mnemos/src/first_run/first_run_screen.dart';
 import 'package:mnemos/src/first_run/telegram_session.dart';
 import 'package:mnemos_core/mnemos_core.dart';
@@ -62,6 +64,17 @@ typedef Wizard = ({
   MemoryProfilesFile profiles,
 });
 
+/// Pages sent to print, as text.
+final printed = <String>[];
+
+class _FakePrinter implements KeyPrinter {
+  @override
+  Future<bool> print(Uint8List page) async {
+    printed.add(utf8.decode(page));
+    return true;
+  }
+}
+
 /// The app with no profile and a build that can log in.
 Future<Wizard> startWizard(WidgetTester tester) async {
   final support = Directory.systemTemp.createTempSync('mnemos_fr_ui');
@@ -79,6 +92,7 @@ Future<Wizard> startWizard(WidgetTester tester) async {
       ),
       telegramSessionsProvider.overrideWithValue(FakeSessions(tg)),
       supportDirProvider.overrideWithValue(support.path),
+      keyPrinterProvider.overrideWithValue(_FakePrinter()),
       cryptoProvider.overrideWith((ref) async => crypto),
       firstRunKeysServiceProvider.overrideWithValue(
         KeysService(
@@ -170,6 +184,13 @@ void main() {
       for (final c in tester.widgetList<Chip>(find.byType(Chip)))
         ((c.label as Text).data!).split(' ').last,
     ];
+    printed.clear();
+    await tap(const ValueKey('fr-key-print'));
+    expect(printed, hasLength(1), reason: 'the phone prints the key');
+    for (final w in words) {
+      expect(printed.single, contains('<li>$w</li>'));
+    }
+    expect(find.byKey(const ValueKey('fr-key-save')), findsNothing);
     await tap(const ValueKey('fr-next'));
     expect(find.text(l.frVerifyTitle), findsOneWidget);
     String wordFor(Key k) {

@@ -16,6 +16,7 @@ import '../providers.dart';
 import '../shell/destinations.dart';
 import 'first_run.dart';
 import 'first_run_providers.dart';
+import 'key_printer.dart';
 
 class FirstRunScreen extends ConsumerStatefulWidget {
   const FirstRunScreen({super.key});
@@ -660,9 +661,10 @@ class _RecoveryKey extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l = MnemosL10n.of(context);
     final words = w.recoveryWords;
-    // file_selector cannot save on Android: there the key is written down
-    // (saving and printing on a phone need a new dependency).
+    // file_selector cannot save on Android: there the system print dialog
+    // prints the key or saves it as a PDF (key_printer.dart).
     final canSave = ref.watch(platformProvider).isDesktop;
+    final printer = ref.watch(keyPrinterProvider);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -692,6 +694,13 @@ class _RecoveryKey extends ConsumerWidget {
                 label: Text(l.frKeySave),
                 onPressed: () => _save(context),
               ),
+            if (printer != null)
+              OutlinedButton.icon(
+                key: const ValueKey('fr-key-print'),
+                icon: const Icon(Icons.print_outlined),
+                label: Text(l.frKeyPrint),
+                onPressed: () => _print(context, printer),
+              ),
             OutlinedButton.icon(
               icon: const Icon(Icons.copy),
               label: Text(l.frKeyCopy),
@@ -701,9 +710,27 @@ class _RecoveryKey extends ConsumerWidget {
           ],
         ),
         if (canSave) ...[const SizedBox(height: 8), Text(l.frKeyFileWarning)],
+        if (printer != null) ...[
+          const SizedBox(height: 8),
+          Text(l.frKeyPrintWarning),
+        ],
         _next(l.frKeyWritten, w.toVerify),
       ],
     );
+  }
+
+  Future<void> _print(BuildContext context, KeyPrinter printer) async {
+    final l = MnemosL10n.of(context);
+    final page = recoveryKeyPage(
+      title: l.frKeyTitle,
+      header: l.frKeyFileHeader,
+      words: w.recoveryWords,
+    );
+    final ok = await printer.print(page);
+    if (!ok && context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(l.frKeyPrintFailed)));
+    }
   }
 
   Future<void> _save(BuildContext context) async {

@@ -36,4 +36,24 @@ void main() {
     expect(painter.shouldRepaint(QrPainter(other)), isTrue);
     expect(painter.shouldRepaint(QrPainter(image)), isFalse);
   });
+
+  test('the SVG for the printed page has the same modules, a quiet zone '
+      'and nothing but shapes', () {
+    const data = 'mnemos recovery words';
+    final image = QrImage(QrCode(payload: QrPayload.fromString(data)));
+    final svg = qrSvg(data);
+    final n = image.moduleCount + 8;
+    expect(svg, contains('viewBox="0 0 $n $n"'));
+    var dark = 0;
+    for (var r = 0; r < image.moduleCount; r++) {
+      for (var c = 0; c < image.moduleCount; c++) {
+        if (image.isDark(r, c)) {
+          dark++;
+          expect(svg, contains('M${c + 4} ${r + 4}h1v1h-1z'));
+        }
+      }
+    }
+    expect(RegExp('h1v1h-1z').allMatches(svg).length, dark);
+    expect(svg.contains('href'), isFalse);
+  });
 }

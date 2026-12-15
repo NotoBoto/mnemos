@@ -74,3 +74,29 @@ class QrPainter extends CustomPainter {
   @override
   bool shouldRepaint(QrPainter old) => !identical(old.image, image);
 }
+
+/// The same code as an SVG image (black on white, quiet zone 4), for the
+/// printed recovery key page.
+String qrSvg(
+  String data, {
+  QrErrorCorrectLevel errorCorrection = QrErrorCorrectLevel.medium,
+}) {
+  final image = QrImage(
+    QrCode(
+      payload: QrPayload.fromString(data),
+      errorCorrectLevel: errorCorrection,
+    ),
+  );
+  const quiet = 4;
+  final n = image.moduleCount + 2 * quiet;
+  final d = StringBuffer();
+  for (var y = 0; y < image.moduleCount; y++) {
+    for (var x = 0; x < image.moduleCount; x++) {
+      if (image.isDark(y, x)) d.write('M${x + quiet} ${y + quiet}h1v1h-1z');
+    }
+  }
+  // Inline in HTML: no namespace needed, so the page has no address.
+  return '<svg viewBox="0 0 $n $n" '
+      'shape-rendering="crispEdges"><rect width="$n" height="$n" '
+      'fill="#fff"/><path d="$d" fill="#000"/></svg>';
+}
