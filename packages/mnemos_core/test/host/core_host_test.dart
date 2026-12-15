@@ -141,6 +141,28 @@ void main() {
     expect(events.whereType<SyncProgress>(), isNotEmpty);
   });
 
+  test('SYNC-8-a: settings set on one device appear on another; null '
+      'removes', () async {
+    final s = await create();
+    final a = await open('A', s);
+    await a.flush();
+    final b = await open('B', await join());
+    await b.flush();
+    a.setSetting('app', 'theme', 'urania');
+    a.setSetting('profile', 'trash_days', 7);
+    await a.flush();
+    await b.sync();
+    expect(b.settings('app'), {'theme': 'urania'});
+    expect(b.settings('profile'), {'trash_days': 7});
+    expect(b.maintenance.settings.trashDays, 7);
+    b.setSetting('profile', 'trash_days', null);
+    await b.flush();
+    await a.sync();
+    expect(a.settings('profile'), isEmpty);
+    expect(() => a.setSetting('device', 'x', 1), throwsArgumentError);
+    expect(() => a.settings('device'), throwsArgumentError);
+  });
+
   test('profiles are independent (own channel, database, keys)', () async {
     final s1 = await create();
     final other = InMemoryChannelBackend(random: null, chatId: -1002);

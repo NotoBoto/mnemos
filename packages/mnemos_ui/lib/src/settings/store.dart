@@ -1,0 +1,262 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import 'model.dart';
+import 'registry.dart';
+
+/// The device settings file (JSON). The app stores it in its support folder
+/// (write to a temporary file, then rename); tests keep it in memory.
+abstract interface class SettingsFile {
+  /// The saved map, or null when there is none yet.
+  Future<Map<String, Object?>?> read();
+  Future<void> write(Map<String, Object?> data);
+}
+
+final class MemorySettingsFile implements SettingsFile {
+  MemorySettingsFile([this.data]);
+  Map<String, Object?>? data;
+  int writes = 0;
+
+  @override
+  Future<Map<String, Object?>?> read() async => data;
+
+  @override
+  Future<void> write(Map<String, Object?> d) async {
+    writes++;
+    data = d;
+  }
+}
+
+/// Synchronised settings of one profile: `setting.set` of the core
+/// (`INDEX_SYNC_SPEC.md`, section 8). Implemented by the app over
+/// `Profile.setting`/`Profile.setSetting`.
+abstract interface class StorageSettings {
+  /// Every value of [scope] (`app` or `profile`) the storage holds.
+  Map<String, Object?> all(String scope);
+
+  /// Sends `setting.set`; null removes the setting (default again).
+  Future<void> write(String scope, String key, Object? value);
+}
+
+/// Result of [SettingsStore.importJson].
+final class ImportResult {
+  const ImportResult(this.applied, this.skipped);
+  final int applied;
+
+  /// Keys that are unknown, not editable here or have a bad value.
+  final List<String> skipped;
+}
+
+/// Current values of every setting (`ARCHITECTURE.md`, section 10).
+///
+/// `device` values live in the [SettingsFile]. `app` and `profile` values go
+/// to the storage through [StorageSettings]; their last known values are
+/// cached in the same file so that theme and language apply before the
+/// profile is unlocked. Without a storage `app` values are local only and
+/// `profile` settings cannot be changed.
+final class SettingsStore extends ChangeNotifier implements SettingsReader {
+  SettingsStore(
+    this._file, {
+    this.platform = UiPlatform.windows,
+    Iterable<SettingDef>? registry,
+  }) : _defs = {for (final d in registry ?? settingsRegistry) d.key: d};
+
+  static const fileFormat = 1;
+
+  final SettingsFile _file;
+  final UiPlatform platform;
+  final Map<String, SettingDef> _defs;
+
+  final Map<SettingScope, Map<String, Object?>> _values = {
+    for (final s in SettingScope.values) s: <String, Object?>{},
+  };
+  StorageSettings? _storage;
+  Future<void> _saving = Future.value();
+
+  Iterable<SettingDef> get definitions => _defs.values;
+  SettingDef? definition(String key) => _defs[key];
+
+  bool get hasStorage => _storage != null;
+
+  /// Reads the device file. Missing or broken content means defaults.
+  Future<void> load() async {
+    Map<String, Object?>? data;
+    try {
+      data = await _file.read();
+    } on Object {
+      data = null;
+    }
+    for (final s in SettingScope.values) {
+      _values[s]!.clear();
+      final m = data?[s.name];
+      if (m is Map) {
+        for (final e in m.entries) {
+          if (e.key is String) _values[s]![e.key as String] = e.value;
+        }
+      }
+    }
+    notifyListeners();
+  }
+
+  /// The value of [key]: the stored one if acceptable, else the default.
+  @override
+  Object? value(String key) {
+    final d = _defs[key];
+    if (d == null || !d.hasValue) return null;
+    final v = _values[d.scope]![key];
+    return d.accepts(v) ? v : d.defaultValue;
+  }
+
+  T valueOf<T>(String key) => value(key) as T;
+
+  /// Whether [key] holds an acceptable non-default value.
+  bool isSet(String key) {
+    final d = _defs[key];
+    if (d == null) return false;
+    final v = _values[d.scope]![key];
+    return d.accepts(v) && !_equal(v, d.defaultValue);
+  }
+
+  /// Whether the setting can be changed now (a profile setting needs a
+  /// storage).
+  bool canEdit(SettingDef d) =>
+      d.hasValue && (d.scope != SettingScope.profile || hasStorage);
+
+  /// Whether the setting's dependency is satisfied.
+  bool isEnabled(SettingDef d) => d.enabledWhen?.call(this) ?? true;
+
+  Future<void> set(String key, Object? value) async {
+    final d = _defs[key];
+    if (d == null) throw ArgumentError.value(key, 'key', 'unknown setting');
+    if (!canEdit(d)) throw StateError('setting $key cannot be changed now');
+    if (value != null && !d.accepts(value)) {
+      throw ArgumentError.value(value, key, 'not acceptable');
+    }
+    // The default is stored as «not set»: export stays small and a later
+    // change of the default applies.
+    final stored = value == null || _equal(value, d.defaultValue)
+        ? null
+        : value;
+    _put(d.scope, key, stored);
+    notifyListeners();
+    await _persist();
+    if (d.synced) await _storage?.write(d.scope.name, key, stored);
+  }
+
+  Future<void> reset(String key) => set(key, null);
+
+  /// Every editable setting back to its default (synced ones too).
+  Future<void> resetAll() async {
+    for (final d in _defs.values) {
+      if (canEdit(d) && _values[d.scope]!.containsKey(d.key)) {
+        await set(d.key, null);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ storage
+
+  /// Connects the storage of the default profile. A [newStorage] receives
+  /// the local `app` values; an existing one replaces them
+  /// (`INDEX_SYNC_SPEC.md`, section 8).
+  Future<void> attachStorage(
+    StorageSettings storage, {
+    required bool newStorage,
+  }) async {
+    _storage = storage;
+    if (newStorage) {
+      for (final e in _values[SettingScope.app]!.entries.toList()) {
+        final d = _defs[e.key];
+        if (d != null && d.accepts(e.value)) {
+          await storage.write('app', e.key, e.value);
+        }
+      }
+    }
+    await refreshFromStorage();
+  }
+
+  void detachStorage() {
+    _storage = null;
+    _values[SettingScope.profile]!.clear();
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  /// Re-reads synced values (after the profile synced).
+  Future<void> refreshFromStorage() async {
+    final s = _storage;
+    if (s == null) return;
+    for (final scope in [SettingScope.app, SettingScope.profile]) {
+      _values[scope]!
+        ..clear()
+        ..addAll(s.all(scope.name));
+    }
+    notifyListeners();
+    await _persist();
+  }
+
+  // ------------------------------------------------------ export, import
+
+  /// `{"mnemos_settings": 1, "device": {...}, "app": {...},
+  /// "profile": {...}}` with non-default values only.
+  Map<String, Object?> exportJson() => {
+    'mnemos_settings': 1,
+    for (final s in SettingScope.values)
+      s.name: {
+        for (final d in _defs.values)
+          if (d.scope == s && isSet(d.key)) d.key: value(d.key),
+      },
+  };
+
+  /// Applies an exported map; unknown keys, settings that cannot be changed
+  /// now and bad values are skipped and listed.
+  Future<ImportResult> importJson(Map<String, Object?> json) async {
+    if (json['mnemos_settings'] != 1) {
+      throw const FormatException('not a Mnemos settings file');
+    }
+    var applied = 0;
+    final skipped = <String>[];
+    for (final s in SettingScope.values) {
+      final m = json[s.name];
+      if (m == null) continue;
+      if (m is! Map) throw const FormatException('bad section');
+      for (final e in m.entries) {
+        final key = e.key;
+        final d = key is String ? _defs[key] : null;
+        final v = e.value is List
+            ? List<String>.from((e.value as List).whereType<String>())
+            : e.value;
+        if (d == null || d.scope != s || !canEdit(d) || !d.accepts(v)) {
+          skipped.add('$key');
+          continue;
+        }
+        await set(d.key, v);
+        applied++;
+      }
+    }
+    return ImportResult(applied, skipped);
+  }
+
+  // ---------------------------------------------------------- internals
+
+  void _put(SettingScope s, String key, Object? v) {
+    if (v == null) {
+      _values[s]!.remove(key);
+    } else {
+      _values[s]![key] = v;
+    }
+  }
+
+  Future<void> _persist() {
+    final snapshot = <String, Object?>{
+      'mnemos_device_settings': fileFormat,
+      for (final s in SettingScope.values)
+        s.name: Map<String, Object?>.of(_values[s]!),
+    };
+    return _saving = _saving.then((_) => _file.write(snapshot));
+  }
+
+  static bool _equal(Object? a, Object? b) =>
+      a is List && b is List ? listEquals(a, b) : a == b;
+}

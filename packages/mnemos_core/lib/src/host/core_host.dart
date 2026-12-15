@@ -21,6 +21,7 @@ import '../crypto/errors.dart';
 import '../crypto/key_hierarchy.dart';
 import '../crypto/primitives.dart';
 import '../diag/diag_log.dart';
+import '../format/cbor.dart';
 import '../format/part_header.dart';
 import '../mirror/mirror_copier.dart';
 import '../mirror/mirror_store.dart';
@@ -820,6 +821,33 @@ final class Profile {
     final n = stat(path, includeTrashed: trashed);
     if (n == null) throw ArgumentError('no such node');
     return n;
+  }
+
+  // ============================================================= settings
+
+  /// Synchronised settings of [scope] (`app` or `profile`) as applied, with
+  /// CBOR-decoded values (`INDEX_SYNC_SPEC.md` 8, SYNC-8-a). Values are
+  /// returned as stored; the interface validates them.
+  Map<String, Object?> settings(String scope) {
+    if (!SyncedSettings.scopes.contains(scope)) {
+      throw ArgumentError.value(scope, 'scope');
+    }
+    return {
+      for (final r in engine.sql.select(
+        'SELECT key, value FROM synced_settings WHERE scope = ?',
+        [scope],
+      ))
+        r['key'] as String: cborDecode(r['value'] as Uint8List),
+    };
+  }
+
+  /// Sends `setting.set` with the next record; a null [value] removes the
+  /// setting (default again). Seen after it is applied, like any operation.
+  void setSetting(String scope, String key, Object? value) {
+    if (!SyncedSettings.scopes.contains(scope)) {
+      throw ArgumentError.value(scope, 'scope');
+    }
+    _queue([maintenance.settings.setOp(scope, key, value)]);
   }
 
   // ============================================================== queries

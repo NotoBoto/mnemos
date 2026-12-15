@@ -1,0 +1,215 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+
+/// Custom editors, actions and screens of settings ([SettingDef.editor]).
+void openSettingEditor(
+  BuildContext context,
+  SettingDef def,
+  SettingsStore store,
+) {
+  switch (def.editor ?? def.key) {
+    case 'theme_picker':
+      context.go('/settings/theme');
+    case 'hotkeys':
+      context.go('/settings/hotkeys');
+    case 'settings_export':
+      showDialog<void>(
+        context: context,
+        builder: (_) => ExportSettingsDialog(store: store),
+      );
+    case 'settings_import':
+      showDialog<void>(
+        context: context,
+        builder: (_) => ImportSettingsDialog(store: store),
+      );
+    case 'settings_reset':
+      _confirmReset(context, store);
+    default:
+      final l = MnemosL10n.of(context);
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(l.soonMessage)));
+  }
+}
+
+Future<void> _confirmReset(BuildContext context, SettingsStore store) async {
+  final l = MnemosL10n.of(context);
+  final messenger = ScaffoldMessenger.of(context);
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(l.settingsResetTitle),
+      content: Text(l.settingsResetBody),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: Text(l.cancel),
+        ),
+        TextButton(
+          key: const ValueKey('reset-confirm'),
+          onPressed: () => Navigator.pop(context, true),
+          child: Text(l.settingsReset),
+        ),
+      ],
+    ),
+  );
+  if (ok != true) return;
+  await store.resetAll();
+  messenger
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(l.settingsResetDone)));
+}
+
+bool get _canSaveFile =>
+    Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+
+/// Shows the exported JSON; copy it or (on a PC) save a file.
+class ExportSettingsDialog extends StatelessWidget {
+  const ExportSettingsDialog({super.key, required this.store});
+
+  final SettingsStore store;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final text = const JsonEncoder.withIndent('  ').convert(store.exportJson());
+    final messenger = ScaffoldMessenger.of(context);
+    return AlertDialog(
+      title: Text(l.settingsExportTitle),
+      content: SizedBox(
+        width: 480,
+        child: SingleChildScrollView(
+          child: SelectableText(
+            text,
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: text));
+            messenger
+              ..hideCurrentSnackBar()
+              ..showSnackBar(SnackBar(content: Text(l.settingsExportCopied)));
+          },
+          child: Text(l.settingsExportCopy),
+        ),
+        if (_canSaveFile)
+          TextButton(
+            onPressed: () async {
+              final where = await getSaveLocation(
+                suggestedName: 'mnemos-settings.json',
+                acceptedTypeGroups: const [
+                  XTypeGroup(label: 'JSON', extensions: ['json']),
+                ],
+              );
+              if (where == null) return;
+              await File(where.path).writeAsString(text, flush: true);
+              messenger
+                ..hideCurrentSnackBar()
+                ..showSnackBar(SnackBar(content: Text(l.settingsExportSaved)));
+            },
+            child: Text(l.settingsExportSave),
+          ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(l.close),
+        ),
+      ],
+    );
+  }
+}
+
+/// Paste JSON or open a file, then import (unknown and bad values are
+/// skipped and counted).
+class ImportSettingsDialog extends StatefulWidget {
+  const ImportSettingsDialog({super.key, required this.store});
+
+  final SettingsStore store;
+
+  @override
+  State<ImportSettingsDialog> createState() => _ImportSettingsDialogState();
+}
+
+class _ImportSettingsDialogState extends State<ImportSettingsDialog> {
+  final _text = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  Future<void> _open() async {
+    final f = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: 'JSON', extensions: ['json']),
+      ],
+    );
+    if (f == null) return;
+    _text.text = await f.readAsString();
+  }
+
+  Future<void> _import() async {
+    final l = MnemosL10n.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final json = jsonDecode(_text.text);
+      if (json is! Map<String, Object?>) throw const FormatException();
+      final r = await widget.store.importJson(json);
+      if (!mounted) return;
+      Navigator.pop(context);
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(l.settingsImportDone(r.applied, r.skipped.length)),
+          ),
+        );
+    } on FormatException {
+      setState(() => _error = l.settingsImportBad);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    return AlertDialog(
+      title: Text(l.settingsImportTitle),
+      content: SizedBox(
+        width: 480,
+        child: TextField(
+          key: const ValueKey('import-text'),
+          controller: _text,
+          maxLines: 10,
+          minLines: 4,
+          decoration: InputDecoration(
+            hintText: l.settingsImportPaste,
+            errorText: _error,
+            border: const OutlineInputBorder(),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: _open, child: Text(l.settingsImportOpen)),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(l.cancel),
+        ),
+        FilledButton(
+          key: const ValueKey('import-apply'),
+          onPressed: _import,
+          child: Text(l.settingsImportApply),
+        ),
+      ],
+    );
+  }
+}

@@ -1,0 +1,2404 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart' show GlobalMaterialLocalizations;
+import 'package:intl/intl.dart' as intl;
+
+import 'mnemos_localizations_en.dart';
+import 'mnemos_localizations_ru.dart';
+
+// ignore_for_file: type=lint
+
+/// Callers can lookup localized strings with an instance of MnemosL10n
+/// returned by `MnemosL10n.of(context)`.
+///
+/// Applications need to include `MnemosL10n.delegate()` in their app's
+/// `localizationDelegates` list, and the locales they support in the app's
+/// `supportedLocales` list. For example:
+///
+/// ```dart
+/// import 'gen/mnemos_localizations.dart';
+///
+/// return MaterialApp(
+///   localizationsDelegates: MnemosL10n.localizationsDelegates,
+///   supportedLocales: MnemosL10n.supportedLocales,
+///   home: MyApplicationHome(),
+/// );
+/// ```
+///
+/// ## Update pubspec.yaml
+///
+/// Please make sure to update your pubspec.yaml to include the following
+/// packages:
+///
+/// ```yaml
+/// dependencies:
+///   # Internationalization support.
+///   flutter_localizations:
+///     sdk: flutter
+///   intl: any # Use the pinned version from flutter_localizations
+///
+///   # Rest of dependencies
+/// ```
+///
+/// ## iOS Applications
+///
+/// iOS applications define key application metadata, including supported
+/// locales, in an Info.plist file that is built into the application bundle.
+/// To configure the locales supported by your app, you’ll need to edit this
+/// file.
+///
+/// First, open your project’s ios/Runner.xcworkspace Xcode workspace file.
+/// Then, in the Project Navigator, open the Info.plist file under the Runner
+/// project’s Runner folder.
+///
+/// Next, select the Information Property List item, select Add Item from the
+/// Editor menu, then select Localizations from the pop-up menu.
+///
+/// Select and expand the newly-created Localizations item then, for each
+/// locale your application supports, add a new item and select the locale
+/// you wish to add from the pop-up menu in the Value field. This list should
+/// be consistent with the languages listed in the MnemosL10n.supportedLocales
+/// property.
+abstract class MnemosL10n {
+  MnemosL10n(String locale)
+    : localeName = intl.Intl.canonicalizedLocale(locale.toString());
+
+  final String localeName;
+
+  static MnemosL10n of(BuildContext context) {
+    return Localizations.of<MnemosL10n>(context, MnemosL10n)!;
+  }
+
+  static const LocalizationsDelegate<MnemosL10n> delegate =
+      _MnemosL10nDelegate();
+
+  /// A list of this localizations delegate along with the default localizations
+  /// delegates.
+  ///
+  /// Returns a list of localizations delegates containing this delegate along with
+  /// GlobalMaterialLocalizations.delegates.
+  ///
+  /// Additional delegates can be added by appending to this list in
+  /// MaterialApp. This list does not have to be used at all if a custom list
+  /// of delegates is preferred or required.
+  static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
+      <LocalizationsDelegate<dynamic>>[
+        delegate,
+        ...GlobalMaterialLocalizations.delegates,
+      ];
+
+  /// A list of this localizations delegate's supported locales.
+  static const List<Locale> supportedLocales = <Locale>[
+    Locale('en'),
+    Locale('ru'),
+  ];
+
+  /// No description provided for @nDays.
+  ///
+  /// In ru, this message translates to:
+  /// **'{count, plural, one{{count} день} few{{count} дня} other{{count} дней}}'**
+  String nDays(int count);
+
+  /// No description provided for @nHours.
+  ///
+  /// In ru, this message translates to:
+  /// **'{count, plural, one{{count} час} few{{count} часа} other{{count} часов}}'**
+  String nHours(int count);
+
+  /// No description provided for @nMinutes.
+  ///
+  /// In ru, this message translates to:
+  /// **'{count, plural, one{{count} минута} few{{count} минуты} other{{count} минут}}'**
+  String nMinutes(int count);
+
+  /// No description provided for @nMonths.
+  ///
+  /// In ru, this message translates to:
+  /// **'{count, plural, one{{count} месяц} few{{count} месяца} other{{count} месяцев}}'**
+  String nMonths(int count);
+
+  /// No description provided for @nSeconds.
+  ///
+  /// In ru, this message translates to:
+  /// **'{count, plural, one{{count} секунда} few{{count} секунды} other{{count} секунд}}'**
+  String nSeconds(int count);
+
+  /// No description provided for @nFiles.
+  ///
+  /// In ru, this message translates to:
+  /// **'{count, plural, one{{count} файл} few{{count} файла} other{{count} файлов}}'**
+  String nFiles(int count);
+
+  /// No description provided for @nKb.
+  ///
+  /// In ru, this message translates to:
+  /// **'{count} КБ'**
+  String nKb(int count);
+
+  /// No description provided for @nMb.
+  ///
+  /// In ru, this message translates to:
+  /// **'{count} МБ'**
+  String nMb(int count);
+
+  /// No description provided for @nGb.
+  ///
+  /// In ru, this message translates to:
+  /// **'{count} ГБ'**
+  String nGb(int count);
+
+  /// No description provided for @nMbit.
+  ///
+  /// In ru, this message translates to:
+  /// **'{count} Мбит/с'**
+  String nMbit(int count);
+
+  /// No description provided for @nPercent.
+  ///
+  /// In ru, this message translates to:
+  /// **'{count}%'**
+  String nPercent(int count);
+
+  /// No description provided for @navPhotos.
+  ///
+  /// In ru, this message translates to:
+  /// **'Фото'**
+  String get navPhotos;
+
+  /// No description provided for @navFiles.
+  ///
+  /// In ru, this message translates to:
+  /// **'Файлы'**
+  String get navFiles;
+
+  /// No description provided for @navTransfers.
+  ///
+  /// In ru, this message translates to:
+  /// **'Загрузки'**
+  String get navTransfers;
+
+  /// No description provided for @navShared.
+  ///
+  /// In ru, this message translates to:
+  /// **'Общие'**
+  String get navShared;
+
+  /// No description provided for @navMore.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ещё'**
+  String get navMore;
+
+  /// No description provided for @navSettings.
+  ///
+  /// In ru, this message translates to:
+  /// **'Настройки'**
+  String get navSettings;
+
+  /// No description provided for @navFavorites.
+  ///
+  /// In ru, this message translates to:
+  /// **'Избранное'**
+  String get navFavorites;
+
+  /// No description provided for @navRecent.
+  ///
+  /// In ru, this message translates to:
+  /// **'Недавние'**
+  String get navRecent;
+
+  /// No description provided for @navPcBackup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Бэкап ПК'**
+  String get navPcBackup;
+
+  /// No description provided for @navHiddenFolder.
+  ///
+  /// In ru, this message translates to:
+  /// **'Скрытая папка'**
+  String get navHiddenFolder;
+
+  /// No description provided for @navTrash.
+  ///
+  /// In ru, this message translates to:
+  /// **'Корзина'**
+  String get navTrash;
+
+  /// No description provided for @navDeviceBackup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Бэкап устройства'**
+  String get navDeviceBackup;
+
+  /// No description provided for @navFreeSpace.
+  ///
+  /// In ru, this message translates to:
+  /// **'Освободить место'**
+  String get navFreeSpace;
+
+  /// No description provided for @navExport.
+  ///
+  /// In ru, this message translates to:
+  /// **'Экспорт'**
+  String get navExport;
+
+  /// No description provided for @navAbout.
+  ///
+  /// In ru, this message translates to:
+  /// **'О программе'**
+  String get navAbout;
+
+  /// No description provided for @photosFeed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Лента'**
+  String get photosFeed;
+
+  /// No description provided for @photosAlbums.
+  ///
+  /// In ru, this message translates to:
+  /// **'Альбомы'**
+  String get photosAlbums;
+
+  /// No description provided for @photosPlaces.
+  ///
+  /// In ru, this message translates to:
+  /// **'Места'**
+  String get photosPlaces;
+
+  /// No description provided for @photosMemories.
+  ///
+  /// In ru, this message translates to:
+  /// **'Воспоминания'**
+  String get photosMemories;
+
+  /// No description provided for @sharedByMe.
+  ///
+  /// In ru, this message translates to:
+  /// **'Я поделился'**
+  String get sharedByMe;
+
+  /// No description provided for @sharedWithMe.
+  ///
+  /// In ru, this message translates to:
+  /// **'Доступные мне'**
+  String get sharedWithMe;
+
+  /// No description provided for @emptyPhotos.
+  ///
+  /// In ru, this message translates to:
+  /// **'Здесь появятся ваши фото и видео'**
+  String get emptyPhotos;
+
+  /// No description provided for @emptyFiles.
+  ///
+  /// In ru, this message translates to:
+  /// **'Здесь появятся ваши файлы и папки'**
+  String get emptyFiles;
+
+  /// No description provided for @emptyTransfers.
+  ///
+  /// In ru, this message translates to:
+  /// **'Загрузок и скачиваний пока нет'**
+  String get emptyTransfers;
+
+  /// No description provided for @emptyShared.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пока ничего не открыто для других'**
+  String get emptyShared;
+
+  /// No description provided for @emptyScreen.
+  ///
+  /// In ru, this message translates to:
+  /// **'Этот раздел появится позже'**
+  String get emptyScreen;
+
+  /// No description provided for @dropHint.
+  ///
+  /// In ru, this message translates to:
+  /// **'Отпустите, чтобы загрузить сюда'**
+  String get dropHint;
+
+  /// No description provided for @lostFolderName.
+  ///
+  /// In ru, this message translates to:
+  /// **'Потерянные'**
+  String get lostFolderName;
+
+  /// No description provided for @conflictCopyLabel.
+  ///
+  /// In ru, this message translates to:
+  /// **'Копия конфликта'**
+  String get conflictCopyLabel;
+
+  /// No description provided for @conflictCopyOf.
+  ///
+  /// In ru, this message translates to:
+  /// **'Копия конфликта файла «{name}»'**
+  String conflictCopyOf(String name);
+
+  /// No description provided for @catAppearance.
+  ///
+  /// In ru, this message translates to:
+  /// **'Внешний вид'**
+  String get catAppearance;
+
+  /// No description provided for @catInterface.
+  ///
+  /// In ru, this message translates to:
+  /// **'Интерфейс и навигация'**
+  String get catInterface;
+
+  /// No description provided for @catPhotos.
+  ///
+  /// In ru, this message translates to:
+  /// **'Фото'**
+  String get catPhotos;
+
+  /// No description provided for @catPhotoBackup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Бэкап фото и видео'**
+  String get catPhotoBackup;
+
+  /// No description provided for @catDeviceBackup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Бэкап устройства'**
+  String get catDeviceBackup;
+
+  /// No description provided for @catPcBackup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Бэкап ПК'**
+  String get catPcBackup;
+
+  /// No description provided for @catTransfer.
+  ///
+  /// In ru, this message translates to:
+  /// **'Передача и сеть'**
+  String get catTransfer;
+
+  /// No description provided for @catStorage.
+  ///
+  /// In ru, this message translates to:
+  /// **'Хранилище и кэш'**
+  String get catStorage;
+
+  /// No description provided for @catSharing.
+  ///
+  /// In ru, this message translates to:
+  /// **'Общий доступ'**
+  String get catSharing;
+
+  /// No description provided for @catTrash.
+  ///
+  /// In ru, this message translates to:
+  /// **'Корзина'**
+  String get catTrash;
+
+  /// No description provided for @catSecurity.
+  ///
+  /// In ru, this message translates to:
+  /// **'Безопасность'**
+  String get catSecurity;
+
+  /// No description provided for @catProfiles.
+  ///
+  /// In ru, this message translates to:
+  /// **'Профили и Telegram'**
+  String get catProfiles;
+
+  /// No description provided for @catDevices.
+  ///
+  /// In ru, this message translates to:
+  /// **'Синхронизация устройств'**
+  String get catDevices;
+
+  /// No description provided for @catNotifications.
+  ///
+  /// In ru, this message translates to:
+  /// **'Уведомления'**
+  String get catNotifications;
+
+  /// No description provided for @catWindow.
+  ///
+  /// In ru, this message translates to:
+  /// **'Окно и система'**
+  String get catWindow;
+
+  /// No description provided for @catData.
+  ///
+  /// In ru, this message translates to:
+  /// **'Данные и обслуживание'**
+  String get catData;
+
+  /// No description provided for @catEnergy.
+  ///
+  /// In ru, this message translates to:
+  /// **'Энергия и трафик'**
+  String get catEnergy;
+
+  /// No description provided for @catDiagnostics.
+  ///
+  /// In ru, this message translates to:
+  /// **'Диагностика и обновления'**
+  String get catDiagnostics;
+
+  /// No description provided for @museMnemosyne.
+  ///
+  /// In ru, this message translates to:
+  /// **'Мнемосина'**
+  String get museMnemosyne;
+
+  /// No description provided for @museAttrMnemosyne.
+  ///
+  /// In ru, this message translates to:
+  /// **'память, золото'**
+  String get museAttrMnemosyne;
+
+  /// No description provided for @museCalliope.
+  ///
+  /// In ru, this message translates to:
+  /// **'Каллиопа'**
+  String get museCalliope;
+
+  /// No description provided for @museAttrCalliope.
+  ///
+  /// In ru, this message translates to:
+  /// **'эпос, царский пурпур'**
+  String get museAttrCalliope;
+
+  /// No description provided for @museClio.
+  ///
+  /// In ru, this message translates to:
+  /// **'Клио'**
+  String get museClio;
+
+  /// No description provided for @museAttrClio.
+  ///
+  /// In ru, this message translates to:
+  /// **'история, сепия свитка'**
+  String get museAttrClio;
+
+  /// No description provided for @museErato.
+  ///
+  /// In ru, this message translates to:
+  /// **'Эрато'**
+  String get museErato;
+
+  /// No description provided for @museAttrErato.
+  ///
+  /// In ru, this message translates to:
+  /// **'любовная лирика, роза'**
+  String get museAttrErato;
+
+  /// No description provided for @museEuterpe.
+  ///
+  /// In ru, this message translates to:
+  /// **'Евтерпа'**
+  String get museEuterpe;
+
+  /// No description provided for @museAttrEuterpe.
+  ///
+  /// In ru, this message translates to:
+  /// **'музыка, небесная флейта'**
+  String get museAttrEuterpe;
+
+  /// No description provided for @museMelpomene.
+  ///
+  /// In ru, this message translates to:
+  /// **'Мельпомена'**
+  String get museMelpomene;
+
+  /// No description provided for @museAttrMelpomene.
+  ///
+  /// In ru, this message translates to:
+  /// **'трагедия, кровь и вино'**
+  String get museAttrMelpomene;
+
+  /// No description provided for @musePolyhymnia.
+  ///
+  /// In ru, this message translates to:
+  /// **'Полигимния'**
+  String get musePolyhymnia;
+
+  /// No description provided for @museAttrPolyhymnia.
+  ///
+  /// In ru, this message translates to:
+  /// **'гимны, туманное покрывало'**
+  String get museAttrPolyhymnia;
+
+  /// No description provided for @museTerpsichore.
+  ///
+  /// In ru, this message translates to:
+  /// **'Терпсихора'**
+  String get museTerpsichore;
+
+  /// No description provided for @museAttrTerpsichore.
+  ///
+  /// In ru, this message translates to:
+  /// **'танец, закат'**
+  String get museAttrTerpsichore;
+
+  /// No description provided for @museThalia.
+  ///
+  /// In ru, this message translates to:
+  /// **'Талия'**
+  String get museThalia;
+
+  /// No description provided for @museAttrThalia.
+  ///
+  /// In ru, this message translates to:
+  /// **'комедия, венок плюща'**
+  String get museAttrThalia;
+
+  /// No description provided for @museUrania.
+  ///
+  /// In ru, this message translates to:
+  /// **'Урания'**
+  String get museUrania;
+
+  /// No description provided for @museAttrUrania.
+  ///
+  /// In ru, this message translates to:
+  /// **'астрономия, звёздная бирюза'**
+  String get museAttrUrania;
+
+  /// No description provided for @oSystem.
+  ///
+  /// In ru, this message translates to:
+  /// **'Как в системе'**
+  String get oSystem;
+
+  /// No description provided for @oLight.
+  ///
+  /// In ru, this message translates to:
+  /// **'Светлая'**
+  String get oLight;
+
+  /// No description provided for @oDark.
+  ///
+  /// In ru, this message translates to:
+  /// **'Тёмная'**
+  String get oDark;
+
+  /// No description provided for @oCompact.
+  ///
+  /// In ru, this message translates to:
+  /// **'Компактная'**
+  String get oCompact;
+
+  /// No description provided for @oStandard.
+  ///
+  /// In ru, this message translates to:
+  /// **'Обычная'**
+  String get oStandard;
+
+  /// No description provided for @oComfortable.
+  ///
+  /// In ru, this message translates to:
+  /// **'Просторная'**
+  String get oComfortable;
+
+  /// No description provided for @oDmy.
+  ///
+  /// In ru, this message translates to:
+  /// **'ДД.ММ.ГГГГ'**
+  String get oDmy;
+
+  /// No description provided for @oYmd.
+  ///
+  /// In ru, this message translates to:
+  /// **'ГГГГ-ММ-ДД'**
+  String get oYmd;
+
+  /// No description provided for @oDecimal.
+  ///
+  /// In ru, this message translates to:
+  /// **'КБ = 1000 байт'**
+  String get oDecimal;
+
+  /// No description provided for @oBinary.
+  ///
+  /// In ru, this message translates to:
+  /// **'КБ = 1024 байта'**
+  String get oBinary;
+
+  /// No description provided for @oList.
+  ///
+  /// In ru, this message translates to:
+  /// **'Список'**
+  String get oList;
+
+  /// No description provided for @oGrid.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сетка'**
+  String get oGrid;
+
+  /// No description provided for @oByName.
+  ///
+  /// In ru, this message translates to:
+  /// **'По имени'**
+  String get oByName;
+
+  /// No description provided for @oByDate.
+  ///
+  /// In ru, this message translates to:
+  /// **'По дате'**
+  String get oByDate;
+
+  /// No description provided for @oBySize.
+  ///
+  /// In ru, this message translates to:
+  /// **'По размеру'**
+  String get oBySize;
+
+  /// No description provided for @oByType.
+  ///
+  /// In ru, this message translates to:
+  /// **'По типу'**
+  String get oByType;
+
+  /// No description provided for @oAlways.
+  ///
+  /// In ru, this message translates to:
+  /// **'Всегда'**
+  String get oAlways;
+
+  /// No description provided for @oOnButton.
+  ///
+  /// In ru, this message translates to:
+  /// **'По кнопке'**
+  String get oOnButton;
+
+  /// No description provided for @oHidden.
+  ///
+  /// In ru, this message translates to:
+  /// **'Скрыта'**
+  String get oHidden;
+
+  /// No description provided for @oDestructiveOnly.
+  ///
+  /// In ru, this message translates to:
+  /// **'Только для удаления'**
+  String get oDestructiveOnly;
+
+  /// No description provided for @oNever.
+  ///
+  /// In ru, this message translates to:
+  /// **'Никогда'**
+  String get oNever;
+
+  /// No description provided for @oByDay.
+  ///
+  /// In ru, this message translates to:
+  /// **'По дням'**
+  String get oByDay;
+
+  /// No description provided for @oByMonth.
+  ///
+  /// In ru, this message translates to:
+  /// **'По месяцам'**
+  String get oByMonth;
+
+  /// No description provided for @oByYear.
+  ///
+  /// In ru, this message translates to:
+  /// **'По годам'**
+  String get oByYear;
+
+  /// No description provided for @oInOrder.
+  ///
+  /// In ru, this message translates to:
+  /// **'По порядку'**
+  String get oInOrder;
+
+  /// No description provided for @oRandom.
+  ///
+  /// In ru, this message translates to:
+  /// **'Случайно'**
+  String get oRandom;
+
+  /// No description provided for @oFade.
+  ///
+  /// In ru, this message translates to:
+  /// **'Растворение'**
+  String get oFade;
+
+  /// No description provided for @oSlide.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сдвиг'**
+  String get oSlide;
+
+  /// No description provided for @oNoTransition.
+  ///
+  /// In ru, this message translates to:
+  /// **'Без перехода'**
+  String get oNoTransition;
+
+  /// No description provided for @oBlur.
+  ///
+  /// In ru, this message translates to:
+  /// **'Размывать'**
+  String get oBlur;
+
+  /// No description provided for @oHide.
+  ///
+  /// In ru, this message translates to:
+  /// **'Скрывать'**
+  String get oHide;
+
+  /// No description provided for @oShowAlways.
+  ///
+  /// In ru, this message translates to:
+  /// **'Показывать всегда'**
+  String get oShowAlways;
+
+  /// No description provided for @oWifiOnly.
+  ///
+  /// In ru, this message translates to:
+  /// **'Только Wi-Fi'**
+  String get oWifiOnly;
+
+  /// No description provided for @oWifiAndMobile.
+  ///
+  /// In ru, this message translates to:
+  /// **'Wi-Fi и мобильная сеть'**
+  String get oWifiAndMobile;
+
+  /// No description provided for @oGentle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Щадящий'**
+  String get oGentle;
+
+  /// No description provided for @oNormal.
+  ///
+  /// In ru, this message translates to:
+  /// **'Обычный'**
+  String get oNormal;
+
+  /// No description provided for @oAsk.
+  ///
+  /// In ru, this message translates to:
+  /// **'Спрашивать'**
+  String get oAsk;
+
+  /// No description provided for @oConflictCopy.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сохранять копию конфликта'**
+  String get oConflictCopy;
+
+  /// No description provided for @oLastWins.
+  ///
+  /// In ru, this message translates to:
+  /// **'Последняя правка побеждает'**
+  String get oLastWins;
+
+  /// No description provided for @oStable.
+  ///
+  /// In ru, this message translates to:
+  /// **'Стабильные'**
+  String get oStable;
+
+  /// No description provided for @oBeta.
+  ///
+  /// In ru, this message translates to:
+  /// **'Бета'**
+  String get oBeta;
+
+  /// No description provided for @oNoLimit.
+  ///
+  /// In ru, this message translates to:
+  /// **'Без ограничения'**
+  String get oNoLimit;
+
+  /// No description provided for @oAnyCharge.
+  ///
+  /// In ru, this message translates to:
+  /// **'Любой'**
+  String get oAnyCharge;
+
+  /// No description provided for @oManualOnly.
+  ///
+  /// In ru, this message translates to:
+  /// **'Только вручную'**
+  String get oManualOnly;
+
+  /// No description provided for @oOff.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выключено'**
+  String get oOff;
+
+  /// No description provided for @oNeverPurge.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не очищать'**
+  String get oNeverPurge;
+
+  /// No description provided for @oNoExpiry.
+  ///
+  /// In ru, this message translates to:
+  /// **'Бессрочно'**
+  String get oNoExpiry;
+
+  /// No description provided for @oImmediately.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сразу'**
+  String get oImmediately;
+
+  /// No description provided for @oHourly.
+  ///
+  /// In ru, this message translates to:
+  /// **'Каждый час'**
+  String get oHourly;
+
+  /// No description provided for @oDaily.
+  ///
+  /// In ru, this message translates to:
+  /// **'Каждый день'**
+  String get oDaily;
+
+  /// No description provided for @oWeekly.
+  ///
+  /// In ru, this message translates to:
+  /// **'Раз в неделю'**
+  String get oWeekly;
+
+  /// No description provided for @oMonthly.
+  ///
+  /// In ru, this message translates to:
+  /// **'Раз в месяц'**
+  String get oMonthly;
+
+  /// No description provided for @oManual.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вручную'**
+  String get oManual;
+
+  /// No description provided for @sThemeMode.
+  ///
+  /// In ru, this message translates to:
+  /// **'Режим'**
+  String get sThemeMode;
+
+  /// No description provided for @sTheme.
+  ///
+  /// In ru, this message translates to:
+  /// **'Цветовая тема'**
+  String get sTheme;
+
+  /// No description provided for @dTheme.
+  ///
+  /// In ru, this message translates to:
+  /// **'Мнемосина и девять муз'**
+  String get dTheme;
+
+  /// No description provided for @sDynamicColor.
+  ///
+  /// In ru, this message translates to:
+  /// **'Цвета из обоев'**
+  String get sDynamicColor;
+
+  /// No description provided for @dDynamicColor.
+  ///
+  /// In ru, this message translates to:
+  /// **'Material You, Android 12 и новее'**
+  String get dDynamicColor;
+
+  /// No description provided for @sAmoled.
+  ///
+  /// In ru, this message translates to:
+  /// **'Чёрный фон'**
+  String get sAmoled;
+
+  /// No description provided for @dAmoled.
+  ///
+  /// In ru, this message translates to:
+  /// **'Для экранов AMOLED в тёмном режиме'**
+  String get dAmoled;
+
+  /// No description provided for @sTextScale.
+  ///
+  /// In ru, this message translates to:
+  /// **'Размер текста'**
+  String get sTextScale;
+
+  /// No description provided for @dTextScale.
+  ///
+  /// In ru, this message translates to:
+  /// **'Поверх системного размера шрифта'**
+  String get dTextScale;
+
+  /// No description provided for @sDensity.
+  ///
+  /// In ru, this message translates to:
+  /// **'Плотность интерфейса'**
+  String get sDensity;
+
+  /// No description provided for @sLanguage.
+  ///
+  /// In ru, this message translates to:
+  /// **'Язык'**
+  String get sLanguage;
+
+  /// No description provided for @sDateFormat.
+  ///
+  /// In ru, this message translates to:
+  /// **'Формат даты'**
+  String get sDateFormat;
+
+  /// No description provided for @sSizeUnits.
+  ///
+  /// In ru, this message translates to:
+  /// **'Единицы размера'**
+  String get sSizeUnits;
+
+  /// No description provided for @sShowExtensions.
+  ///
+  /// In ru, this message translates to:
+  /// **'Показывать расширения файлов'**
+  String get sShowExtensions;
+
+  /// No description provided for @sAnimations.
+  ///
+  /// In ru, this message translates to:
+  /// **'Анимации'**
+  String get sAnimations;
+
+  /// No description provided for @dAnimations.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выключаются и системной настройкой «уменьшить движение»'**
+  String get dAnimations;
+
+  /// No description provided for @sStartSection.
+  ///
+  /// In ru, this message translates to:
+  /// **'Стартовый раздел'**
+  String get sStartSection;
+
+  /// No description provided for @sTabsLayout.
+  ///
+  /// In ru, this message translates to:
+  /// **'Порядок и видимость вкладок'**
+  String get sTabsLayout;
+
+  /// No description provided for @sFilesView.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вид файлов по умолчанию'**
+  String get sFilesView;
+
+  /// No description provided for @sViewPerFolder.
+  ///
+  /// In ru, this message translates to:
+  /// **'Запоминать вид для каждой папки'**
+  String get sViewPerFolder;
+
+  /// No description provided for @sSort.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сортировка'**
+  String get sSort;
+
+  /// No description provided for @sFoldersFirst.
+  ///
+  /// In ru, this message translates to:
+  /// **'Папки сверху'**
+  String get sFoldersFirst;
+
+  /// No description provided for @sPhotoColumns.
+  ///
+  /// In ru, this message translates to:
+  /// **'Колонки в сетке фото'**
+  String get sPhotoColumns;
+
+  /// No description provided for @sDetailsPanel.
+  ///
+  /// In ru, this message translates to:
+  /// **'Панель «Сведения»'**
+  String get sDetailsPanel;
+
+  /// No description provided for @sConfirmActions.
+  ///
+  /// In ru, this message translates to:
+  /// **'Подтверждения действий'**
+  String get sConfirmActions;
+
+  /// No description provided for @sFeedGrouping.
+  ///
+  /// In ru, this message translates to:
+  /// **'Группировка ленты'**
+  String get sFeedGrouping;
+
+  /// No description provided for @sShowNotUploaded.
+  ///
+  /// In ru, this message translates to:
+  /// **'Показывать незагруженные фото'**
+  String get sShowNotUploaded;
+
+  /// No description provided for @sMemories.
+  ///
+  /// In ru, this message translates to:
+  /// **'Воспоминания'**
+  String get sMemories;
+
+  /// No description provided for @sPlacesMap.
+  ///
+  /// In ru, this message translates to:
+  /// **'Карта мест'**
+  String get sPlacesMap;
+
+  /// No description provided for @sAutoplayVideo.
+  ///
+  /// In ru, this message translates to:
+  /// **'Автовоспроизведение видео'**
+  String get sAutoplayVideo;
+
+  /// No description provided for @sLivePhotos.
+  ///
+  /// In ru, this message translates to:
+  /// **'Живые фото'**
+  String get sLivePhotos;
+
+  /// No description provided for @sSlideshowInterval.
+  ///
+  /// In ru, this message translates to:
+  /// **'Интервал слайд-шоу'**
+  String get sSlideshowInterval;
+
+  /// No description provided for @sSlideshowOrder.
+  ///
+  /// In ru, this message translates to:
+  /// **'Порядок слайд-шоу'**
+  String get sSlideshowOrder;
+
+  /// No description provided for @sSlideshowTransition.
+  ///
+  /// In ru, this message translates to:
+  /// **'Переходы слайд-шоу'**
+  String get sSlideshowTransition;
+
+  /// No description provided for @sPhotoFrame.
+  ///
+  /// In ru, this message translates to:
+  /// **'Режим фоторамки'**
+  String get sPhotoFrame;
+
+  /// No description provided for @sMemoryWidgetLocked.
+  ///
+  /// In ru, this message translates to:
+  /// **'Виджет «Воспоминание дня» при блокировке'**
+  String get sMemoryWidgetLocked;
+
+  /// No description provided for @dMemoryWidgetLocked.
+  ///
+  /// In ru, this message translates to:
+  /// **'Что показывать, пока Mnemos заблокирован'**
+  String get dMemoryWidgetLocked;
+
+  /// No description provided for @sBackupEnabled.
+  ///
+  /// In ru, this message translates to:
+  /// **'Бэкап фото и видео'**
+  String get sBackupEnabled;
+
+  /// No description provided for @sBackupFolders.
+  ///
+  /// In ru, this message translates to:
+  /// **'Папки'**
+  String get sBackupFolders;
+
+  /// No description provided for @sBackupNetwork.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сеть'**
+  String get sBackupNetwork;
+
+  /// No description provided for @sBackupMobileLimit.
+  ///
+  /// In ru, this message translates to:
+  /// **'Лимит мобильного трафика в месяц'**
+  String get sBackupMobileLimit;
+
+  /// No description provided for @sBackupChargingOnly.
+  ///
+  /// In ru, this message translates to:
+  /// **'Только при зарядке'**
+  String get sBackupChargingOnly;
+
+  /// No description provided for @sBackupMinBattery.
+  ///
+  /// In ru, this message translates to:
+  /// **'Минимальный заряд'**
+  String get sBackupMinBattery;
+
+  /// No description provided for @sBackupVideoWifiOnly.
+  ///
+  /// In ru, this message translates to:
+  /// **'Видео только по Wi-Fi'**
+  String get sBackupVideoWifiOnly;
+
+  /// No description provided for @sBackupMaxFile.
+  ///
+  /// In ru, this message translates to:
+  /// **'Лимит размера файла'**
+  String get sBackupMaxFile;
+
+  /// No description provided for @sSyncNow.
+  ///
+  /// In ru, this message translates to:
+  /// **'Синхронизировать сейчас'**
+  String get sSyncNow;
+
+  /// No description provided for @dSyncNow.
+  ///
+  /// In ru, this message translates to:
+  /// **'В обход ограничений сети и зарядки'**
+  String get dSyncNow;
+
+  /// No description provided for @sOfferTile.
+  ///
+  /// In ru, this message translates to:
+  /// **'Добавить плитку в шторку'**
+  String get sOfferTile;
+
+  /// No description provided for @sDeviceBackupContacts.
+  ///
+  /// In ru, this message translates to:
+  /// **'Контакты'**
+  String get sDeviceBackupContacts;
+
+  /// No description provided for @sDeviceBackupSms.
+  ///
+  /// In ru, this message translates to:
+  /// **'SMS'**
+  String get sDeviceBackupSms;
+
+  /// No description provided for @sDeviceBackupCalls.
+  ///
+  /// In ru, this message translates to:
+  /// **'Журнал звонков'**
+  String get sDeviceBackupCalls;
+
+  /// No description provided for @sDeviceBackupCalendar.
+  ///
+  /// In ru, this message translates to:
+  /// **'Календарь'**
+  String get sDeviceBackupCalendar;
+
+  /// No description provided for @sDeviceBackupDocuments.
+  ///
+  /// In ru, this message translates to:
+  /// **'Документы'**
+  String get sDeviceBackupDocuments;
+
+  /// No description provided for @sSchedule.
+  ///
+  /// In ru, this message translates to:
+  /// **'Расписание'**
+  String get sSchedule;
+
+  /// No description provided for @sDeviceBackupVersions.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сколько версий хранить'**
+  String get sDeviceBackupVersions;
+
+  /// No description provided for @sPcBackupFolders.
+  ///
+  /// In ru, this message translates to:
+  /// **'Папки'**
+  String get sPcBackupFolders;
+
+  /// No description provided for @sPcBackupExcludes.
+  ///
+  /// In ru, this message translates to:
+  /// **'Исключения'**
+  String get sPcBackupExcludes;
+
+  /// No description provided for @dPcBackupExcludes.
+  ///
+  /// In ru, this message translates to:
+  /// **'Маски, например *.tmp'**
+  String get dPcBackupExcludes;
+
+  /// No description provided for @sSendToMenu.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пункт «Отправить в Mnemos»'**
+  String get sSendToMenu;
+
+  /// No description provided for @sParallelTransfers.
+  ///
+  /// In ru, this message translates to:
+  /// **'Одновременных загрузок'**
+  String get sParallelTransfers;
+
+  /// No description provided for @dParallelTransfers.
+  ///
+  /// In ru, this message translates to:
+  /// **'Больше — быстрее, но выше риск ограничений Telegram'**
+  String get dParallelTransfers;
+
+  /// No description provided for @sUploadSpeedLimit.
+  ///
+  /// In ru, this message translates to:
+  /// **'Лимит скорости отправки'**
+  String get sUploadSpeedLimit;
+
+  /// No description provided for @sDownloadSpeedLimit.
+  ///
+  /// In ru, this message translates to:
+  /// **'Лимит скорости скачивания'**
+  String get sDownloadSpeedLimit;
+
+  /// No description provided for @sProxy.
+  ///
+  /// In ru, this message translates to:
+  /// **'Прокси'**
+  String get sProxy;
+
+  /// No description provided for @sCautionMode.
+  ///
+  /// In ru, this message translates to:
+  /// **'Режим осторожности'**
+  String get sCautionMode;
+
+  /// No description provided for @dCautionMode.
+  ///
+  /// In ru, this message translates to:
+  /// **'Щадящий — одна передача и паузы между запросами'**
+  String get dCautionMode;
+
+  /// No description provided for @sRetries.
+  ///
+  /// In ru, this message translates to:
+  /// **'Повторы при ошибке'**
+  String get sRetries;
+
+  /// No description provided for @sDownloadFolder.
+  ///
+  /// In ru, this message translates to:
+  /// **'Папка для скачивания'**
+  String get sDownloadFolder;
+
+  /// No description provided for @sAskSaveLocation.
+  ///
+  /// In ru, this message translates to:
+  /// **'Спрашивать, куда сохранить'**
+  String get sAskSaveLocation;
+
+  /// No description provided for @sThumbCache.
+  ///
+  /// In ru, this message translates to:
+  /// **'Лимит кэша превью'**
+  String get sThumbCache;
+
+  /// No description provided for @sFileCache.
+  ///
+  /// In ru, this message translates to:
+  /// **'Лимит кэша файлов'**
+  String get sFileCache;
+
+  /// No description provided for @sCacheLocation.
+  ///
+  /// In ru, this message translates to:
+  /// **'Расположение кэша'**
+  String get sCacheLocation;
+
+  /// No description provided for @sOfflineFiles.
+  ///
+  /// In ru, this message translates to:
+  /// **'Офлайн-файлы'**
+  String get sOfflineFiles;
+
+  /// No description provided for @sClearCache.
+  ///
+  /// In ru, this message translates to:
+  /// **'Очистить кэш'**
+  String get sClearCache;
+
+  /// No description provided for @sFreeSpaceRules.
+  ///
+  /// In ru, this message translates to:
+  /// **'Правила «Освободить место»'**
+  String get sFreeSpaceRules;
+
+  /// No description provided for @sAutoCleanupRules.
+  ///
+  /// In ru, this message translates to:
+  /// **'Правила автоочистки'**
+  String get sAutoCleanupRules;
+
+  /// No description provided for @dAutoCleanupRules.
+  ///
+  /// In ru, this message translates to:
+  /// **'По умолчанию правил нет'**
+  String get dAutoCleanupRules;
+
+  /// No description provided for @sLinkExpiry.
+  ///
+  /// In ru, this message translates to:
+  /// **'Срок ссылки по умолчанию'**
+  String get sLinkExpiry;
+
+  /// No description provided for @sOfferLinkPassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Предлагать пароль для ссылки'**
+  String get sOfferLinkPassword;
+
+  /// No description provided for @sLiveFoldersDefault.
+  ///
+  /// In ru, this message translates to:
+  /// **'Живые папки по умолчанию'**
+  String get sLiveFoldersDefault;
+
+  /// No description provided for @sWarnSharedFolderAdd.
+  ///
+  /// In ru, this message translates to:
+  /// **'Предупреждать при добавлении в общую папку'**
+  String get sWarnSharedFolderAdd;
+
+  /// No description provided for @sShowSenderName.
+  ///
+  /// In ru, this message translates to:
+  /// **'Показывать отправителя по имени'**
+  String get sShowSenderName;
+
+  /// No description provided for @sStripGeo.
+  ///
+  /// In ru, this message translates to:
+  /// **'Удалять геоданные'**
+  String get sStripGeo;
+
+  /// No description provided for @sRecreateShareChannel.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пересоздать канал шаринга'**
+  String get sRecreateShareChannel;
+
+  /// No description provided for @sReceivedMute.
+  ///
+  /// In ru, this message translates to:
+  /// **'Полученные ссылки: выключать уведомления'**
+  String get sReceivedMute;
+
+  /// No description provided for @sReceivedArchive.
+  ///
+  /// In ru, this message translates to:
+  /// **'Полученные ссылки: архивировать чат'**
+  String get sReceivedArchive;
+
+  /// No description provided for @sReceivedMarkRead.
+  ///
+  /// In ru, this message translates to:
+  /// **'Полученные ссылки: отмечать прочитанным'**
+  String get sReceivedMarkRead;
+
+  /// No description provided for @sReceivedExcludeFolders.
+  ///
+  /// In ru, this message translates to:
+  /// **'Полученные ссылки: исключать из папок с непрочитанными'**
+  String get sReceivedExcludeFolders;
+
+  /// No description provided for @sLeaveAfterDownload.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выходить из канала после скачивания'**
+  String get sLeaveAfterDownload;
+
+  /// No description provided for @sAskBeforeJoin.
+  ///
+  /// In ru, this message translates to:
+  /// **'Спрашивать перед вступлением'**
+  String get sAskBeforeJoin;
+
+  /// No description provided for @sTrashDays.
+  ///
+  /// In ru, this message translates to:
+  /// **'Срок хранения в корзине'**
+  String get sTrashDays;
+
+  /// No description provided for @dTrashDays.
+  ///
+  /// In ru, this message translates to:
+  /// **'Общий для всех устройств хранилища'**
+  String get dTrashDays;
+
+  /// No description provided for @sLetheCaption.
+  ///
+  /// In ru, this message translates to:
+  /// **'Подпись «Лета»'**
+  String get sLetheCaption;
+
+  /// No description provided for @sEmptyTrash.
+  ///
+  /// In ru, this message translates to:
+  /// **'Очистить корзину'**
+  String get sEmptyTrash;
+
+  /// No description provided for @sAppLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Замок приложения'**
+  String get sAppLock;
+
+  /// No description provided for @dAppLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'PIN, пароль приложения, биометрия'**
+  String get dAppLock;
+
+  /// No description provided for @sProfileLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Замок профиля'**
+  String get sProfileLock;
+
+  /// No description provided for @dProfileLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'В том числе строгий режим по паролю хранилища'**
+  String get dProfileLock;
+
+  /// No description provided for @sAutoLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Автоблокировка'**
+  String get sAutoLock;
+
+  /// No description provided for @sLockOnScreenOff.
+  ///
+  /// In ru, this message translates to:
+  /// **'Блокировать при блокировке экрана'**
+  String get sLockOnScreenOff;
+
+  /// No description provided for @sWipeAfterFailures.
+  ///
+  /// In ru, this message translates to:
+  /// **'Стирать локальные данные после неверных попыток'**
+  String get sWipeAfterFailures;
+
+  /// No description provided for @dWipeAfterFailures.
+  ///
+  /// In ru, this message translates to:
+  /// **'На ПК не защищает от того, кто заранее скопировал папку приложения. Данные в Telegram не затрагиваются'**
+  String get dWipeAfterFailures;
+
+  /// No description provided for @sWipeAttempts.
+  ///
+  /// In ru, this message translates to:
+  /// **'Число попыток'**
+  String get sWipeAttempts;
+
+  /// No description provided for @sHideNamesWhenLocked.
+  ///
+  /// In ru, this message translates to:
+  /// **'Скрывать имена файлов в уведомлениях, пока заблокировано'**
+  String get sHideNamesWhenLocked;
+
+  /// No description provided for @sSecureScreen.
+  ///
+  /// In ru, this message translates to:
+  /// **'Запрет скриншотов'**
+  String get sSecureScreen;
+
+  /// No description provided for @dSecureScreen.
+  ///
+  /// In ru, this message translates to:
+  /// **'И скрытие содержимого в «Недавних»'**
+  String get dSecureScreen;
+
+  /// No description provided for @sHiddenFolder.
+  ///
+  /// In ru, this message translates to:
+  /// **'Скрытая папка'**
+  String get sHiddenFolder;
+
+  /// No description provided for @sPadSizes.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выравнивание размеров файлов'**
+  String get sPadSizes;
+
+  /// No description provided for @dPadSizes.
+  ///
+  /// In ru, this message translates to:
+  /// **'Скрывает точный размер файлов от Telegram ценой лишнего трафика'**
+  String get dPadSizes;
+
+  /// No description provided for @sChangePassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сменить пароль хранилища'**
+  String get sChangePassword;
+
+  /// No description provided for @sNewRecoveryKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Создать новый ключ восстановления'**
+  String get sNewRecoveryKey;
+
+  /// No description provided for @dNewRecoveryKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Показать старый нельзя: он нигде не хранится'**
+  String get dNewRecoveryKey;
+
+  /// No description provided for @sRotateMainKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сменить главный ключ'**
+  String get sRotateMainKey;
+
+  /// No description provided for @dRotateMainKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'С полной перешифровкой; завершается не раньше чем через ~30 дней'**
+  String get dRotateMainKey;
+
+  /// No description provided for @sEndOtherSessions.
+  ///
+  /// In ru, this message translates to:
+  /// **'Завершить сеансы на других устройствах'**
+  String get sEndOtherSessions;
+
+  /// No description provided for @sProfilesList.
+  ///
+  /// In ru, this message translates to:
+  /// **'Профили'**
+  String get sProfilesList;
+
+  /// No description provided for @sDefaultProfile.
+  ///
+  /// In ru, this message translates to:
+  /// **'Профиль по умолчанию'**
+  String get sDefaultProfile;
+
+  /// No description provided for @sBackupProfilePriority.
+  ///
+  /// In ru, this message translates to:
+  /// **'Приоритет профилей для бэкапа'**
+  String get sBackupProfilePriority;
+
+  /// No description provided for @sAccountAndChannel.
+  ///
+  /// In ru, this message translates to:
+  /// **'Аккаунт и канал'**
+  String get sAccountAndChannel;
+
+  /// No description provided for @sCustomApiId.
+  ///
+  /// In ru, this message translates to:
+  /// **'Свой api_id'**
+  String get sCustomApiId;
+
+  /// No description provided for @sAccountTtl.
+  ///
+  /// In ru, this message translates to:
+  /// **'Срок самоуничтожения аккаунта'**
+  String get sAccountTtl;
+
+  /// No description provided for @dAccountTtl.
+  ///
+  /// In ru, this message translates to:
+  /// **'Telegram удаляет аккаунт, если в него долго не входить'**
+  String get dAccountTtl;
+
+  /// No description provided for @sMirrorAccount.
+  ///
+  /// In ru, this message translates to:
+  /// **'Зеркало во втором аккаунте'**
+  String get sMirrorAccount;
+
+  /// No description provided for @dMirrorAccount.
+  ///
+  /// In ru, this message translates to:
+  /// **'Копия хранилища на случай блокировки аккаунта'**
+  String get dMirrorAccount;
+
+  /// No description provided for @sSaveFromTelegram.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сохранить из Telegram'**
+  String get sSaveFromTelegram;
+
+  /// No description provided for @sLogOut.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выйти'**
+  String get sLogOut;
+
+  /// No description provided for @sDevicesList.
+  ///
+  /// In ru, this message translates to:
+  /// **'Устройства'**
+  String get sDevicesList;
+
+  /// No description provided for @dDevicesList.
+  ///
+  /// In ru, this message translates to:
+  /// **'Когда каждое выходило на связь'**
+  String get dDevicesList;
+
+  /// No description provided for @sLostDevice.
+  ///
+  /// In ru, this message translates to:
+  /// **'Потеряно или украдено'**
+  String get sLostDevice;
+
+  /// No description provided for @dLostDevice.
+  ///
+  /// In ru, this message translates to:
+  /// **'Отключить устройство от хранилища'**
+  String get dLostDevice;
+
+  /// No description provided for @sSendToDevices.
+  ///
+  /// In ru, this message translates to:
+  /// **'«Отправить на телефон / ПК»'**
+  String get sSendToDevices;
+
+  /// No description provided for @sConflicts.
+  ///
+  /// In ru, this message translates to:
+  /// **'Конфликты правок'**
+  String get sConflicts;
+
+  /// No description provided for @dConflicts.
+  ///
+  /// In ru, this message translates to:
+  /// **'Когда один файл изменён на двух устройствах'**
+  String get dConflicts;
+
+  /// No description provided for @sSyncSettings.
+  ///
+  /// In ru, this message translates to:
+  /// **'Синхронизировать настройки'**
+  String get sSyncSettings;
+
+  /// No description provided for @dSyncSettings.
+  ///
+  /// In ru, this message translates to:
+  /// **'Тема, язык и настройки профиля на всех устройствах'**
+  String get dSyncSettings;
+
+  /// No description provided for @sNotifyBackupProgress.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ход бэкапа'**
+  String get sNotifyBackupProgress;
+
+  /// No description provided for @sNotifyDone.
+  ///
+  /// In ru, this message translates to:
+  /// **'Завершение'**
+  String get sNotifyDone;
+
+  /// No description provided for @sNotifyErrors.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ошибки'**
+  String get sNotifyErrors;
+
+  /// No description provided for @sNotifyShared.
+  ///
+  /// In ru, this message translates to:
+  /// **'Новые общие файлы'**
+  String get sNotifyShared;
+
+  /// No description provided for @sQuietHours.
+  ///
+  /// In ru, this message translates to:
+  /// **'Тихие часы'**
+  String get sQuietHours;
+
+  /// No description provided for @sQuietFrom.
+  ///
+  /// In ru, this message translates to:
+  /// **'Начало'**
+  String get sQuietFrom;
+
+  /// No description provided for @sQuietTo.
+  ///
+  /// In ru, this message translates to:
+  /// **'Конец'**
+  String get sQuietTo;
+
+  /// No description provided for @sCloseToTray.
+  ///
+  /// In ru, this message translates to:
+  /// **'Закрывать в трей'**
+  String get sCloseToTray;
+
+  /// No description provided for @sAutostart.
+  ///
+  /// In ru, this message translates to:
+  /// **'Автозапуск'**
+  String get sAutostart;
+
+  /// No description provided for @sStartMinimized.
+  ///
+  /// In ru, this message translates to:
+  /// **'Запускать свёрнутым'**
+  String get sStartMinimized;
+
+  /// No description provided for @sHotkeys.
+  ///
+  /// In ru, this message translates to:
+  /// **'Горячие клавиши'**
+  String get sHotkeys;
+
+  /// No description provided for @dHotkeys.
+  ///
+  /// In ru, this message translates to:
+  /// **'Работают при любой раскладке'**
+  String get dHotkeys;
+
+  /// No description provided for @sCommandPalette.
+  ///
+  /// In ru, this message translates to:
+  /// **'Командная палитра (Ctrl+K)'**
+  String get sCommandPalette;
+
+  /// No description provided for @sWebdav.
+  ///
+  /// In ru, this message translates to:
+  /// **'Локальный WebDAV'**
+  String get sWebdav;
+
+  /// No description provided for @dWebdav.
+  ///
+  /// In ru, this message translates to:
+  /// **'Только для этого компьютера (127.0.0.1)'**
+  String get dWebdav;
+
+  /// No description provided for @sWebdavPort.
+  ///
+  /// In ru, this message translates to:
+  /// **'Порт WebDAV'**
+  String get sWebdavPort;
+
+  /// No description provided for @sWebdavPassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль WebDAV'**
+  String get sWebdavPassword;
+
+  /// No description provided for @sExportAll.
+  ///
+  /// In ru, this message translates to:
+  /// **'Экспорт всего'**
+  String get sExportAll;
+
+  /// No description provided for @sExportReminder.
+  ///
+  /// In ru, this message translates to:
+  /// **'Напоминание об экспорте'**
+  String get sExportReminder;
+
+  /// No description provided for @sIntegrityEvery.
+  ///
+  /// In ru, this message translates to:
+  /// **'Проверка целостности'**
+  String get sIntegrityEvery;
+
+  /// No description provided for @dIntegrityEvery.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выборочная, в окне обслуживания (зарядка и Wi-Fi)'**
+  String get dIntegrityEvery;
+
+  /// No description provided for @sIntegritySample.
+  ///
+  /// In ru, this message translates to:
+  /// **'Объём проверки'**
+  String get sIntegritySample;
+
+  /// No description provided for @sRecoveryKeyReminder.
+  ///
+  /// In ru, this message translates to:
+  /// **'Напоминание о ключе восстановления'**
+  String get sRecoveryKeyReminder;
+
+  /// No description provided for @sRebuildIndex.
+  ///
+  /// In ru, this message translates to:
+  /// **'Восстановить индекс'**
+  String get sRebuildIndex;
+
+  /// No description provided for @sCompactYearly.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сжимать историю раз в год'**
+  String get sCompactYearly;
+
+  /// No description provided for @dCompactYearly.
+  ///
+  /// In ru, this message translates to:
+  /// **'Автоматически, когда все устройства дочитали'**
+  String get dCompactYearly;
+
+  /// No description provided for @sCompactNow.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сжать историю сейчас'**
+  String get sCompactNow;
+
+  /// No description provided for @sDiskMirror.
+  ///
+  /// In ru, this message translates to:
+  /// **'Зеркало на диске или NAS'**
+  String get sDiskMirror;
+
+  /// No description provided for @dDiskMirror.
+  ///
+  /// In ru, this message translates to:
+  /// **'Зашифрованная копия хранилища в папке'**
+  String get dDiskMirror;
+
+  /// No description provided for @sImportTakeout.
+  ///
+  /// In ru, this message translates to:
+  /// **'Импорт из Google Takeout'**
+  String get sImportTakeout;
+
+  /// No description provided for @sImportFolder.
+  ///
+  /// In ru, this message translates to:
+  /// **'Импорт папки'**
+  String get sImportFolder;
+
+  /// No description provided for @sActionLog.
+  ///
+  /// In ru, this message translates to:
+  /// **'Журнал действий'**
+  String get sActionLog;
+
+  /// No description provided for @sStatistics.
+  ///
+  /// In ru, this message translates to:
+  /// **'Статистика'**
+  String get sStatistics;
+
+  /// No description provided for @sSettingsExport.
+  ///
+  /// In ru, this message translates to:
+  /// **'Экспорт настроек'**
+  String get sSettingsExport;
+
+  /// No description provided for @sSettingsImport.
+  ///
+  /// In ru, this message translates to:
+  /// **'Импорт настроек'**
+  String get sSettingsImport;
+
+  /// No description provided for @sSettingsReset.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сбросить настройки'**
+  String get sSettingsReset;
+
+  /// No description provided for @dSettingsReset.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вернуть значения по умолчанию'**
+  String get dSettingsReset;
+
+  /// No description provided for @sAlwaysOnline.
+  ///
+  /// In ru, this message translates to:
+  /// **'Всегда на связи'**
+  String get sAlwaysOnline;
+
+  /// No description provided for @dAlwaysOnline.
+  ///
+  /// In ru, this message translates to:
+  /// **'Мгновенная синхронизация ценой батареи'**
+  String get dAlwaysOnline;
+
+  /// No description provided for @sBgSyncInterval.
+  ///
+  /// In ru, this message translates to:
+  /// **'Интервал фоновой синхронизации'**
+  String get sBgSyncInterval;
+
+  /// No description provided for @dBgSyncInterval.
+  ///
+  /// In ru, this message translates to:
+  /// **'Без «Всегда на связи» Mnemos просыпается только так'**
+  String get dBgSyncInterval;
+
+  /// No description provided for @sRoamingPause.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пауза в роуминге'**
+  String get sRoamingPause;
+
+  /// No description provided for @sHeavyOnChargerWifi.
+  ///
+  /// In ru, this message translates to:
+  /// **'Тяжёлое обслуживание только на зарядке и по Wi-Fi'**
+  String get sHeavyOnChargerWifi;
+
+  /// No description provided for @dHeavyOnChargerWifi.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выключать не рекомендуется'**
+  String get dHeavyOnChargerWifi;
+
+  /// No description provided for @sCostWarnings.
+  ///
+  /// In ru, this message translates to:
+  /// **'Предупреждать о расходе батареи и трафика'**
+  String get sCostWarnings;
+
+  /// No description provided for @sResetDontAsk.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сбросить «больше не спрашивать»'**
+  String get sResetDontAsk;
+
+  /// No description provided for @sDiagLogSize.
+  ///
+  /// In ru, this message translates to:
+  /// **'Размер журнала ошибок'**
+  String get sDiagLogSize;
+
+  /// No description provided for @sReportBug.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сообщить об ошибке'**
+  String get sReportBug;
+
+  /// No description provided for @dReportBug.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вы увидите всё содержимое отчёта; Mnemos ничего не отправляет сам'**
+  String get dReportBug;
+
+  /// No description provided for @sOfferReportAfterCrash.
+  ///
+  /// In ru, this message translates to:
+  /// **'Предлагать отчёт после сбоя'**
+  String get sOfferReportAfterCrash;
+
+  /// No description provided for @sCheckUpdates.
+  ///
+  /// In ru, this message translates to:
+  /// **'Проверять обновления'**
+  String get sCheckUpdates;
+
+  /// No description provided for @dCheckUpdates.
+  ///
+  /// In ru, this message translates to:
+  /// **'Запрос к GitHub раскрывает ваш IP-адрес GitHub'**
+  String get dCheckUpdates;
+
+  /// No description provided for @sUpdateChannel.
+  ///
+  /// In ru, this message translates to:
+  /// **'Канал обновлений'**
+  String get sUpdateChannel;
+
+  /// No description provided for @sCheckUpdatesNow.
+  ///
+  /// In ru, this message translates to:
+  /// **'Проверить сейчас'**
+  String get sCheckUpdatesNow;
+
+  /// No description provided for @settingsSearch.
+  ///
+  /// In ru, this message translates to:
+  /// **'Поиск по настройкам'**
+  String get settingsSearch;
+
+  /// No description provided for @settingsNothingFound.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ничего не найдено'**
+  String get settingsNothingFound;
+
+  /// No description provided for @settingsSoon.
+  ///
+  /// In ru, this message translates to:
+  /// **'скоро'**
+  String get settingsSoon;
+
+  /// No description provided for @settingsNeedsStorage.
+  ///
+  /// In ru, this message translates to:
+  /// **'Станет доступно после подключения хранилища'**
+  String get settingsNeedsStorage;
+
+  /// No description provided for @settingsSynced.
+  ///
+  /// In ru, this message translates to:
+  /// **'Синхронизируется'**
+  String get settingsSynced;
+
+  /// No description provided for @settingsDependsOn.
+  ///
+  /// In ru, this message translates to:
+  /// **'Зависит от «{name}»'**
+  String settingsDependsOn(String name);
+
+  /// No description provided for @settingsFoldersNone.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не выбрано'**
+  String get settingsFoldersNone;
+
+  /// No description provided for @settingsFoldersCount.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выбрано: {count}'**
+  String settingsFoldersCount(int count);
+
+  /// No description provided for @settingsExportTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Экспорт настроек'**
+  String get settingsExportTitle;
+
+  /// No description provided for @settingsExportCopy.
+  ///
+  /// In ru, this message translates to:
+  /// **'Скопировать'**
+  String get settingsExportCopy;
+
+  /// No description provided for @settingsExportSave.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сохранить файл'**
+  String get settingsExportSave;
+
+  /// No description provided for @settingsExportCopied.
+  ///
+  /// In ru, this message translates to:
+  /// **'Скопировано'**
+  String get settingsExportCopied;
+
+  /// No description provided for @settingsExportSaved.
+  ///
+  /// In ru, this message translates to:
+  /// **'Файл сохранён'**
+  String get settingsExportSaved;
+
+  /// No description provided for @settingsImportTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Импорт настроек'**
+  String get settingsImportTitle;
+
+  /// No description provided for @settingsImportPaste.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вставьте JSON или откройте файл'**
+  String get settingsImportPaste;
+
+  /// No description provided for @settingsImportOpen.
+  ///
+  /// In ru, this message translates to:
+  /// **'Открыть файл'**
+  String get settingsImportOpen;
+
+  /// No description provided for @settingsImportApply.
+  ///
+  /// In ru, this message translates to:
+  /// **'Импортировать'**
+  String get settingsImportApply;
+
+  /// No description provided for @settingsImportDone.
+  ///
+  /// In ru, this message translates to:
+  /// **'Применено: {applied}. Пропущено: {skipped}'**
+  String settingsImportDone(int applied, int skipped);
+
+  /// No description provided for @settingsImportBad.
+  ///
+  /// In ru, this message translates to:
+  /// **'Это не файл настроек Mnemos'**
+  String get settingsImportBad;
+
+  /// No description provided for @settingsResetTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сбросить все настройки?'**
+  String get settingsResetTitle;
+
+  /// No description provided for @settingsResetBody.
+  ///
+  /// In ru, this message translates to:
+  /// **'Настройки этого устройства вернутся к значениям по умолчанию. Синхронизируемые настройки изменятся и на других устройствах.'**
+  String get settingsResetBody;
+
+  /// No description provided for @settingsResetDone.
+  ///
+  /// In ru, this message translates to:
+  /// **'Настройки сброшены'**
+  String get settingsResetDone;
+
+  /// No description provided for @settingsReset.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сбросить'**
+  String get settingsReset;
+
+  /// No description provided for @cancel.
+  ///
+  /// In ru, this message translates to:
+  /// **'Отмена'**
+  String get cancel;
+
+  /// No description provided for @close.
+  ///
+  /// In ru, this message translates to:
+  /// **'Закрыть'**
+  String get close;
+
+  /// No description provided for @soonMessage.
+  ///
+  /// In ru, this message translates to:
+  /// **'Появится в следующих версиях'**
+  String get soonMessage;
+
+  /// No description provided for @themePickerTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Цветовая тема'**
+  String get themePickerTitle;
+
+  /// No description provided for @themeSelected.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выбрана'**
+  String get themeSelected;
+
+  /// No description provided for @previewFolder.
+  ///
+  /// In ru, this message translates to:
+  /// **'Папка'**
+  String get previewFolder;
+
+  /// No description provided for @previewFile.
+  ///
+  /// In ru, this message translates to:
+  /// **'Документ.pdf'**
+  String get previewFile;
+
+  /// No description provided for @hotkeysTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Горячие клавиши'**
+  String get hotkeysTitle;
+
+  /// No description provided for @hotkeysNote.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сочетания работают при любой раскладке клавиатуры. Изменить их можно будет в следующих версиях.'**
+  String get hotkeysNote;
+
+  /// No description provided for @hkGoPhotos.
+  ///
+  /// In ru, this message translates to:
+  /// **'Перейти в «Фото»'**
+  String get hkGoPhotos;
+
+  /// No description provided for @hkGoFiles.
+  ///
+  /// In ru, this message translates to:
+  /// **'Перейти в «Файлы»'**
+  String get hkGoFiles;
+
+  /// No description provided for @hkGoTransfers.
+  ///
+  /// In ru, this message translates to:
+  /// **'Перейти в «Загрузки»'**
+  String get hkGoTransfers;
+
+  /// No description provided for @hkGoShared.
+  ///
+  /// In ru, this message translates to:
+  /// **'Перейти в «Общие»'**
+  String get hkGoShared;
+
+  /// No description provided for @hkSettings.
+  ///
+  /// In ru, this message translates to:
+  /// **'Открыть настройки'**
+  String get hkSettings;
+
+  /// No description provided for @hkSearch.
+  ///
+  /// In ru, this message translates to:
+  /// **'Поиск'**
+  String get hkSearch;
+
+  /// No description provided for @hkCopy.
+  ///
+  /// In ru, this message translates to:
+  /// **'Копировать'**
+  String get hkCopy;
+
+  /// No description provided for @hkCut.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вырезать'**
+  String get hkCut;
+
+  /// No description provided for @hkPaste.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вставить'**
+  String get hkPaste;
+
+  /// No description provided for @hkSelectAll.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выделить всё'**
+  String get hkSelectAll;
+
+  /// No description provided for @hkUndo.
+  ///
+  /// In ru, this message translates to:
+  /// **'Отменить'**
+  String get hkUndo;
+
+  /// No description provided for @hkRedo.
+  ///
+  /// In ru, this message translates to:
+  /// **'Повторить'**
+  String get hkRedo;
+
+  /// No description provided for @aboutVersion.
+  ///
+  /// In ru, this message translates to:
+  /// **'Версия'**
+  String get aboutVersion;
+
+  /// No description provided for @aboutTagline.
+  ///
+  /// In ru, this message translates to:
+  /// **'Зашифрованные файлы и фото в вашем канале Telegram'**
+  String get aboutTagline;
+
+  /// No description provided for @aboutTelegramApi.
+  ///
+  /// In ru, this message translates to:
+  /// **'Mnemos использует Telegram API'**
+  String get aboutTelegramApi;
+
+  /// No description provided for @aboutNotOfficial.
+  ///
+  /// In ru, this message translates to:
+  /// **'Неофициальное приложение, не связанное с Telegram'**
+  String get aboutNotOfficial;
+
+  /// No description provided for @aboutComponents.
+  ///
+  /// In ru, this message translates to:
+  /// **'Компоненты'**
+  String get aboutComponents;
+
+  /// No description provided for @aboutLicenses.
+  ///
+  /// In ru, this message translates to:
+  /// **'Лицензии'**
+  String get aboutLicenses;
+
+  /// No description provided for @aboutLicense.
+  ///
+  /// In ru, this message translates to:
+  /// **'Лицензия Mnemos: GPL-3.0'**
+  String get aboutLicense;
+
+  /// No description provided for @aboutTapsLeft.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ещё {count}…'**
+  String aboutTapsLeft(int count);
+
+  /// No description provided for @componentsChecking.
+  ///
+  /// In ru, this message translates to:
+  /// **'Проверка…'**
+  String get componentsChecking;
+
+  /// No description provided for @componentsNotFound.
+  ///
+  /// In ru, this message translates to:
+  /// **'не найден'**
+  String get componentsNotFound;
+
+  /// No description provided for @componentsOk.
+  ///
+  /// In ru, this message translates to:
+  /// **'ок'**
+  String get componentsOk;
+
+  /// No description provided for @componentsError.
+  ///
+  /// In ru, this message translates to:
+  /// **'ошибка'**
+  String get componentsError;
+
+  /// No description provided for @componentsCrypto.
+  ///
+  /// In ru, this message translates to:
+  /// **'Шифрование'**
+  String get componentsCrypto;
+
+  /// No description provided for @componentsTdlibClient.
+  ///
+  /// In ru, this message translates to:
+  /// **'Клиент TDLib'**
+  String get componentsTdlibClient;
+}
+
+class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {
+  const _MnemosL10nDelegate();
+
+  @override
+  Future<MnemosL10n> load(Locale locale) {
+    return SynchronousFuture<MnemosL10n>(lookupMnemosL10n(locale));
+  }
+
+  @override
+  bool isSupported(Locale locale) =>
+      <String>['en', 'ru'].contains(locale.languageCode);
+
+  @override
+  bool shouldReload(_MnemosL10nDelegate old) => false;
+}
+
+MnemosL10n lookupMnemosL10n(Locale locale) {
+  // Lookup logic when only language code is specified.
+  switch (locale.languageCode) {
+    case 'en':
+      return MnemosL10nEn();
+    case 'ru':
+      return MnemosL10nRu();
+  }
+
+  throw FlutterError(
+    'MnemosL10n.delegate failed to load unsupported locale "$locale". This is likely '
+    'an issue with the localizations generation tool. Please file an issue '
+    'on GitHub with a reproducible sample app and the gen-l10n configuration '
+    'that was used.',
+  );
+}
