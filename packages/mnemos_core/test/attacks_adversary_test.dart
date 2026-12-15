@@ -57,16 +57,18 @@ void main() {
           sealedWithVersion: 1,
         ),
       ], baseVersion: 1);
-      final forged = EnvelopeCodec(
-        crypto,
-        r.stolen,
-      ).sealJournal(storageId: r.storageId, payload: Uint8List(10));
+      final forged = EnvelopeCodec(crypto, r.stolen).sealJournal(
+        storageId: r.storageId,
+        channelEpoch: 0,
+        payload: Uint8List(10),
+      );
       final honest = EnvelopeCodec(crypto, r.honest);
       // Before the rotate (message 50) a v1 record is legitimate.
       expect(
         honest.openJournal(
           forged,
           storageId: r.storageId,
+          channelEpoch: 0,
           minKeyVersion: st.minKeyVersionAt(50),
         ),
         Uint8List(10),
@@ -77,6 +79,7 @@ void main() {
         () => honest.openJournal(
           forged,
           storageId: r.storageId,
+          channelEpoch: 0,
           minKeyVersion: st.minKeyVersionAt(150),
         ),
         throwsA(isA<IntegrityException>()),
@@ -100,12 +103,13 @@ void main() {
       final early = EnvelopeCodec(
         crypto,
         r.stolen, // same keys as an honest device that has only v1
-      ).sealJournal(storageId: r.storageId, payload: pending);
+      ).sealJournal(storageId: r.storageId, channelEpoch: 0, payload: pending);
       final reader = EnvelopeCodec(crypto, r.honest);
       expect(
         () => reader.openJournal(
           early,
           storageId: r.storageId,
+          channelEpoch: 0,
           minKeyVersion: st.minKeyVersionAt(101),
         ),
         throwsA(isA<IntegrityException>()),
@@ -114,6 +118,7 @@ void main() {
       // plaintext with the new version; it is accepted at any later position.
       final resent = reader.sealJournal(
         storageId: r.storageId,
+        channelEpoch: 0,
         payload: pending,
       );
       expect(journalKeyVersionOf(resent), 2);
@@ -121,6 +126,7 @@ void main() {
         reader.openJournal(
           resent,
           storageId: r.storageId,
+          channelEpoch: 0,
           minKeyVersion: st.minKeyVersionAt(102),
         ),
         pending,

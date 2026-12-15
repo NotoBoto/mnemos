@@ -46,10 +46,61 @@ void main() {
       );
     });
   }
+
+  // A frozen v1 snapshot file (SYNC-6.1-a, SYNC-9-a): built once from the
+  // all-ops journal; every later version must open it (migrating the
+  // schema if needed) and get the recorded state_hash.
+  final snapFile = File('$corpusDir/snapshot-v1-schema1.json');
+  test('corpus snapshot-v1-schema1 opens with its state_hash (SYNC-6.1-b)', () async {
+    final journal = (jsonDecode(
+      File('$corpusDir/journal-v1-rules1-all-ops.json').readAsStringSync(),
+    ) as Map).cast<String, Object?>();
+    if (write) {
+      late Uint8List gz;
+      await _replay(
+        journal,
+        atEnd: (e) => gz = e.buildSnapshot(sqlite3, appVersion: 'corpus'),
+      );
+      final info = openSnapshotFile(sqlite: sqlite3, crypto: crypto, gz: gz);
+      try {
+        snapFile.writeAsStringSync(
+          '${const JsonEncoder.withIndent(' ').convert({'format': 'mnemos-snapshot-corpus', 'corpus_version': 1, 'from': 'journal-v1-rules1-all-ops', 'schema_version': info.info.schemaVersion, 'rules_version': info.info.rulesVersion, 'applied_upto_msg': info.info.appliedUpto, 'state_hash': hexOf(info.info.stateHash), 'snapshot_gz': base64.encode(gz)})}\n',
+        );
+      } finally {
+        info.close();
+      }
+      return;
+    }
+    expect(snapFile.existsSync(), isTrue, reason: 'run tools/gen_corpus.sh');
+    final c = (jsonDecode(snapFile.readAsStringSync()) as Map)
+        .cast<String, Object?>();
+    final opened = openSnapshotFile(
+      sqlite: sqlite3,
+      crypto: crypto,
+      gz: base64.decode(c['snapshot_gz']! as String),
+    );
+    try {
+      expect(hexOf(opened.info.stateHash), c['state_hash']);
+      expect(opened.info.appliedUpto, c['applied_upto_msg']);
+      expect(opened.info.schemaVersion, c['schema_version']);
+      // The same state the journal corpus records after that message.
+      final hashes = ((journal['expect']! as Map)['hashes']! as Map)
+          .cast<String, Object?>();
+      final at =
+          hashes['${c['applied_upto_msg']}'] ??
+          (journal['expect']! as Map)['final_state_hash'];
+      expect(c['state_hash'], at);
+    } finally {
+      opened.close();
+    }
+  });
 }
 
 /// Replays a corpus file on a fresh device and compares every hash.
-Future<Map<String, Object?>> _replay(Map<String, Object?> c) async {
+Future<Map<String, Object?>> _replay(
+  Map<String, Object?> c, {
+  void Function(SyncEngine)? atEnd,
+}) async {
   final net = SimNet();
   final masters = (c['masters']! as Map).cast<String, Object?>();
   final ring = KeyRing(crypto, currentVersion: 1);
@@ -97,6 +148,7 @@ Future<Map<String, Object?>> _replay(Map<String, Object?> c) async {
       'key_version': engine.keyVersion,
       'rules_version': engine.rulesVersion,
     };
+    atEnd?.call(engine);
     final expected = c['expect'] as Map<String, Object?>?;
     if (expected != null) {
       final want = (expected['hashes']! as Map).cast<String, Object?>();
@@ -456,7 +508,7 @@ Future<SimNet> _allOpsScenario() async {
           key: c.ring.journalKey(2),
           keyVersion: 2,
           plaintext: padJournalPayload(encodeRecordPayload(ignored)),
-          ad: EnvelopeCodec.journalAd(2, net.storageId),
+          ad: EnvelopeCodec.journalAd(2, net.storageId, 0),
         ),
       ),
     );
@@ -524,7 +576,7 @@ Future<SimNet> _unknownOpScenario() async {
           key: a.ring.journalKey(1),
           keyVersion: 1,
           plaintext: padJournalPayload(payload),
-          ad: EnvelopeCodec.journalAd(1, net.storageId),
+          ad: EnvelopeCodec.journalAd(1, net.storageId, 0),
         ),
       ),
     );

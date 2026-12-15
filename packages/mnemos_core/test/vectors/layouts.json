@@ -1,0 +1,79 @@
+{
+  "description": "Uncompressed layouts: thumb pack (CRYPTO-5.5), text pack and journal block (SYNC-7.3-a, 4.4), mirror map batch (SYNC-12.2-a), mirror folder paths (SYNC-12.3-a) and part file names",
+  "thumb_pack": {
+    "entries": [
+      {
+        "thumb_id": "151c232a31383f464d545b626970777e",
+        "image": "ffd8ff"
+      },
+      {
+        "thumb_id": "161d242b323940474e555c636a71787f",
+        "image": ""
+      }
+    ],
+    "plaintext": "151c232a31383f464d545b626970777e00000003ffd8ff161d242b323940474e555c636a71787f00000000"
+  },
+  "text_pack": {
+    "entries": [
+      {
+        "object_id": "151c232a31383f464d545b626970777e",
+        "text": "заметка"
+      },
+      {
+        "object_id": "161d242b323940474e555c636a71787f",
+        "text": ""
+      }
+    ],
+    "cbor": "828250151c232a31383f464d545b626970777e6ed0b7d0b0d0bcd0b5d182d0bad0b08250161d242b323940474e555c636a71787f60"
+  },
+  "journal_block": {
+    "cbor": "82a661746b6e6f64652e637265617465646b696e6401646e616d6568d0a4d0bed182d0be676e6f64655f696450151c232a31383f464d545b626970777e69706172656e745f6964f66b6d6f6469666965645f61743a05265bffa361746b6e6f64652e72656e616d65646e616d656dd0a4d0bed182d0be2032303236676e6f64655f696450151c232a31383f464d545b626970777e",
+    "op_types": [
+      "node.create",
+      "node.rename"
+    ]
+  },
+  "mirror_map_batch": {
+    "mirror_id": "161d242b323940474e555c636a71787f",
+    "n": 0,
+    "epoch": 1,
+    "cbor": "a561658584051a693e71a0036f6d6574612f352d6b6579732e62696e84061a693e71a1026d6a6f75726e616c2f362e6d6e6a84071a693e71a201782e6f626a656374732f31353163323332613331333833663436346435343562363236393730373737652f302e6d6e6d84081a693e71a301182984091a693e71a401f6616e006176016565706f636801666d6972726f7250161d242b323940474e555c636a71787f"
+  },
+  "mirror_paths": [
+    {
+      "id": 6,
+      "text": "μj1:AAAA",
+      "file_name": null,
+      "path": "journal/6.mnj"
+    },
+    {
+      "id": 10,
+      "text": "Mnemos storage",
+      "file_name": null,
+      "path": "meta/10.txt"
+    },
+    {
+      "id": 5,
+      "text": null,
+      "file_name": "keys.bin",
+      "path": "meta/5-keys.bin"
+    },
+    {
+      "id": 7,
+      "text": null,
+      "file_name": "151c232a31383f464d545b626970777e.0.mnm",
+      "path": "objects/151c232a31383f464d545b626970777e/0.mnm"
+    },
+    {
+      "id": 11,
+      "text": null,
+      "file_name": "../evil",
+      "path": "meta/11-doc"
+    }
+  ],
+  "part_file_name": {
+    "object_id": "151c232a31383f464d545b626970777e",
+    "part_index": 12,
+    "name": "151c232a31383f464d545b626970777e.12.mnm"
+  }
+}

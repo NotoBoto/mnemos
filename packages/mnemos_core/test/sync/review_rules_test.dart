@@ -1,6 +1,8 @@
 // Rules v1 revised before the freeze by the stage 2 review: state 4 is
 // final under reference counting (SYNC-7.1-r, R1) and the device name in a
 // conflict copy name is sanitized (SYNC-5.4-n, R2).
+import 'dart:typed_data';
+
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:test/test.dart';
 
@@ -101,5 +103,20 @@ void main() {
     expect(copy.contains('\u0000'), isFalse);
     expect(sanitizeName(copy, isFile: true), copy);
     expect(a.hash, b.hash);
+  });
+
+  test('SYNC-4.4-a dates of the user are signed and within 2^53 - 1 '
+      '(review F3, F7)', () {
+    KnownOp node(Object modified) => KnownOp('node.create', {
+      'node_id': Uint8List(16),
+      'parent_id': null,
+      'kind': 1,
+      'name': 'старое',
+      'modified_at': modified,
+    });
+    expect(node(-631152000000)['modified_at'], -631152000000);
+    expect(node(cborMaxInt)['modified_at'], cborMaxInt);
+    expect(() => node(cborMaxInt + 1), throwsArgumentError);
+    expect(() => node(-cborMaxInt - 1), throwsArgumentError);
   });
 }

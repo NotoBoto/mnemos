@@ -46,7 +46,8 @@ class SimNet extends InMemoryChannelBackend {
   }
 
   Future<Uint8List> loadBlock(JournalBlockRef ref) async =>
-      blocks[hexOf(ref.objectId)]!;
+      blocks[hexOf(ref.objectId)] ??
+      (throw const ChannelNotFound('journal block part is gone'));
 }
 
 /// One device of the profile.
