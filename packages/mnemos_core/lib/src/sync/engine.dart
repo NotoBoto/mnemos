@@ -304,10 +304,14 @@ final class SyncEngine {
       // it carries the same operations (a database restored from an old
       // copy may have numbered other operations with the same seq).
       if (own) {
-        final dupOps = record.block == null ? record.ops : null;
+        final dupOps = record.ops;
+        final dupBlock = record.block;
         _tx(() {
           _noteOwnSeq(record.seq);
-          if (dupOps == null || _sameAsPending(record.seq, dupOps)) {
+          final same = dupBlock != null
+              ? _sameBlockAsPending(record.seq, dupBlock)
+              : _sameAsPending(record.seq, dupOps!);
+          if (same) {
             _confirmOwn(record.seq);
           } else {
             _renumberPendingFrom(record.seq);
@@ -818,10 +822,24 @@ final class SyncEngine {
       }
       final seen = seenOps;
       adoptSeqFromSeen(); // SYNC-5.5-o
-      for (final r in _sql.select('SELECT seq FROM pending_records')) {
+      final renumber = <int>[];
+      for (final r in _sql.select(
+        'SELECT seq, state, sent_msg_id FROM pending_records ORDER BY seq',
+      )) {
         final seq = r['seq']! as int;
+        final sentAt = r['sent_msg_id'] as int?;
         if (seen.contains(_deviceId, seq)) {
-          _confirmOwn(seq);
+          // SYNC-5.5-o (review M1): ours only if its message is known and
+          // lies inside the snapshot. Any other record with this seq (never
+          // confirmed sent, or sent after the snapshot) may belong to
+          // another copy of this device: renumbered and sent again, never
+          // lost. Re-applying the same operations is harmless (their ids).
+          final mine = sentAt != null && sentAt <= info.appliedUpto;
+          if (mine) {
+            _confirmOwn(seq);
+          } else {
+            renumber.add(seq);
+          }
         } else {
           _sql.exec(
             'UPDATE pending_records SET sent_msg_id = NULL WHERE seq = ?',
@@ -829,6 +847,7 @@ final class SyncEngine {
           );
         }
       }
+      _renumber(renumber);
     });
   }
 
@@ -964,6 +983,10 @@ final class SyncEngine {
     for (final k in const ['last_seq', 'last_own_msg']) {
       _sql.setLocal(k, null);
     }
+    // Records of the old device kept for a mirror are keyed by seq, which
+    // starts again at 1 (review M2); re-sent under the retired id they
+    // would be ignored anyway.
+    _sql.exec('DELETE FROM own_records');
     return kept.length;
   }
 
@@ -1169,6 +1192,19 @@ final class SyncEngine {
 
   /// Whether pending record [seq] holds exactly [ops] (true when there is
   /// no pending record [seq]: nothing to lose).
+  /// An own duplicate stored as a journal block: the same record only if
+  /// the pending record refers to the same block object (review M1).
+  bool _sameBlockAsPending(int seq, JournalBlockRef block) {
+    final r = _sql.one('SELECT block FROM pending_records WHERE seq = ?', [
+      seq,
+    ]);
+    if (r == null) return _pendingOpBytes(seq).isEmpty;
+    final mine = r['block'] as Uint8List?;
+    if (mine == null) return false;
+    final ref = JournalBlockRef.fromCbor(cborDecode(mine));
+    return ref != null && bytesEqual(ref.objectId, block.objectId);
+  }
+
   bool _sameAsPending(int seq, List<Op> ops) {
     final mine = _pendingOpBytes(seq);
     if (mine.isEmpty) return true;
@@ -1217,6 +1253,12 @@ final class SyncEngine {
       ))
         r['seq']! as int,
     ];
+    _renumber(recs);
+  }
+
+  /// Gives pending records [recs] (ascending) new numbers above every seq
+  /// this device used or saw; they are sent again.
+  void _renumber(List<int> recs) {
     if (recs.isEmpty) return;
     var next = _nextSeq();
     final top = recs.last;

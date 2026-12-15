@@ -438,6 +438,11 @@ final class MirrorCopier {
     ];
     final start = _sql.meta('history_start_msg') as int?;
     if (start != null) {
+      // Block references of records before the start protect nothing now.
+      _sql.exec(
+        'DELETE FROM mirror_blocks WHERE mirror_id = ? AND record_msg < ?',
+        [mirrorId, start],
+      );
       // As compaction (5.7): the journal before the history start; block
       // parts before it unless a record at or after it still uses them.
       rows.addAll(

@@ -567,6 +567,7 @@ void main() {
       keysService: fastKeys(),
     );
     expect(r.keptOps, 1);
+    expect(b.engine.sql.select('SELECT 1 FROM own_records'), isEmpty);
     expect(hexOf(r.deviceId), isNot(hexOf(oldId)));
     // The app keeps the new id and opens the profile again.
     final config = b.config;
