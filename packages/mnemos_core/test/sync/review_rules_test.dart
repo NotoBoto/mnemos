@@ -1,0 +1,105 @@
+// Rules v1 revised before the freeze by the stage 2 review: state 4 is
+// final under reference counting (SYNC-7.1-r, R1) and the device name in a
+// conflict copy name is sanitized (SYNC-5.4-n, R2).
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:test/test.dart';
+
+import '../support/crypto_env.dart';
+import '../support/sync_sim.dart';
+
+void main() {
+  setUpAll(initCrypto);
+
+  late SimNet net;
+  late SimDevice a, b;
+
+  setUp(() async {
+    net = SimNet(seed: 61);
+    a = SimDevice(net, 'A');
+    b = SimDevice(net, 'Work/Laptop\u0000');
+    await a.run([register(a)]);
+    await b.run([register(b)]);
+    await a.pull();
+  });
+
+  tearDown(() {
+    a.dispose();
+    b.dispose();
+  });
+
+  test('SYNC-7.1-r: an object «вне зеркала» (state 4) never becomes live '
+      'again when its last reference goes and comes back (R1)', () async {
+    final f = net.id(), o = net.id();
+    await a.run([objectAdd(net, o), fileNode(f, null, 'gone.jpg', o)]);
+    await b.pull();
+    // A channel switch from a filtered mirror left it without parts.
+    for (final d in [a, b]) {
+      d.engine.sql.exec('UPDATE objects SET state = 4 WHERE object_id = ?', [
+        o,
+      ]);
+    }
+    await a.run([
+      op('node.trash', {'node_id': f}),
+    ]);
+    await a.run([
+      op('node.purge', {'node_id': f}),
+    ]);
+    expect(objectState(a.engine.sql, o), 4);
+    // The reference comes back (an offline edit of the tombstone → «Потерянные»).
+    await b.pull();
+    await b.run([
+      op('node.revert', {'node_id': f, 'object_id': o}),
+    ]);
+    await a.pull();
+    expect(objectState(a.engine.sql, o), 4);
+    expect(objectState(b.engine.sql, o), 4);
+    expect(a.hash, b.hash);
+  });
+
+  test('SYNC-5.4-n: a device name with `/` and NUL gives a valid copy name '
+      '(R2)', () async {
+    await a.run([
+      op('setting.set', {
+        'scope': 'profile',
+        'key': 'conflicts',
+        'value': 'copy',
+      }),
+    ]);
+    final f = net.id(), o1 = net.id(), o2 = net.id(), o3 = net.id();
+    await a.run([objectAdd(net, o1), fileNode(f, null, 'doc.txt', o1)]);
+    await b.pull();
+    a.enqueue([
+      objectAdd(net, o2),
+      op('node.version', {
+        'node_id': f,
+        'object_id': o2,
+        'base_object_id': o1,
+        'modified_at': 2,
+      }),
+    ]);
+    b.enqueue([
+      objectAdd(net, o3),
+      op('node.version', {
+        'node_id': f,
+        'object_id': o3,
+        'base_object_id': o1,
+        'modified_at': 3,
+      }),
+    ]);
+    a.push();
+    b.push();
+    await a.settle();
+    await b.settle();
+    await a.pull();
+    final copy =
+        a.engine.sql.one('SELECT name FROM nodes WHERE conflict_of = ?', [
+              f,
+            ])!['name']!
+            as String;
+    expect(copy, startsWith('doc (Work_Laptop_, '));
+    expect(copy.contains('/'), isFalse);
+    expect(copy.contains('\u0000'), isFalse);
+    expect(sanitizeName(copy, isFile: true), copy);
+    expect(a.hash, b.hash);
+  });
+}

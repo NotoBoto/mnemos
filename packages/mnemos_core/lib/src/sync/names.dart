@@ -40,6 +40,7 @@ String _fit(String s, {required bool isFile}) {
 /// Cuts [s] to at most [n] UTF-16 units without splitting a surrogate pair.
 String _cutUtf16(String s, int n) {
   if (s.length <= n) return s;
+  if (n <= 0) return '';
   var end = n;
   final last = s.codeUnitAt(end - 1);
   if (last >= 0xD800 && last <= 0xDBFF) end--;
@@ -86,6 +87,7 @@ String uniqueName(
 /// 14.12.2026), date in UTC from the
 /// message date (seconds).
 String conflictCopyName(String name, String deviceName, int dateSeconds) {
+  final dev = conflictDeviceLabel(deviceName);
   final d = DateTime.fromMillisecondsSinceEpoch(
     dateSeconds * 1000,
     isUtc: true,
@@ -93,11 +95,23 @@ String conflictCopyName(String name, String deviceName, int dateSeconds) {
   String two(int v) => v.toString().padLeft(2, '0');
   final (stem, ext) = splitExtension(name);
   final tail =
-      ' ($deviceName, ${two(d.day)}.${two(d.month)})'
+      ' ($dev, ${two(d.day)}.${two(d.month)})'
       '${ext == null ? '' : '.$ext'}';
   final room = maxNameLength - tail.length;
   if (room < 1) return _cutUtf16(stem + tail, maxNameLength);
   return _cutUtf16(stem, room) + tail;
+}
+
+/// Longest device name inside a conflict copy name, UTF-16 units.
+const int maxConflictDeviceLength = 64;
+
+/// SYNC-5.4-n (revised before the v1 freeze, review R2): the device name as
+/// it goes into a conflict copy name: NFC, `/` and NUL → `_`, cut to 64
+/// UTF-16 units without splitting a surrogate pair; empty → «?».
+String conflictDeviceLabel(String deviceName) {
+  final s = nfc(deviceName).replaceAll('/', '_').replaceAll('\u0000', '_');
+  final cut = _cutUtf16(s, maxConflictDeviceLength);
+  return cut.isEmpty ? '?' : cut;
 }
 
 // ------------------------------------------------------------ file systems

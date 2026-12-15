@@ -1249,7 +1249,8 @@ final class RulesV1 implements Rules {
 
   // ======================================================== ref counting
 
-  /// SYNC-7.1-r: state 2 and `unref_since_msg` for files and packs.
+  /// SYNC-7.1-r: state 2 and `unref_since_msg` for files and packs; states
+  /// 3 and 4 are not changed by references.
   void _recount(ApplyContext c) {
     if (_touched.isEmpty) return;
     final ids = _touched.toList()..sort();
@@ -1270,7 +1271,10 @@ final class RulesV1 implements Rules {
           'object_id = ?',
           [id],
         );
-      } else if (!referenced && (before == 0 || before == 1 || before == 4)) {
+      } else if (!referenced && (before == 0 || before == 1)) {
+        // State 4 («вне зеркала», no parts) is final: there is nothing to
+        // collect, and 4 → 2 → 0 would make it "live" without parts
+        // (SYNC-7.1-r as revised before the v1 freeze, review R1).
         _sql.exec(
           'UPDATE objects SET state = 2, unref_since_msg = ? WHERE '
           'object_id = ?',

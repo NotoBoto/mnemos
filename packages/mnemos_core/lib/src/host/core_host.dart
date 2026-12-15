@@ -19,7 +19,9 @@ import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
 import '../crypto/errors.dart';
 import '../crypto/key_hierarchy.dart';
+import '../crypto/keys_file.dart' show KeysService;
 import '../crypto/primitives.dart';
+import '../crypto/recovery_key.dart';
 import '../diag/diag_log.dart';
 import '../format/part_header.dart';
 import '../mirror/mirror_copier.dart';
@@ -40,6 +42,7 @@ import '../sync/snapshots.dart';
 import '../transfer/file_transfers.dart';
 import '../transfer/local_io.dart';
 import '../transfer/scheduler.dart';
+import 'storage_setup.dart';
 
 // ================================================================ events
 
@@ -89,6 +92,27 @@ final class ChannelMoved extends HostEvent {
 final class ChannelOutdated extends HostEvent {
   const ChannelOutdated(super.profile, this.knownEpoch);
   final int knownEpoch;
+}
+
+/// SYNC-5.5-r: part of the storage history vanished from Telegram (the
+/// channel "got younger"). Local data is not rolled back; the user may send
+/// the state anew or accept ([Profile.resolveRollback]).
+final class RollbackSuspected extends HostEvent {
+  const RollbackSuspected(super.profile);
+}
+
+/// SYNC-7.5-a: this device was retired from the storage («Это устройство
+/// отключено от хранилища»): it sends nothing; reading goes on. It may
+/// reconnect as a new device with the password ([Profile.prepareReconnect]).
+final class DeviceRetired extends HostEvent {
+  const DeviceRetired(super.profile);
+}
+
+/// SYNC-5.5-g: records of these devices (hex id → count) are missing for
+/// more than 10 minutes.
+final class SeqGapsWarning extends HostEvent {
+  const SeqGapsWarning(super.profile, this.devices);
+  final Map<String, int> devices;
 }
 
 /// An error the UI should show; [kind] is a short machine word, never
@@ -152,6 +176,44 @@ final class ProfileConfig {
   /// opened on another channel than before moves there if it holds a
   /// newer epoch (SYNC-12.6-e). Null: not checked.
   final int? channelRef;
+
+  /// The same profile with another device id, keys or backend (a reconnect,
+  /// SYNC-7.5-a).
+  ProfileConfig copyWith({
+    Uint8List? deviceId,
+    KeyRing? keys,
+    ChannelBackend? backend,
+  }) => ProfileConfig(
+    id: id,
+    db: db,
+    sqlite: sqlite,
+    backend: backend ?? this.backend,
+    keys: keys ?? this.keys,
+    storageId: storageId,
+    deviceId: deviceId ?? this.deviceId,
+    deviceName: deviceName,
+    sources: sources,
+    sinks: sinks,
+    platform: platform,
+    appVersion: appVersion,
+    policy: policy,
+    log: log,
+    batchDelay: batchDelay,
+    schedule: schedule,
+    channelRef: channelRef,
+  );
+}
+
+/// A reconnect prepared by [Profile.prepareReconnect]: the app stores
+/// [deviceId], closes the profile and opens it again with
+/// `config.copyWith(deviceId: deviceId, keys: storage.keys)`.
+final class Reconnect {
+  const Reconnect(this.deviceId, this.storage, this.keptOps);
+  final Uint8List deviceId;
+  final OpenedStorage storage;
+
+  /// Own operations that will be sent again from the new device id.
+  final int keptOps;
 }
 
 /// What [Profile.runMaintenance] runs besides the daily work (trash, GC,
@@ -491,6 +553,7 @@ final class Profile {
         // No usable snapshot: the journal from the start.
       }
     }
+    final probes = engine.rollbackProbe();
     for (var round = 0; round < 100000 && !_closed; round++) {
       final stop = await _pull();
       if (stop == null && _resetSends) {
@@ -501,11 +564,7 @@ final class Profile {
       }
       if (stop != null) {
         if (stop.reason == StopReason.hashMismatch) {
-          // SYNC-6.6-a: rebuild from the start once; a second mismatch of
-          // the same checkpoint makes the profile read-only.
-          snapshots.rejectLoaded();
-          engine.resetForRebuild();
-          final again = await _pull();
+          final again = await _rebuild();
           if (again != null) _stopped(again);
         } else {
           _stopped(stop);
@@ -518,6 +577,17 @@ final class Profile {
     // collected is uploaded again as soon as the device applies that, not
     // only in the maintenance window (its local original may be gone).
     if (!_closed) transfers.requeueLost();
+    if (!_closed) await _checkRollback(probes);
+    if (!_retiredShown && engine.retired) {
+      _retiredShown = true;
+      host._emit(DeviceRetired(id));
+    }
+    final gaps = engine.gapWarnings(_nowSeconds);
+    final gapsKey = gaps.toString();
+    if (gaps.isNotEmpty && gapsKey != _lastGaps) {
+      host._emit(SeqGapsWarning(id, gaps));
+    }
+    _lastGaps = gapsKey;
     final w = engine.integrityWarnings;
     if (w > _lastWarnings) {
       _lastWarnings = w;
@@ -526,6 +596,107 @@ final class Profile {
     host._emit(
       SyncProgress(id, engine.appliedUpto, engine.pendingOps().length),
     );
+  }
+
+  String _lastGaps = '{}';
+  bool _retiredShown = false;
+
+  /// SYNC-7.5-a: this device was retired; it sends nothing.
+  bool get retired => engine.retired;
+
+  /// SYNC-7.5-a: prepares a reconnect of a retired device as a new device.
+  /// The storage password (or the recovery key; exactly one) must open the
+  /// current `keys.bin` of the channel: the master key kept on the device
+  /// is not enough, and after a rotation the old password does not open it
+  /// ([WrongPasswordException], [WrongRecoveryKeyException]). Own
+  /// operations not confirmed yet are kept for the new device id, after
+  /// its `device.register`; decisions of the old device are dropped.
+  Future<Reconnect> prepareReconnect({
+    Uint8List? password,
+    RecoveryKey? recoveryKey,
+    KeysService? keysService,
+  }) async {
+    if (!engine.retired) throw StateError('the device is not retired');
+    final opened = await openStorage(
+      crypto: host.crypto,
+      channel: backend,
+      password: password,
+      recoveryKey: recoveryKey,
+      keysService: keysService,
+    );
+    if (!bytesEqual(opened.storageId, config.storageId)) {
+      opened.keys.dispose();
+      throw StateError('the channel holds another storage');
+    }
+    final deviceId = host.crypto.randomBytes(16);
+    final kept = engine.prepareReconnect(
+      KnownOp('device.register', {
+        'device_id': deviceId,
+        'name': config.deviceName,
+        'platform': config.platform,
+        'app_version': config.appVersion,
+        'rules_max': maxRulesVersion,
+      }),
+    );
+    return Reconnect(deviceId, opened, kept);
+  }
+
+  /// SYNC-5.5-r (review C3): after the channel is read, the newest record
+  /// seen before and after reading and the last own record must still be
+  /// there; a rollback between two syncs is caught even when new messages
+  /// came after it.
+  Future<void> _checkRollback(List<int> before) async {
+    if (engine.rollbackDetected) return;
+    final ids = engine.rollbackProbe(also: before);
+    if (ids.isEmpty) return;
+    final got = await scheduler.request(() => backend.getMessages(ids));
+    if (got.any((e) => e == null)) {
+      engine.markRollback();
+      host._emit(RollbackSuspected(id));
+    }
+  }
+
+  /// Whether a rollback of the channel is waiting for the user's decision
+  /// (SYNC-5.5-r).
+  bool get rollbackSuspected => engine.rollbackDetected;
+
+  /// The user's decision on a rollback: with [republish], a new snapshot
+  /// of the local state goes out first (what vanished is in it); otherwise
+  /// the rollback is accepted as it is. Local data is never rolled back.
+  Future<void> resolveRollback({required bool republish}) async {
+    if (republish) await snapshots.publish();
+    engine.resolveRollback();
+  }
+
+  /// SYNC-6.6-a/c: after a `state_hash` mismatch the state is rebuilt like
+  /// a joining device (6.4): the best snapshot not rejected yet, then the
+  /// journal after it; each candidate that disagrees is rejected and the
+  /// next one tried. From message 0 only while the start of history is
+  /// unknown (after «Сжать историю» the journal before S is gone). Returns
+  /// the final stop, if any.
+  Future<Stopped?> _rebuild() async {
+    for (var attempt = 0; attempt < 1000 && !_closed; attempt++) {
+      snapshots.rejectLoaded(); // marks the loaded one bad, drops the state
+      SnapshotCandidate? c;
+      try {
+        c = await snapshots.loadBest();
+      } on MnemosCryptoException {
+        c = null;
+      }
+      if (c == null) {
+        if (engine.historyStartKnown) {
+          return engine.stopReadOnly('state_hash mismatch: no snapshot left');
+        }
+        // The whole journal is still there: rebuild from the start once; a
+        // second mismatch of the same checkpoint makes it read-only.
+        return _pull();
+      }
+      final again = await _pull();
+      if (again == null || again.reason != StopReason.hashMismatch) {
+        return again;
+      }
+    }
+    return null;
   }
 
   /// In the move's transaction: files with a local source are queued for

@@ -206,6 +206,50 @@ void main() {
       expect(a.engine.stateHash(), b.engine.stateHash());
     });
 
+    test('a document named like a part that is not one is not copied '
+        '(SYNC-12.1-a, review B4)', () async {
+      final s = await create();
+      final a = await open('A', s);
+      await upload(a, 'd1', 'Документы/договор.txt', patternBytes(5000, 2));
+      final real = channel.messages.firstWhere(
+        (m) => m.fileName != null && parsePartFileName(m.fileName) != null,
+      );
+      final (hex, index) = parsePartFileName(real.fileName)!;
+      // Someone with access to the channel posts a forgery under the same
+      // name, and one under the name of an object nobody uploaded.
+      final forged = channel.post(
+        null,
+        fileName: real.fileName,
+        caption: real.caption,
+        bytes: patternBytes(5000, 9),
+      );
+      final strangerId = crypto.randomBytes(16);
+      final stranger = partFileName(strangerId, 0);
+      channel.post(
+        null,
+        fileName: stranger,
+        caption: 'μ1:not a caption',
+        bytes: patternBytes(100, 7),
+      );
+      final mid = await a.setMirror(kind: MirrorKinds.disk, enabled: true);
+      final fs = MemoryMirrorFileSystem();
+      final run = await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      expect(run.caughtUp, isTrue);
+      expect(fs.files['objects/$hex/$index.mnm'], channel.documents[real.id]);
+      expect(
+        fs.files.keys.where((k) => k.contains(hexOf(strangerId))),
+        isEmpty,
+      );
+      final e = a.engine.sql.one(
+        'SELECT kind, loc FROM mirror_entries WHERE mirror_id = ? '
+        'AND orig_msg = ?',
+        [mid, forged],
+      )!;
+      expect(e['loc'], isNull, reason: 'the forgery is not copied');
+      // The real copy reads back.
+      expect(await fetch(a, 'Документы/договор.txt'), patternBytes(5000, 2));
+    });
+
     test('only the leading device copies an enabled mirror', () async {
       final s = await create();
       final a = await open('A', s);
@@ -656,6 +700,47 @@ void main() {
         channelRef: 2,
       );
       await sameFiles(rp);
+    });
+
+    test('a keys.bin of another storage left in the new channel is not '
+        'taken for ours (SYNC-13-a, review B6)', () async {
+      final fs = await before();
+      final (engine, _, _, view, keysBin) = await restore(DiskMirrorStore(fs));
+      final fresh = InMemoryChannelBackend(random: null, chatId: -1003);
+      fresh.post(null); // "channel created"
+      fresh.post(
+        null,
+        fileName: keysFileName,
+        bytes: crypto.randomBytes(keysBin.length),
+      );
+      fresh.post(storageNotice);
+      await ChannelSwitch(
+        engine: engine,
+        view: view,
+        sqlite: sqlite3,
+        newChannel: fresh,
+        newChannelRef: 2,
+        keysBin: keysBin,
+        fromMirrorChannel: false,
+        nowMs: () => nowMs,
+      ).run();
+      engine.dispose();
+      expect(
+        fresh.messages.where(
+          (m) =>
+              m.fileName == keysFileName &&
+              hexOf(fresh.documents[m.id]!) == hexOf(keysBin),
+        ),
+        hasLength(1),
+      );
+      final st = await openStorage(
+        crypto: crypto,
+        channel: fresh,
+        password: password,
+        keysService: fastKeys(),
+      );
+      expect(hexOf(st.storageId), hexOf(s.storageId));
+      st.keys.dispose();
     });
 
     test('an old-epoch mirror stays untouched; it is never written again '

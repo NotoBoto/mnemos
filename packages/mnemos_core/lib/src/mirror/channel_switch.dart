@@ -214,7 +214,13 @@ final class ChannelSwitch {
     if (!fromMirrorChannel) {
       await for (final e in readWholeChannel(newChannel)) {
         if (e.fileName == keysFileName) {
-          keysId ??= e.id;
+          // Own keys.bin by its bytes (SYNC-13-a, review B6): a keys.bin of
+          // another storage or attempt is not ours.
+          if (keysId == null &&
+              await newChannel.documentSize(e.id) == keysBin.length &&
+              bytesEqual(await newChannel.downloadDocument(e.id), keysBin)) {
+            keysId = e.id;
+          }
         } else if (e.text == storageNotice && keysId != null) {
           noticeId ??= e.id;
         } else if (e.fileName != null && e.caption != null) {
