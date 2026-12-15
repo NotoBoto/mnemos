@@ -14,6 +14,7 @@ import 'dart:typed_data';
 
 import '../backend/account_status.dart';
 import '../backend/channel_backend.dart';
+import '../backend/channel_check.dart';
 import '../backend/channel_errors.dart';
 import '../backend/storage_channel.dart';
 
@@ -66,11 +67,22 @@ final class AccountGuard implements ChannelBackend {
       !_probing &&
       nowMs() - _probeAtMs >= recheck.inMilliseconds;
 
-  /// A write may be tried now: the account is fine, or a probe is due.
-  bool get mayWrite => _status == AccountStatus.ok || probeDue;
+  /// A write may be tried now: the channel is fit (SYNC-13-b) and the
+  /// account is fine, or a probe is due.
+  bool get mayWrite =>
+      !channelHeld && (_status == AccountStatus.ok || probeDue);
 
-  /// The error a write refused on the device gets.
-  AccountProblem heldError() => switch (_status) {
+  /// Writes wait: the account is not fine or the channel is unfit.
+  bool get writesHeld => _status != AccountStatus.ok || channelHeld;
+
+  /// The error a write refused on the device gets: the account's problem
+  /// first, then the channel's ([ChannelUnfit]).
+  ChannelException heldError() => _status == AccountStatus.ok && channelHeld
+      ? ChannelUnfit(_check.problems)
+      : accountHeldError();
+
+  /// The error of the account's own state.
+  AccountProblem accountHeldError() => switch (_status) {
     AccountStatus.gone => const AccountGone('held'),
     AccountStatus.sessionEnded => const SessionEnded('held'),
     AccountStatus.frozen => const AccountRestricted(
@@ -106,6 +118,46 @@ final class AccountGuard implements ChannelBackend {
     _status = s;
     _probeAtMs = p is int ? (p > now ? now : p) : now;
     _appealLink = s == AccountStatus.frozen && l is String ? l : null;
+  }
+
+  // ==================================================== channel (13-b)
+
+  ChannelCheck _check = ChannelCheck.fine;
+  StreamSubscription<ChannelCheck>? _checks;
+
+  /// Called after the channel problems changed.
+  void Function()? onChannelChanged;
+
+  /// The last check of the channel (SYNC-13-b); before the first answer
+  /// the channel counts as fine. Not stored: every opening checks again.
+  ChannelCheck get channelCheck => _check;
+  List<ChannelProblem> get channelProblems => _check.problems;
+
+  /// SYNC-13-b: writes wait until the channel is fixed.
+  bool get channelHeld => _check.holdsWrites;
+
+  /// Asks the backend for a check now and follows its changes, if it can
+  /// check its channel. Errors leave the last check as it is.
+  Future<void> checkChannel() async {
+    final b = inner;
+    if (b is! ChannelCheckSource) return;
+    final src = b as ChannelCheckSource;
+    _checks ??= src.channelChecks.listen(_setCheck, onError: (Object _) {});
+    try {
+      _setCheck(await src.checkChannel());
+    } on Object {
+      // A network error: the next update or opening checks again.
+    }
+  }
+
+  void _setCheck(ChannelCheck c) {
+    final before = _check.problems;
+    _check = c;
+    final now = c.problems;
+    if (before.length == now.length && before.every((p) => now.contains(p))) {
+      return;
+    }
+    onChannelChanged?.call();
   }
 
   /// Starts following the signals of the backend, if it has them.
@@ -171,8 +223,10 @@ final class AccountGuard implements ChannelBackend {
   // ========================================================== requests
 
   Future<T> _write<T>(Future<T> Function() call) async {
+    // SYNC-13-b: an unfit channel holds every write, without a probe.
+    if (channelHeld) throw ChannelUnfit(_check.problems);
     if (_status != AccountStatus.ok) {
-      if (!probeDue) throw heldError();
+      if (!probeDue) throw accountHeldError();
       // SYNC-13-c: one probe; its time is stored before the request, so a
       // crash in the middle does not allow another one sooner.
       _probing = true;
@@ -215,7 +269,7 @@ final class AccountGuard implements ChannelBackend {
   }
 
   Future<T> _read<T>(Future<T> Function() call) async {
-    if (_status.dead) throw heldError();
+    if (_status.dead) throw accountHeldError();
     try {
       return await call();
     } on AccountProblem catch (e) {
@@ -269,8 +323,12 @@ final class AccountGuard implements ChannelBackend {
       _write(() => inner.editCaption(msgId, caption));
 
   @override
-  Future<void> setPinned(int msgId, {required bool pinned}) =>
-      _write(() => inner.setPinned(msgId, pinned: pinned));
+  Future<void> setPinned(int msgId, {required bool pinned}) async {
+    // SYNC-13-b: without the right to pin, pinning is skipped (the history
+    // is searched instead, CRYPTO-4.3-f); the interface warns.
+    if (!_check.canPin && !channelHeld) return;
+    return _write(() => inner.setPinned(msgId, pinned: pinned));
+  }
 
   @override
   Future<void> deleteMessages(List<int> ids) =>
@@ -319,6 +377,8 @@ final class AccountGuard implements ChannelBackend {
   Future<void> close() async {
     await _signals?.cancel();
     _signals = null;
+    await _checks?.cancel();
+    _checks = null;
     await inner.close();
   }
 }
