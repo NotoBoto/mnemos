@@ -69,6 +69,47 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   /// Rights `setChatMemberStatus` grants on top of those asked for.
   final extraRights = <String, bool>{};
 
+  // Login (TelegramLogin): off unless [beginLogin] is called.
+  var _login = false;
+  var phone = '+99966';
+  var code = '22222';
+  var password = 'hunter2';
+  var registered = true;
+  var codeAttempts = 0;
+
+  /// Too many wrong codes: after this many, FLOOD_WAIT.
+  var codeAttemptLimit = 5;
+
+  void _auth(Map<String, dynamic> state) => _after.add({
+    '@type': 'updateAuthorizationState',
+    'authorization_state': state,
+  });
+
+  /// A fresh TDLib: asks for its parameters.
+  void beginLogin() {
+    _login = true;
+    push({
+      '@type': 'updateAuthorizationState',
+      'authorization_state': {'@type': 'authorizationStateWaitTdlibParameters'},
+    });
+  }
+
+  Map<String, dynamic> get _waitPassword => {
+    '@type': 'authorizationStateWaitPassword',
+    'password_hint': 'pet',
+    'has_recovery_email_address': true,
+    'has_passport_data': false,
+    'recovery_email_address_pattern': '',
+  };
+
+  /// The QR code was scanned in another app.
+  void confirmQr() => push({
+    '@type': 'updateAuthorizationState',
+    'authorization_state': hasPassword
+        ? _waitPassword
+        : {'@type': 'authorizationStateReady'},
+  });
+
   // SYNC-13-b: the storage channel as `getChat` / `getSupergroup` see it.
   var supergroupId = 4242;
   var isChannel = true;
@@ -282,6 +323,56 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
       case 'getOption':
         return {'@type': 'optionValueString', 'value': '1.8.71'};
       case 'setTdlibParameters':
+        if (_login) _auth({'@type': 'authorizationStateWaitPhoneNumber'});
+        return {'@type': 'ok'};
+      case 'setAuthenticationPhoneNumber':
+        if (r['phone_number'] != phone) {
+          throw _Err(400, 'PHONE_NUMBER_INVALID');
+        }
+        _auth({
+          '@type': 'authorizationStateWaitCode',
+          'code_info': {
+            '@type': 'authenticationCodeInfo',
+            'phone_number': phone,
+            'type': {
+              '@type': 'authenticationCodeTypeTelegramMessage',
+              'length': code.length,
+            },
+            'next_type': {
+              '@type': 'authenticationCodeTypeSms',
+              'length': code.length,
+            },
+            'timeout': 60,
+          },
+        });
+        return {'@type': 'ok'};
+      case 'resendAuthenticationCode':
+        return {'@type': 'ok'};
+      case 'requestQrCodeAuthentication':
+        _auth({
+          '@type': 'authorizationStateWaitOtherDeviceConfirmation',
+          'link': 'tg://login?token=abc',
+        });
+        return {'@type': 'ok'};
+      case 'checkAuthenticationCode':
+        if (++codeAttempts > codeAttemptLimit) {
+          throw _Err(429, 'Too Many Requests: retry after 300');
+        }
+        if (r['code'] != code) throw _Err(400, 'PHONE_CODE_INVALID');
+        _auth(
+          !registered
+              ? {
+                  '@type': 'authorizationStateWaitRegistration',
+                  'terms_of_service': null,
+                }
+              : hasPassword
+              ? _waitPassword
+              : {'@type': 'authorizationStateReady'},
+        );
+        return {'@type': 'ok'};
+      case 'checkAuthenticationPassword':
+        if (r['password'] != password) throw _Err(400, 'PASSWORD_HASH_INVALID');
+        _auth({'@type': 'authorizationStateReady'});
         return {'@type': 'ok'};
       case 'getMe':
         return {'@type': 'user', 'id': meId};

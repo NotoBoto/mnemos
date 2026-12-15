@@ -11,6 +11,14 @@ error code:int32 message:string = Error;
 //@description An object of this type is returned on a successful function call for certain functions
 ok = Ok;
 
+//@description A digit-only authentication code is delivered via a private Telegram message, which can be viewed from another active session
+//@length Length of the code
+authenticationCodeTypeTelegramMessage length:int32 = AuthenticationCodeType;
+
+//@description A digit-only authentication code is delivered via an SMS message to the specified phone number; unofficial applications may not receive this type of code
+//@length Length of the code
+authenticationCodeTypeSms length:int32 = AuthenticationCodeType;
+
 //@description Information about the authentication code that was sent
 //@phone_number A phone number that is being authenticated
 //@type The way the code was sent to the user
@@ -394,6 +402,9 @@ inputMessageDocument document:inputDocument caption:formattedText = InputMessage
 //@description Returns only pinned messages
 searchMessagesFilterPinned = SearchMessagesFilter;
 
+//@description The user requested to resend the code
+resendCodeReasonUserRequest = ResendCodeReason;
+
 //@description Represents a string option @value The value of the option
 optionValueString value:string = OptionValue;
 
@@ -492,6 +503,11 @@ setTdlibParameters use_test_dc:Bool database_directory:string files_directory:st
 //@phone_number The phone number of the user, in international format
 //@settings Settings for the authentication of the user's phone number; pass null to use default settings
 setAuthenticationPhoneNumber phone_number:string settings:phoneNumberAuthenticationSettings = Ok;
+
+//@description Resends an authentication code to the user. Works only when the current authorization state is authorizationStateWaitCode, authorization_state.code_info.next_type is not null,
+//-and the server-specified timeout has passed, or when the current authorization state is authorizationStateWaitEmailCode
+//@reason Reason for code resending; pass null if unknown
+resendAuthenticationCode reason:ResendCodeReason = Ok;
 
 //@description Checks the authentication code. Works only when the current authorization state is authorizationStateWaitCode @code Authentication code to check
 checkAuthenticationCode code:string = Ok;
