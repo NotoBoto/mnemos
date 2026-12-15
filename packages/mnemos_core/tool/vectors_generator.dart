@@ -38,6 +38,7 @@ Future<Map<String, String>> generateVectors(SodiumSumo sodium) async {
     'cid': await _cid(sodium),
     'link_wrap': _link(sodium),
     'recovery_key': _recovery(sodium),
+    'layouts': _layouts(),
   };
   return {for (final e in out.entries) e.key: '${_encoder.convert(e.value)}\n'};
 }
@@ -159,6 +160,9 @@ Future<List<Object?>> _objects(SodiumSumo sodium) async {
     ('snapshot (always padded)', ObjectType.indexSnapshot, false, 3000, null),
     // CRYPTO-5.6-b: final segment of 3 bytes, tail split 5 + 3.
     ('split padding tail', ObjectType.file, true, mib - 20, mib + 3),
+    // CRYPTO-9-b: a mirror map batch, always padded like every non-file.
+    ('mirror map (type 8)', ObjectType.mirrorMap, false, 500, null),
+    ('journal block (type 4)', ObjectType.journalBlock, false, 700, null),
   ];
   final out = <Object?>[];
   var seed = 100;
@@ -243,7 +247,22 @@ Map<String, Object?> _envelopes(SodiumSumo sodium) {
       'journal': {
         'storage_id': _hex(storageId),
         'payload': _hex(jrnPayload),
-        'text': codec.sealJournal(storageId: storageId, payload: jrnPayload),
+        'text': codec.sealJournal(
+          storageId: storageId,
+          channelEpoch: 0,
+          payload: jrnPayload,
+        ),
+      },
+      // CRYPTO-6-d: the channel epoch is in the AD.
+      'journal_epoch_3': {
+        'storage_id': _hex(storageId),
+        'channel_epoch': 3,
+        'payload': _hex(jrnPayload),
+        'text': codec.sealJournal(
+          storageId: storageId,
+          channelEpoch: 3,
+          payload: jrnPayload,
+        ),
       },
     };
   } finally {
@@ -396,3 +415,120 @@ Map<String, Object?> _recovery(SodiumSumo sodium) {
     ],
   };
 }
+
+/// Plaintext layouts that are not encrypted objects by themselves: packs,
+/// journal blocks, mirror map batches and the mirror folder layout. gzip
+/// output is not compared (SYNC-4.4-z), so the uncompressed bytes are given;
+/// readers gunzip a single member before them (6.1).
+Map<String, Object?> _layouts() {
+  final id1 = vectorPattern(16, 21);
+  final id2 = vectorPattern(16, 22);
+  final thumb = BytesBuilder()
+    ..add(id1)
+    ..add(_u32(3))
+    ..add([0xff, 0xd8, 0xff])
+    ..add(id2)
+    ..add(_u32(0));
+  final block = [
+    KnownOp('node.create', {
+      'node_id': id1,
+      'parent_id': null,
+      'kind': 1,
+      'name': 'Фото',
+      'modified_at': -86400000,
+    }),
+    KnownOp('node.rename', {'node_id': id1, 'name': 'Фото 2026'}),
+  ];
+  final entries = [
+    MirrorEntry(
+      origMsg: 5,
+      origDate: 1765700000,
+      kind: MirrorKind.service,
+      loc: 'meta/5-keys.bin',
+    ),
+    MirrorEntry(
+      origMsg: 6,
+      origDate: 1765700001,
+      kind: MirrorKind.journal,
+      loc: 'journal/6.mnj',
+    ),
+    MirrorEntry(
+      origMsg: 7,
+      origDate: 1765700002,
+      kind: MirrorKind.part,
+      loc: 'objects/${hexOf(id1)}/0.mnm',
+    ),
+    MirrorEntry(
+      origMsg: 8,
+      origDate: 1765700003,
+      kind: MirrorKind.part,
+      loc: 41,
+    ),
+    MirrorEntry(
+      origMsg: 9,
+      origDate: 1765700004,
+      kind: MirrorKind.part,
+      loc: null,
+    ),
+  ];
+  final batch = MirrorMapBatch(mirrorId: id2, n: 0, epoch: 1, entries: entries);
+  final docs = [
+    ChannelEntry(id: 6, date: 0, text: '${EnvelopeFormat.journalPrefix}AAAA'),
+    ChannelEntry(id: 10, date: 0, text: 'Mnemos storage'),
+    ChannelEntry(id: 5, date: 0, fileName: 'keys.bin'),
+    ChannelEntry(id: 7, date: 0, fileName: partFileName(id1, 0)),
+    ChannelEntry(id: 11, date: 0, fileName: '../evil'),
+  ];
+  return {
+    'description':
+        'Uncompressed layouts: thumb pack (CRYPTO-5.5), text pack and journal '
+        'block (SYNC-7.3-a, 4.4), mirror map batch (SYNC-12.2-a), mirror '
+        'folder paths (SYNC-12.3-a) and part file names',
+    'thumb_pack': {
+      'entries': [
+        {'thumb_id': _hex(id1), 'image': 'ffd8ff'},
+        {'thumb_id': _hex(id2), 'image': ''},
+      ],
+      'plaintext': _hex(thumb.takeBytes()),
+    },
+    'text_pack': {
+      'entries': [
+        {'object_id': _hex(id1), 'text': 'заметка'},
+        {'object_id': _hex(id2), 'text': ''},
+      ],
+      'cbor': _hex(
+        cborEncode([
+          [id1, 'заметка'],
+          [id2, ''],
+        ]),
+      ),
+    },
+    'journal_block': {
+      'cbor': _hex(cborEncode([for (final o in block) o.toCbor()])),
+      'op_types': [for (final o in block) o.type],
+    },
+    'mirror_map_batch': {
+      'mirror_id': _hex(id2),
+      'n': 0,
+      'epoch': 1,
+      'cbor': _hex(batch.encode()),
+    },
+    'mirror_paths': [
+      for (final e in docs)
+        {
+          'id': e.id,
+          'text': e.text,
+          'file_name': e.fileName,
+          'path': DiskMirrorStore.pathFor(e),
+        },
+    ],
+    'part_file_name': {
+      'object_id': _hex(id1),
+      'part_index': 12,
+      'name': partFileName(id1, 12),
+    },
+  };
+}
+
+/// Big-endian u32, as in CRYPTO_SPEC.md.
+Uint8List _u32(int v) => (ByteData(4)..setUint32(0, v)).buffer.asUint8List();

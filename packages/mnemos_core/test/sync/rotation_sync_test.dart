@@ -177,7 +177,7 @@ void main() {
             key: thiefRing.journalKey(1),
             keyVersion: 1,
             plaintext: padJournalPayload(encodeRecordPayload(forged)),
-            ad: EnvelopeCodec.journalAd(1, net.storageId),
+            ad: EnvelopeCodec.journalAd(1, net.storageId, 0),
           ),
         ),
       );
@@ -209,7 +209,7 @@ void main() {
           key: ring.journalKey(1),
           keyVersion: 1,
           plaintext: padJournalPayload(encodeRecordPayload(rot)),
-          ad: EnvelopeCodec.journalAd(1, net.storageId),
+          ad: EnvelopeCodec.journalAd(1, net.storageId, 0),
         ),
       ),
     );

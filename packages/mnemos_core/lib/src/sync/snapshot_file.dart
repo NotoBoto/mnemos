@@ -205,6 +205,9 @@ OpenedSnapshot openSnapshotFile({
   try {
     final ok = db.select('PRAGMA quick_check').first.values.first;
     if (ok != 'ok') throw const SnapshotRejected('damaged SQLite file');
+    // UTF-8 only (6.1): text order in state_hash depends on the encoding.
+    final enc = db.select('PRAGMA encoding').first.values.first;
+    if (enc != 'UTF-8') throw SnapshotRejected('encoding $enc');
     final sql = Sql(db);
     try {
       Object? meta(String k) {

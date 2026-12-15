@@ -163,6 +163,7 @@ void main() async {
   );
   final jrnText = codec.sealJournal(
     storageId: storage,
+    channelEpoch: 0,
     payload: patternBytes(100),
   );
   final capEnv = envelopeFromText('μ1:', capText);
@@ -185,6 +186,7 @@ void main() async {
       minKeyVersion: 1,
       envelopeToText('μj1:', b),
       storageId: storage,
+      channelEpoch: 0,
     );
   });
   fuzz('journal padding', [
