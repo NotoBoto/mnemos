@@ -53,25 +53,80 @@ bool isMnemosMessage(ChannelEntry e) {
       (caption != null && caption.startsWith(EnvelopeFormat.captionPrefix));
 }
 
+/// What a channel is, from its pinned messages (the first run's search
+/// for storages, docs/ARCHITECTURE.md, section 10).
+enum StorageChannelKind {
+  /// A pinned `keys.bin`: a storage to open.
+  storage,
+
+  /// Only the notice of Mnemos: creating stopped before `keys.bin`
+  /// (an «unfinished» channel), [createStorage] with `reuseNotice` ends it.
+  unfinished,
+
+  /// Nothing of Mnemos pinned.
+  other,
+}
+
+StorageChannelKind storageKindOf(Iterable<ChannelEntry> pinned) {
+  var notice = false;
+  for (final e in pinned) {
+    if (e.fileName == keysFileName) return StorageChannelKind.storage;
+    if (e.text == storageNotice) notice = true;
+  }
+  return notice ? StorageChannelKind.unfinished : StorageChannelKind.other;
+}
+
+/// New keys before the channel exists: the first run shows the
+/// [NewStorage.recoveryKey] and only then creates the channel.
+NewStorage prepareStorage({
+  required CryptoPrimitives crypto,
+  required Uint8List password,
+  KeysService? keysService,
+}) => (keysService ?? KeysService(crypto)).create(password);
+
 /// Creates a storage in an empty channel: `keys.bin` (pinned) and the
 /// notice (pinned first). Empty means without Mnemos messages (SYNC-13-a):
 /// the "channel created" service message of Telegram, or a channel the user
 /// made in the official app, is fine. Throws [StateError] otherwise.
+///
+/// [prepared]: keys from [prepareStorage] (else new ones). [reuseNotice]:
+/// an unfinished channel ([StorageChannelKind.unfinished]) whose only
+/// Mnemos messages are the notice is fine too; its notice stays and is
+/// pinned again if it is not.
 Future<OpenedStorage> createStorage({
   required CryptoPrimitives crypto,
   required ChannelBackend channel,
-  required Uint8List password,
+  Uint8List? password,
+  NewStorage? prepared,
+  bool reuseNotice = false,
   KeysService? keysService,
 }) async {
+  if ((password == null) == (prepared == null)) {
+    throw ArgumentError('either a password or prepared keys');
+  }
+  ChannelEntry? oldNotice;
   await for (final e in readWholeChannel(channel)) {
+    if (reuseNotice && e.text == storageNotice) {
+      oldNotice ??= e;
+      continue;
+    }
     if (isMnemosMessage(e)) {
       throw StateError('the channel already holds Mnemos data');
     }
   }
-  final ks = keysService ?? KeysService(crypto);
-  final s = ks.create(password);
-  final notice = await channel.sendText(storageNotice);
-  await channel.setPinned(notice.id, pinned: true);
+  final s =
+      prepared ??
+      prepareStorage(
+        crypto: crypto,
+        password: password!,
+        keysService: keysService,
+      );
+  if (oldNotice == null) {
+    final notice = await channel.sendText(storageNotice);
+    await channel.setPinned(notice.id, pinned: true);
+  } else if (!oldNotice.pinned) {
+    await channel.setPinned(oldNotice.id, pinned: true);
+  }
   final bytes = s.keysFile.encode();
   final keys = await channel.sendDocumentMessage(keysFileName, bytes);
   await channel.setPinned(keys.id, pinned: true);
