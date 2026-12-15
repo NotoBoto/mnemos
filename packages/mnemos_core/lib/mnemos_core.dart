@@ -4,6 +4,7 @@
 /// (see README.md). The caller supplies a ready [SodiumSumo] instance.
 library;
 
+export 'src/backend/account_status.dart';
 export 'src/backend/channel_backend.dart';
 export 'src/backend/channel_errors.dart';
 export 'src/backend/in_memory_backend.dart';
@@ -33,6 +34,7 @@ export 'src/db/sql.dart';
 export 'src/format/caption.dart';
 export 'src/format/cbor.dart';
 export 'src/format/part_header.dart';
+export 'src/host/account_guard.dart';
 export 'src/host/core_host.dart';
 export 'src/host/storage_setup.dart';
 export 'src/mirror/channel_switch.dart';

@@ -47,3 +47,42 @@ final class ChannelError extends ChannelException {
   const ChannelError(this.code, String message) : super(message);
   final int code;
 }
+
+// ======================================================= account problems
+
+/// What Telegram restricted (MNEMOS_REQUIREMENTS.md 3.9).
+enum RestrictionKind {
+  /// Spam restriction: `USER_RESTRICTED`, `PEER_FLOOD`. Reading works;
+  /// creating channels does not, posting maybe not.
+  spam,
+
+  /// Frozen account (`FROZEN_*`, `updateFreezeState`): read only.
+  frozen,
+}
+
+/// The account itself, not the request, is the problem (SYNC-13-c). Never
+/// repeated like a network error: the profile holds writes instead.
+sealed class AccountProblem extends ChannelException {
+  const AccountProblem(super.message);
+}
+
+/// Telegram restricted the account. [held]: refused on the device without
+/// asking Telegram, because the profile already knows the restriction.
+final class AccountRestricted extends AccountProblem {
+  const AccountRestricted(this.kind, [String message = '', this.held = false])
+    : super(
+        'account restricted (${kind == RestrictionKind.spam ? 'spam' : 'frozen'}) $message',
+      );
+  final RestrictionKind kind;
+  final bool held;
+}
+
+/// The account is banned or deleted: nothing works in it.
+final class AccountGone extends AccountProblem {
+  const AccountGone([super.message = 'account gone']);
+}
+
+/// The Telegram session was closed or revoked: a new login is needed.
+final class SessionEnded extends AccountProblem {
+  const SessionEnded([super.message = 'session ended']);
+}

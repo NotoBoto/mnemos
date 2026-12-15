@@ -13,6 +13,7 @@ import 'dart:typed_data';
 
 import 'package:sqlite3/common.dart';
 
+import '../backend/account_status.dart';
 import '../backend/channel_backend.dart';
 import '../backend/channel_errors.dart';
 import '../backend/storage_channel.dart';
@@ -44,6 +45,7 @@ import '../sync/snapshots.dart';
 import '../transfer/file_transfers.dart';
 import '../transfer/local_io.dart';
 import '../transfer/scheduler.dart';
+import 'account_guard.dart';
 import 'storage_setup.dart';
 
 // ================================================================ events
@@ -132,6 +134,17 @@ final class SeqGapsWarning extends HostEvent {
   final Map<String, int> devices;
 }
 
+/// SYNC-13-c: the state of the Telegram account changed (restricted,
+/// frozen, lifted, gone, session ended); also sent when a profile opens
+/// restricted. [appealLink] (a freeze) is for the screen only, never for
+/// the log. When it turns [AccountStatus.ok], held records go out by
+/// themselves; the app runs held uploads ([Profile.runTransfers]).
+final class AccountStateChanged extends HostEvent {
+  const AccountStateChanged(super.profile, this.status, {this.appealLink});
+  final AccountStatus status;
+  final String? appealLink;
+}
+
 /// An error the UI should show; [kind] is a short machine word, never
 /// personal data (the details are in the diagnostic log).
 final class HostError extends HostEvent {
@@ -162,6 +175,7 @@ final class ProfileConfig {
     this.schedule = const MaintenanceSchedule(),
     this.channelRef,
     this.loginKeys,
+    this.restrictionRecheck = defaultRestrictionRecheck,
   });
 
   /// Local profile id (folder name), never shown to Telegram.
@@ -200,6 +214,10 @@ final class ProfileConfig {
   /// login only. It is checked against the journal once it is read.
   final AcceptedKeys? loginKeys;
 
+  /// SYNC-13-c: at most one probe write per this long while the account
+  /// is restricted (setting `restriction_recheck_hours`).
+  final Duration restrictionRecheck;
+
   /// The same profile with another device id, keys or backend (a reconnect,
   /// SYNC-7.5-a).
   ProfileConfig copyWith({
@@ -226,6 +244,7 @@ final class ProfileConfig {
     schedule: schedule,
     channelRef: channelRef,
     loginKeys: loginKeys,
+    restrictionRecheck: restrictionRecheck,
   );
 }
 
@@ -258,10 +277,18 @@ final class MaintenanceSchedule {
 
 /// Result of [Profile.reportLostDevice].
 final class LostDeviceReport {
-  const LostDeviceReport({required this.sessions, required this.rotateMainKey});
+  const LostDeviceReport({
+    required this.sessions,
+    required this.rotateMainKey,
+    this.retirePending = false,
+  });
 
   /// Other Mnemos sessions of the account: candidates to end.
   final List<AccountSession> sessions;
+
+  /// SYNC-13-c: `device.retire` waits on this device (the account is
+  /// restricted); it goes out once the restriction is lifted.
+  final bool retirePending;
 
   /// Offer «сменить главный ключ»: the lost device holds the main key.
   final bool rotateMainKey;
@@ -358,9 +385,15 @@ final class Profile {
           sleep: host.sleep,
           nowMs: host.nowMs,
         ),
+        // SYNC-13-c: every request of the profile goes through the guard.
+        AccountGuard(
+          config.backend,
+          nowMs: host.nowMs,
+          recheck: config.restrictionRecheck,
+        ),
       );
 
-  Profile._with(this.host, this.config, this.scheduler)
+  Profile._with(this.host, this.config, this.scheduler, this.guard)
     : engine = SyncEngine(
         db: config.db,
         crypto: host.crypto,
@@ -369,15 +402,15 @@ final class Profile {
         deviceId: config.deviceId,
         // Journal blocks are read through the scheduler too (#23).
         blockLoader: (ref) =>
-            _loadBlock(host.crypto, _Paced(config.backend, scheduler), ref),
+            _loadBlock(host.crypto, _Paced(guard, scheduler), ref),
       ) {
     // Every request of maintenance and snapshots goes through the
     // scheduler: account-wide FLOOD_WAIT pause (INVARIANTS.md #23).
-    final paced = _Paced(config.backend, scheduler);
+    final paced = _Paced(guard, scheduler);
     maintenance = Maintenance(
       engine: engine,
       channel: paced,
-      partsOf: (ids) => backendParts(config.backend, scheduler, ids),
+      partsOf: (ids) => backendParts(guard, scheduler, ids),
     );
     snapshots = SnapshotService(
       engine: engine,
@@ -387,7 +420,7 @@ final class Profile {
     );
     transfers = FileTransfers(
       engine: engine,
-      backend: config.backend,
+      backend: guard,
       scheduler: scheduler,
       sources: config.sources,
       sinks: config.sinks,
@@ -400,6 +433,9 @@ final class Profile {
   final ProfileConfig config;
   final SyncEngine engine;
   final TransferScheduler scheduler;
+
+  /// The backend as the profile uses it (SYNC-13-c).
+  final AccountGuard guard;
   late final Maintenance maintenance;
   late final SnapshotService snapshots;
   late final CompactionService compaction = CompactionService(
@@ -409,7 +445,9 @@ final class Profile {
   late final FileTransfers transfers;
 
   String get id => config.id;
-  ChannelBackend get backend => config.backend;
+
+  /// The guarded backend ([guard]); the app gives it to mirror stores.
+  ChannelBackend get backend => guard;
   DiagLog? get log => config.log;
 
   StreamSubscription<ChannelEntry>? _live;
@@ -434,10 +472,55 @@ final class Profile {
 
   /// Operations not confirmed yet or transfers still queued: the app
   /// retries them at its next chance (network back, Wi-Fi, a window).
-  bool get hasPendingWork =>
-      engine.pendingOps().isNotEmpty || transfers.list().isNotEmpty;
+  /// SYNC-13-c: writes held by an account restriction count only once a
+  /// probe is due, so the app does not open Telegram for them in vain
+  /// (INVARIANTS.md #31); nothing counts while the session is dead.
+  bool get hasPendingWork {
+    if (guard.status.dead) return false;
+    if (guard.mayWrite) {
+      return engine.pendingOps().isNotEmpty || transfers.list().isNotEmpty;
+    }
+    return transfers.pendingDownloads().isNotEmpty;
+  }
+
+  /// The state of the Telegram account as this device knows it (SYNC-13-c).
+  AccountStatus get accountStatus => guard.status;
+
+  /// Changes the transfer settings on the fly (parallelism, speed limits,
+  /// gentle mode, retries).
+  void setTransferPolicy(TransferPolicy policy) => scheduler.setPolicy(policy);
+
+  /// Changes `restriction_recheck_hours` on the fly (SYNC-13-c).
+  void setRestrictionRecheck(Duration recheck) => guard.recheck = recheck;
+
+  void _saveAccount() => engine.sql.setLocal('account_state', guard.toMap());
+
+  void _accountChanged(AccountStatus before) {
+    _saveAccount();
+    final now = guard.status;
+    log?.warning('account state', {
+      'from': SafeText(before.name),
+      'to': SafeText(now.name),
+    });
+    host._emit(AccountStateChanged(id, now, appealLink: guard.appealLink));
+    // Lifted: held records go out now (the client is online anyway).
+    if (now == AccountStatus.ok && !_closed) _spawn('lifted', sync);
+  }
 
   void _start() {
+    // SYNC-13-c: a restriction seen before is kept (locally only); the UI
+    // learns it again on every opening.
+    guard
+      ..restore(engine.sql.local('account_state'))
+      ..onChanged = _accountChanged
+      ..onSaved = _saveAccount
+      ..listen();
+    _saveAccount();
+    if (guard.status != AccountStatus.ok) {
+      host._emit(
+        AccountStateChanged(id, guard.status, appealLink: guard.appealLink),
+      );
+    }
     final login = config.loginKeys;
     if (login != null) {
       engine.sql.setLocal('login_keys_hash', login.hash);
@@ -484,6 +567,7 @@ final class Profile {
     try {
       await sync();
       if (_outdated || engine.behindEpoch) return false;
+      if (guard.status != AccountStatus.ok) return false; // SYNC-13-c
       final ok = await _withoutLive(compaction.start);
       await flush();
       return ok;
@@ -524,6 +608,9 @@ final class Profile {
         }
       },
       (e, s) {
+        // SYNC-13-c: account problems reach the UI as AccountStateChanged
+        // (sent by the guard once); a held write is not an error.
+        if (e is AccountProblem) return;
         log?.error('task failed', e, s, {'task': SafeText(what)});
         host._emit(HostError(id, _errorKind(e)));
       },
@@ -616,7 +703,13 @@ final class Profile {
     // only in the maintenance window (its local original may be gone).
     if (!_closed) transfers.requeueLost();
     if (!_closed) await _checkRollback(probes);
-    if (!_closed) await _resolveRotation();
+    if (!_closed) {
+      try {
+        await _resolveRotation();
+      } on AccountProblem {
+        // SYNC-13-c: the pin waits for the next probe; still remembered.
+      }
+    }
     _askPassword();
     if (!_retiredShown && engine.retired) {
       _retiredShown = true;
@@ -1100,12 +1193,16 @@ final class Profile {
       }
       engine.keys.switchCurrent(v);
       engine.acceptedKeys = AcceptedKeys(hash: hash, keyVersion: v);
-      forget();
       _passwordAsked = false;
+      // SYNC-13-c: the pin is a write; the rotation stays remembered until
+      // it is done (pinning again is harmless).
+      if (!guard.mayWrite) return true;
       await scheduler.request(() => backend.setPinned(msg, pinned: true));
-    } else {
       forget();
+    } else {
+      if (!guard.mayWrite) return false;
       await scheduler.request(() => backend.deleteMessages([msg]));
+      forget();
       _askPassword();
     }
     return true;
@@ -1339,7 +1436,19 @@ final class Profile {
   }
 
   /// Sends at most one record. Returns whether one was sent.
+  /// SYNC-13-c: nothing is prepared while the account holds writes and no
+  /// probe is due; a refused record stays queued with its seq (SYNC-4.1-d)
+  /// and is not repeated now.
   Future<bool> _pushOne() async {
+    if (!guard.mayWrite) return false;
+    try {
+      return await _pushOneNow();
+    } on AccountProblem {
+      return false;
+    }
+  }
+
+  Future<bool> _pushOneNow() async {
     var out = engine.nextOutgoing(caughtUp: true, nowMs: host.nowMs());
     if (out == null) return false;
     final block = out.blockPlaintext;
@@ -1407,10 +1516,15 @@ final class Profile {
   }
 
   /// Sends queued operations now and waits until they are confirmed.
+  /// SYNC-13-c: throws [AccountProblem] when the account holds them (they
+  /// stay queued and go out after the restriction is lifted).
   Future<void> flush() async {
     _flushTimer?.cancel();
     _flushTimer = null;
     await sync();
+    if (guard.status != AccountStatus.ok && engine.pendingOps().isNotEmpty) {
+      throw guard.heldError();
+    }
   }
 
   Uint8List _newId() => newUuidV7(host.crypto, host.nowMs());
@@ -1480,13 +1594,25 @@ final class Profile {
   }
 
   /// Runs queued transfers, then sends the resulting operations.
+  /// SYNC-13-c: while the account holds writes, only downloads run; when a
+  /// probe is due, one upload goes first as the probe and the rest follow
+  /// only if it passed. Uploads that were refused stay queued.
   Future<int> runTransfers() async {
     // CRYPTO-4.3-f: parts are not uploaded while the keys are not accepted.
     if (engine.keysHeld) return 0;
+    if (guard.status.dead) return 0;
     _activeTasks++;
     try {
-      final n = await transfers.runAll();
-      await flush();
+      var n = 0;
+      if (guard.status.restricted && guard.probeDue) {
+        if (await transfers.runProbeUpload()) n++;
+      }
+      n += await transfers.runAll(uploads: guard.mayWrite);
+      try {
+        await flush();
+      } on AccountProblem {
+        // Held records wait for the next probe (SYNC-13-c).
+      }
       return n;
     } finally {
       _activeTasks--;
@@ -1639,7 +1765,11 @@ final class Profile {
     try {
       await sync();
       // SYNC-12.6-a: nothing is deleted or written in an older epoch.
-      if (_outdated || engine.behindEpoch || engine.writesBlocked) {
+      // SYNC-13-c: nor while the account is restricted.
+      if (_outdated ||
+          engine.behindEpoch ||
+          engine.writesBlocked ||
+          guard.status != AccountStatus.ok) {
         return const [];
       }
       final ops = await maintenance.run(_nowSeconds);
@@ -1700,9 +1830,17 @@ final class Profile {
       throw ArgumentError('this device cannot retire itself');
     }
     _queue([maintenance.retireOp(deviceId)]);
-    await flush();
-    log?.info('device retired', const {});
-    final b = backend;
+    var retirePending = false;
+    try {
+      await flush();
+    } on AccountRestricted {
+      retirePending = true; // SYNC-13-c: sessions may still be ended
+    }
+    log?.info(
+      retirePending ? 'device retire held' : 'device retired',
+      const {},
+    );
+    final b = config.backend;
     final sessions = b is AccountSessions
         ? [
             for (final s in await scheduler.request(
@@ -1713,12 +1851,16 @@ final class Profile {
                 s,
           ]
         : const <AccountSession>[];
-    return LostDeviceReport(sessions: sessions, rotateMainKey: true);
+    return LostDeviceReport(
+      sessions: sessions,
+      rotateMainKey: true,
+      retirePending: retirePending,
+    );
   }
 
   /// Ends a Telegram session chosen by the user (7.5, step 1).
   Future<void> terminateSession(int sessionId) async {
-    final b = backend;
+    final b = config.backend;
     if (b is! AccountSessions) {
       throw StateError('this backend has no account sessions');
     }
@@ -1798,13 +1940,24 @@ final class Profile {
       if (engine.writesBlocked) {
         throw StateError('the profile cannot write now');
       }
+      // SYNC-13-c: copies into a mirror channel are posts of this account;
+      // a disk mirror only reads the channel and goes on.
+      if (store is ChannelMirrorStore && guard.status != AccountStatus.ok) {
+        throw guard.heldError();
+      }
       final copier = MirrorCopier(
         engine: engine,
         source: _Paced(backend, scheduler),
         store: store,
         mirrorId: mirrorId,
       );
-      final run = await copier.run(maxBlocks: maxBlocks);
+      final MirrorRun run;
+      try {
+        run = await copier.run(maxBlocks: maxBlocks);
+      } on AccountProblem catch (e) {
+        guard.observe(e); // a write into the mirror channel was refused
+        rethrow;
+      }
       // SYNC-12.1-c: `mirror.seen` says the mirror holds the channel up to
       // there and nothing more; sent only when every removal it allows is
       // done (a rotation completes on it).
@@ -1815,7 +1968,11 @@ final class Profile {
       );
       if (seen != null) {
         _queue([seen]);
-        await flush();
+        try {
+          await flush();
+        } on AccountRestricted {
+          // SYNC-13-c: `mirror.seen` waits with the other held records.
+        }
       }
       return run;
     } finally {
@@ -1836,6 +1993,7 @@ final class Profile {
   Future<void> snapshotNow() async {
     await sync();
     if (engine.writesBlocked) throw StateError('the profile cannot write now');
+    if (guard.status != AccountStatus.ok) throw guard.heldError(); // 13-c
     await snapshots.publish();
     await flush();
   }

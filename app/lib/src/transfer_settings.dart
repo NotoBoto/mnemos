@@ -1,0 +1,22 @@
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+
+/// Megabits per second of the speed-limit settings in bytes per second.
+int _mbitToBytes(Object? v) => v is int && v > 0 ? v * 125000 : 0;
+
+/// The transfer policy of a profile from «Передача и сеть» (requirements
+/// 3.9 and 9, category 7): parallel transfers (the core caps them at 4),
+/// speed limits, gentle mode and retries. Given to `ProfileConfig.policy`
+/// and, on a change, to `Profile.setTransferPolicy`.
+TransferPolicy transferPolicyOf(SettingsReader r) => TransferPolicy(
+  maxParallel: (r.value('parallel_transfers') as int?) ?? 2,
+  gentle: r.value('caution_mode') == 'gentle',
+  networkRetries: (r.value('retries') as int?) ?? 5,
+  uploadBytesPerSecond: _mbitToBytes(r.value('upload_speed_limit')),
+  downloadBytesPerSecond: _mbitToBytes(r.value('download_speed_limit')),
+);
+
+/// `restriction_recheck_hours` (SYNC-13-c) for `ProfileConfig` and
+/// `Profile.setRestrictionRecheck`.
+Duration restrictionRecheckOf(SettingsReader r) =>
+    Duration(hours: (r.value('restriction_recheck_hours') as int?) ?? 6);
