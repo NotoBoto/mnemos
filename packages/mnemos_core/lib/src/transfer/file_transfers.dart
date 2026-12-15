@@ -455,9 +455,17 @@ final class FileTransfers {
             item: item,
             tee: tee,
             record: (hs) {
+              final prior = ((item['inflight'] as Map?)?['hs'] as List?) ?? [];
+              // Each block is compared with the earlier attempt BEFORE it is
+              // encrypted: the file may change after [_sameBlocks] (review
+              // H1). A mismatch aborts the send; nothing of it went out.
+              final i = hs.length - 1;
+              if (i < prior.length &&
+                  !bytesEqual(hs[i], prior[i] as Uint8List)) {
+                throw const _SourceChanged();
+              }
               // A resend never shortens the list: blocks streamed by the
               // earlier attempt stay covered (they were checked equal).
-              final prior = ((item['inflight'] as Map?)?['hs'] as List?) ?? [];
               if (hs.length < prior.length) return;
               item['inflight'] = {'p': p, 'hs': hs};
               _save('upload_queue', id, item);
@@ -781,11 +789,15 @@ final class FileTransfers {
     );
     final hashes = (cborDecode(o['part_hashes']! as Uint8List)! as List)
         .cast<Uint8List>();
-    final parts = _HashedParts(
+    final verified = {...((item['okParts'] as List?) ?? const []).cast<int>()};
+    final parts = HashedPartSource(
       engine.crypto,
       _BackendParts(backend, scheduler, msgIds),
       hashes,
       msgIds.length,
+      verified: verified,
+      onVerified: (p) => item['okParts'] = (verified.toList()..sort()),
+      onRefill: (n) => _traffic(upload: false, bytes: n),
     );
     ObjectReader? reader;
     try {
@@ -967,16 +979,30 @@ final class _BackendParts implements PartSource {
       .request(() => backend.readRange(_msg(partIndex), offset, length));
 }
 
-/// CRYPTO-5.3-c (review B2): hashes each part as it is read, in order.
-/// Bytes the reader skips (a download resumed in the middle of a part, the
-/// header read before the data) are read once more to fill the gap, so
-/// [verifyAll] can check every whole part against its `part_hash`.
-final class _HashedParts implements PartSource {
-  _HashedParts(this.crypto, this.inner, this.hashes, this.partCount);
+/// CRYPTO-5.3-c (review B2): hashes each part as it is read, in order,
+/// and checks it against its `part_hash` as soon as the whole part is
+/// hashed. Verified parts are reported ([onVerified]) and kept by the
+/// download, so a resumed download does not read them again (review H2).
+/// Bytes the reader skips (the start of the part a download resumes in,
+/// the gap after the header) are read once more to fill the hash; they
+/// are reported as traffic ([onRefill]).
+final class HashedPartSource implements PartSource {
+  HashedPartSource(
+    this.crypto,
+    this.inner,
+    this.hashes,
+    this.partCount, {
+    required this.verified,
+    required this.onVerified,
+    required this.onRefill,
+  });
   final CryptoPrimitives crypto;
   final int partCount;
   final PartSource inner;
   final List<Uint8List> hashes;
+  final Set<int> verified;
+  final void Function(int part) onVerified;
+  final void Function(int bytes) onRefill;
   final Map<int, _PartHash> _parts = {};
 
   _PartHash _part(int p) => _parts.putIfAbsent(p, () => _PartHash(crypto));
@@ -986,10 +1012,16 @@ final class _HashedParts implements PartSource {
 
   @override
   Future<Uint8List> read(int partIndex, int offset, int length) async {
+    if (verified.contains(partIndex)) {
+      return inner.read(partIndex, offset, length);
+    }
     final h = _part(partIndex);
     await _fill(partIndex, h, offset);
     final b = await inner.read(partIndex, offset, length);
     h.feed(offset, b);
+    if (h.done >= await inner.partLength(partIndex)) {
+      await _check(partIndex, h);
+    }
     return b;
   }
 
@@ -1001,21 +1033,33 @@ final class _HashedParts implements PartSource {
           ? to - h.done
           : ObjectFormat.chunkSize;
       h.feed(h.done, await inner.read(p, h.done, n));
+      onRefill(n);
     }
   }
 
+  Future<void> _check(int p, _PartHash h) async {
+    final got = await h.finish();
+    _parts.remove(p);
+    if (p >= hashes.length ||
+        hashes[p].length != 32 ||
+        !crypto.constantTimeEquals(got, hashes[p])) {
+      throw const IntegrityException('part_hash does not match');
+    }
+    verified.add(p);
+    onVerified(p);
+  }
+
+  /// Every part not verified yet (normally none: each was checked as it
+  /// was read) is read to its end and checked.
   Future<void> verifyAll() async {
     if (hashes.length != partCount) {
       throw const IntegrityException('part_hashes do not match the parts');
     }
     for (var p = 0; p < hashes.length; p++) {
+      if (verified.contains(p)) continue;
       final h = _part(p);
       await _fill(p, h, await inner.partLength(p));
-      final got = await h.finish();
-      if (hashes[p].length != 32 ||
-          !crypto.constantTimeEquals(got, hashes[p])) {
-        throw const IntegrityException('part_hash does not match');
-      }
+      await _check(p, h);
     }
   }
 

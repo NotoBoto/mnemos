@@ -96,4 +96,38 @@ void main() {
       b.dispose();
     },
   );
+
+  test('SYNC-5.5-o: a snapshot holding our seq from another copy does not '
+      'confirm our unsent record (review M1)', () async {
+    final net = SimNet(seed: 54);
+    final a = SimDevice(net, 'A');
+    final b = SimDevice(net, 'B');
+    await a.run([register(a)]); // seq 1
+    await b.run([register(b)]);
+    final copyDb = sqlite3.copyIntoMemory(a.db);
+    final copyLast = a.lastId;
+    // The copy assigns seq 2 to its own work; the send fails.
+    final r = SimDevice(net, 'A', id: a.deviceId, database: copyDb);
+    r.lastId = copyLast;
+    r.enqueue([folder(net.id(), null, 'copy two')]);
+    expect(r.engine.nextOutgoing(caughtUp: true, nowMs: 0)!.seq, 2);
+    r.engine.onSendFailed(2);
+    // The other copy sends its own seq 2; B puts it into a snapshot.
+    await a.run([folder(net.id(), null, 'real two')]);
+    a.dispose();
+    await b.settle();
+    await b.snapshots.publish();
+    await b.settle();
+    // The copy starts from that snapshot (a rebuild, a new start).
+    r.engine.resetForRebuild();
+    expect(await r.join(), isNotNull);
+    await r.settle();
+    await b.settle();
+    final names = liveNodes(b.engine.sql).keys.toSet();
+    expect(names, containsAll(['real two', 'copy two']));
+    expect(r.engine.pendingOps(), isEmpty);
+    expect(r.hash, b.hash);
+    r.dispose();
+    b.dispose();
+  });
 }
