@@ -7,4 +7,4 @@
 - `lib/src/shortcuts/` — сочетания клавиш по физическим клавишам (`INVARIANTS.md`, правило 37);
 - `lib/l10n/` — строки на русском (`app_ru.arb`, шаблон) и английском (`app_en.arb`); после правки ARB: `flutter gen-l10n` в этой папке (результат в `lib/l10n/gen/` коммитится).
 
-Golden-тесты: `flutter test --update-goldens test/theme_picker_golden_test.dart`; сравнение допускает 0,5% отличающихся пикселей (Windows и Linux сглаживают по-разному).
+Golden-тесты (`test/theme_picker_golden_test.dart`) сравниваются точно и только на Linux, где их сверяет CI: на Windows и macOS сглаживание фигур другое, и тесты пропускаются. Новые эталоны снимаются на Linux (`flutter test --update-goldens test/theme_picker_golden_test.dart`) или берутся из артефакта `golden-failures`, который CI сохраняет при расхождении.

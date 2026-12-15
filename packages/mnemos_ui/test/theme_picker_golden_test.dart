@@ -1,10 +1,14 @@
 // Golden tests of the theme picker (plan 3a, «Критерии готовности»).
-// Update: flutter test --update-goldens test/theme_picker_golden_test.dart
+// Compared on Linux only (flutter_test_config.dart). Update on Linux:
+// flutter test --update-goldens test/theme_picker_golden_test.dart, or take
+// the images of the `golden-failures` CI artifact.
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
+
+import 'flutter_test_config.dart';
 
 Future<void> _pump(
   WidgetTester tester,
@@ -53,7 +57,7 @@ void main() {
         find.byType(ThemePickerScreen),
         matchesGoldenFile('goldens/theme_picker_${b.name}.png'),
       );
-    });
+    }, skip: skipGoldens);
   }
 
   testWidgets('theme picker, AMOLED', (tester) async {
@@ -69,5 +73,5 @@ void main() {
       find.byType(ThemePickerScreen),
       matchesGoldenFile('goldens/theme_picker_amoled.png'),
     );
-  });
+  }, skip: skipGoldens);
 }
