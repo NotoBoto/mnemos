@@ -527,5 +527,21 @@
   "accCopyAppeal": "Скопировать ссылку на апелляцию",
   "accCopySpamBot": "Скопировать ссылку на @SpamBot",
   "accCopied": "Ссылка скопирована",
-  "accDetails": "Подробнее"
+  "accDetails": "Подробнее",
+  "sMouseBackForward": "Боковые кнопки мыши «назад» и «вперёд»",
+  "dMouseBackForward": "Переходят назад и вперёд по истории, как в браузере",
+  "accOpenSpamBot": "Открыть @SpamBot",
+  "accOpenAppeal": "Подать апелляцию",
+  "accOpenFailed": "Не удалось открыть ссылку — она скопирована",
+  "accBannerOfProfile": "{profile}: {title}",
+  "@accBannerOfProfile": {
+    "placeholders": {
+      "profile": {
+        "type": "String"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  }
 }

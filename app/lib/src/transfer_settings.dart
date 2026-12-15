@@ -20,3 +20,12 @@ TransferPolicy transferPolicyOf(SettingsReader r) => TransferPolicy(
 /// `Profile.setRestrictionRecheck`.
 Duration restrictionRecheckOf(SettingsReader r) =>
     Duration(hours: (r.value('restriction_recheck_hours') as int?) ?? 6);
+
+/// «Данные и обслуживание» → the host's `MaintenanceSchedule`
+/// (docs/ARCHITECTURE.md, section 3): the integrity check every N days
+/// (0: by hand only) and «сжать историю раз в год» (off: by hand only).
+MaintenanceSchedule maintenanceScheduleOf(SettingsReader r) =>
+    MaintenanceSchedule(
+      integrityEveryDays: (r.value('integrity_every_days') as int?) ?? 7,
+      compactEveryDays: r.value('compact_yearly') == false ? 0 : 365,
+    );

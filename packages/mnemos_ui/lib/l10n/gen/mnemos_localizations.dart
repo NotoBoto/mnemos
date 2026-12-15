@@ -2530,6 +2530,42 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Подробнее'**
   String get accDetails;
+
+  /// No description provided for @sMouseBackForward.
+  ///
+  /// In ru, this message translates to:
+  /// **'Боковые кнопки мыши «назад» и «вперёд»'**
+  String get sMouseBackForward;
+
+  /// No description provided for @dMouseBackForward.
+  ///
+  /// In ru, this message translates to:
+  /// **'Переходят назад и вперёд по истории, как в браузере'**
+  String get dMouseBackForward;
+
+  /// No description provided for @accOpenSpamBot.
+  ///
+  /// In ru, this message translates to:
+  /// **'Открыть @SpamBot'**
+  String get accOpenSpamBot;
+
+  /// No description provided for @accOpenAppeal.
+  ///
+  /// In ru, this message translates to:
+  /// **'Подать апелляцию'**
+  String get accOpenAppeal;
+
+  /// No description provided for @accOpenFailed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не удалось открыть ссылку — она скопирована'**
+  String get accOpenFailed;
+
+  /// No description provided for @accBannerOfProfile.
+  ///
+  /// In ru, this message translates to:
+  /// **'{profile}: {title}'**
+  String accBannerOfProfile(String profile, String title);
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {
