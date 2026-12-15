@@ -214,6 +214,8 @@ class _Welcome extends StatelessWidget {
       children: [
         _title(context, l.frWelcomeTitle),
         Text(l.frWelcomeText),
+        const SizedBox(height: 16),
+        Text(l.frWelcomeRisks),
         _next(l.frStart, w.busy ? null : w.begin),
       ],
     );
@@ -694,6 +696,8 @@ class _RecoveryKey extends StatelessWidget {
             ),
           ],
         ),
+        const SizedBox(height: 8),
+        Text(l.frKeyFileWarning),
         _next(l.frKeyWritten, w.toVerify),
       ],
     );

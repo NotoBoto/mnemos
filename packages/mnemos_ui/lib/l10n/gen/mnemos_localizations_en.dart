@@ -1720,4 +1720,12 @@ class MnemosL10nEn extends MnemosL10n {
   @override
   String get frSessionLost =>
       'The Telegram session on this device has ended. A new login is needed.';
+
+  @override
+  String get frWelcomeRisks =>
+      'Mnemos uses the Telegram API and logs in to your account as one more device. Telegram may restrict or delete an account, so:\n• a separate account for Mnemos is better;\n• Mnemos must not be the only copy of important data.';
+
+  @override
+  String get frKeyFileWarning =>
+      'If you save the key to a file, move it to a USB stick or another safe place and delete it from this device.';
 }

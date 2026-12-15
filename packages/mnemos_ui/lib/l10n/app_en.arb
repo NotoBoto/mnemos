@@ -522,5 +522,7 @@
   "oFirstRunYes": "yes",
   "oFirstRunLater": "later",
   "frOpenFailed": "The storage could not be opened on this device.",
-  "frSessionLost": "The Telegram session on this device has ended. A new login is needed."
+  "frSessionLost": "The Telegram session on this device has ended. A new login is needed.",
+  "frWelcomeRisks": "Mnemos uses the Telegram API and logs in to your account as one more device. Telegram may restrict or delete an account, so:\n• a separate account for Mnemos is better;\n• Mnemos must not be the only copy of important data.",
+  "frKeyFileWarning": "If you save the key to a file, move it to a USB stick or another safe place and delete it from this device."
 }

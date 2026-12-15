@@ -3232,6 +3232,18 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Сеанс Telegram на этом устройстве завершён. Нужно войти снова.'**
   String get frSessionLost;
+
+  /// No description provided for @frWelcomeRisks.
+  ///
+  /// In ru, this message translates to:
+  /// **'Mnemos использует Telegram API и входит в ваш аккаунт как ещё одно устройство. Telegram может ограничить или удалить аккаунт, поэтому:\n• лучше завести для Mnemos отдельный аккаунт;\n• Mnemos не должен быть единственной копией важных данных.'**
+  String get frWelcomeRisks;
+
+  /// No description provided for @frKeyFileWarning.
+  ///
+  /// In ru, this message translates to:
+  /// **'Если сохраните ключ в файл, перенесите его на флешку или в другое надёжное место и удалите с этого устройства.'**
+  String get frKeyFileWarning;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

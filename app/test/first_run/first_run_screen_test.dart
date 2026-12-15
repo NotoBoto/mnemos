@@ -53,6 +53,49 @@ final class FakeOpener implements ProfileOpener {
   }
 }
 
+typedef Wizard = ({
+  FakeSession tg,
+  FakeOpener opener,
+  MemoryProfilesFile profiles,
+});
+
+/// The app with no profile and a build that can log in.
+Future<Wizard> startWizard(WidgetTester tester) async {
+  final support = Directory.systemTemp.createTempSync('mnemos_fr_ui');
+  addTearDown(() => support.deleteSync(recursive: true));
+  final channels = <int, InMemoryChannelBackend>{};
+  final tg = FakeSession(channels);
+  final opener = FakeOpener(channels);
+  final profiles = MemoryProfilesFile();
+  await pumpApp(
+    tester,
+    profiles: profiles,
+    overrides: [
+      telegramSessionsProvider.overrideWithValue(FakeSessions(tg)),
+      supportDirProvider.overrideWithValue(support.path),
+      cryptoProvider.overrideWith((ref) async => crypto),
+      firstRunKeysServiceProvider.overrideWithValue(
+        KeysService(
+          crypto,
+          opsLimit: KeysFormat.minOpsLimit,
+          memLimitKiB: KeysFormat.minMemLimitKiB,
+        ),
+      ),
+      profileOpenerProvider.overrideWith((ref) async {
+        opener.keys = await ref.watch(profileKeysProvider.future);
+        return opener;
+      }),
+    ],
+  );
+  expect(find.byType(FirstRunScreen), findsOneWidget);
+  // The wizard is made with real I/O (keys, the profiles folder).
+  await tester.runAsync(
+    () => Future<void>.delayed(const Duration(milliseconds: 200)),
+  );
+  await tester.pumpAndSettle();
+  return (tg: tg, opener: opener, profiles: profiles);
+}
+
 void main() {
   setUpAll(() async {
     crypto = CryptoPrimitives(await SodiumSumoInit.init());
@@ -69,38 +112,7 @@ void main() {
       'the recovery key with its QR, two words; the profile is listed', (
     tester,
   ) async {
-    final support = Directory.systemTemp.createTempSync('mnemos_fr_ui');
-    addTearDown(() => support.deleteSync(recursive: true));
-    final channels = <int, InMemoryChannelBackend>{};
-    final tg = FakeSession(channels);
-    final opener = FakeOpener(channels);
-    final profiles = MemoryProfilesFile();
-    await pumpApp(
-      tester,
-      profiles: profiles,
-      overrides: [
-        telegramSessionsProvider.overrideWithValue(FakeSessions(tg)),
-        supportDirProvider.overrideWithValue(support.path),
-        cryptoProvider.overrideWith((ref) async => crypto),
-        firstRunKeysServiceProvider.overrideWithValue(
-          KeysService(
-            crypto,
-            opsLimit: KeysFormat.minOpsLimit,
-            memLimitKiB: KeysFormat.minMemLimitKiB,
-          ),
-        ),
-        profileOpenerProvider.overrideWith((ref) async {
-          opener.keys = await ref.watch(profileKeysProvider.future);
-          return opener;
-        }),
-      ],
-    );
-    expect(find.byType(FirstRunScreen), findsOneWidget);
-    // The wizard is made with real I/O (keys, the profiles folder).
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 200)),
-    );
-    await tester.pumpAndSettle();
+    final (:tg, :opener, :profiles) = await startWizard(tester);
     final l = await MnemosL10n.delegate.load(const Locale('ru'));
     expect(find.text(l.frWelcomeTitle), findsOneWidget);
 
@@ -189,5 +201,31 @@ void main() {
     for (final d in opener.dbs) {
       d.close();
     }
+  });
+
+  testWidgets('the wizard at 200% font: no overflow, tap targets labelled', (
+    tester,
+  ) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final handle = tester.ensureSemantics();
+    await startWizard(tester);
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    expect(find.text(l.frWelcomeTitle), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+    await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+    await tester.ensureVisible(find.byKey(const ValueKey('fr-next')));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('fr-next')));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+    expect(find.text(l.frPhoneTitle), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+    await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+    handle.dispose();
   });
 }
