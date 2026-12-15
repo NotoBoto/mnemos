@@ -114,7 +114,8 @@ void main() {
     s.recoveryKey!.dispose();
   });
 
-  test('SYNC-13-a: a channel with Telegram service messages and foreign '
+  test('SYNC-1-a, SYNC-13-a: a channel with Telegram service messages and '
+      'foreign '
       'posts is empty for a new storage; one with Mnemos data is not (review '
       'C6)', () async {
     channel.post(null); // "channel created" (messageSupergroupChatCreate)
