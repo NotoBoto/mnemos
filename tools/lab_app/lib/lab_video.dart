@@ -117,6 +117,12 @@ final class VideoCheck extends LabCheck {
     );
     final url = 'http://127.0.0.1:${server.port}/video.mp4';
     final player = Player();
+    final errors = player.stream.error.listen((e) => c.log('player: $e'));
+    // mpv gives up on a slow HTTP source after a few seconds by default.
+    final native = player.platform;
+    if (native is NativePlayer) {
+      await native.setProperty('network-timeout', '60');
+    }
     c.video.value = VideoController(player);
     final result = <String, Object?>{};
     try {
@@ -146,6 +152,7 @@ final class VideoCheck extends LabCheck {
       result['passed'] = worst <= 3000;
     } finally {
       c.video.value = null;
+      await errors.cancel();
       await player.dispose();
       await server.close(force: true);
       await dropLocal(s, fileId);
@@ -189,7 +196,12 @@ final class _SegmentSource {
   final Map<int, Uint8List> _cache = {};
   Future<void> _lock = Future.value();
 
-  static const readAhead = 4;
+  /// Segments fetched by one synchronous download (the needed one included).
+  static const readAhead = 2;
+
+  /// Bumped by every HTTP request: after a seek the player opens a new
+  /// request, and the bodies of older ones stop fetching segments.
+  int _generation = 0;
 
   int _sealedLen(int i) {
     final plain = i == count - 1
@@ -209,6 +221,18 @@ final class _SegmentSource {
   Future<Uint8List> _fetch(int i) async {
     final cached = _cache[i];
     if (cached != null) return cached;
+    final sw = Stopwatch()..start();
+    try {
+      final plain = await _fetchSealed(i);
+      session.log('segment $i: ${sw.elapsedMilliseconds} ms');
+      return plain;
+    } on Object catch (e) {
+      session.log('segment $i failed after ${sw.elapsedMilliseconds} ms: $e');
+      rethrow;
+    }
+  }
+
+  Future<Uint8List> _fetchSealed(int i) async {
     final offset = LabStream.chunkOffset(i);
     final len = _sealedLen(i);
     final prefix = await session.call({
@@ -247,6 +271,9 @@ final class _SegmentSource {
   }
 
   Future<Response> handle(Request request) async {
+    session.log(
+      'http ${request.method} range ${request.headers['range'] ?? '-'}',
+    );
     var start = 0;
     var end = plainSize - 1;
     final range = request.headers['range'];
@@ -277,14 +304,14 @@ final class _SegmentSource {
     return Response(
       m != null ? 206 : 200,
       headers: headers,
-      body: _body(start, end),
+      body: _body(start, end, ++_generation),
       context: {'shelf.io.buffer_output': false},
     );
   }
 
-  Stream<List<int>> _body(int start, int end) async* {
+  Stream<List<int>> _body(int start, int end, int generation) async* {
     var pos = start;
-    while (pos <= end) {
+    while (pos <= end && generation == _generation) {
       final i = pos ~/ LabStream.chunkSize;
       final plain = await segment(i);
       final base = i * LabStream.chunkSize;

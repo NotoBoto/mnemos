@@ -377,9 +377,23 @@ final class BigUploadCheck extends LabCheck {
 }
 
 /// Removes the local copy of a remote file from TDLib's cache, so that the
-/// next read really goes to Telegram. Returns whether the source still exists.
-Future<void> dropLocal(LabSession s, int fileId) async {
+/// next read really goes to Telegram. For a file this process uploaded, the
+/// local copy is the [source] itself: TDLib reads it instead of downloading,
+/// so it is deleted first; TDLib notices that on the next access. Use
+/// [inTdlibCache] after the download to be sure the bytes came from Telegram.
+Future<void> dropLocal(LabSession s, int fileId, {File? source}) async {
+  if (source != null && await source.exists()) await source.delete();
   await s.call({'@type': 'deleteFile', 'file_id': fileId});
+}
+
+/// Whether the local copy of the file lies in TDLib's own folder (downloaded),
+/// not at the path of an uploaded source.
+Future<bool> inTdlibCache(LabSession s, int fileId) async {
+  final local =
+      (await s.call({'@type': 'getFile', 'file_id': fileId}))['local']
+          as TdObject;
+  final path = (local['path'] as String).toLowerCase();
+  return path.startsWith(s.paths.tdlib(s.account).path.toLowerCase());
 }
 
 /// Check 4: read one segment from the middle without the beginning.
@@ -398,6 +412,8 @@ final class PartialReadCheck extends LabCheck {
     if (id == null) throw StateError('run check 3 first');
     final source = File(c.workPath('big2g.0.mnm'));
     final sourceBefore = await source.exists();
+    // The segment hash of check 3 is in the state; the source goes so that
+    // TDLib has to download (dropLocal).
     // getMessage before every download refreshes the file reference.
     final message = await s.call({
       '@type': 'getMessage',
@@ -405,7 +421,7 @@ final class PartialReadCheck extends LabCheck {
       'message_id': id,
     });
     final fileId = _file(message)['id'] as int;
-    await dropLocal(s, fileId);
+    await dropLocal(s, fileId, source: source);
     final sourceAfterDelete = await source.exists();
     final probe = <Map<String, Object?>>[];
     for (final segment in [1000, 37, 1500, 1999]) {
@@ -444,6 +460,7 @@ final class PartialReadCheck extends LabCheck {
           'hash_ok': c.hashHex(data) == c.state.get<String>('c3.seg1000'),
       });
     }
+    final fromTelegram = await inTdlibCache(s, fileId);
     final file = await s.call({'@type': 'getFile', 'file_id': fileId});
     final downloaded = ((file['local'] as TdObject)['downloaded_size'] as num)
         .toInt();
@@ -451,10 +468,12 @@ final class PartialReadCheck extends LabCheck {
     final first = probe.first;
     return {
       'segments': probe,
+      'downloaded_from_telegram': fromTelegram,
       'downloaded_total_bytes': downloaded,
       'source_exists_before_deleteFile': sourceBefore,
       'source_exists_after_deleteFile': sourceAfterDelete,
       'passed':
+          fromTelegram &&
           first['hash_ok'] == true &&
           first['prefix_from_0'] == 0 &&
           downloaded < 64 * LabStream.chunkSize,
@@ -728,7 +747,7 @@ final class SpeedCheck extends LabCheck {
     final m = await s.sendAndConfirm(chat, LabSession.document(f.path));
     final upTime = up.elapsed;
     final fileId = _file(m)['id'] as int;
-    await dropLocal(s, fileId);
+    await dropLocal(s, fileId, source: f);
     final fresh = await s.call({
       '@type': 'getMessage',
       'chat_id': chat,
@@ -745,6 +764,7 @@ final class SpeedCheck extends LabCheck {
       'synchronous': true,
     });
     final downTime = down.elapsed;
+    final fromTelegram = await inTdlibCache(s, freshId);
     await dropLocal(s, freshId);
     final result = {
       'at': DateTime.now().toIso8601String(),
@@ -753,10 +773,19 @@ final class SpeedCheck extends LabCheck {
       'download_mb_s': _round(_mbps(size, downTime)),
       'upload_s': upTime.inSeconds,
       'download_s': downTime.inSeconds,
+      'downloaded_from_telegram': fromTelegram,
     };
-    final history = [...?c.state.get<List<dynamic>>('c16.runs'), result];
+    final history = [
+      ...?c.state.get<List<dynamic>>('c16.runs'),
+      if (fromTelegram) result,
+    ];
     await c.state.set('c16.runs', history);
     await c.state.set('c16.last', result['at']);
-    return {...result, 'runs_so_far': history.length, 'passed': true};
+    return {
+      ...result,
+      'runs_so_far': history.length,
+      // A download faster than 1 s for 500 MB was read from a local copy.
+      'passed': fromTelegram,
+    };
   }
 }
