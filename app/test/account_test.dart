@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos/src/account/account_state.dart';
 import 'package:mnemos/src/app.dart';
+import 'package:mnemos/src/core/profiles.dart';
 import 'package:mnemos/src/providers.dart';
 import 'package:mnemos/src/transfer_settings.dart';
 import 'package:mnemos_core/mnemos_core.dart';
@@ -240,6 +241,25 @@ void main() {
         expect(await openExternalLink(bad), isFalse, reason: bad);
       }
     });
+  });
+
+  testWidgets('with several profiles the banner names the profile '
+      '(review of 3d); with one it does not', (tester) async {
+    ProfileRecord rec(String id, String name) => ProfileRecord(
+      id: id,
+      name: name,
+      chatId: -100,
+      storageId: Uint8List(16),
+      deviceId: Uint8List(16),
+    );
+    await pumpApp(
+      tester,
+      profiles: MemoryProfilesFile(
+        ProfileList.empty.put(rec('p1', 'Личное')).put(rec('p2', 'Работа')),
+      ),
+    );
+    await _event(tester, const AccountStateChanged('p2', AccountStatus.spam));
+    expect(find.text('Работа: Telegram ограничил аккаунт'), findsOneWidget);
   });
 
   testWidgets('every notice has its texts in both languages', (tester) async {

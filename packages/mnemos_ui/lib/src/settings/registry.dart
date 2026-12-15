@@ -615,6 +615,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     defaultValue: 2,
     min: 1,
     max: 4,
+    ready: true,
   ),
   SettingDef(
     key: 'upload_speed_limit',
@@ -624,6 +625,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     defaultValue: 0,
     options: const [0, 1, 5, 10, 50],
     optionLabel: _mbitOrNoLimit,
+    ready: true,
   ),
   SettingDef(
     key: 'download_speed_limit',
@@ -633,6 +635,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     defaultValue: 0,
     options: const [0, 1, 5, 10, 50],
     optionLabel: _mbitOrNoLimit,
+    ready: true,
   ),
   SettingDef(
     key: 'proxy',
@@ -649,6 +652,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     defaultValue: 'normal',
     options: const ['gentle', 'normal'],
     optionLabel: _opt,
+    ready: true,
   ),
   SettingDef(
     key: 'retries',
@@ -658,6 +662,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     defaultValue: 5,
     options: const [3, 5, 10],
     optionLabel: _plain,
+    ready: true,
   ),
   // SYNC-13-c (requirements 3.9): one probe write per N hours while the
   // account is restricted.
@@ -670,6 +675,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     defaultValue: 6,
     options: const [3, 6, 12, 24],
     optionLabel: _hours,
+    ready: true,
   ),
   SettingDef(
     key: 'download_folder',
@@ -1237,8 +1243,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     defaultValue: 7,
     options: const [0, 7, 14, 30],
     optionLabel: _daysOrManual,
-    // Stored now; feeds the host's MaintenanceSchedule in session 3b.
-    ready: false,
+    ready: true,
   ),
   SettingDef(
     key: 'integrity_sample',
@@ -1271,7 +1276,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     title: (l) => l.sCompactYearly,
     description: (l) => l.dCompactYearly,
     defaultValue: true,
-    ready: false, // wired to MaintenanceSchedule in 3b
+    ready: true,
   ),
   SettingDef(
     key: 'compact_now',
