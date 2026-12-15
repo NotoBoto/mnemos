@@ -598,10 +598,7 @@ final class Profile {
           if (again != null) _stopped(again);
         } else {
           _stopped(stop);
-          if (stop.reason == StopReason.needsPassword && !_passwordAsked) {
-            _passwordAsked = true;
-            host._emit(PasswordNeeded(id));
-          }
+          _askPassword();
         }
         return;
       }
@@ -612,6 +609,7 @@ final class Profile {
     // only in the maintenance window (its local original may be gone).
     if (!_closed) transfers.requeueLost();
     if (!_closed) await _checkRollback(probes);
+    _askPassword();
     if (!_retiredShown && engine.retired) {
       _retiredShown = true;
       host._emit(DeviceRetired(id));
@@ -635,6 +633,19 @@ final class Profile {
   String _lastGaps = '{}';
   bool _retiredShown = false;
   bool _passwordAsked = false;
+
+  /// While this device waits for its own `keys.rotate` (it holds the new
+  /// MK), no password is asked.
+  bool _rotating = false;
+
+  /// CRYPTO-4.5-b: once per rotation seen, the app asks for the password.
+  void _askPassword() {
+    if (engine.needsPassword && !_passwordAsked && !_rotating) {
+      _passwordAsked = true;
+      host._emit(PasswordNeeded(id));
+    }
+  }
+
   bool _keysMissingShown = false;
 
   // ================================================================== keys
@@ -935,7 +946,12 @@ final class Profile {
     _queue([
       KnownOp('keys.rotate', {'new_version': v + 1, 'keys_hash': hash}),
     ]);
-    await flush();
+    _rotating = true;
+    try {
+      await flush();
+    } finally {
+      _rotating = false;
+    }
     final announced = engine.announcedKeysHash;
     final won =
         engine.keyVersion == v + 1 &&
@@ -945,6 +961,7 @@ final class Profile {
       mk.dispose();
       change.recoveryKey.dispose();
       await scheduler.request(() => backend.deleteMessages([sent.id]));
+      _askPassword();
       return const RotationResult.lost();
     }
     engine.keys
