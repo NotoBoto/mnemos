@@ -18,7 +18,8 @@ sdk="${ANDROID_HOME:?ANDROID_HOME is not set}"
 # OpenSSL: the same Configure targets and flags as TDLib's build-openssl.sh, at the
 # app's minSdk; only libcrypto and libssl are built.
 ssl_src="$td/example/android/openssl-src"
-ssl_dir="$td/example/android/third-party/openssl"
+# Physical path: TDLib's build-tdlib.sh resolves it with pwd -P, and CMake caches that.
+ssl_dir="$(cd "$td/example/android" && pwd -P)/third-party/openssl"
 fetch_openssl "$ssl_src"
 rm -rf "$ssl_dir"
 (

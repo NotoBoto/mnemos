@@ -34,8 +34,9 @@ openssl_sha256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 # fetch_openssl <dir>: downloads the pinned OpenSSL release, checks its SHA-256 and
 # unpacks it to <dir> (removed first).
 fetch_openssl() {
-  local dir="$1" tarball actual
-  tarball="$(mktemp -d)/openssl-$openssl_version.tar.gz"
+  local dir="$1" tmp tarball actual
+  tmp="$(mktemp -d)"
+  tarball="$tmp/openssl-$openssl_version.tar.gz"
   curl -sSfL --retry 3 -o "$tarball" \
     "https://github.com/openssl/openssl/releases/download/openssl-$openssl_version/openssl-$openssl_version.tar.gz"
   actual="$(sha256sum "$tarball" | cut -d' ' -f1)"
@@ -46,7 +47,7 @@ fetch_openssl() {
   rm -rf "$dir"
   mkdir -p "$dir"
   tar -xzf "$tarball" -C "$dir" --strip-components=1
-  rm -f "$tarball"
+  rm -rf "$tmp"
 }
 
 # copy_license: every archive carries TDLib's license (Boost Software License 1.0).
