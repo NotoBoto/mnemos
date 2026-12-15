@@ -76,9 +76,25 @@ void main() {
             sinks.putIfAbsent(k, MemorySink.new),
         batchDelay: Duration.zero,
         log: log,
+        loginKeys: AcceptedKeys(
+          hash: s.keysHash,
+          keyVersion: s.keys.currentVersion,
+        ),
       ),
     );
   }
+
+  Future<OpenedStorage> login(String password) => openStorage(
+    crypto: crypto,
+    channel: channel,
+    password: pw(password),
+    keysService: fastKeys(),
+  );
+
+  List<int> keysCopies() => [
+    for (final m in channel.messages)
+      if (m.fileName == keysFileName) m.id,
+  ];
 
   Future<OpenedStorage> join() => openStorage(
     crypto: crypto,
@@ -111,6 +127,78 @@ void main() {
     await expectLater(create(), throwsStateError); // not empty
     s.keys.dispose();
     j.keys.dispose();
+    s.recoveryKey!.dispose();
+  });
+
+  test('CRYPTO-4.3-f: login takes the first keys.bin that opens; a planted '
+      'one that does not open is not a wrong password; ATTACK', () async {
+    final s = await create();
+    final realId = channel.pinned.last;
+    // Planted: same storage, version 2, another password (pinned, so it is
+    // tried first), and an oversized one that is never downloaded.
+    final planted = fastKeys().rotate(
+      KeysFile.parse(await channel.downloadDocument(realId)),
+      s.keys,
+      pw('a different long password'),
+    );
+    planted.recoveryKey.dispose();
+    planted.newMasterKey!.dispose();
+    final p = channel.post(
+      null,
+      fileName: keysFileName,
+      bytes: planted.keysFile.encode(),
+    );
+    await channel.setPinned(p, pinned: true);
+    // A file of another storage with a higher version (pinned): it must
+    // not hide the real ones (review of PR 3, M6).
+    final foreignChannel = InMemoryChannelBackend(random: null, chatId: -1077);
+    final foreign = await createStorage(
+      crypto: crypto,
+      channel: foreignChannel,
+      password: pw('a different long password'),
+      keysService: fastKeys(),
+    );
+    final foreignV2 = fastKeys().rotate(
+      KeysFile.parse(
+        await foreignChannel.downloadDocument(foreignChannel.pinned.last),
+      ),
+      foreign.keys,
+      pw('a different long password'),
+    );
+    foreignV2.recoveryKey.dispose();
+    foreignV2.newMasterKey!.dispose();
+    foreign.keys.dispose();
+    foreign.recoveryKey!.dispose();
+    final f = channel.post(
+      null,
+      fileName: keysFileName,
+      bytes: foreignV2.keysFile.encode(),
+    );
+    await channel.setPinned(f, pinned: true);
+    final big = channel.post(
+      null,
+      fileName: keysFileName,
+      bytes: Uint8List(maxKeysFileBytes + 1),
+    );
+    await channel.setPinned(big, pinned: true);
+    final j = await join();
+    expect(j.keysHash, s.keysHash);
+    j.keys.dispose();
+    await expectLater(
+      openStorage(
+        crypto: crypto,
+        channel: channel,
+        password: pw('wrong password here'),
+        keysService: fastKeys(),
+      ),
+      throwsA(isA<WrongPasswordException>()),
+    );
+    // The real file lost its pin: it is found in the history.
+    await channel.setPinned(realId, pinned: false);
+    final h = await join();
+    expect(h.keysHash, s.keysHash);
+    h.keys.dispose();
+    s.keys.dispose();
     s.recoveryKey!.dispose();
   });
 
@@ -769,5 +857,274 @@ void main() {
     await a.sync();
     expect(a.engine.readOnly, isTrue);
     expect(a.engine.readOnlyReason, contains('no snapshot left'));
+  });
+
+  group('keys flows (CRYPTO-4.3-f, 4.4, 4.5; decision 6 of the stage 2 '
+      'review)', () {
+    const oldPw = 'correct horse battery';
+    const newPw = 'another long storage password';
+
+    test('CRYPTO-4.4-b: a password change is announced, read back, old '
+        'copies go; the other device accepts it; the old password no longer '
+        'opens', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      final b = await open('B', await login(oldPw));
+      await a.flush();
+      await b.flush();
+      expect(a.engine.acceptedKeys!.hash, s.keysHash);
+      final r = await a.changePassword(pw(newPw), keysService: fastKeys());
+      expect(r, KeysUpdateResult.done);
+      expect(keysCopies(), hasLength(1), reason: 'old copies deleted');
+      expect(channel.pinned, contains(keysCopies().single));
+      await b.flush();
+      expect(b.keysHeld, isFalse);
+      expect(
+        hexOf(b.engine.acceptedKeys!.hash),
+        hexOf(a.engine.acceptedKeys!.hash),
+      );
+      await expectLater(login(oldPw), throwsA(isA<WrongPasswordException>()));
+      final c = await login(newPw);
+      expect(hexOf(c.keysHash), hexOf(a.engine.acceptedKeys!.hash));
+      c.keys.dispose();
+      b.mkdirs('после смены');
+      await b.flush();
+      await a.flush();
+      expect(hexOf(a.engine.stateHash()), hexOf(b.engine.stateHash()));
+    });
+
+    test('CRYPTO-4.4-c: a new recovery key opens the storage, the old one '
+        'does not', () async {
+      final s = await create();
+      final oldRk = s.recoveryKey!;
+      final a = await open('A', s);
+      await a.flush();
+      final (r, rk) = await a.newRecoveryKey(keysService: fastKeys());
+      expect(r, KeysUpdateResult.done);
+      final viaNew = await openStorage(
+        crypto: crypto,
+        channel: channel,
+        recoveryKey: rk,
+        keysService: fastKeys(),
+      );
+      viaNew.keys.dispose();
+      await expectLater(
+        openStorage(
+          crypto: crypto,
+          channel: channel,
+          recoveryKey: oldRk,
+          keysService: fastKeys(),
+        ),
+        throwsA(isA<WrongRecoveryKeyException>()),
+      );
+      rk.dispose();
+      oldRk.dispose();
+    });
+
+    test(
+      'CRYPTO-4.3-f: a login with an old copy (rollback) is held after '
+      'catch-up and sends nothing until the current password; ATTACK',
+      () async {
+        final s = await create();
+        s.recoveryKey!.dispose();
+        final a = await open('A', s);
+        await a.flush();
+        final oldBytes = await channel.downloadDocument(keysCopies().single);
+        await a.changePassword(pw(newPw), keysService: fastKeys());
+        // The attacker puts the old file back (pinned: tried first).
+        final back = channel.post(
+          null,
+          fileName: keysFileName,
+          bytes: oldBytes,
+        );
+        await channel.setPinned(back, pinned: true);
+        events.clear();
+        final c = await open('C', await login(oldPw));
+        await c.flush();
+        expect(c.keysHeld, isTrue);
+        expect(
+          events.whereType<KeysNotAccepted>().single.decision,
+          KeysDecision.rejectUnannounced, // a new device knows no older file
+        );
+        final before = channel.messages.length;
+        c.mkdirs('не уйдёт');
+        await c.flush();
+        files['held'] = MemorySource(patternBytes(3000, 1));
+        c.putFile('held', 'held.bin');
+        expect(await c.runTransfers(), 0, reason: 'no part uploads');
+        await expectLater(c.snapshotNow(), throwsStateError);
+        expect(channel.messages.length, before, reason: 'nothing is sent');
+        await expectLater(
+          c.unlock(password: pw(oldPw), keysService: fastKeys()),
+          throwsA(isA<WrongPasswordException>()),
+        );
+        await c.unlock(password: pw(newPw), keysService: fastKeys());
+        expect(c.keysHeld, isFalse);
+        await a.flush();
+        expect(a.children(null).map((n) => n.name), ['не уйдёт']);
+      },
+    );
+
+    test(
+      'CRYPTO-4.5: a rotation wins, the other device asks for the new '
+      'password and goes on; objects are re-encrypted; states converge',
+      () async {
+        final s = await create();
+        s.recoveryKey!.dispose();
+        final a = await open('A', s);
+        final b = await open('B', await login(oldPw));
+        files['f'] = MemorySource(patternBytes(5000, 7));
+        a.putFile('f', 'Документы/f.bin');
+        await a.runTransfers();
+        await b.flush();
+        events.clear();
+        final r = await a.rotate(pw(newPw), keysService: fastKeys());
+        expect(r.won, isTrue);
+        expect(r.verified, isTrue);
+        r.recoveryKey!.dispose();
+        expect(a.engine.keyVersion, 2);
+        expect(keysCopies(), hasLength(1));
+        await b.flush();
+        expect(b.needsPassword, isTrue);
+        expect(events.whereType<PasswordNeeded>().map((e) => e.profile), ['B']);
+        b.mkdirs('во время ротации');
+        await expectLater(
+          b.unlock(password: pw(oldPw), keysService: fastKeys()),
+          throwsA(isA<WrongPasswordException>()),
+        );
+        await b.unlock(password: pw(newPw), keysService: fastKeys());
+        expect(b.needsPassword, isFalse);
+        expect(await a.reencrypt(), 1);
+        expect(a.rotationStatus().remaining, 0);
+        await b.flush();
+        await a.flush();
+        expect(hexOf(a.engine.stateHash()), hexOf(b.engine.stateHash()));
+        expect(a.children(null).map((n) => n.name).toSet(), {
+          'Документы',
+          'во время ротации',
+        });
+        b.download('Документы/f.bin', 'out');
+        await b.runTransfers();
+        expect(sinks['out']!.bytes, patternBytes(5000, 7));
+      },
+    );
+
+    test('CRYPTO-4.5-d: two rotations at once: the first wins, the loser '
+        'drops its file and key and enters the winner password', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      final b = await open('B', await login(oldPw));
+      await a.flush();
+      await b.flush();
+      final results = await Future.wait([
+        a.rotate(pw(newPw), keysService: fastKeys()),
+        b.rotate(pw('the password of device B'), keysService: fastKeys()),
+      ]);
+      expect(results.where((r) => r.won), hasLength(1));
+      final (winner, loser) = results[0].won ? (a, b) : (b, a);
+      final winPw = results[0].won ? newPw : 'the password of device B';
+      for (final r in results) {
+        r.recoveryKey?.dispose();
+      }
+      await loser.flush();
+      expect(loser.needsPassword, isTrue);
+      expect(keysCopies(), hasLength(1), reason: 'loser file deleted');
+      await loser.unlock(password: pw(winPw), keysService: fastKeys());
+      loser.mkdirs('после гонки');
+      await loser.flush();
+      await winner.flush();
+      expect(hexOf(winner.engine.stateHash()), hexOf(loser.engine.stateHash()));
+      expect(winner.engine.keyVersion, 2);
+      expect(loser.engine.keyVersion, 2);
+    });
+
+    test('CRYPTO-4.5-d: a rotation interrupted after it was queued is '
+        'decided after a restart; the new key is not lost (review of PR 3, '
+        'H1)', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      await a.flush();
+      channel.injectFailure(
+        const NetworkError('down'),
+        op: 'sendText',
+        times: 1000,
+      );
+      final r = await a.rotate(pw(newPw), keysService: fastKeys());
+      expect(r.pending, isTrue);
+      r.recoveryKey!.dispose();
+      expect(a.rotationPending, isTrue);
+      expect(a.engine.keyVersion, 1);
+      final config = a.config;
+      await host.closeProfile('A');
+      final again = channel.reopen();
+      final ring = (await openStorage(
+        crypto: crypto,
+        channel: again,
+        password: pw(oldPw),
+        keysService: fastKeys(),
+      )).keys;
+      final a2 = await host.openProfile(
+        config.copyWith(backend: again, keys: ring),
+      );
+      await a2.flush();
+      expect(a2.rotationPending, isFalse);
+      expect(a2.engine.keyVersion, 2);
+      expect(a2.engine.keys.hasVersion(2), isTrue);
+      expect(a2.needsPassword, isFalse);
+      a2.mkdirs('после перезапуска');
+      await a2.flush();
+      final b = await open(
+        'B',
+        await openStorage(
+          crypto: crypto,
+          channel: again,
+          password: pw(newPw),
+          keysService: fastKeys(),
+        ),
+        on: again,
+      );
+      await b.flush();
+      expect(b.children(null).map((n) => n.name), ['после перезапуска']);
+    });
+
+    test('CRYPTO-4.4-a: two password changes at once: the file announced '
+        'last is never deleted (review of PR 3, H2, M1)', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      final b = await open('B', await login(oldPw));
+      await a.flush();
+      await b.flush();
+      const pa = 'password of device A here';
+      const pb = 'password of device B here';
+      await Future.wait([
+        a.changePassword(pw(pa), keysService: fastKeys()),
+        b.changePassword(pw(pb), keysService: fastKeys()),
+      ]);
+      await a.flush();
+      await b.flush();
+      final announced = a.engine.announcedKeysHash!;
+      expect(hexOf(b.engine.announcedKeysHash!), hexOf(announced));
+      // Whichever won, its password logs in and opens the announced file.
+      OpenedStorage? opened;
+      for (final p in [pa, pb]) {
+        try {
+          final o = await login(p);
+          if (hexOf(o.keysHash) == hexOf(announced)) {
+            opened = o;
+          } else {
+            o.keys.dispose();
+          }
+        } on WrongPasswordException {
+          continue;
+        }
+      }
+      expect(opened, isNotNull, reason: 'the announced file is in the channel');
+      opened!.keys.dispose();
+      await expectLater(login(oldPw), throwsA(isA<WrongPasswordException>()));
+    });
   });
 }

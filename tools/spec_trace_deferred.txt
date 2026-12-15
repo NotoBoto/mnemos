@@ -5,4 +5,3 @@
 CRYPTO-10-a stage 3b — device key storage, strict mode and app lock live in the app
 CRYPTO-11-a stage 6a — same FK only for files shared unchanged (sharing flows)
 SYNC-13-b stage 3b — channel checks (auto-delete, protected content, rights) come with connecting an existing channel
-CRYPTO-4.3-f stage 2 review fixes, PR 2 — login candidates and keys.bin acceptance come with the password and rotation flows
