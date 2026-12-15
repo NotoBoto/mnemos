@@ -335,10 +335,13 @@ void _checkTables(CommonDatabase db) {
   }
   for (final t in syncedTables) {
     final cols = [
-      for (final c in db.select('SELECT name FROM pragma_table_info(?)', [
-        t.name,
-      ]))
-        c['name'],
+      // table_xinfo, not table_info: generated columns are hidden from the
+      // latter (hidden != 0 here) and are refused.
+      for (final c in db.select(
+        'SELECT name, hidden FROM pragma_table_xinfo(?)',
+        [t.name],
+      ))
+        c['hidden'] == 0 ? c['name'] : null,
     ];
     if (cols.length != t.columns.length ||
         Iterable<int>.generate(cols.length)

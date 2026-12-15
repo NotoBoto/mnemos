@@ -99,8 +99,9 @@ export interface Snapshot {
 export function checkSchemaObjects(file: SqliteFile): void {
   const synced = new Set(SYNCED_TABLES.map((t) => t.name));
   for (const o of file.schema) {
-    if (o.name.startsWith('sqlite_')) continue;
     if (o.type === 'index') continue;
+    // SQLite's own tables (sqlite_sequence, sqlite_stat1…); a view or trigger by that name is not.
+    if (o.type === 'table' && o.name.startsWith('sqlite_')) continue;
     if (o.type !== 'table') fail('snap-schema-object', `${o.type} ${o.name}`);
     if (!synced.has(o.name)) fail('snap-extra-table', o.name);
     if (o.sql === null || /^\s*CREATE\s+VIRTUAL\b/i.test(o.sql)) fail('snap-virtual-table', o.name);

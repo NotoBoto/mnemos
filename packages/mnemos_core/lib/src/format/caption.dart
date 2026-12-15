@@ -185,6 +185,10 @@ final class Caption {
         throw const MalformedDataException('caption: unknown key');
       }
     }
+    // CRYPTO-7-f: the type right after the key set, so a type-7 caption is
+    // "needs a newer version" whatever else it holds.
+    final t = v['t'];
+    if (t is int) ObjectType.fromCode(t);
     T req<T>(String k) {
       final x = v[k];
       if (x is! T) throw MalformedDataException('caption: bad field $k');

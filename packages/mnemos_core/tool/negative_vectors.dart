@@ -222,6 +222,14 @@ void _captionCbor(_Add add, Uint8List objectId) {
   mut('cap-type-9', (m) => m['t'] = 9);
   mut('cap-type-0', (m) => m['t'] = 0);
   mut('cap-type-7', (m) => m['t'] = 7, expect: 'needs_newer');
+  mut(
+    'cap-type-7-without-object-id',
+    (m) => m
+      ..['t'] = 7
+      ..remove('o'),
+    expect: 'needs_newer',
+    note: 't = 7 is checked right after the key set',
+  );
   mut('cap-cid-on-thumb-pack', (m) => m['t'] = 3, note: 'cid only at type 1');
   mut('cap-size-negative', (m) => m['s'] = -1);
   mut('cap-size-2^40+1', (m) => m['s'] = (1 << 40) + 1);
@@ -1113,6 +1121,14 @@ Future<void> _manifest(_Add add, CryptoPrimitives c, Uint8List mfk) async {
     'control',
   );
   mut('mf-version-2', (m, e) => m['v'] = 2, expect: 'needs_newer');
+  mut(
+    'mf-version-2-new-field',
+    (m, e) => m
+      ..['v'] = 2
+      ..['new_field'] = 1,
+    expect: 'needs_newer',
+    note: 'v is read before the key set: a newer manifest has other fields',
+  );
   mut('mf-unknown-key', (m, e) => m['x'] = 1);
   mut('mf-kind', (m, e) => m['kind'] = 'photos');
   mut('mf-file-two-entries', (m, e) {

@@ -109,7 +109,7 @@ void main() {
         1 << 30,
       );
       final cases = <Map<String, Object?>>[];
-      for (final (id, rule, sql) in _snapshotMutations) {
+      for (final (id, rule, sql, _) in _snapshotMutations) {
         cases.add({
           'id': id,
           'rule': rule,
@@ -129,40 +129,106 @@ void main() {
     final cases = (c['cases']! as List).cast<Map<String, Object?>>();
     expect(cases.length, _snapshotMutations.length);
     for (final k in cases) {
+      // The reason each case must be refused for, not just any refusal.
+      final why = _snapshotMutations.firstWhere((m) => m.$1 == k['id']).$4;
       expect(
         () => openSnapshotFile(
           sqlite: sqlite3,
           crypto: crypto,
           gz: base64.decode(k['snapshot_gz']! as String),
         ).close(),
-        throwsA(isA<SnapshotRejected>()),
+        throwsA(
+          isA<SnapshotRejected>().having(
+            (e) => e.reason,
+            'reason',
+            contains(why),
+          ),
+        ),
         reason: '${k['rule']} ${k['id']}',
       );
     }
   });
 }
 
-/// Changes of the frozen snapshot that a reader refuses.
-const _snapshotMutations = <(String, String, String)>[
+/// Changes of the frozen snapshot that a reader refuses, with the reason the
+/// core gives. After the change `state_hash` is recomputed where the tables
+/// still allow it, so that each case is refused by its own rule and not by
+/// a stale hash.
+const _snapshotMutations = <(String, String, String, String)>[
   (
     'no-rules-version',
     'SYNC-6.1-c',
     "DELETE FROM meta WHERE key = 'rules_version'",
+    'no rules_version',
   ),
-  ('extra-table', 'SYNC-6.1-d', 'CREATE TABLE extra(a INTEGER)'),
-  ('view', 'SYNC-6.1-d', 'CREATE VIEW v AS SELECT 1'),
+  (
+    'extra-table',
+    'SYNC-6.1-d',
+    'CREATE TABLE extra(a INTEGER)',
+    'unexpected table',
+  ),
+  (
+    'view',
+    'SYNC-6.1-d',
+    'CREATE VIEW v AS SELECT 1',
+    'unexpected schema object',
+  ),
   (
     'trigger',
     'SYNC-6.1-d',
     'CREATE TRIGGER t AFTER INSERT ON meta BEGIN SELECT 1; END',
+    'unexpected schema object',
   ),
-  ('extra-column', 'SYNC-6.1-d', 'ALTER TABLE nodes ADD COLUMN extra TEXT'),
-  ('missing-column', 'SYNC-6.1-d', 'ALTER TABLE nodes DROP COLUMN conflict_of'),
-  ('missing-table', 'SYNC-6.1-d', 'DROP TABLE nodes'),
+  (
+    'extra-column',
+    'SYNC-6.1-d',
+    'ALTER TABLE nodes ADD COLUMN extra TEXT',
+    'columns differ',
+  ),
+  (
+    'missing-column',
+    'SYNC-6.1-d',
+    'ALTER TABLE nodes DROP COLUMN conflict_of',
+    'columns differ',
+  ),
+  (
+    'generated-column',
+    'SYNC-6.1-d',
+    'ALTER TABLE texts ADD COLUMN g INTEGER GENERATED ALWAYS AS (idx + 1) VIRTUAL',
+    'columns differ',
+  ),
+  (
+    'reordered-columns',
+    'SYNC-6.1-d',
+    'ALTER TABLE texts RENAME TO texts_old; '
+        'CREATE TABLE texts(pack_id BLOB, object_id BLOB PRIMARY KEY, idx INTEGER); '
+        'INSERT INTO texts(object_id, pack_id, idx) '
+        'SELECT object_id, pack_id, idx FROM texts_old; '
+        'DROP TABLE texts_old',
+    'columns differ',
+  ),
+  (
+    'without-rowid',
+    'SYNC-6.1-d',
+    'ALTER TABLE synced_settings RENAME TO ss_old; '
+        'CREATE TABLE synced_settings(scope TEXT NOT NULL, key TEXT NOT NULL, '
+        'value BLOB, PRIMARY KEY (scope, key)) WITHOUT ROWID; '
+        'INSERT INTO synced_settings SELECT scope, key, value FROM ss_old; '
+        'DROP TABLE ss_old',
+    'not an ordinary rowid table',
+  ),
+  (
+    'virtual-table',
+    'SYNC-6.1-d',
+    'DROP TABLE texts; CREATE VIRTUAL TABLE texts USING fts5(object_id, pack_id, idx)',
+    'virtual table',
+  ),
+  ('missing-table', 'SYNC-6.1-d', 'DROP TABLE nodes', 'missing table'),
   (
     'real-value',
     'SYNC-6.1-d',
     'UPDATE nodes SET modified_at = 1.5 WHERE rowid = (SELECT min(rowid) FROM nodes)',
+    'REAL',
   ),
 ];
 
@@ -172,7 +238,26 @@ Uint8List _mutateDb(Uint8List db, String sql) {
   try {
     final f = File('${dir.path}/s.db')..writeAsBytesSync(db);
     final d = sqlite3.open(f.path);
-    d.execute(sql);
+    try {
+      d.execute(sql);
+    } on Object catch (e) {
+      d.close();
+      throw StateError('mutation failed: $sql: $e');
+    }
+    try {
+      final q = Sql(d);
+      final Uint8List h;
+      try {
+        h = stateHash(q, crypto);
+      } finally {
+        q.dispose();
+      }
+      d.execute("UPDATE meta SET value = ? WHERE key = 'state_hash'", [
+        cborEncode(h),
+      ]);
+    } on Object {
+      // The tables no longer allow a hash: the case is refused before it.
+    }
     d.close();
     return f.readAsBytesSync();
   } finally {

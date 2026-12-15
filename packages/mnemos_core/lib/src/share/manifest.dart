@@ -220,6 +220,13 @@ final class ShareManifest {
   /// Strict reading of the manifest CBOR (SHARE-4-a).
   static ShareManifest decodeCbor(Uint8List bytes) {
     final v = cborDecode(bytes);
+    // The version first: a newer manifest may have other fields (SHARE-4-a).
+    if (v is Map<Object?, Object?>) {
+      final version = v['v'];
+      if (version is int && version != manifestVersion) {
+        throw NeedsNewerVersionException('manifest version $version');
+      }
+    }
     final m = _Map(v, 'manifest', const {
       'v',
       'kind',

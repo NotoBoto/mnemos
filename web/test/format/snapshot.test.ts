@@ -62,6 +62,10 @@ describe('snapshot-v1-schema1-negative (SYNC-6.1-c, SYNC-6.1-d)', () => {
     'missing-column': /snap-columns/,
     'missing-table': /snap-missing-table/,
     'real-value': /sqlite-real/,
+    'generated-column': /snap-columns/,
+    'reordered-columns': /snap-columns/,
+    'without-rowid': /snap-without-rowid/,
+    'virtual-table': /snap-virtual-table/,
   };
   for (const c of V.corpusSnapshotNegative.cases) {
     it(`${c.rule} ${c.id} is refused`, () => {
