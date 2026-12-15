@@ -1,0 +1,1246 @@
+// ignore: unused_import
+import 'package:intl/intl.dart' as intl;
+
+import 'mnemos_localizations.dart';
+
+// ignore_for_file: type=lint
+
+/// The translations for English (`en`).
+class MnemosL10nEn extends MnemosL10n {
+  MnemosL10nEn([String locale = 'en']) : super(locale);
+
+  @override
+  String nDays(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count days',
+      one: '$count day',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String nHours(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count hours',
+      one: '$count hour',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String nMinutes(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count minutes',
+      one: '$count minute',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String nMonths(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count months',
+      one: '$count month',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String nSeconds(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count seconds',
+      one: '$count second',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String nFiles(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count files',
+      one: '$count file',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String nKb(int count) {
+    return '$count KB';
+  }
+
+  @override
+  String nMb(int count) {
+    return '$count MB';
+  }
+
+  @override
+  String nGb(int count) {
+    return '$count GB';
+  }
+
+  @override
+  String nMbit(int count) {
+    return '$count Mbit/s';
+  }
+
+  @override
+  String nPercent(int count) {
+    return '$count%';
+  }
+
+  @override
+  String get navPhotos => 'Photos';
+
+  @override
+  String get navFiles => 'Files';
+
+  @override
+  String get navTransfers => 'Transfers';
+
+  @override
+  String get navShared => 'Shared';
+
+  @override
+  String get navMore => 'More';
+
+  @override
+  String get navSettings => 'Settings';
+
+  @override
+  String get navFavorites => 'Favorites';
+
+  @override
+  String get navRecent => 'Recent';
+
+  @override
+  String get navPcBackup => 'PC backup';
+
+  @override
+  String get navHiddenFolder => 'Hidden folder';
+
+  @override
+  String get navTrash => 'Trash';
+
+  @override
+  String get navDeviceBackup => 'Device backup';
+
+  @override
+  String get navFreeSpace => 'Free up space';
+
+  @override
+  String get navExport => 'Export';
+
+  @override
+  String get navAbout => 'About';
+
+  @override
+  String get photosFeed => 'Feed';
+
+  @override
+  String get photosAlbums => 'Albums';
+
+  @override
+  String get photosPlaces => 'Places';
+
+  @override
+  String get photosMemories => 'Memories';
+
+  @override
+  String get sharedByMe => 'Shared by me';
+
+  @override
+  String get sharedWithMe => 'Shared with me';
+
+  @override
+  String get emptyPhotos => 'Your photos and videos will appear here';
+
+  @override
+  String get emptyFiles => 'Your files and folders will appear here';
+
+  @override
+  String get emptyTransfers => 'No uploads or downloads yet';
+
+  @override
+  String get emptyShared => 'Nothing is shared yet';
+
+  @override
+  String get emptyScreen => 'This section is coming later';
+
+  @override
+  String get dropHint => 'Drop to upload here';
+
+  @override
+  String get lostFolderName => 'Lost and found';
+
+  @override
+  String get conflictCopyLabel => 'Conflict copy';
+
+  @override
+  String conflictCopyOf(String name) {
+    return 'Conflict copy of “$name”';
+  }
+
+  @override
+  String get catAppearance => 'Appearance';
+
+  @override
+  String get catInterface => 'Interface and navigation';
+
+  @override
+  String get catPhotos => 'Photos';
+
+  @override
+  String get catPhotoBackup => 'Photo and video backup';
+
+  @override
+  String get catDeviceBackup => 'Device backup';
+
+  @override
+  String get catPcBackup => 'PC backup';
+
+  @override
+  String get catTransfer => 'Transfer and network';
+
+  @override
+  String get catStorage => 'Storage and cache';
+
+  @override
+  String get catSharing => 'Sharing';
+
+  @override
+  String get catTrash => 'Trash';
+
+  @override
+  String get catSecurity => 'Security';
+
+  @override
+  String get catProfiles => 'Profiles and Telegram';
+
+  @override
+  String get catDevices => 'Device sync';
+
+  @override
+  String get catNotifications => 'Notifications';
+
+  @override
+  String get catWindow => 'Window and system';
+
+  @override
+  String get catData => 'Data and maintenance';
+
+  @override
+  String get catEnergy => 'Energy and traffic';
+
+  @override
+  String get catDiagnostics => 'Diagnostics and updates';
+
+  @override
+  String get museMnemosyne => 'Mnemosyne';
+
+  @override
+  String get museAttrMnemosyne => 'memory, gold';
+
+  @override
+  String get museCalliope => 'Calliope';
+
+  @override
+  String get museAttrCalliope => 'epic, royal purple';
+
+  @override
+  String get museClio => 'Clio';
+
+  @override
+  String get museAttrClio => 'history, scroll sepia';
+
+  @override
+  String get museErato => 'Erato';
+
+  @override
+  String get museAttrErato => 'love poetry, rose';
+
+  @override
+  String get museEuterpe => 'Euterpe';
+
+  @override
+  String get museAttrEuterpe => 'music, heavenly flute';
+
+  @override
+  String get museMelpomene => 'Melpomene';
+
+  @override
+  String get museAttrMelpomene => 'tragedy, blood and wine';
+
+  @override
+  String get musePolyhymnia => 'Polyhymnia';
+
+  @override
+  String get museAttrPolyhymnia => 'hymns, misty veil';
+
+  @override
+  String get museTerpsichore => 'Terpsichore';
+
+  @override
+  String get museAttrTerpsichore => 'dance, sunset';
+
+  @override
+  String get museThalia => 'Thalia';
+
+  @override
+  String get museAttrThalia => 'comedy, ivy wreath';
+
+  @override
+  String get museUrania => 'Urania';
+
+  @override
+  String get museAttrUrania => 'astronomy, starry turquoise';
+
+  @override
+  String get oSystem => 'System';
+
+  @override
+  String get oLight => 'Light';
+
+  @override
+  String get oDark => 'Dark';
+
+  @override
+  String get oCompact => 'Compact';
+
+  @override
+  String get oStandard => 'Standard';
+
+  @override
+  String get oComfortable => 'Comfortable';
+
+  @override
+  String get oDmy => 'DD.MM.YYYY';
+
+  @override
+  String get oYmd => 'YYYY-MM-DD';
+
+  @override
+  String get oDecimal => 'KB = 1000 bytes';
+
+  @override
+  String get oBinary => 'KB = 1024 bytes';
+
+  @override
+  String get oList => 'List';
+
+  @override
+  String get oGrid => 'Grid';
+
+  @override
+  String get oByName => 'By name';
+
+  @override
+  String get oByDate => 'By date';
+
+  @override
+  String get oBySize => 'By size';
+
+  @override
+  String get oByType => 'By type';
+
+  @override
+  String get oAlways => 'Always';
+
+  @override
+  String get oOnButton => 'On demand';
+
+  @override
+  String get oHidden => 'Hidden';
+
+  @override
+  String get oDestructiveOnly => 'Only for deleting';
+
+  @override
+  String get oNever => 'Never';
+
+  @override
+  String get oByDay => 'By day';
+
+  @override
+  String get oByMonth => 'By month';
+
+  @override
+  String get oByYear => 'By year';
+
+  @override
+  String get oInOrder => 'In order';
+
+  @override
+  String get oRandom => 'Random';
+
+  @override
+  String get oFade => 'Fade';
+
+  @override
+  String get oSlide => 'Slide';
+
+  @override
+  String get oNoTransition => 'None';
+
+  @override
+  String get oBlur => 'Blur';
+
+  @override
+  String get oHide => 'Hide';
+
+  @override
+  String get oShowAlways => 'Always show';
+
+  @override
+  String get oWifiOnly => 'Wi-Fi only';
+
+  @override
+  String get oWifiAndMobile => 'Wi-Fi and mobile data';
+
+  @override
+  String get oGentle => 'Gentle';
+
+  @override
+  String get oNormal => 'Normal';
+
+  @override
+  String get oAsk => 'Ask';
+
+  @override
+  String get oConflictCopy => 'Keep a conflict copy';
+
+  @override
+  String get oLastWins => 'Last edit wins';
+
+  @override
+  String get oStable => 'Stable';
+
+  @override
+  String get oBeta => 'Beta';
+
+  @override
+  String get oNoLimit => 'No limit';
+
+  @override
+  String get oAnyCharge => 'Any';
+
+  @override
+  String get oManualOnly => 'Manually only';
+
+  @override
+  String get oOff => 'Off';
+
+  @override
+  String get oNeverPurge => 'Never empty';
+
+  @override
+  String get oNoExpiry => 'No expiry';
+
+  @override
+  String get oImmediately => 'Immediately';
+
+  @override
+  String get oHourly => 'Hourly';
+
+  @override
+  String get oDaily => 'Daily';
+
+  @override
+  String get oWeekly => 'Weekly';
+
+  @override
+  String get oMonthly => 'Monthly';
+
+  @override
+  String get oManual => 'Manually';
+
+  @override
+  String get sThemeMode => 'Mode';
+
+  @override
+  String get sTheme => 'Color theme';
+
+  @override
+  String get dTheme => 'Mnemosyne and the nine Muses';
+
+  @override
+  String get sDynamicColor => 'Wallpaper colors';
+
+  @override
+  String get dDynamicColor => 'Material You, Android 12 and later';
+
+  @override
+  String get sAmoled => 'Pure black background';
+
+  @override
+  String get dAmoled => 'For AMOLED screens in dark mode';
+
+  @override
+  String get sTextScale => 'Text size';
+
+  @override
+  String get dTextScale => 'On top of the system font size';
+
+  @override
+  String get sDensity => 'Interface density';
+
+  @override
+  String get sLanguage => 'Language';
+
+  @override
+  String get sDateFormat => 'Date format';
+
+  @override
+  String get sSizeUnits => 'Size units';
+
+  @override
+  String get sShowExtensions => 'Show file extensions';
+
+  @override
+  String get sAnimations => 'Animations';
+
+  @override
+  String get dAnimations =>
+      'Also turned off by the system “reduce motion” setting';
+
+  @override
+  String get sStartSection => 'Start section';
+
+  @override
+  String get sTabsLayout => 'Tab order and visibility';
+
+  @override
+  String get sFilesView => 'Default file view';
+
+  @override
+  String get sViewPerFolder => 'Remember the view per folder';
+
+  @override
+  String get sSort => 'Sorting';
+
+  @override
+  String get sFoldersFirst => 'Folders first';
+
+  @override
+  String get sPhotoColumns => 'Photo grid columns';
+
+  @override
+  String get sDetailsPanel => 'Details panel';
+
+  @override
+  String get sConfirmActions => 'Confirm actions';
+
+  @override
+  String get sFeedGrouping => 'Feed grouping';
+
+  @override
+  String get sShowNotUploaded => 'Show photos not yet uploaded';
+
+  @override
+  String get sMemories => 'Memories';
+
+  @override
+  String get sPlacesMap => 'Places map';
+
+  @override
+  String get sAutoplayVideo => 'Autoplay videos';
+
+  @override
+  String get sLivePhotos => 'Live photos';
+
+  @override
+  String get sSlideshowInterval => 'Slideshow interval';
+
+  @override
+  String get sSlideshowOrder => 'Slideshow order';
+
+  @override
+  String get sSlideshowTransition => 'Slideshow transitions';
+
+  @override
+  String get sPhotoFrame => 'Photo frame mode';
+
+  @override
+  String get sMemoryWidgetLocked => '“Memory of the day” widget while locked';
+
+  @override
+  String get dMemoryWidgetLocked => 'What to show while Mnemos is locked';
+
+  @override
+  String get sBackupEnabled => 'Back up photos and videos';
+
+  @override
+  String get sBackupFolders => 'Folders';
+
+  @override
+  String get sBackupNetwork => 'Network';
+
+  @override
+  String get sBackupMobileLimit => 'Monthly mobile data limit';
+
+  @override
+  String get sBackupChargingOnly => 'Only while charging';
+
+  @override
+  String get sBackupMinBattery => 'Minimum battery level';
+
+  @override
+  String get sBackupVideoWifiOnly => 'Videos over Wi-Fi only';
+
+  @override
+  String get sBackupMaxFile => 'File size limit';
+
+  @override
+  String get sSyncNow => 'Sync now';
+
+  @override
+  String get dSyncNow => 'Ignores the network and charging limits';
+
+  @override
+  String get sOfferTile => 'Add a quick settings tile';
+
+  @override
+  String get sDeviceBackupContacts => 'Contacts';
+
+  @override
+  String get sDeviceBackupSms => 'SMS';
+
+  @override
+  String get sDeviceBackupCalls => 'Call log';
+
+  @override
+  String get sDeviceBackupCalendar => 'Calendar';
+
+  @override
+  String get sDeviceBackupDocuments => 'Documents';
+
+  @override
+  String get sSchedule => 'Schedule';
+
+  @override
+  String get sDeviceBackupVersions => 'Versions to keep';
+
+  @override
+  String get sPcBackupFolders => 'Folders';
+
+  @override
+  String get sPcBackupExcludes => 'Exclusions';
+
+  @override
+  String get dPcBackupExcludes => 'Masks, for example *.tmp';
+
+  @override
+  String get sSendToMenu => '“Send to Mnemos” menu item';
+
+  @override
+  String get sParallelTransfers => 'Parallel transfers';
+
+  @override
+  String get dParallelTransfers => 'More is faster but risks Telegram limits';
+
+  @override
+  String get sUploadSpeedLimit => 'Upload speed limit';
+
+  @override
+  String get sDownloadSpeedLimit => 'Download speed limit';
+
+  @override
+  String get sProxy => 'Proxy';
+
+  @override
+  String get sCautionMode => 'Caution mode';
+
+  @override
+  String get dCautionMode => 'Gentle: one transfer and pauses between requests';
+
+  @override
+  String get sRetries => 'Retries on error';
+
+  @override
+  String get sDownloadFolder => 'Download folder';
+
+  @override
+  String get sAskSaveLocation => 'Ask where to save';
+
+  @override
+  String get sThumbCache => 'Thumbnail cache limit';
+
+  @override
+  String get sFileCache => 'File cache limit';
+
+  @override
+  String get sCacheLocation => 'Cache location';
+
+  @override
+  String get sOfflineFiles => 'Offline files';
+
+  @override
+  String get sClearCache => 'Clear cache';
+
+  @override
+  String get sFreeSpaceRules => '“Free up space” rules';
+
+  @override
+  String get sAutoCleanupRules => 'Auto-cleanup rules';
+
+  @override
+  String get dAutoCleanupRules => 'No rules by default';
+
+  @override
+  String get sLinkExpiry => 'Default link expiry';
+
+  @override
+  String get sOfferLinkPassword => 'Suggest a link password';
+
+  @override
+  String get sLiveFoldersDefault => 'Live folders by default';
+
+  @override
+  String get sWarnSharedFolderAdd => 'Warn when adding to a shared folder';
+
+  @override
+  String get sShowSenderName => 'Show the sender by name';
+
+  @override
+  String get sStripGeo => 'Remove location data';
+
+  @override
+  String get sRecreateShareChannel => 'Recreate the sharing channel';
+
+  @override
+  String get sReceivedMute => 'Received links: mute notifications';
+
+  @override
+  String get sReceivedArchive => 'Received links: archive the chat';
+
+  @override
+  String get sReceivedMarkRead => 'Received links: mark as read';
+
+  @override
+  String get sReceivedExcludeFolders =>
+      'Received links: exclude from unread folders';
+
+  @override
+  String get sLeaveAfterDownload => 'Leave the channel after downloading';
+
+  @override
+  String get sAskBeforeJoin => 'Ask before joining';
+
+  @override
+  String get sTrashDays => 'Keep in trash';
+
+  @override
+  String get dTrashDays => 'Shared by all devices of the storage';
+
+  @override
+  String get sLetheCaption => '“Lethe” caption';
+
+  @override
+  String get sEmptyTrash => 'Empty trash';
+
+  @override
+  String get sAppLock => 'App lock';
+
+  @override
+  String get dAppLock => 'PIN, app password, biometrics';
+
+  @override
+  String get sProfileLock => 'Profile lock';
+
+  @override
+  String get dProfileLock => 'Including strict mode with the storage password';
+
+  @override
+  String get sAutoLock => 'Auto-lock';
+
+  @override
+  String get sLockOnScreenOff => 'Lock when the screen locks';
+
+  @override
+  String get sWipeAfterFailures => 'Erase local data after failed attempts';
+
+  @override
+  String get dWipeAfterFailures =>
+      'On a PC it does not protect against someone who copied the app folder beforehand. Data in Telegram is not affected';
+
+  @override
+  String get sWipeAttempts => 'Number of attempts';
+
+  @override
+  String get sHideNamesWhenLocked =>
+      'Hide file names in notifications while locked';
+
+  @override
+  String get sSecureScreen => 'Block screenshots';
+
+  @override
+  String get dSecureScreen => 'And hide the content in recent apps';
+
+  @override
+  String get sHiddenFolder => 'Hidden folder';
+
+  @override
+  String get sPadSizes => 'File size padding';
+
+  @override
+  String get dPadSizes =>
+      'Hides exact file sizes from Telegram at the cost of extra traffic';
+
+  @override
+  String get sChangePassword => 'Change the storage password';
+
+  @override
+  String get sNewRecoveryKey => 'Create a new recovery key';
+
+  @override
+  String get dNewRecoveryKey =>
+      'The old one cannot be shown: it is not stored anywhere';
+
+  @override
+  String get sRotateMainKey => 'Change the main key';
+
+  @override
+  String get dRotateMainKey =>
+      'With full re-encryption; finishes no earlier than in ~30 days';
+
+  @override
+  String get sEndOtherSessions => 'End sessions on other devices';
+
+  @override
+  String get sProfilesList => 'Profiles';
+
+  @override
+  String get sDefaultProfile => 'Default profile';
+
+  @override
+  String get sBackupProfilePriority => 'Profile priority for backup';
+
+  @override
+  String get sAccountAndChannel => 'Account and channel';
+
+  @override
+  String get sCustomApiId => 'Own api_id';
+
+  @override
+  String get sAccountTtl => 'Account self-destruct period';
+
+  @override
+  String get dAccountTtl =>
+      'Telegram deletes an account that is not used for a long time';
+
+  @override
+  String get sMirrorAccount => 'Mirror in a second account';
+
+  @override
+  String get dMirrorAccount =>
+      'A copy of the storage in case the account is banned';
+
+  @override
+  String get sSaveFromTelegram => 'Save from Telegram';
+
+  @override
+  String get sLogOut => 'Log out';
+
+  @override
+  String get sDevicesList => 'Devices';
+
+  @override
+  String get dDevicesList => 'When each one was last online';
+
+  @override
+  String get sLostDevice => 'Lost or stolen';
+
+  @override
+  String get dLostDevice => 'Disconnect a device from the storage';
+
+  @override
+  String get sSendToDevices => '“Send to phone / PC”';
+
+  @override
+  String get sConflicts => 'Edit conflicts';
+
+  @override
+  String get dConflicts => 'When a file is changed on two devices';
+
+  @override
+  String get sSyncSettings => 'Sync settings';
+
+  @override
+  String get dSyncSettings =>
+      'Theme, language and profile settings on all devices';
+
+  @override
+  String get sNotifyBackupProgress => 'Backup progress';
+
+  @override
+  String get sNotifyDone => 'Completion';
+
+  @override
+  String get sNotifyErrors => 'Errors';
+
+  @override
+  String get sNotifyShared => 'New shared files';
+
+  @override
+  String get sQuietHours => 'Quiet hours';
+
+  @override
+  String get sQuietFrom => 'From';
+
+  @override
+  String get sQuietTo => 'To';
+
+  @override
+  String get sCloseToTray => 'Close to tray';
+
+  @override
+  String get sAutostart => 'Start with the system';
+
+  @override
+  String get sStartMinimized => 'Start minimized';
+
+  @override
+  String get sHotkeys => 'Keyboard shortcuts';
+
+  @override
+  String get dHotkeys => 'Work with any keyboard layout';
+
+  @override
+  String get sCommandPalette => 'Command palette (Ctrl+K)';
+
+  @override
+  String get sWebdav => 'Local WebDAV';
+
+  @override
+  String get dWebdav => 'Only for this computer (127.0.0.1)';
+
+  @override
+  String get sWebdavPort => 'WebDAV port';
+
+  @override
+  String get sWebdavPassword => 'WebDAV password';
+
+  @override
+  String get sExportAll => 'Export everything';
+
+  @override
+  String get sExportReminder => 'Export reminder';
+
+  @override
+  String get sIntegrityEvery => 'Integrity check';
+
+  @override
+  String get dIntegrityEvery =>
+      'Sampled, in the maintenance window (charging and Wi-Fi)';
+
+  @override
+  String get sIntegritySample => 'Check size';
+
+  @override
+  String get sRecoveryKeyReminder => 'Recovery key reminder';
+
+  @override
+  String get sRebuildIndex => 'Rebuild the index';
+
+  @override
+  String get sCompactYearly => 'Compact history once a year';
+
+  @override
+  String get dCompactYearly => 'Automatically, once all devices have caught up';
+
+  @override
+  String get sCompactNow => 'Compact history now';
+
+  @override
+  String get sDiskMirror => 'Mirror on a disk or NAS';
+
+  @override
+  String get dDiskMirror => 'An encrypted copy of the storage in a folder';
+
+  @override
+  String get sImportTakeout => 'Import from Google Takeout';
+
+  @override
+  String get sImportFolder => 'Import a folder';
+
+  @override
+  String get sActionLog => 'Action log';
+
+  @override
+  String get sStatistics => 'Statistics';
+
+  @override
+  String get sSettingsExport => 'Export settings';
+
+  @override
+  String get sSettingsImport => 'Import settings';
+
+  @override
+  String get sSettingsReset => 'Reset settings';
+
+  @override
+  String get dSettingsReset => 'Restore the default values';
+
+  @override
+  String get sAlwaysOnline => 'Always online';
+
+  @override
+  String get dAlwaysOnline => 'Instant sync at the cost of battery';
+
+  @override
+  String get sBgSyncInterval => 'Background sync interval';
+
+  @override
+  String get dBgSyncInterval =>
+      'Without “Always online” Mnemos wakes up only this often';
+
+  @override
+  String get sRoamingPause => 'Pause while roaming';
+
+  @override
+  String get sHeavyOnChargerWifi =>
+      'Heavy maintenance only on charger and Wi-Fi';
+
+  @override
+  String get dHeavyOnChargerWifi => 'Turning this off is not recommended';
+
+  @override
+  String get sCostWarnings => 'Warn about battery and data use';
+
+  @override
+  String get sResetDontAsk => 'Reset “don’t ask again”';
+
+  @override
+  String get sDiagLogSize => 'Error log size';
+
+  @override
+  String get sReportBug => 'Report a problem';
+
+  @override
+  String get dReportBug =>
+      'You will see the whole report; Mnemos sends nothing by itself';
+
+  @override
+  String get sOfferReportAfterCrash => 'Offer a report after a crash';
+
+  @override
+  String get sCheckUpdates => 'Check for updates';
+
+  @override
+  String get dCheckUpdates =>
+      'The request to GitHub reveals your IP address to GitHub';
+
+  @override
+  String get sUpdateChannel => 'Update channel';
+
+  @override
+  String get sCheckUpdatesNow => 'Check now';
+
+  @override
+  String get settingsSearch => 'Search settings';
+
+  @override
+  String get settingsNothingFound => 'Nothing found';
+
+  @override
+  String get settingsSoon => 'soon';
+
+  @override
+  String get settingsChangeFailed => 'Could not change the setting';
+
+  @override
+  String get settingsSaveFailed =>
+      'Could not save settings on this device. Changes apply until restart; the next change will try to save them again.';
+
+  @override
+  String get settingsNeedsStorage => 'Available once a storage is connected';
+
+  @override
+  String get settingsSynced => 'Synced';
+
+  @override
+  String settingsDependsOn(String name) {
+    return 'Depends on “$name”';
+  }
+
+  @override
+  String get settingsFoldersNone => 'None selected';
+
+  @override
+  String settingsFoldersCount(int count) {
+    return 'Selected: $count';
+  }
+
+  @override
+  String get settingsExportTitle => 'Export settings';
+
+  @override
+  String get settingsExportCopy => 'Copy';
+
+  @override
+  String get settingsExportSave => 'Save file';
+
+  @override
+  String get settingsExportCopied => 'Copied';
+
+  @override
+  String get settingsExportSaved => 'File saved';
+
+  @override
+  String get settingsExportNotSaved =>
+      'Could not save the file. Choose another place or copy the text';
+
+  @override
+  String get settingsImportTitle => 'Import settings';
+
+  @override
+  String get settingsImportPaste => 'Paste JSON or open a file';
+
+  @override
+  String get settingsImportOpen => 'Open file';
+
+  @override
+  String get settingsImportApply => 'Import';
+
+  @override
+  String settingsImportDone(int applied, int skipped) {
+    return 'Applied: $applied. Skipped: $skipped';
+  }
+
+  @override
+  String get settingsImportBad => 'This is not a Mnemos settings file';
+
+  @override
+  String get settingsResetTitle => 'Reset all settings?';
+
+  @override
+  String get settingsResetBody =>
+      'Settings of this device return to defaults. Synced settings also change on other devices.';
+
+  @override
+  String get settingsResetDone => 'Settings reset';
+
+  @override
+  String get settingsReset => 'Reset';
+
+  @override
+  String get cancel => 'Cancel';
+
+  @override
+  String get close => 'Close';
+
+  @override
+  String get soonMessage => 'Coming in a later version';
+
+  @override
+  String get themePickerTitle => 'Color theme';
+
+  @override
+  String get themeSelected => 'Selected';
+
+  @override
+  String get previewFolder => 'Folder';
+
+  @override
+  String get previewFile => 'Document.pdf';
+
+  @override
+  String get hotkeysTitle => 'Keyboard shortcuts';
+
+  @override
+  String get hotkeysNote =>
+      'Shortcuts work with any keyboard layout. Changing them comes in a later version.';
+
+  @override
+  String get hkGoPhotos => 'Go to Photos';
+
+  @override
+  String get hkGoFiles => 'Go to Files';
+
+  @override
+  String get hkGoTransfers => 'Go to Transfers';
+
+  @override
+  String get hkGoShared => 'Go to Shared';
+
+  @override
+  String get hkSettings => 'Open settings';
+
+  @override
+  String get hkSearch => 'Search';
+
+  @override
+  String get hkCopy => 'Copy';
+
+  @override
+  String get hkCut => 'Cut';
+
+  @override
+  String get hkPaste => 'Paste';
+
+  @override
+  String get hkSelectAll => 'Select all';
+
+  @override
+  String get hkUndo => 'Undo';
+
+  @override
+  String get hkRedo => 'Redo';
+
+  @override
+  String get aboutVersion => 'Version';
+
+  @override
+  String get aboutTagline =>
+      'Encrypted files and photos in your own Telegram channel';
+
+  @override
+  String get aboutTelegramApi => 'Mnemos uses the Telegram API';
+
+  @override
+  String get aboutNotOfficial =>
+      'An unofficial app, not affiliated with Telegram';
+
+  @override
+  String get aboutComponents => 'Components';
+
+  @override
+  String get aboutLicenses => 'Licenses';
+
+  @override
+  String get aboutLicense => 'Mnemos license: GPL-3.0';
+
+  @override
+  String aboutTapsLeft(int count) {
+    return '$count more…';
+  }
+
+  @override
+  String get componentsChecking => 'Checking…';
+
+  @override
+  String get componentsNotFound => 'not found';
+
+  @override
+  String get componentsOk => 'ok';
+
+  @override
+  String get componentsError => 'error';
+
+  @override
+  String get componentsCrypto => 'Encryption';
+
+  @override
+  String get componentsTdlibClient => 'TDLib client';
+}
