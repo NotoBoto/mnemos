@@ -582,7 +582,12 @@ Future<Map<String, Object?>> _manifest(SodiumSumo sodium) async {
         ),
       ],
     );
-    final part = await sealManifestObject(crypto: c, mfk: mfk, manifest: full);
+    final part = await sealManifestObject(
+      gzip: portableGzip,
+      crypto: c,
+      mfk: mfk,
+      manifest: full,
+    );
     return {
       'description':
           'Share manifest (SHARE-4-a): deterministic CBOR (before gzip) and '

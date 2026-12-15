@@ -2,7 +2,7 @@
 // shortest lengths, sorted map keys, no indefinite lengths, no tags, no floats,
 // no duplicate keys, nothing after the value, integers within ±(2^53 − 1).
 // Final rule: re-encoding the decoded value must give the same bytes.
-import { compareBytes, concat, fail, MAX_SAFE } from './bytes';
+import { compareBytes, fail, MAX_SAFE } from './bytes';
 
 export type CborValue = number | string | Uint8Array | boolean | null | CborValue[] | CborMap;
 
@@ -130,7 +130,7 @@ function readItem(data: Uint8Array, st: State, depth: number): CborValue {
       try {
         // Default TextDecoder drops a leading BOM, so a string with a BOM fails the
         // re-encoding check, as CRYPTO-7-a says.
-        s = new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(st.p, st.p + n));
+        s = utf8Decoder.decode(data.subarray(st.p, st.p + n));
       } catch {
         fail('cbor-utf8');
       }
@@ -180,53 +180,109 @@ function readItem(data: Uint8Array, st: State, depth: number): CborValue {
   }
 }
 
-function head(major: number, n: number): Uint8Array {
-  const m = major << 5;
-  if (n < 24) return Uint8Array.of(m | n);
-  if (n < 0x100) return Uint8Array.of(m | 24, n);
-  if (n < 0x10000) return Uint8Array.of(m | 25, n >> 8, n & 0xff);
-  if (n < 2 ** 32) return Uint8Array.of(m | 26, (n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff);
-  const hi = Math.floor(n / 2 ** 32);
-  const lo = n % 2 ** 32;
-  return Uint8Array.of(
-    m | 27,
-    (hi >>> 24) & 0xff,
-    (hi >>> 16) & 0xff,
-    (hi >>> 8) & 0xff,
-    hi & 0xff,
-    (lo >>> 24) & 0xff,
-    (lo >>> 16) & 0xff,
-    (lo >>> 8) & 0xff,
-    lo & 0xff,
-  );
+/** One decoder for every string: a new one per string costs millions of objects (SHARE-4-b). */
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
+/** Growing output buffer: one allocation per doubling, not one per item (SHARE-4-b sizes). */
+class Writer {
+  buf = new Uint8Array(64);
+  len = 0;
+
+  private room(n: number): void {
+    if (this.len + n <= this.buf.length) return;
+    let cap = this.buf.length * 2;
+    while (cap < this.len + n) cap *= 2;
+    const b = new Uint8Array(cap);
+    b.set(this.buf.subarray(0, this.len));
+    this.buf = b;
+  }
+
+  byte(x: number): void {
+    this.room(1);
+    this.buf[this.len++] = x;
+  }
+
+  bytes(b: Uint8Array): void {
+    this.room(b.length);
+    this.buf.set(b, this.len);
+    this.len += b.length;
+  }
+
+  head(major: number, n: number): void {
+    const m = major << 5;
+    if (n < 24) this.byte(m | n);
+    else if (n < 0x100) {
+      this.byte(m | 24);
+      this.byte(n);
+    } else if (n < 0x10000) {
+      this.byte(m | 25);
+      this.byte(n >> 8);
+      this.byte(n & 0xff);
+    } else if (n < 2 ** 32) {
+      this.byte(m | 26);
+      for (let s = 24; s >= 0; s -= 8) this.byte((n >>> s) & 0xff);
+    } else {
+      const hi = Math.floor(n / 2 ** 32);
+      const lo = n % 2 ** 32;
+      this.byte(m | 27);
+      for (let s = 24; s >= 0; s -= 8) this.byte((hi >>> s) & 0xff);
+      for (let s = 24; s >= 0; s -= 8) this.byte((lo >>> s) & 0xff);
+    }
+  }
+
+  result(): Uint8Array {
+    return this.buf.slice(0, this.len);
+  }
+}
+
+const textEncoder = new TextEncoder();
+
+/** Encoded text keys: map keys repeat in every entry of a manifest. */
+const keyCache = new Map<string, Uint8Array>();
+
+function encodeKey(k: CborValue): Uint8Array {
+  if (typeof k !== 'string') return encodeCbor(k);
+  let b = keyCache.get(k);
+  if (!b) {
+    b = encodeCbor(k);
+    if (keyCache.size < 4096) keyCache.set(k, b);
+  }
+  return b;
 }
 
 /** Deterministic encoding; map keys are sorted by their encoded bytes. */
 export function encodeCbor(v: CborValue): Uint8Array {
-  const out: Uint8Array[] = [];
-  enc(v, out);
-  return concat(...out);
+  const w = new Writer();
+  enc(v, w);
+  return w.result();
 }
 
-function enc(v: CborValue, out: Uint8Array[]): void {
-  if (v === null) out.push(Uint8Array.of(0xf6));
-  else if (v === false) out.push(Uint8Array.of(0xf4));
-  else if (v === true) out.push(Uint8Array.of(0xf5));
+function enc(v: CborValue, w: Writer): void {
+  if (v === null) w.byte(0xf6);
+  else if (v === false) w.byte(0xf4);
+  else if (v === true) w.byte(0xf5);
   else if (typeof v === 'number') {
     if (!Number.isSafeInteger(v)) fail('cbor-int-range', String(v));
-    out.push(v >= 0 ? head(0, v) : head(1, -1 - v));
+    if (v >= 0) w.head(0, v);
+    else w.head(1, -1 - v);
   } else if (typeof v === 'string') {
-    const b = new TextEncoder().encode(v);
-    out.push(head(3, b.length), b);
+    const b = textEncoder.encode(v);
+    w.head(3, b.length);
+    w.bytes(b);
   } else if (v instanceof Uint8Array) {
-    out.push(head(2, v.length), v);
+    w.head(2, v.length);
+    w.bytes(v);
   } else if (Array.isArray(v)) {
-    out.push(head(4, v.length));
-    for (const x of v) enc(x, out);
+    w.head(4, v.length);
+    for (const x of v) enc(x, w);
   } else {
-    const pairs = v.entries.map(([k, x]) => [encodeCbor(k), encodeCbor(x)] as const);
+    // Only the keys are encoded apart (they are small); values go straight into the buffer.
+    const pairs = v.entries.map(([k, x]) => [encodeKey(k), x] as const);
     pairs.sort((a, b) => compareBytes(a[0], b[0]));
-    out.push(head(5, pairs.length));
-    for (const [k, x] of pairs) out.push(k, x);
+    w.head(5, pairs.length);
+    for (const [k, x] of pairs) {
+      w.bytes(k);
+      enc(x, w);
+    }
   }
 }

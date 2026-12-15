@@ -219,7 +219,8 @@ final class ShareManifest {
 
   /// Strict reading of the manifest CBOR (SHARE-4-a).
   static ShareManifest decodeCbor(Uint8List bytes) {
-    final v = cborDecode(bytes);
+    // SHARE-4-b: the manifest has its own element limit.
+    final v = cborDecode(bytes, maxItems: CborLimits.maxManifestItems);
     // The version first: a newer manifest may have other fields (SHARE-4-a).
     if (v is Map<Object?, Object?>) {
       final version = v['v'];
@@ -402,8 +403,11 @@ Future<Uint8List> sealManifestObject({
   required CryptoPrimitives crypto,
   required SecureKey mfk,
   required ShareManifest manifest,
+  // Vectors pass a gzip that gives the same bytes on every platform; the
+  // default (zlib on native) may differ between systems (SYNC-4.4-z).
+  Uint8List Function(Uint8List cbor) gzip = gzipBytes,
 }) async {
-  final data = manifest.encodePlaintext();
+  final data = gzip(manifest.encodeCbor());
   final enc = ObjectEncryptor(crypto);
   final header = enc.newHeader(
     fk: mfk,

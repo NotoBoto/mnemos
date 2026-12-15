@@ -135,6 +135,9 @@ int _compareBytes(Uint8List a, Uint8List b) {
 abstract final class CborLimits {
   static const maxDepth = 16;
   static const maxItems = 100000;
+
+  /// Elements of a share manifest (SHARE-4-b): about 140 000 files.
+  static const maxManifestItems = 4000000;
 }
 
 /// Decodes exactly one deterministic CBOR value; trailing bytes, non-shortest
@@ -143,8 +146,11 @@ abstract final class CborLimits {
 ///
 /// Memory use is bounded by the input size: every declared length is checked
 /// against the remaining bytes before anything is allocated.
-Object? cborDecode(Uint8List data) {
-  final d = _Decoder(data);
+///
+/// [maxItems] is the element limit: [CborLimits.maxItems] everywhere except
+/// the share manifest (SHARE-4-b).
+Object? cborDecode(Uint8List data, {int maxItems = CborLimits.maxItems}) {
+  final d = _Decoder(data, maxItems);
   final v = d.value(0);
   if (d.pos != data.length) {
     throw const MalformedDataException('CBOR: trailing bytes');
@@ -160,9 +166,10 @@ Object? cborDecode(Uint8List data) {
 }
 
 final class _Decoder {
-  _Decoder(this.data);
+  _Decoder(this.data, this.maxItems);
 
   final Uint8List data;
+  final int maxItems;
   int pos = 0;
   int items = 0;
 
@@ -208,7 +215,7 @@ final class _Decoder {
 
   Object? value(int depth) {
     if (depth > CborLimits.maxDepth) _bad('nested too deep');
-    if (++items > CborLimits.maxItems) _bad('too many items');
+    if (++items > maxItems) _bad('too many items');
     final start = pos;
     final ib = _byte();
     final major = ib >> 5;

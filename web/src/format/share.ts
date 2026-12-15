@@ -10,6 +10,8 @@ import { MAX_OBJECT, MAX_PARTS, ObjectType, readObject } from './object';
 
 /** Largest decompressed manifest CBOR (SHARE-4-a). */
 export const MANIFEST_CBOR_MAX = 64 * 1024 * 1024;
+/** Element limit of the manifest CBOR (SHARE-4-b); 100 000 everywhere else (CRYPTO-7-a). */
+export const MANIFEST_MAX_ITEMS = 4_000_000;
 export const MANIFEST_KINDS = new Set(['file', 'files', 'folder', 'album']);
 
 export interface ManifestMedia {
@@ -121,7 +123,7 @@ function checkPath(p: string): void {
 
 /** Strict reading of the manifest CBOR (SHARE-4-a). */
 export function parseManifestCbor(cbor: Uint8Array): Manifest {
-  const raw = decodeCbor(cbor);
+  const raw = decodeCbor(cbor, { maxItems: MANIFEST_MAX_ITEMS });
   // The version first: a newer manifest may have other fields.
   if (raw instanceof CborMap) {
     const v = raw.get('v');

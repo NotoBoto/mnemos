@@ -4,7 +4,7 @@
 ///
 /// Rules covered: CRYPTO-4.3-b, CRYPTO-5.1-a, CRYPTO-5.3-b, CRYPTO-5.6-e,
 /// CRYPTO-6-a, CRYPTO-6-b, CRYPTO-6-c, CRYPTO-6-d, CRYPTO-7-a, CRYPTO-7-f,
-/// SYNC-4.2-u, SYNC-4.4-a, SHARE-4-a, SHARE-5.1-a.
+/// SYNC-4.2-u, SYNC-4.4-a, SHARE-4-a, SHARE-4-b, SHARE-5.1-a.
 library;
 
 import 'dart:convert';

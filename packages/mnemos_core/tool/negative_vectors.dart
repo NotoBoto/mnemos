@@ -16,6 +16,8 @@ library;
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart' show Deflate, getCrc32;
+
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:sodium/sodium_sumo.dart';
 
@@ -585,7 +587,7 @@ void _journal(_Add add, CryptoPrimitives c, KeyRing ring, Uint8List storageId) {
     ),
   );
   Uint8List payload(Object? rec) =>
-      padJournalPayload(gzipBytes(cborEncode(rec)));
+      padJournalPayload(portableGzip(cborEncode(rec)));
 
   void j(String id, String rule, String text, String expect, [String? note]) =>
       add(id, rule, 'journal_text', text, expect, note);
@@ -695,7 +697,7 @@ void _journal(_Add add, CryptoPrimitives c, KeyRing ring, Uint8List storageId) {
     seal(Uint8List.fromList(p)..setRange(0, 4, _u32(p.length))),
     'not_understood',
   );
-  final gz = gzipBytes(cborEncode(record([folder])));
+  final gz = portableGzip(cborEncode(record([folder])));
   j(
     'jrn-two-gzip-members',
     'SYNC-4.4-z',
@@ -1170,6 +1172,7 @@ Future<void> _manifest(_Add add, CryptoPrimitives c, Uint8List mfk) async {
   final key = c.secureCopy(mfk);
   try {
     final part = await sealManifestObject(
+      gzip: portableGzip,
       crypto: c,
       mfk: key,
       manifest: negativeBaseManifest(),
@@ -1182,6 +1185,50 @@ Future<void> _manifest(_Add add, CryptoPrimitives c, Uint8List mfk) async {
       'accepted',
       'control',
     );
+    // SHARE-4-b: exactly the element limit opens, one more is refused. The
+    // manifest is filled with empty previews (one element each); gzip makes
+    // the part a few kilobytes.
+    for (final (id, extra, expect) in [
+      ('ok-manifest-items-at-limit', 0, 'accepted'),
+      ('mfo-items-over-limit', 1, 'reject'),
+    ]) {
+      final base = negativeBaseManifest();
+      final baseItems = cborItemCount(base.toCbor());
+      final filler = CborLimits.maxManifestItems - baseItems + extra;
+      final big = ShareManifest(
+        kind: base.kind,
+        title: base.title,
+        created: base.created,
+        live: base.live,
+        allowSave: base.allowSave,
+        entries: base.entries,
+        thumbs: [
+          ...base.thumbs!,
+          for (var i = 0; i < filler; i++) Uint8List(0),
+        ],
+      );
+      if (cborItemCount(big.toCbor()) != CborLimits.maxManifestItems + extra) {
+        throw StateError('element count of $id');
+      }
+      add(
+        id,
+        'SHARE-4-b',
+        'manifest_object',
+        {
+          'mfk': _hex(mfk),
+          'part': _hex(
+            await sealManifestObject(
+              gzip: portableGzip,
+              crypto: c,
+              mfk: key,
+              manifest: big,
+            ),
+          ),
+        },
+        expect,
+        '${CborLimits.maxManifestItems + extra} CBOR elements',
+      );
+    }
     add('mfo-wrong-key', 'SHARE-4-a', 'manifest_object', {
       'mfk': _hex(_pattern(32, 90)),
       'part': _hex(part),
@@ -1197,7 +1244,7 @@ Future<void> _manifest(_Add add, CryptoPrimitives c, Uint8List mfk) async {
     // A type-1 object with the same key is not a manifest.
     final enc = ObjectEncryptor(c);
     final h = enc.newHeader(fk: key, type: ObjectType.file, padded: true);
-    final gz = negativeBaseManifest().encodePlaintext();
+    final gz = portableGzip(negativeBaseManifest().encodeCbor());
     final b = BytesBuilder(copy: false);
     await for (final p in enc.encrypt(
       fk: key,
@@ -1262,4 +1309,23 @@ void _links(_Add add) {
   ]) {
     add(id, 'SHARE-5.1-a', 'link_fragment', f, 'reject', note);
   }
+}
+
+/// gzip with the same bytes on every platform: one member, pure-Dart
+/// deflate, `mtime` 0, OS 255. The `archive` encoder uses the system zlib on
+/// native, whose output differs between Windows and Linux, and vectors are
+/// compared byte for byte in CI.
+Uint8List portableGzip(Uint8List data) {
+  final crc = getCrc32(data);
+  final n = data.length;
+  return Uint8List.fromList([
+    0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 0xff, //
+    ...Deflate(data, level: 9).getBytes(),
+    for (final x in [crc, n]) ...[
+      x & 0xff,
+      (x >> 8) & 0xff,
+      (x >> 16) & 0xff,
+      (x >> 24) & 0xff,
+    ],
+  ]);
 }
