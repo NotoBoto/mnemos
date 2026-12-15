@@ -86,7 +86,11 @@ final class Caption {
         partIndex >= partCount) {
       throw const MalformedDataException('caption: bad part numbers');
     }
-    // mtime is signed (CRYPTO-7-a): a file dated before 1970.
+    // mtime is signed (CRYPTO-7-a): a file dated before 1970; within the
+    // range every platform can show (CRYPTO-7-e).
+    if (mtime < -maxUserDateMs || mtime > maxUserDateMs) {
+      throw const MalformedDataException('caption: mtime out of range');
+    }
     if (size < 0 || size > ObjectFormat.maxObjectSize) {
       throw const MalformedDataException('caption: bad size');
     }

@@ -115,8 +115,48 @@ void main() {
       'modified_at': modified,
     });
     expect(node(-631152000000)['modified_at'], -631152000000);
-    expect(node(cborMaxInt)['modified_at'], cborMaxInt);
-    expect(() => node(cborMaxInt + 1), throwsArgumentError);
-    expect(() => node(-cborMaxInt - 1), throwsArgumentError);
+    expect(() => node(cborMaxInt), throwsArgumentError);
+  });
+
+  test('SYNC-4.4-t dates of the user within ±8.64e15 ms: the boundary is '
+      'accepted, one more is not understood; ATTACK', () {
+    Map<Object, Object?> raw(String type, Map<String, Object?> f) =>
+        KnownOp(type, f).toCbor() as Map<Object, Object?>;
+    final ok = {
+      'node_id': Uint8List(16),
+      'parent_id': null,
+      'kind': 1,
+      'name': 'граница',
+      'modified_at': 0,
+    };
+    for (final v in [maxUserDateMs, -maxUserDateMs]) {
+      final op = Op.fromCbor(raw('node.create', {...ok, 'modified_at': v}));
+      expect((op as KnownOp)['modified_at'], v);
+      final edit = Op.fromCbor(
+        raw('media.edit', {'object_id': Uint8List(16), 'taken_at': v}),
+      );
+      expect((edit as KnownOp)['taken_at'], v);
+    }
+    for (final v in [maxUserDateMs + 1, -maxUserDateMs - 1]) {
+      expect(
+        () => KnownOp('node.create', {...ok, 'modified_at': v}),
+        throwsArgumentError,
+        reason: 'a writer never writes it',
+      );
+      final forged = raw('node.create', ok)..['modified_at'] = v;
+      expect(
+        Op.fromCbor(forged),
+        isA<UnknownOp>(),
+        reason: 'not understood: read-only (SYNC-4.2-u)',
+      );
+      final forgedEdit = raw('media.edit', {
+        'object_id': Uint8List(16),
+        'taken_at': 0,
+      })..['taken_at'] = v;
+      expect(Op.fromCbor(forgedEdit), isA<UnknownOp>());
+    }
+    expect(clampUserDateMs(cborMaxInt), maxUserDateMs);
+    expect(clampUserDateMs(-cborMaxInt), -maxUserDateMs);
+    expect(clampUserDateMs(-5), -5);
   });
 }
