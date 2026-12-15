@@ -5,6 +5,8 @@
 /// the diagnostic log scrubber before it is written (INVARIANTS.md #25).
 library;
 
+import 'channel_check.dart';
+
 /// Base class of every backend error.
 sealed class ChannelException implements Exception {
   const ChannelException(this.message);
@@ -46,6 +48,17 @@ final class NetworkError extends ChannelException {
 final class ChannelError extends ChannelException {
   const ChannelError(this.code, String message) : super(message);
   final int code;
+}
+
+/// SYNC-13-b: the channel is not fit for writes (auto-delete, protected
+/// content, missing rights). Refused on the device without a request;
+/// reading goes on. Not an account problem: there is no probe, the next
+/// check without problems lifts it.
+final class ChannelUnfit extends ChannelException {
+  ChannelUnfit(List<ChannelProblem> problems)
+    : problems = List.unmodifiable(problems),
+      super('channel unfit: ${problems.map((p) => p.name).join(', ')}');
+  final List<ChannelProblem> problems;
 }
 
 // ======================================================= account problems

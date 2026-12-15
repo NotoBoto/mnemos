@@ -15,6 +15,7 @@ import 'package:sqlite3/common.dart';
 
 import '../backend/account_status.dart';
 import '../backend/channel_backend.dart';
+import '../backend/channel_check.dart';
 import '../backend/channel_errors.dart';
 import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
@@ -143,6 +144,19 @@ final class AccountStateChanged extends HostEvent {
   const AccountStateChanged(super.profile, this.status, {this.appealLink});
   final AccountStatus status;
   final String? appealLink;
+}
+
+/// SYNC-13-b: the storage channel's problems changed; empty: it is fit
+/// again and held writes go out. [isOwner] false: a foreign channel (the
+/// interface warns that its owner can delete it).
+final class ChannelCheckChanged extends HostEvent {
+  const ChannelCheckChanged(
+    super.profile,
+    this.problems, {
+    this.isOwner = true,
+  });
+  final List<ChannelProblem> problems;
+  final bool isOwner;
 }
 
 /// An error the UI should show; [kind] is a short machine word, never
@@ -519,6 +533,16 @@ final class Profile {
     if (now == AccountStatus.ok && !_closed) _spawn('lifted', sync);
   }
 
+  void _channelChanged() {
+    final c = guard.channelCheck;
+    log?.warning('channel check', {
+      'problems': SafeText(c.problems.map((p) => p.name).join(',')),
+    });
+    host._emit(ChannelCheckChanged(id, c.problems, isOwner: c.isOwner));
+    // Fixed: held records go out now.
+    if (!guard.channelHeld && !_closed) _spawn('channel fixed', sync);
+  }
+
   void _start() {
     // SYNC-13-c: a restriction seen before is kept (locally only); the UI
     // learns it again on every opening.
@@ -526,7 +550,11 @@ final class Profile {
       ..restore(engine.sql.local('account_state'))
       ..onChanged = _accountChanged
       ..onSaved = _saveAccount
+      ..onChannelChanged = _channelChanged
       ..listen();
+    // SYNC-13-b: the channel is checked on every opening and on every
+    // change of its settings.
+    _spawn('channel check', guard.checkChannel);
     _saveAccount();
     if (guard.status != AccountStatus.ok) {
       host._emit(
@@ -579,7 +607,7 @@ final class Profile {
     try {
       await sync();
       if (_outdated || engine.behindEpoch) return false;
-      if (guard.status != AccountStatus.ok) return false; // SYNC-13-c
+      if (guard.writesHeld) return false; // SYNC-13-b, SYNC-13-c
       final ok = await _withoutLive(compaction.start);
       await flush();
       return ok;
@@ -622,7 +650,9 @@ final class Profile {
       (e, s) {
         // SYNC-13-c: account problems reach the UI as AccountStateChanged
         // (sent by the guard once); a held write is not an error.
-        if (e is AccountProblem) return;
+        // SYNC-13-b: so is a write held by an unfit channel
+        // (ChannelCheckChanged tells the UI).
+        if (e is AccountProblem || e is ChannelUnfit) return;
         log?.error('task failed', e, s, {'task': SafeText(what)});
         host._emit(HostError(id, _errorKind(e)));
       },
@@ -720,6 +750,8 @@ final class Profile {
         await _resolveRotation();
       } on AccountProblem {
         // SYNC-13-c: the pin waits for the next probe; still remembered.
+      } on ChannelUnfit {
+        // SYNC-13-b: the same until the channel is fixed.
       }
     }
     _askPassword();
@@ -1457,6 +1489,8 @@ final class Profile {
       return await _pushOneNow();
     } on AccountProblem {
       return false;
+    } on ChannelUnfit {
+      return false; // SYNC-13-b
     }
   }
 
@@ -1534,7 +1568,7 @@ final class Profile {
     _flushTimer?.cancel();
     _flushTimer = null;
     await sync();
-    if (guard.status != AccountStatus.ok && engine.pendingOps().isNotEmpty) {
+    if (guard.writesHeld && engine.pendingOps().isNotEmpty) {
       throw guard.heldError();
     }
   }
@@ -1616,7 +1650,7 @@ final class Profile {
     _activeTasks++;
     try {
       var n = 0;
-      if (guard.status.restricted && guard.probeDue) {
+      if (guard.status.restricted && guard.probeDue && !guard.channelHeld) {
         if (await transfers.runProbeUpload()) n++;
       }
       n += await transfers.runAll(uploads: guard.mayWrite);
@@ -1624,6 +1658,8 @@ final class Profile {
         await flush();
       } on AccountProblem {
         // Held records wait for the next probe (SYNC-13-c).
+      } on ChannelUnfit {
+        // ...or for the channel to be fixed (SYNC-13-b).
       }
       return n;
     } finally {
@@ -1781,7 +1817,7 @@ final class Profile {
       if (_outdated ||
           engine.behindEpoch ||
           engine.writesBlocked ||
-          guard.status != AccountStatus.ok) {
+          guard.writesHeld) {
         return const [];
       }
       final ops = await maintenance.run(_nowSeconds);
@@ -2005,7 +2041,7 @@ final class Profile {
   Future<void> snapshotNow() async {
     await sync();
     if (engine.writesBlocked) throw StateError('the profile cannot write now');
-    if (guard.status != AccountStatus.ok) throw guard.heldError(); // 13-c
+    if (guard.writesHeld) throw guard.heldError(); // SYNC-13-b, 13-c
     await snapshots.publish();
     await flush();
   }

@@ -11,6 +11,7 @@ import 'dart:typed_data';
 import '../sync/engine.dart' show ChannelMessage;
 import 'account_status.dart';
 import 'channel_backend.dart';
+import 'channel_check.dart';
 import 'channel_errors.dart';
 import 'storage_channel.dart';
 
@@ -24,7 +25,11 @@ final class _Fault {
 }
 
 class InMemoryChannelBackend
-    implements ChannelBackend, AccountSessions, AccountStatusSource {
+    implements
+        ChannelBackend,
+        AccountSessions,
+        AccountStatusSource,
+        ChannelCheckSource {
   InMemoryChannelBackend({Random? random, this.chatId = -1001})
     : rnd = random ?? Random(1);
 
@@ -211,6 +216,36 @@ class InMemoryChannelBackend
   /// The account is banned or deleted.
   void deleteAccount() => accountGone = true;
 
+  // ============================================ channel checks (13-b)
+
+  /// What Telegram says about the channel (SYNC-13-b). Shared by [reopen].
+  ChannelCheck check = ChannelCheck.fine;
+
+  final StreamController<ChannelCheck> _checks = StreamController.broadcast(
+    sync: true,
+  );
+
+  @override
+  Stream<ChannelCheck> get channelChecks => _checks.stream;
+
+  /// While set, [checkChannel] answers only after it completes (tests of
+  /// writes racing the first check).
+  Future<void>? checkGate;
+
+  @override
+  Future<ChannelCheck> checkChannel() async {
+    await _request('checkChannel');
+    await checkGate;
+    return check;
+  }
+
+  /// The owner changes the channel's settings or the account's rights;
+  /// with [signal] the client is told (like TDLib's `updateChat…`).
+  void setCheck(ChannelCheck c, {bool signal = true}) {
+    check = c;
+    if (signal) _checks.add(c);
+  }
+
   /// Latency, connection and scripted faults of one request.
   Future<void> _request(String op) async {
     calls[op] = (calls[op] ?? 0) + 1;
@@ -293,6 +328,7 @@ class InMemoryChannelBackend
   @override
   Future<void> setPinned(int msgId, {required bool pinned}) async {
     await _request('pin');
+    if (!check.canPin) throw const ChannelError(400, 'CHAT_ADMIN_REQUIRED');
     if (pinned) {
       if (byId(msgId) == null) throw const ChannelNotFound('no message');
       this.pinned.add(msgId);
@@ -472,6 +508,7 @@ class InMemoryChannelBackend
     _closed = true;
     await _new.close();
     await _signals.close();
+    await _checks.close();
   }
 
   /// Opens the channel again after [close] (a new client in the same
@@ -481,7 +518,8 @@ class InMemoryChannelBackend
       ..clock = clock
       ..lastId = lastId
       ..restriction = restriction
-      ..accountGone = accountGone;
+      ..accountGone = accountGone
+      ..check = check;
     b.messages.addAll(messages);
     b.documents.addAll(documents);
     b.pinned.addAll(pinned);
