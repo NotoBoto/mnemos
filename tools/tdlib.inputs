@@ -1,13 +1,11 @@
-# Build inputs of the archives in release tdlib-b04fce4 (tools/tdlib.sha256): <target> <id>.
+# Build inputs of the archives in release tdlib-b04fce4-r2 (tools/tdlib.sha256): <target> <id>.
 # The id is tools/tdlib/inputs.sh <target>; CI takes an archive from the release only when
 # it matches (tools/tdlib/from-release.sh). Update together with tools/tdlib.sha256.
-# The ids were recomputed when inputs.sh began to cover deps.sh, package.sh, runners.txt and
-# the licenses: those files hold the same commands, runners and license texts that built the
-# release at cee9aeb (moved out of the workflow unchanged), so the archives still match.
-# "release <tag>" names the pre-release; a new release always gets a new tag.
-release tdlib-b04fce4
-android d0a4f2590f139e1d24de5355933e4a3ec6e6436e2084d797f7bd3e32aa2a17f0
-apple cd9ad26d1a4849fd1e6fc8043df21b0f400bd648fad6e3e8e43e307631b2637a
-linux 1c5fcd232fc159ca90390a181c8d5ad63503c68d0c00c5ec12118ee2533f4318
-web 473faca6c669e19862b7993abc60a20f842c4065dcc2745e0d7fb6df33ded761
-windows 0a803cd1f18481494eb2a53500c41710f89214defa16a55f14ef5cd94cb0814d
+# "release <tag>" names the pre-release; a new release always gets a new tag
+# (r2: Android and web rebuilt with OpenSSL 3.5.10, so every target got new ids).
+release tdlib-b04fce4-r2
+android a213969071c22644d4304880b8280665f59a82a574cf0d8453848993338da602
+apple daa9c88461842669fec7c4e6eb3c64542289b69b5aaf6b6c610dc3c18c6b7b00
+linux 44f8ff2329aa03a878d0c971e39e69e10244d56a88ed0203ca4a5c87026fdf28
+web 650d374b9c745e15c0f16b91e04438c4ec5da8805d749fcdef27e4f3e9d18242
+windows e3beda6c7e695efab111d13fea2892c316df05152491a62893862b9ee048a35a
