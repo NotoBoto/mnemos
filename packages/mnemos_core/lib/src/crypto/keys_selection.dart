@@ -74,6 +74,29 @@ Uint8List keysFileHash(CryptoPrimitives crypto, Uint8List bytes) =>
   return best;
 }
 
+/// CRYPTO-4.3-f: every candidate that parses, best first by the order of
+/// CRYPTO-4.3-c item 2. Not filtered by `storage_id` at login: the storage
+/// is the one of the file that opens (a planted file of another storage
+/// with a huge version must not hide the real ones).
+List<(KeysCandidate, KeysFile)> orderKeysCandidates(
+  List<KeysCandidate> candidates,
+) {
+  final parsed = <(KeysCandidate, KeysFile)>[];
+  for (final c in candidates) {
+    try {
+      parsed.add((c, KeysFile.parse(c.bytes)));
+    } on MnemosCryptoException {
+      continue;
+    }
+  }
+  parsed.sort((x, y) {
+    if (_better(x.$1, x.$2, y.$1, y.$2)) return -1;
+    if (_better(y.$1, y.$2, x.$1, x.$2)) return 1;
+    return 0;
+  });
+  return parsed;
+}
+
 bool _better(KeysCandidate c, KeysFile f, KeysCandidate bc, KeysFile bf) {
   if (f.currentKeyVersion != bf.currentKeyVersion) {
     return f.currentKeyVersion > bf.currentKeyVersion;
@@ -107,14 +130,32 @@ KeysDecision decideKeysAcceptance({
   required KeysFile main,
   required AcceptedKeys? accepted,
   required Uint8List? latestAnnouncedHash,
+}) => decideKeysAcceptanceOf(
+  crypto: crypto,
+  main: AcceptedKeys(
+    hash: keysFileHash(crypto, mainBytes),
+    keyVersion: main.currentKeyVersion,
+  ),
+  accepted: accepted,
+  latestAnnouncedHash: latestAnnouncedHash,
+);
+
+/// [decideKeysAcceptance] by the hash and `current_key_version` of the main
+/// file (the device keeps no bytes of the file it logged in with).
+KeysDecision decideKeysAcceptanceOf({
+  required CryptoPrimitives crypto,
+  required AcceptedKeys main,
+  required AcceptedKeys? accepted,
+  required Uint8List? latestAnnouncedHash,
 }) {
-  final hash = keysFileHash(crypto, mainBytes);
-  if (accepted != null && main.currentKeyVersion < accepted.keyVersion) {
+  final hash = main.hash;
+  final mainVersion = main.keyVersion;
+  if (accepted != null && mainVersion < accepted.keyVersion) {
     return KeysDecision.rejectRollback;
   }
   final sameAsAccepted =
       accepted != null &&
-      main.currentKeyVersion == accepted.keyVersion &&
+      mainVersion == accepted.keyVersion &&
       crypto.constantTimeEquals(hash, accepted.hash);
   if (latestAnnouncedHash != null) {
     if (crypto.constantTimeEquals(hash, latestAnnouncedHash)) {

@@ -55,6 +55,10 @@ class InMemoryChannelBackend implements ChannelBackend, AccountSessions {
   /// While false, every request fails with [NetworkError] (no connection).
   bool online = true;
 
+  /// Whether posted messages reach [newMessages] (tests: a device that
+  /// misses the live stream and reads history only).
+  bool liveEvents = true;
+
   /// Bytes sent and received through documents (for traffic tests).
   int bytesSent = 0;
   int bytesReceived = 0;
@@ -118,7 +122,7 @@ class InMemoryChannelBackend implements ChannelBackend, AccountSessions {
     );
     messages.add(m);
     if (bytes != null) documents[id] = bytes;
-    if (online && !_closed) _new.add(_entry(m));
+    if (online && liveEvents && !_closed) _new.add(_entry(m));
     return id;
   }
 

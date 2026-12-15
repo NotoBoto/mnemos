@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import '../backend/channel_backend.dart';
 import '../backend/storage_channel.dart';
+import '../crypto/envelope.dart';
 import '../crypto/errors.dart';
 import '../crypto/key_hierarchy.dart';
 import '../crypto/keys_file.dart';
@@ -35,16 +36,37 @@ final class OpenedStorage {
   final RecoveryKey? recoveryKey;
 }
 
+/// SYNC-13-a: a message Mnemos writes (a journal record, a part or block
+/// with its caption, `keys.bin`, the notice). Telegram service messages
+/// ("channel created", a new title or photo) and other foreign messages are
+/// not.
+bool isMnemosMessage(ChannelEntry e) {
+  final text = e.text;
+  final name = e.fileName;
+  final caption = e.caption;
+  return (text != null &&
+          (text.startsWith(EnvelopeFormat.journalPrefix) ||
+              text.startsWith(EnvelopeFormat.captionPrefix) ||
+              text == storageNotice)) ||
+      name == keysFileName ||
+      (name != null && name.endsWith('.mnm')) ||
+      (caption != null && caption.startsWith(EnvelopeFormat.captionPrefix));
+}
+
 /// Creates a storage in an empty channel: `keys.bin` (pinned) and the
-/// notice (pinned first).
+/// notice (pinned first). Empty means without Mnemos messages (SYNC-13-a):
+/// the "channel created" service message of Telegram, or a channel the user
+/// made in the official app, is fine. Throws [StateError] otherwise.
 Future<OpenedStorage> createStorage({
   required CryptoPrimitives crypto,
   required ChannelBackend channel,
   required Uint8List password,
   KeysService? keysService,
 }) async {
-  if ((await channel.history(limit: 1)).isNotEmpty) {
-    throw StateError('the channel is not empty');
+  await for (final e in readWholeChannel(channel)) {
+    if (isMnemosMessage(e)) {
+      throw StateError('the channel already holds Mnemos data');
+    }
   }
   final ks = keysService ?? KeysService(crypto);
   final s = ks.create(password);
@@ -61,11 +83,26 @@ Future<OpenedStorage> createStorage({
   );
 }
 
+/// Largest `keys.bin` worth downloading: the header and MAC (233 bytes)
+/// plus 1000 `old_keys` entries of 76 bytes (CRYPTO-4.3-b, CRYPTO-4.3-f).
+const int maxKeysFileBytes = 233 + 76 * 1000;
+
+/// CRYPTO-4.3-f: at most this many candidates are tried at login (each
+/// costs one Argon2id); planted files cannot make a login endless.
+const int maxKeysAttempts = 16;
+
 /// Opens an existing storage with the [password] or the [recoveryKey]
-/// (exactly one): the main pinned `keys.bin` (CRYPTO-4.3-c). Throws
-/// [WrongPasswordException] for a wrong password, [WrongRecoveryKeyException]
-/// for a wrong recovery key and [StateError]
-/// when the channel holds no storage.
+/// (exactly one), CRYPTO-4.3-f: candidates are the pinned `keys.bin`
+/// copies, then (if none of them opens) the copies found in the history of
+/// the channel, each at most [maxKeysFileBytes] (the size is known before
+/// the download). They are tried in the order of CRYPTO-4.3-c item 2; the
+/// first that opens and passes `keys_mac` is used, so a planted file that
+/// does not open does not look like a wrong password. Whether the file is
+/// legitimate is decided after the journal is read ([decideKeysAcceptance]).
+///
+/// Throws [WrongPasswordException] or [WrongRecoveryKeyException] when no
+/// candidate opens with it, and [StateError] when the channel holds no
+/// storage.
 Future<OpenedStorage> openStorage({
   required CryptoPrimitives crypto,
   required ChannelBackend channel,
@@ -76,7 +113,48 @@ Future<OpenedStorage> openStorage({
   if ((password == null) == (recoveryKey == null)) {
     throw ArgumentError('either a password or a recovery key');
   }
-  final candidates = <KeysCandidate>[];
+  final ks = keysService ?? KeysService(crypto);
+  final tried = <int>{};
+  MnemosCryptoException? failure;
+
+  Future<KeysCandidate?> candidate(
+    ChannelEntry e, {
+    required bool pinned,
+  }) async {
+    if (e.fileName != keysFileName || !tried.add(e.id)) return null;
+    if (await channel.documentSize(e.id) > maxKeysFileBytes) return null;
+    return KeysCandidate(
+      bytes: await channel.downloadDocument(e.id),
+      messageId: e.id,
+      pinned: pinned,
+    );
+  }
+
+  var attempts = 0;
+  OpenedStorage? tryOpen(List<KeysCandidate> found) {
+    for (final (c, file) in orderKeysCandidates(found)) {
+      if (attempts++ >= maxKeysAttempts) return null;
+      try {
+        final ring = password != null
+            ? ks.openWithPassword(file, password)
+            : ks.openWithRecoveryKey(file, recoveryKey!);
+        return OpenedStorage(
+          file.storageId,
+          ring,
+          keysFileHash(crypto, c.bytes),
+        );
+      } on MnemosCryptoException catch (e) {
+        // A wrong password is reported over a damaged or planted file.
+        if (failure is! WrongPasswordException &&
+            failure is! WrongRecoveryKeyException) {
+          failure = e;
+        }
+      }
+    }
+    return null;
+  }
+
+  final pinnedFound = <KeysCandidate>[];
   final pinned = await channel.pinnedMessages();
   for (var i = 0; i < pinned.length; i += StorageChannel.batch) {
     final ids = pinned.sublist(
@@ -86,33 +164,26 @@ Future<OpenedStorage> openStorage({
           : pinned.length,
     );
     for (final e in await channel.getMessages(ids)) {
-      if (e == null || e.fileName != keysFileName) continue;
-      candidates.add(
-        KeysCandidate(
-          bytes: await channel.downloadDocument(e.id),
-          messageId: e.id,
-          pinned: true,
-        ),
-      );
+      if (e == null) continue;
+      final c = await candidate(e, pinned: true);
+      if (c != null) pinnedFound.add(c);
     }
   }
-  if (candidates.isEmpty) throw StateError('no keys.bin in the channel');
-  // The storage id comes from the newest pinned file that parses.
-  Uint8List? storageId;
-  for (final c in candidates.reversed) {
-    try {
-      storageId = KeysFile.parse(c.bytes).storageId;
-      break;
-    } on MnemosCryptoException {
-      continue;
-    }
+  final fromPinned = tryOpen(pinnedFound);
+  if (fromPinned != null) return fromPinned;
+
+  // Pinned copies were tried already; newest copies first on a tie.
+  final history = <KeysCandidate>[];
+  await for (final e in readWholeChannel(channel)) {
+    final c = await candidate(e, pinned: false);
+    if (c != null) history.add(c);
   }
-  if (storageId == null) throw StateError('no readable keys.bin');
-  final main = chooseMainKeys(candidates, storageId);
-  if (main == null) throw StateError('no readable keys.bin');
-  final ks = keysService ?? KeysService(crypto);
-  final ring = password != null
-      ? ks.openWithPassword(main.$2, password)
-      : ks.openWithRecoveryKey(main.$2, recoveryKey!);
-  return OpenedStorage(storageId, ring, keysFileHash(crypto, main.$1.bytes));
+  final fromHistory = tryOpen(history);
+  if (fromHistory != null) return fromHistory;
+  if (history.isEmpty && pinnedFound.isEmpty) {
+    throw StateError('no keys.bin in the channel');
+  }
+  final f = failure;
+  if (f is WrongPasswordException || f is WrongRecoveryKeyException) throw f!;
+  throw StateError('no readable keys.bin');
 }

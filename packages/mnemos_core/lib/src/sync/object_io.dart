@@ -177,7 +177,7 @@ Future<List<UploadedPart>> sendObjectParts({
       partIndex: i,
       partCount: files.length,
       size: size,
-      mtime: mtimeMs < 0 ? 0 : mtimeMs,
+      mtime: mtimeMs,
       mime: mime,
       partHash: h,
       fk: fk,

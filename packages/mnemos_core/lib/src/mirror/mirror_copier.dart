@@ -205,7 +205,7 @@ final class MirrorCopier {
               : MirrorKind.service,
         );
         take.add(true);
-      } else if (part != null) {
+      } else if (part != null && _authenticPart(e, part)) {
         kinds.add(MirrorKind.part);
         final hex = part.$1;
         var keep = decided[hex] ?? _previousDecision(hex);
@@ -216,6 +216,12 @@ final class MirrorCopier {
         }
         decided[hex] = keep;
         take.add(keep);
+      } else if (part != null) {
+        // A document named like a part that is not one (review B4): not
+        // copied, so it can never replace a real copy in the mirror.
+        parts[parts.length - 1] = null;
+        kinds.add(MirrorKind.service);
+        take.add(false);
       } else {
         kinds.add(MirrorKind.service);
         // A Telegram service message (no text, no document): nothing to
@@ -284,6 +290,24 @@ final class MirrorCopier {
           ],
         );
       }
+      // SYNC-7.4-b (review C4): the blocks each copied record refers to,
+      // so the removal keeps those a record at or after the history start
+      // still needs (journal_blocks lacks records before a loaded snapshot).
+      for (final e in page) {
+        final text = e.text;
+        if (text == null || !text.startsWith(EnvelopeFormat.journalPrefix)) {
+          continue;
+        }
+        final ref = engine.blockRefOf(text);
+        if (ref == null) continue;
+        for (final m in ref.partMsgIds) {
+          _sql.exec(
+            'INSERT OR IGNORE INTO mirror_blocks(mirror_id, record_msg, '
+            'part_msg) VALUES (?, ?, ?)',
+            [mirrorId, e.id, m],
+          );
+        }
+      }
       // SYNC-12.1-b: the position moves only after the copies and their
       // map batch are stored.
       _setState('upto', page.last.id);
@@ -291,6 +315,28 @@ final class MirrorCopier {
       _setState('bytes', bytes);
     });
     return (toCopy.length, page.length - toCopy.length);
+  }
+
+  /// SYNC-12.1-b / 12.3-a (review B4): a document is copied as a part only
+  /// when it is one: its message is a part of that object by the index, or
+  /// (object not in the index yet: an own upload going on, an orphan) its
+  /// caption is authentic and names the same object and part.
+  bool _authenticPart(ChannelEntry e, (String, int) part) {
+    final o = _sql.one('SELECT part_msg_ids FROM objects WHERE object_id = ?', [
+      hexDecode(part.$1),
+    ]);
+    if (o != null) {
+      final ids = (cborDecode(o['part_msg_ids']! as Uint8List)! as List)
+          .cast<int>();
+      return part.$2 < ids.length && ids[part.$2] == e.id;
+    }
+    final c = openPartCaption(
+      crypto: engine.crypto,
+      keys: engine.keys,
+      entry: e,
+      minKeyVersion: engine.minKeyVersionAt(e.id),
+    )?.caption;
+    return c != null && hexOf(c.objectId) == part.$1 && c.partIndex == part.$2;
   }
 
   /// The earlier decision for an object whose first parts were in an
@@ -392,6 +438,11 @@ final class MirrorCopier {
     ];
     final start = _sql.meta('history_start_msg') as int?;
     if (start != null) {
+      // Block references of records before the start protect nothing now.
+      _sql.exec(
+        'DELETE FROM mirror_blocks WHERE mirror_id = ? AND record_msg < ?',
+        [mirrorId, start],
+      );
       // As compaction (5.7): the journal before the history start; block
       // parts before it unless a record at or after it still uses them.
       rows.addAll(
@@ -399,8 +450,17 @@ final class MirrorCopier {
           'SELECT orig_msg, loc FROM mirror_entries WHERE mirror_id = ? AND '
           'removed = 0 AND loc IS NOT NULL AND orig_msg < ? AND (kind = 2 '
           'OR (obj_type = ? AND orig_msg NOT IN (SELECT part_msg FROM '
-          'journal_blocks WHERE record_msg >= ?)))',
-          [mirrorId, start, ObjectType.journalBlock.code, start],
+          'journal_blocks WHERE record_msg >= ?) AND orig_msg NOT IN (SELECT '
+          'part_msg FROM mirror_blocks WHERE mirror_id = ? AND record_msg >= '
+          '?)))',
+          [
+            mirrorId,
+            start,
+            ObjectType.journalBlock.code,
+            start,
+            mirrorId,
+            start,
+          ],
         ),
       );
       // Snapshots older than S of the last compaction, found by the type

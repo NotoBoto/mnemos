@@ -154,7 +154,9 @@ final class CompactionService {
     final upto = engine.sql.meta('history_start_msg') as int?;
     if (at == null || upto == null || !devicesCaughtUp) return 0;
     final s = snapshots.compactionSnapshot;
-    // Blocks referenced by records at or after upto stay.
+    // SYNC-7.4-b (review C4): blocks referenced by records at or after upto
+    // stay. They are read from the channel itself: a device that joined
+    // from a snapshot does not know the blocks of records before it.
     final keepBlocks = {
       for (final r in engine.sql.select(
         'SELECT part_msg FROM journal_blocks WHERE record_msg >= ?',
@@ -168,16 +170,22 @@ final class CompactionService {
         [upto],
       ))
         r['part_msg']! as int,
-    }.difference(keepBlocks);
-    final delete = <int>[];
+    };
+    final candidates = <int>[];
     await for (final e in readWholeChannel(channel)) {
-      if (e.id >= upto) break;
       final text = e.text;
-      if (text != null && text.startsWith(EnvelopeFormat.journalPrefix)) {
-        delete.add(e.id);
-      } else if (oldBlocks.contains(e.id)) {
-        delete.add(e.id);
-      } else if (!keepBlocks.contains(e.id) && e.fileName != null) {
+      final isRecord =
+          text != null && text.startsWith(EnvelopeFormat.journalPrefix);
+      if (e.id >= upto) {
+        if (isRecord) {
+          final ref = engine.blockRefOf(text);
+          if (ref != null) keepBlocks.addAll(ref.partMsgIds);
+        }
+        continue;
+      }
+      if (isRecord || oldBlocks.contains(e.id)) {
+        candidates.add(e.id);
+      } else if (e.fileName != null) {
         // Block parts this device never saw used (it joined later): known
         // by their caption type.
         final c = openPartCaption(
@@ -186,9 +194,13 @@ final class CompactionService {
           entry: e,
           minKeyVersion: engine.minKeyVersionAt(e.id),
         );
-        if (c?.caption.type == ObjectType.journalBlock) delete.add(e.id);
+        if (c?.caption.type == ObjectType.journalBlock) candidates.add(e.id);
       }
     }
+    final delete = [
+      for (final id in candidates)
+        if (!keepBlocks.contains(id)) id,
+    ];
     // Snapshots other than S (any position). If this device does not know
     // S (it did not apply the compaction itself), none is deleted.
     final snapMsgs = <int>[];

@@ -1,5 +1,6 @@
 /// Caption plaintext of an object part (CRYPTO_SPEC.md, section 7): CBOR
-/// with short keys, 700-byte budget, path truncated from the start.
+/// with short keys, 696-byte budget (CRYPTO-7-d), path truncated from the
+/// start.
 library;
 
 import 'dart:convert';
@@ -85,8 +86,13 @@ final class Caption {
         partIndex >= partCount) {
       throw const MalformedDataException('caption: bad part numbers');
     }
-    if (size < 0 || size > ObjectFormat.maxObjectSize || mtime < 0) {
-      throw const MalformedDataException('caption: bad size or mtime');
+    // mtime is signed (CRYPTO-7-a): a file dated before 1970; within the
+    // range every platform can show (CRYPTO-7-e).
+    if (mtime < -maxUserDateMs || mtime > maxUserDateMs) {
+      throw const MalformedDataException('caption: mtime out of range');
+    }
+    if (size < 0 || size > ObjectFormat.maxObjectSize) {
+      throw const MalformedDataException('caption: bad size');
     }
     if (pathTruncated && path == null) {
       throw const MalformedDataException('caption: truncated without path');
@@ -112,7 +118,8 @@ final class Caption {
     };
   }
 
-  /// Deterministic CBOR within the 700-byte budget (CRYPTO-7-a, CRYPTO-7-b). If the
+  /// Deterministic CBOR within the 696-byte budget (CRYPTO-7-a, CRYPTO-7-b,
+  /// CRYPTO-7-d). If the
   /// path does not fit, it is cut FROM THE START at a code-point boundary and
   /// `pt = true` is set.
   Uint8List encode() {

@@ -11,6 +11,7 @@ library;
 import 'dart:typed_data';
 
 import '../crypto/bytes.dart' show bytesEqual;
+import '../format/cbor.dart' show cborMaxInt, maxUserDateMs;
 
 /// Field kinds of the schema.
 enum FieldKind {
@@ -101,7 +102,20 @@ Field _text(
 Field _bool(String n, {bool opt = false}) =>
     Field(n, FieldKind.boolean, optional: opt);
 
-const _signedMax = 0x7fffffffffffffff;
+const _signedMax = cborMaxInt;
+
+/// Dates of the user (taken, modified) in ms since 1970 are signed: a file
+/// dated before 1970 keeps its date (INDEX_SYNC_SPEC.md 4.4, changed
+/// 15.12.2026 by the stage 2 review), within ±[maxUserDateMs]
+/// (SYNC-4.4-t): beyond it the operation is not understood.
+Field _date(String n, {bool opt = false, bool nul = false}) => Field(
+  n,
+  FieldKind.any,
+  optional: opt,
+  nullable: nul,
+  min: -maxUserDateMs,
+  max: maxUserDateMs,
+);
 
 /// Latitude/longitude in degrees × 10^7 are signed (section 3.1 note).
 Field _coord(String n, int limit, {bool opt = true, bool nul = false}) => Field(
@@ -114,7 +128,7 @@ Field _coord(String n, int limit, {bool opt = true, bool nul = false}) => Field(
 );
 
 final _mediaFields = <Field>[
-  _uint('taken_at', opt: true),
+  _date('taken_at', opt: true),
   _uint('width', opt: true),
   _uint('height', opt: true),
   _uint('duration_ms', opt: true),
@@ -164,7 +178,7 @@ final Map<String, List<Field>> opSchemas = {
     _text('name'),
     _id('object_id', opt: true),
     _id('target_id', opt: true),
-    _uint('modified_at'),
+    _date('modified_at'),
   ],
   'node.rename': [_id('node_id'), _text('name')],
   'node.move': [_id('node_id'), _id('parent_id', nul: true)],
@@ -180,7 +194,7 @@ final Map<String, List<Field>> opSchemas = {
     _id('node_id'),
     _id('object_id'),
     _id('base_object_id'),
-    _uint('modified_at'),
+    _date('modified_at'),
   ],
   'node.revert': [_id('node_id'), _id('object_id')],
   'node.trash': [_id('node_id')],
@@ -198,7 +212,7 @@ final Map<String, List<Field>> opSchemas = {
   ],
   'media.edit': [
     _id('object_id'),
-    _uint('taken_at', opt: true, nul: true),
+    _date('taken_at', opt: true, nul: true),
     _coord('lat_e7', 900000000, nul: true),
     _coord('lon_e7', 1800000000, nul: true),
   ],

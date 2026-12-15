@@ -1,0 +1,207 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+
+import 'about/about_screen.dart';
+import 'app_shortcuts.dart';
+import 'providers.dart';
+import 'sections/sections.dart';
+import 'settings/settings_actions.dart';
+import 'shell/destinations.dart';
+import 'shell/shell.dart';
+
+/// Search fields of open screens, for Ctrl+F (last registered wins).
+final class SearchFocusRegistry {
+  final List<FocusNode> _nodes = [];
+  void add(FocusNode n) => _nodes.add(n);
+  void remove(FocusNode n) => _nodes.remove(n);
+
+  /// The newest search field the user can see: not under another page of
+  /// its navigator and not in a hidden branch of the shell (those stay
+  /// mounted, offstage, with tickers off).
+  FocusNode? get current {
+    for (final n in _nodes.reversed) {
+      final ctx = n.context;
+      if (ctx == null || !ctx.mounted) continue;
+      if (!TickerMode.getValuesNotifier(ctx).value.enabled) continue;
+      if (ModalRoute.isCurrentOf(ctx) == false) continue;
+      return n;
+    }
+    return null;
+  }
+}
+
+final searchFocusProvider = Provider<SearchFocusRegistry>(
+  (ref) => SearchFocusRegistry(),
+);
+
+/// Routes (`ARCHITECTURE.md`, section 10): five branches; settings, the
+/// theme picker and «О программе» live in the «Ещё» branch so the
+/// navigation stays visible.
+GoRouter buildRouter(Ref ref, {String? initialLocation}) {
+  final store = ref.read(settingsStoreProvider);
+  final start = Section.byId(store.value('start_section'));
+  Page<void> page(GoRouterState s, Widget child) =>
+      MaterialPage<void>(key: s.pageKey, child: child);
+  return GoRouter(
+    initialLocation: initialLocation ?? start.path,
+    routes: [
+      StatefulShellRoute.indexedStack(
+        builder: (context, state, shell) => AppShell(shell: shell),
+        branches: [
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: Section.photos.path,
+                pageBuilder: (c, s) => page(s, const PhotosScreen()),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: Section.files.path,
+                pageBuilder: (c, s) => page(s, const FilesScreen()),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: Section.transfers.path,
+                pageBuilder: (c, s) => page(s, const TransfersScreen()),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: Section.shared.path,
+                pageBuilder: (c, s) => page(s, const SharedScreen()),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: Section.more.path,
+                pageBuilder: (c, s) => page(s, const MoreScreen()),
+                routes: [
+                  GoRoute(
+                    path: ':extra',
+                    pageBuilder: (c, s) {
+                      final e = Extra.byId(s.pathParameters['extra']!);
+                      return page(
+                        s,
+                        e == null ? const MoreScreen() : ExtraScreen(extra: e),
+                      );
+                    },
+                  ),
+                ],
+              ),
+              GoRoute(
+                path: '/settings',
+                pageBuilder: (c, s) => page(s, const _SettingsHome()),
+                routes: [
+                  GoRoute(
+                    path: 'theme',
+                    pageBuilder: (c, s) =>
+                        page(s, ThemePickerScreen(store: store)),
+                  ),
+                  GoRoute(
+                    path: 'hotkeys',
+                    pageBuilder: (c, s) => page(s, const _Hotkeys()),
+                  ),
+                  GoRoute(
+                    path: ':category',
+                    pageBuilder: (c, s) {
+                      final cat = SettingCategory.byId(
+                        s.pathParameters['category']!,
+                      );
+                      return page(
+                        s,
+                        cat == null
+                            ? const _SettingsHome()
+                            : SettingsCategoryScreen(
+                                store: store,
+                                category: cat,
+                                onEditor: (ctx, d) =>
+                                    openSettingEditor(ctx, d, store),
+                              ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+              GoRoute(
+                path: '/about',
+                pageBuilder: (c, s) => page(s, const AboutScreen()),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ],
+  );
+}
+
+class _SettingsHome extends ConsumerStatefulWidget {
+  const _SettingsHome();
+
+  @override
+  ConsumerState<_SettingsHome> createState() => _SettingsHomeState();
+}
+
+class _SettingsHomeState extends ConsumerState<_SettingsHome> {
+  final _key = GlobalKey<SettingsHomeScreenState>();
+  FocusNode? _registered;
+  late final SearchFocusRegistry _registry = ref.read(searchFocusProvider);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final n = _key.currentState?.searchFocus;
+      if (n != null && mounted) {
+        _registered = n;
+        _registry.add(n);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    final n = _registered;
+    if (n != null) _registry.remove(n);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = ref.watch(settingsStoreProvider);
+    return SettingsHomeScreen(
+      key: _key,
+      store: store,
+      onOpenCategory: (ctx, c) => ctx.go('/settings/${c.id}'),
+      onEditor: (ctx, d) => openSettingEditor(ctx, d, store),
+      actions: [
+        IconButton(
+          key: const ValueKey('settings-about'),
+          tooltip: MnemosL10n.of(context).navAbout,
+          icon: const Icon(Icons.info_outline),
+          onPressed: () => context.go('/about'),
+        ),
+      ],
+    );
+  }
+}
+
+class _Hotkeys extends ConsumerWidget {
+  const _Hotkeys();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => HotkeysScreen(
+    rows: hotkeyRows(MnemosL10n.of(context), ref.watch(platformProvider)),
+  );
+}

@@ -7,6 +7,7 @@ library;
 
 import 'dart:typed_data';
 
+import '../backend/channel_errors.dart' show ChannelNotFound;
 import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
 import '../crypto/envelope.dart' show EnvelopeFormat;
@@ -293,7 +294,9 @@ final class MirrorView implements StorageChannel {
   /// (journal blocks on the emergency path, where ids are stand-ins).
   Future<Uint8List> partBytes(String objectHex, int index) async {
     final loc = await partLoc(objectHex, index);
-    if (loc == null) throw StateError('part not in the mirror');
+    // Like a part gone from the channel: the journal stops on it
+    // (SYNC-4.4-b) instead of failing the restore.
+    if (loc == null) throw const ChannelNotFound('part not in the mirror');
     return store.bytes(loc);
   }
 

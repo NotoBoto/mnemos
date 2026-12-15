@@ -10,6 +10,7 @@ import 'package:sqlite3/common.dart';
 
 import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
+import '../backend/channel_errors.dart';
 import '../crypto/errors.dart';
 import '../crypto/fk_wrap.dart';
 import '../crypto/primitives.dart' show wipe;
@@ -408,6 +409,11 @@ final class SnapshotService {
         _markBad(c.objectId);
         continue;
       } on MnemosCryptoException {
+        _markBad(c.objectId);
+        continue;
+      } on ChannelNotFound {
+        // A part was deleted (outside Mnemos, or by a compaction since the
+        // list was made): not usable, try the next one.
         _markBad(c.objectId);
         continue;
       }

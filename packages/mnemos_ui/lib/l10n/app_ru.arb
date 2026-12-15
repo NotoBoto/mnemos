@@ -1,0 +1,500 @@
+{
+  "@@locale": "ru",
+  "nDays": "{count, plural, one{{count} день} few{{count} дня} other{{count} дней}}",
+  "@nDays": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nHours": "{count, plural, one{{count} час} few{{count} часа} other{{count} часов}}",
+  "@nHours": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nMinutes": "{count, plural, one{{count} минута} few{{count} минуты} other{{count} минут}}",
+  "@nMinutes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nMonths": "{count, plural, one{{count} месяц} few{{count} месяца} other{{count} месяцев}}",
+  "@nMonths": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nSeconds": "{count, plural, one{{count} секунда} few{{count} секунды} other{{count} секунд}}",
+  "@nSeconds": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nFiles": "{count, plural, one{{count} файл} few{{count} файла} other{{count} файлов}}",
+  "@nFiles": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nKb": "{count} КБ",
+  "@nKb": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nMb": "{count} МБ",
+  "@nMb": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nGb": "{count} ГБ",
+  "@nGb": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nMbit": "{count} Мбит/с",
+  "@nMbit": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nPercent": "{count}%",
+  "@nPercent": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "navPhotos": "Фото",
+  "navFiles": "Файлы",
+  "navTransfers": "Загрузки",
+  "navShared": "Общие",
+  "navMore": "Ещё",
+  "navSettings": "Настройки",
+  "navFavorites": "Избранное",
+  "navRecent": "Недавние",
+  "navPcBackup": "Бэкап ПК",
+  "navHiddenFolder": "Скрытая папка",
+  "navTrash": "Корзина",
+  "navDeviceBackup": "Бэкап устройства",
+  "navFreeSpace": "Освободить место",
+  "navExport": "Экспорт",
+  "navAbout": "О программе",
+  "photosFeed": "Лента",
+  "photosAlbums": "Альбомы",
+  "photosPlaces": "Места",
+  "photosMemories": "Воспоминания",
+  "sharedByMe": "Я поделился",
+  "sharedWithMe": "Доступные мне",
+  "emptyPhotos": "Здесь появятся ваши фото и видео",
+  "emptyFiles": "Здесь появятся ваши файлы и папки",
+  "emptyTransfers": "Загрузок и скачиваний пока нет",
+  "emptyShared": "Пока ничего не открыто для других",
+  "emptyScreen": "Этот раздел появится позже",
+  "dropHint": "Отпустите, чтобы загрузить сюда",
+  "lostFolderName": "Потерянные",
+  "conflictCopyLabel": "Копия конфликта",
+  "conflictCopyOf": "Копия конфликта файла «{name}»",
+  "@conflictCopyOf": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "catAppearance": "Внешний вид",
+  "catInterface": "Интерфейс и навигация",
+  "catPhotos": "Фото",
+  "catPhotoBackup": "Бэкап фото и видео",
+  "catDeviceBackup": "Бэкап устройства",
+  "catPcBackup": "Бэкап ПК",
+  "catTransfer": "Передача и сеть",
+  "catStorage": "Хранилище и кэш",
+  "catSharing": "Общий доступ",
+  "catTrash": "Корзина",
+  "catSecurity": "Безопасность",
+  "catProfiles": "Профили и Telegram",
+  "catDevices": "Синхронизация устройств",
+  "catNotifications": "Уведомления",
+  "catWindow": "Окно и система",
+  "catData": "Данные и обслуживание",
+  "catEnergy": "Энергия и трафик",
+  "catDiagnostics": "Диагностика и обновления",
+  "museMnemosyne": "Мнемосина",
+  "museAttrMnemosyne": "память, золото",
+  "museCalliope": "Каллиопа",
+  "museAttrCalliope": "эпос, царский пурпур",
+  "museClio": "Клио",
+  "museAttrClio": "история, сепия свитка",
+  "museErato": "Эрато",
+  "museAttrErato": "любовная лирика, роза",
+  "museEuterpe": "Евтерпа",
+  "museAttrEuterpe": "музыка, небесная флейта",
+  "museMelpomene": "Мельпомена",
+  "museAttrMelpomene": "трагедия, кровь и вино",
+  "musePolyhymnia": "Полигимния",
+  "museAttrPolyhymnia": "гимны, туманное покрывало",
+  "museTerpsichore": "Терпсихора",
+  "museAttrTerpsichore": "танец, закат",
+  "museThalia": "Талия",
+  "museAttrThalia": "комедия, венок плюща",
+  "museUrania": "Урания",
+  "museAttrUrania": "астрономия, звёздная бирюза",
+  "oSystem": "Как в системе",
+  "oLight": "Светлая",
+  "oDark": "Тёмная",
+  "oCompact": "Компактная",
+  "oStandard": "Обычная",
+  "oComfortable": "Просторная",
+  "oDmy": "ДД.ММ.ГГГГ",
+  "oYmd": "ГГГГ-ММ-ДД",
+  "oDecimal": "КБ = 1000 байт",
+  "oBinary": "КБ = 1024 байта",
+  "oList": "Список",
+  "oGrid": "Сетка",
+  "oByName": "По имени",
+  "oByDate": "По дате",
+  "oBySize": "По размеру",
+  "oByType": "По типу",
+  "oAlways": "Всегда",
+  "oOnButton": "По кнопке",
+  "oHidden": "Скрыта",
+  "oDestructiveOnly": "Только для удаления",
+  "oNever": "Никогда",
+  "oByDay": "По дням",
+  "oByMonth": "По месяцам",
+  "oByYear": "По годам",
+  "oInOrder": "По порядку",
+  "oRandom": "Случайно",
+  "oFade": "Растворение",
+  "oSlide": "Сдвиг",
+  "oNoTransition": "Без перехода",
+  "oBlur": "Размывать",
+  "oHide": "Скрывать",
+  "oShowAlways": "Показывать всегда",
+  "oWifiOnly": "Только Wi-Fi",
+  "oWifiAndMobile": "Wi-Fi и мобильная сеть",
+  "oGentle": "Щадящий",
+  "oNormal": "Обычный",
+  "oAsk": "Спрашивать",
+  "oConflictCopy": "Сохранять копию конфликта",
+  "oLastWins": "Последняя правка побеждает",
+  "oStable": "Стабильные",
+  "oBeta": "Бета",
+  "oNoLimit": "Без ограничения",
+  "oAnyCharge": "Любой",
+  "oManualOnly": "Только вручную",
+  "oOff": "Выключено",
+  "oNeverPurge": "Не очищать",
+  "oNoExpiry": "Бессрочно",
+  "oImmediately": "Сразу",
+  "oHourly": "Каждый час",
+  "oDaily": "Каждый день",
+  "oWeekly": "Раз в неделю",
+  "oMonthly": "Раз в месяц",
+  "oManual": "Вручную",
+  "sThemeMode": "Режим",
+  "sTheme": "Цветовая тема",
+  "dTheme": "Мнемосина и девять муз",
+  "sDynamicColor": "Цвета из обоев",
+  "dDynamicColor": "Material You, Android 12 и новее",
+  "sAmoled": "Чёрный фон",
+  "dAmoled": "Для экранов AMOLED в тёмном режиме",
+  "sTextScale": "Размер текста",
+  "dTextScale": "Поверх системного размера шрифта",
+  "sDensity": "Плотность интерфейса",
+  "sLanguage": "Язык",
+  "sDateFormat": "Формат даты",
+  "sSizeUnits": "Единицы размера",
+  "sShowExtensions": "Показывать расширения файлов",
+  "sAnimations": "Анимации",
+  "dAnimations": "Выключаются и системной настройкой «уменьшить движение»",
+  "sStartSection": "Стартовый раздел",
+  "sTabsLayout": "Порядок и видимость вкладок",
+  "sFilesView": "Вид файлов по умолчанию",
+  "sViewPerFolder": "Запоминать вид для каждой папки",
+  "sSort": "Сортировка",
+  "sFoldersFirst": "Папки сверху",
+  "sPhotoColumns": "Колонки в сетке фото",
+  "sDetailsPanel": "Панель «Сведения»",
+  "sConfirmActions": "Подтверждения действий",
+  "sFeedGrouping": "Группировка ленты",
+  "sShowNotUploaded": "Показывать незагруженные фото",
+  "sMemories": "Воспоминания",
+  "sPlacesMap": "Карта мест",
+  "sAutoplayVideo": "Автовоспроизведение видео",
+  "sLivePhotos": "Живые фото",
+  "sSlideshowInterval": "Интервал слайд-шоу",
+  "sSlideshowOrder": "Порядок слайд-шоу",
+  "sSlideshowTransition": "Переходы слайд-шоу",
+  "sPhotoFrame": "Режим фоторамки",
+  "sMemoryWidgetLocked": "Виджет «Воспоминание дня» при блокировке",
+  "dMemoryWidgetLocked": "Что показывать, пока Mnemos заблокирован",
+  "sBackupEnabled": "Бэкап фото и видео",
+  "sBackupFolders": "Папки",
+  "sBackupNetwork": "Сеть",
+  "sBackupMobileLimit": "Лимит мобильного трафика в месяц",
+  "sBackupChargingOnly": "Только при зарядке",
+  "sBackupMinBattery": "Минимальный заряд",
+  "sBackupVideoWifiOnly": "Видео только по Wi-Fi",
+  "sBackupMaxFile": "Лимит размера файла",
+  "sSyncNow": "Синхронизировать сейчас",
+  "dSyncNow": "В обход ограничений сети и зарядки",
+  "sOfferTile": "Добавить плитку в шторку",
+  "sDeviceBackupContacts": "Контакты",
+  "sDeviceBackupSms": "SMS",
+  "sDeviceBackupCalls": "Журнал звонков",
+  "sDeviceBackupCalendar": "Календарь",
+  "sDeviceBackupDocuments": "Документы",
+  "sSchedule": "Расписание",
+  "sDeviceBackupVersions": "Сколько версий хранить",
+  "sPcBackupFolders": "Папки",
+  "sPcBackupExcludes": "Исключения",
+  "dPcBackupExcludes": "Маски, например *.tmp",
+  "sSendToMenu": "Пункт «Отправить в Mnemos»",
+  "sParallelTransfers": "Одновременных загрузок",
+  "dParallelTransfers": "Больше — быстрее, но выше риск ограничений Telegram",
+  "sUploadSpeedLimit": "Лимит скорости отправки",
+  "sDownloadSpeedLimit": "Лимит скорости скачивания",
+  "sProxy": "Прокси",
+  "sCautionMode": "Режим осторожности",
+  "dCautionMode": "Щадящий — одна передача и паузы между запросами",
+  "sRetries": "Повторы при ошибке",
+  "sDownloadFolder": "Папка для скачивания",
+  "sAskSaveLocation": "Спрашивать, куда сохранить",
+  "sThumbCache": "Лимит кэша превью",
+  "sFileCache": "Лимит кэша файлов",
+  "sCacheLocation": "Расположение кэша",
+  "sOfflineFiles": "Офлайн-файлы",
+  "sClearCache": "Очистить кэш",
+  "sFreeSpaceRules": "Правила «Освободить место»",
+  "sAutoCleanupRules": "Правила автоочистки",
+  "dAutoCleanupRules": "По умолчанию правил нет",
+  "sLinkExpiry": "Срок ссылки по умолчанию",
+  "sOfferLinkPassword": "Предлагать пароль для ссылки",
+  "sLiveFoldersDefault": "Живые папки по умолчанию",
+  "sWarnSharedFolderAdd": "Предупреждать при добавлении в общую папку",
+  "sShowSenderName": "Показывать отправителя по имени",
+  "sStripGeo": "Удалять геоданные",
+  "sRecreateShareChannel": "Пересоздать канал шаринга",
+  "sReceivedMute": "Полученные ссылки: выключать уведомления",
+  "sReceivedArchive": "Полученные ссылки: архивировать чат",
+  "sReceivedMarkRead": "Полученные ссылки: отмечать прочитанным",
+  "sReceivedExcludeFolders": "Полученные ссылки: исключать из папок с непрочитанными",
+  "sLeaveAfterDownload": "Выходить из канала после скачивания",
+  "sAskBeforeJoin": "Спрашивать перед вступлением",
+  "sTrashDays": "Срок хранения в корзине",
+  "dTrashDays": "Общий для всех устройств хранилища",
+  "sLetheCaption": "Подпись «Лета»",
+  "sEmptyTrash": "Очистить корзину",
+  "sAppLock": "Замок приложения",
+  "dAppLock": "PIN, пароль приложения, биометрия",
+  "sProfileLock": "Замок профиля",
+  "dProfileLock": "В том числе строгий режим по паролю хранилища",
+  "sAutoLock": "Автоблокировка",
+  "sLockOnScreenOff": "Блокировать при блокировке экрана",
+  "sWipeAfterFailures": "Стирать локальные данные после неверных попыток",
+  "dWipeAfterFailures": "На ПК не защищает от того, кто заранее скопировал папку приложения. Данные в Telegram не затрагиваются",
+  "sWipeAttempts": "Число попыток",
+  "sHideNamesWhenLocked": "Скрывать имена файлов в уведомлениях, пока заблокировано",
+  "sSecureScreen": "Запрет скриншотов",
+  "dSecureScreen": "И скрытие содержимого в «Недавних»",
+  "sHiddenFolder": "Скрытая папка",
+  "sPadSizes": "Выравнивание размеров файлов",
+  "dPadSizes": "Скрывает точный размер файлов от Telegram ценой лишнего трафика",
+  "sChangePassword": "Сменить пароль хранилища",
+  "sNewRecoveryKey": "Создать новый ключ восстановления",
+  "dNewRecoveryKey": "Показать старый нельзя: он нигде не хранится",
+  "sRotateMainKey": "Сменить главный ключ",
+  "dRotateMainKey": "С полной перешифровкой; завершается не раньше чем через ~30 дней",
+  "sEndOtherSessions": "Завершить сеансы на других устройствах",
+  "sProfilesList": "Профили",
+  "sDefaultProfile": "Профиль по умолчанию",
+  "sBackupProfilePriority": "Приоритет профилей для бэкапа",
+  "sAccountAndChannel": "Аккаунт и канал",
+  "sCustomApiId": "Свой api_id",
+  "sAccountTtl": "Срок самоуничтожения аккаунта",
+  "dAccountTtl": "Telegram удаляет аккаунт, если в него долго не входить",
+  "sMirrorAccount": "Зеркало во втором аккаунте",
+  "dMirrorAccount": "Копия хранилища на случай блокировки аккаунта",
+  "sSaveFromTelegram": "Сохранить из Telegram",
+  "sLogOut": "Выйти",
+  "sDevicesList": "Устройства",
+  "dDevicesList": "Когда каждое выходило на связь",
+  "sLostDevice": "Потеряно или украдено",
+  "dLostDevice": "Отключить устройство от хранилища",
+  "sSendToDevices": "«Отправить на телефон / ПК»",
+  "sConflicts": "Конфликты правок",
+  "dConflicts": "Когда один файл изменён на двух устройствах",
+  "sSyncSettings": "Синхронизировать настройки",
+  "dSyncSettings": "Тема, язык и настройки профиля на всех устройствах",
+  "sNotifyBackupProgress": "Ход бэкапа",
+  "sNotifyDone": "Завершение",
+  "sNotifyErrors": "Ошибки",
+  "sNotifyShared": "Новые общие файлы",
+  "sQuietHours": "Тихие часы",
+  "sQuietFrom": "Начало",
+  "sQuietTo": "Конец",
+  "sCloseToTray": "Закрывать в трей",
+  "sAutostart": "Автозапуск",
+  "sStartMinimized": "Запускать свёрнутым",
+  "sHotkeys": "Горячие клавиши",
+  "dHotkeys": "Работают при любой раскладке",
+  "sCommandPalette": "Командная палитра (Ctrl+K)",
+  "sWebdav": "Локальный WebDAV",
+  "dWebdav": "Только для этого компьютера (127.0.0.1)",
+  "sWebdavPort": "Порт WebDAV",
+  "sWebdavPassword": "Пароль WebDAV",
+  "sExportAll": "Экспорт всего",
+  "sExportReminder": "Напоминание об экспорте",
+  "sIntegrityEvery": "Проверка целостности",
+  "dIntegrityEvery": "Выборочная, в окне обслуживания (зарядка и Wi-Fi)",
+  "sIntegritySample": "Объём проверки",
+  "sRecoveryKeyReminder": "Напоминание о ключе восстановления",
+  "sRebuildIndex": "Восстановить индекс",
+  "sCompactYearly": "Сжимать историю раз в год",
+  "dCompactYearly": "Автоматически, когда все устройства дочитали",
+  "sCompactNow": "Сжать историю сейчас",
+  "sDiskMirror": "Зеркало на диске или NAS",
+  "dDiskMirror": "Зашифрованная копия хранилища в папке",
+  "sImportTakeout": "Импорт из Google Takeout",
+  "sImportFolder": "Импорт папки",
+  "sActionLog": "Журнал действий",
+  "sStatistics": "Статистика",
+  "sSettingsExport": "Экспорт настроек",
+  "sSettingsImport": "Импорт настроек",
+  "sSettingsReset": "Сбросить настройки",
+  "dSettingsReset": "Вернуть значения по умолчанию",
+  "sAlwaysOnline": "Всегда на связи",
+  "dAlwaysOnline": "Мгновенная синхронизация ценой батареи",
+  "sBgSyncInterval": "Интервал фоновой синхронизации",
+  "dBgSyncInterval": "Без «Всегда на связи» Mnemos просыпается только так",
+  "sRoamingPause": "Пауза в роуминге",
+  "sHeavyOnChargerWifi": "Тяжёлое обслуживание только на зарядке и по Wi-Fi",
+  "dHeavyOnChargerWifi": "Выключать не рекомендуется",
+  "sCostWarnings": "Предупреждать о расходе батареи и трафика",
+  "sResetDontAsk": "Сбросить «больше не спрашивать»",
+  "sDiagLogSize": "Размер журнала ошибок",
+  "sReportBug": "Сообщить об ошибке",
+  "dReportBug": "Вы увидите всё содержимое отчёта; Mnemos ничего не отправляет сам",
+  "sOfferReportAfterCrash": "Предлагать отчёт после сбоя",
+  "sCheckUpdates": "Проверять обновления",
+  "dCheckUpdates": "Запрос к GitHub раскрывает ваш IP-адрес GitHub",
+  "sUpdateChannel": "Канал обновлений",
+  "sCheckUpdatesNow": "Проверить сейчас",
+  "settingsSearch": "Поиск по настройкам",
+  "settingsNothingFound": "Ничего не найдено",
+  "settingsSoon": "скоро",
+  "settingsChangeFailed": "Не удалось изменить настройку",
+  "settingsSaveFailed": "Не удалось сохранить настройки на устройстве. Изменения действуют до перезапуска, следующее изменение попробует сохранить их снова.",
+  "settingsNeedsStorage": "Станет доступно после подключения хранилища",
+  "settingsSynced": "Синхронизируется",
+  "settingsDependsOn": "Зависит от «{name}»",
+  "@settingsDependsOn": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsFoldersNone": "Не выбрано",
+  "settingsFoldersCount": "Выбрано: {count}",
+  "@settingsFoldersCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsExportTitle": "Экспорт настроек",
+  "settingsExportCopy": "Скопировать",
+  "settingsExportSave": "Сохранить файл",
+  "settingsExportCopied": "Скопировано",
+  "settingsExportSaved": "Файл сохранён",
+  "settingsExportNotSaved": "Не удалось сохранить файл. Выберите другое место или скопируйте текст",
+  "settingsImportTitle": "Импорт настроек",
+  "settingsImportPaste": "Вставьте JSON или откройте файл",
+  "settingsImportOpen": "Открыть файл",
+  "settingsImportApply": "Импортировать",
+  "settingsImportDone": "Применено: {applied}. Пропущено: {skipped}",
+  "@settingsImportDone": {
+    "placeholders": {
+      "applied": {
+        "type": "int"
+      },
+      "skipped": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsImportBad": "Это не файл настроек Mnemos",
+  "settingsResetTitle": "Сбросить все настройки?",
+  "settingsResetBody": "Настройки этого устройства вернутся к значениям по умолчанию. Синхронизируемые настройки изменятся и на других устройствах.",
+  "settingsResetDone": "Настройки сброшены",
+  "settingsReset": "Сбросить",
+  "cancel": "Отмена",
+  "close": "Закрыть",
+  "soonMessage": "Появится в следующих версиях",
+  "themePickerTitle": "Цветовая тема",
+  "themeSelected": "Выбрана",
+  "previewFolder": "Папка",
+  "previewFile": "Документ.pdf",
+  "hotkeysTitle": "Горячие клавиши",
+  "hotkeysNote": "Сочетания работают при любой раскладке клавиатуры. Изменить их можно будет в следующих версиях.",
+  "hkGoPhotos": "Перейти в «Фото»",
+  "hkGoFiles": "Перейти в «Файлы»",
+  "hkGoTransfers": "Перейти в «Загрузки»",
+  "hkGoShared": "Перейти в «Общие»",
+  "hkSettings": "Открыть настройки",
+  "hkSearch": "Поиск",
+  "hkCopy": "Копировать",
+  "hkCut": "Вырезать",
+  "hkPaste": "Вставить",
+  "hkSelectAll": "Выделить всё",
+  "hkUndo": "Отменить",
+  "hkRedo": "Повторить",
+  "aboutVersion": "Версия",
+  "aboutTagline": "Зашифрованные файлы и фото в вашем канале Telegram",
+  "aboutTelegramApi": "Mnemos использует Telegram API",
+  "aboutNotOfficial": "Неофициальное приложение, не связанное с Telegram",
+  "aboutComponents": "Компоненты",
+  "aboutLicenses": "Лицензии",
+  "aboutLicense": "Лицензия Mnemos: GPL-3.0",
+  "aboutTapsLeft": "Ещё {count}…",
+  "@aboutTapsLeft": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "componentsChecking": "Проверка…",
+  "componentsNotFound": "не найден",
+  "componentsOk": "ок",
+  "componentsError": "ошибка",
+  "componentsCrypto": "Шифрование",
+  "componentsTdlibClient": "Клиент TDLib"
+}

@@ -53,11 +53,27 @@ void main() {
       expect(cborDecode(enc), {10: 4, 'o': 2, 'mi': 3, 'pc': 1});
     });
 
-    test('max 64-bit values', () {
-      const max = 9223372036854775807;
-      const min = -9223372036854775808;
+    test('CRYPTO-7-a integers within ±(2^53 - 1); ATTACK beyond', () {
+      const max = 9007199254740991;
+      expect(cborMaxInt, max);
       expect(cborDecode(cborEncode(max)), max);
-      expect(cborDecode(cborEncode(min)), min);
+      expect(cborDecode(cborEncode(-max)), -max);
+      expect(hexOf(cborEncode(max)), '1b001fffffffffffff');
+      for (final v in [max + 1, -max - 1, 9223372036854775807]) {
+        expect(() => cborEncode(v), throwsArgumentError);
+      }
+      for (final hex in [
+        '1b0020000000000000', // 2^53
+        '3b001fffffffffffff', // -(2^53)
+        '3b7fffffffffffffff',
+      ]) {
+        expect(
+          () => cborDecode(h(hex)),
+          throwsA(isA<MalformedDataException>()),
+          reason: hex,
+        );
+      }
+      expect(cborDecode(h('3b001ffffffffffffe')), -max);
     });
 
     final rejected = <String, String>{
@@ -118,6 +134,47 @@ void main() {
       path: path,
     );
 
+    test('CRYPTO-7-a mtime is signed: a file dated before 1970', () {
+      final c = Caption(
+        partHash: Uint8List.fromList(List.filled(32, 0xab)),
+        objectId: objectId,
+        type: ObjectType.file,
+        partIndex: 0,
+        partCount: 1,
+        size: 1,
+        mtime: -86400000 * 365,
+        mime: 'text/plain',
+        fk: fk,
+      );
+      expect(Caption.decode(c.encode()).mtime, -86400000 * 365);
+    });
+
+    test('CRYPTO-7-e mtime within ±8.64e15 ms; ATTACK one more', () {
+      Caption at(int m) => Caption(
+        partHash: Uint8List.fromList(List.filled(32, 0xab)),
+        objectId: objectId,
+        type: ObjectType.file,
+        partIndex: 0,
+        partCount: 1,
+        size: 1,
+        mtime: m,
+        mime: 'text/plain',
+        fk: fk,
+      );
+      for (final m in [maxUserDateMs, -maxUserDateMs]) {
+        expect(Caption.decode(at(m).encode()).mtime, m);
+      }
+      for (final m in [maxUserDateMs + 1, -maxUserDateMs - 1]) {
+        expect(() => at(m), throwsA(isA<MalformedDataException>()));
+        final forged = (cborDecode(at(0).encode())! as Map<Object, Object?>)
+          ..['m'] = m;
+        expect(
+          () => Caption.decode(cborEncode(forged)),
+          throwsA(isA<MalformedDataException>()),
+        );
+      }
+    });
+
     test('CRYPTO-7-a short keys, strict round trip', () {
       final enc = file(path: 'Фото/2026/IMG_0001.jpg', c: cid).encode();
       final m = cborDecode(enc)! as Map<Object, Object?>;
@@ -173,10 +230,11 @@ void main() {
       );
     });
 
-    test('CRYPTO-7-b long path is cut from the start, pt set, ≤ 700 bytes', () {
+    test('CRYPTO-7-b long path is cut from the start, pt set, ≤ 696 bytes '
+        '(CRYPTO-7-d)', () {
       final longPath = '${'Очень длинная папка/' * 40}IMG_последний.jpg';
       final enc = file(path: longPath, c: cid).encode();
-      expect(enc.length, lessThanOrEqualTo(700));
+      expect(enc.length, lessThanOrEqualTo(696));
       final back = Caption.decode(enc);
       expect(back.pathTruncated, isTrue);
       expect(longPath.endsWith(back.path!), isTrue);
@@ -187,7 +245,7 @@ void main() {
       expect(
         cborEncode({...(cborDecode(enc)! as Map<Object, Object?>), 'p': longer})
             .length,
-        greaterThan(700),
+        greaterThan(696),
       );
     });
 

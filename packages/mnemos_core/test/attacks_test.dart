@@ -178,13 +178,18 @@ void main() {
     addTearDown(ring.dispose);
     final codec = EnvelopeCodec(crypto, ring);
     final storage = Uint8List(16);
-    final text = codec.sealJournal(storageId: storage, payload: Uint8List(20));
+    final text = codec.sealJournal(
+      storageId: storage,
+      channelEpoch: 0,
+      payload: Uint8List(20),
+    );
     final env = envelopeFromText('μj1:', text)..[4] = 2;
     expect(
       () => codec.openJournal(
         minKeyVersion: 1,
         envelopeToText('μj1:', env),
         storageId: storage,
+        channelEpoch: 0,
       ),
       throwsA(isA<AuthenticationException>()),
     );
@@ -197,6 +202,7 @@ void main() {
     final codec = EnvelopeCodec(crypto, ring);
     final text = codec.sealJournal(
       storageId: Uint8List.fromList(List.filled(16, 1)),
+      channelEpoch: 0,
       payload: Uint8List(20),
     );
     expect(
@@ -204,6 +210,7 @@ void main() {
         minKeyVersion: 1,
         text,
         storageId: Uint8List.fromList(List.filled(16, 2)),
+        channelEpoch: 0,
       ),
       throwsA(isA<AuthenticationException>()),
     );

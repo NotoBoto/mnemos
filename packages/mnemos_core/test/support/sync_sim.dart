@@ -46,14 +46,20 @@ class SimNet extends InMemoryChannelBackend {
   }
 
   Future<Uint8List> loadBlock(JournalBlockRef ref) async =>
-      blocks[hexOf(ref.objectId)]!;
+      blocks[hexOf(ref.objectId)] ??
+      (throw const ChannelNotFound('journal block part is gone'));
 }
 
 /// One device of the profile.
 final class SimDevice {
-  SimDevice(this.net, this.name, {Uint8List? id, int keyVersion = 1})
-    : deviceId = id ?? net.id(),
-      db = sqlite3.openInMemory() {
+  SimDevice(
+    this.net,
+    this.name, {
+    Uint8List? id,
+    int keyVersion = 1,
+    Database? database,
+  }) : deviceId = id ?? net.id(),
+       db = database ?? sqlite3.openInMemory() {
     ring = net.ringFor(keyVersion);
     engine = SyncEngine(
       db: db,

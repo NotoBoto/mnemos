@@ -1,0 +1,58 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mnemos/src/app.dart';
+import 'package:mnemos/src/diagnostics.dart';
+import 'package:mnemos/src/providers.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+
+const phone = Size(412, 900);
+const desktop = Size(1280, 800);
+
+const fakeDiagnostics = Diagnostics(
+  sodiumVersion: '1.0.22',
+  cryptoOk: true,
+  sqliteVersion: '3.50.0',
+  sqlcipherVersion: '4.10.0 community',
+  tdlibVersion: '1.8.71 (b04fce4)',
+  tdlibClientError: null,
+);
+
+Future<SettingsStore> newStore({
+  UiPlatform platform = UiPlatform.windows,
+  Map<String, Object?>? data,
+}) async {
+  final s = SettingsStore(MemorySettingsFile(data), platform: platform);
+  await s.load();
+  return s;
+}
+
+/// Pumps the whole app with a memory settings file and no native code.
+Future<SettingsStore> pumpApp(
+  WidgetTester tester, {
+  Size size = phone,
+  UiPlatform platform = UiPlatform.android,
+  SettingsStore? store,
+}) async {
+  tester.view
+    ..physicalSize = size
+    ..devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  // A Russian system: the interface follows it (language = «как в системе»).
+  tester.platformDispatcher.localesTestValue = const [Locale('ru', 'RU')];
+  addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+  final s = store ?? await newStore(platform: platform);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        settingsStoreProvider.overrideWithValue(s),
+        platformProvider.overrideWithValue(platform),
+        diagnosticsProvider.overrideWith((ref) async => fakeDiagnostics),
+        wallpaperAccentProvider.overrideWith((ref) async => null),
+      ],
+      child: const MnemosApp(),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return s;
+}
