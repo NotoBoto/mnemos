@@ -173,10 +173,11 @@ void main() {
       );
     });
 
-    test('CRYPTO-7-b long path is cut from the start, pt set, ≤ 700 bytes', () {
+    test('CRYPTO-7-b long path is cut from the start, pt set, ≤ 696 bytes '
+        '(CRYPTO-7-d)', () {
       final longPath = '${'Очень длинная папка/' * 40}IMG_последний.jpg';
       final enc = file(path: longPath, c: cid).encode();
-      expect(enc.length, lessThanOrEqualTo(700));
+      expect(enc.length, lessThanOrEqualTo(696));
       final back = Caption.decode(enc);
       expect(back.pathTruncated, isTrue);
       expect(longPath.endsWith(back.path!), isTrue);
@@ -187,7 +188,7 @@ void main() {
       expect(
         cborEncode({...(cborDecode(enc)! as Map<Object, Object?>), 'p': longer})
             .length,
-        greaterThan(700),
+        greaterThan(696),
       );
     });
 

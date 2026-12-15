@@ -24,8 +24,12 @@ abstract final class EnvelopeFormat {
   static const captionMaxChars = 1024;
   static const textMaxChars = 4096;
 
-  /// Caption plaintext budget (CRYPTO-7-b).
-  static const captionPlaintextBudget = 700;
+  /// Caption CBOR budget (CRYPTO-7-b, CRYPTO-7-d).
+  static const captionPlaintextBudget = 696;
+
+  /// Every caption plaintext is exactly this long: `length(u32) || CBOR ||
+  /// zeros` (CRYPTO-7-d), so the caption text is always 997 characters.
+  static const captionPaddedSize = 700;
 
   /// Journal records are padded to a multiple of this (CRYPTO-6-c).
   static const journalBlock = 256;
@@ -136,7 +140,8 @@ final class EnvelopeCodec {
     int partIndex,
   ) => concatBytes([label('cap'), u32(keyVersion), objectId, u32(partIndex)]);
 
-  /// Seals caption [plaintext] (CBOR, ≤ 700 bytes, CRYPTO-7-b) for part
+  /// Seals caption [plaintext] (CBOR, ≤ 696 bytes, padded to 700, CRYPTO-7-b,
+  /// CRYPTO-7-d) for part
   /// [partIndex] of [objectId] with CapK of the current key version.
   String sealCaption({
     required Uint8List objectId,
@@ -145,14 +150,17 @@ final class EnvelopeCodec {
     Uint8List? nonce,
   }) {
     if (plaintext.length > EnvelopeFormat.captionPlaintextBudget) {
-      throw const CryptoUsageError('caption over the 700-byte budget');
+      throw const CryptoUsageError('caption over the 696-byte budget');
     }
     final kv = _keys.currentVersion;
+    final padded = Uint8List(EnvelopeFormat.captionPaddedSize)
+      ..setRange(0, 4, u32(plaintext.length))
+      ..setRange(4, 4 + plaintext.length, plaintext);
     final env = sealEnvelope(
       crypto: _crypto,
       key: _keys.captionKey(kv),
       keyVersion: kv,
-      plaintext: plaintext,
+      plaintext: padded,
       ad: captionAd(kv, objectId, partIndex),
       nonce: nonce,
     );
@@ -182,12 +190,31 @@ final class EnvelopeCodec {
     );
     checkMinKeyVersion(h.keyVersion, minKeyVersion);
     final key = _keys.captionKey(h.keyVersion);
-    return _crypto.aeadDecrypt(
+    final padded = _crypto.aeadDecrypt(
       key: key,
       nonce: h.nonce,
       ciphertext: h.ciphertext,
       ad: captionAd(h.keyVersion, objectId, partIndex),
     );
+    return unpadCaption(padded);
+  }
+
+  /// CRYPTO-7-d: `length(u32) || CBOR || zeros`, exactly 700 bytes, the
+  /// length at most 696, the padding all zeros.
+  static Uint8List unpadCaption(Uint8List padded) {
+    if (padded.length != EnvelopeFormat.captionPaddedSize) {
+      throw const MalformedDataException('caption plaintext is not 700 bytes');
+    }
+    final n = ByteData.sublistView(padded).getUint32(0);
+    if (n > EnvelopeFormat.captionPlaintextBudget) {
+      throw const MalformedDataException('caption length over 696');
+    }
+    for (var i = 4 + n; i < padded.length; i++) {
+      if (padded[i] != 0) {
+        throw const MalformedDataException('caption padding is not zero');
+      }
+    }
+    return Uint8List.fromList(padded.sublist(4, 4 + n));
   }
 
   // ----------------------------------------------------------- journal
