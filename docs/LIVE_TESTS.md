@@ -47,10 +47,13 @@
 Шаги 1–2 делаются один раз на компьютере пользователя. Коды и пароли вводит только пользователь.
 
 1. Пользователь вписывает id основного аккаунта в `never_user_ids` и аккаунт тестовых серверов в `test_dc` с `user_id: 0`.
-2. Вход (код придёт в Telegram тестовых серверов на айфоне, вводит пользователь):
+2. Вход (код придёт в Telegram тестовых серверов на айфоне, вводит пользователь). Перед первым входом в корне репозитория — TDLib и зависимости (`fetch_tdlib.sh` — в Git Bash):
    ```powershell
+   bash tools/fetch_tdlib.sh windows
+   dart pub get
    dart run tools/mnemos_cli/bin/mnemos.dart --account main login
    ```
+   Утилита берёт `tdjson.dll` из `MNEMOS_TDJSON`, а если переменная не задана — из `packages\mnemos_tdlib\windows\bin\tdjson.dll` репозитория (ищет от текущей папки вверх). В версиях утилиты до этого исправления переменную нужно задать самому: `$env:MNEMOS_TDJSON = "<репозиторий>\packages\mnemos_tdlib\windows\bin\tdjson.dll"`; без неё вход падает с «Failed to load dynamic library 'tdjson.dll'».
    Утилита печатает `logged in; user id N`. Пользователь вписывает `N` в `user_id`.
 3. Убедиться, что долгие проверки этапа 1a сейчас не идут. Запуск, одна команда:
    ```powershell
