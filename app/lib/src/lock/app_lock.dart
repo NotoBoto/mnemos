@@ -119,10 +119,12 @@ final class AppLock extends ChangeNotifier {
     required this.vault,
     required this.hasher,
     required this.random,
-    this.wipeAfter,
+    this.wipeOn,
     this.wipe,
     Stopwatch Function()? stopwatch,
-  }) : _stopwatch = stopwatch ?? Stopwatch.new;
+    DateTime Function()? now,
+  }) : _stopwatch = stopwatch ?? Stopwatch.new,
+       _now = now ?? DateTime.now;
 
   static const kindName = 'lock.kind';
   static const saltName = 'lock.salt';
@@ -148,24 +150,26 @@ final class AppLock extends ChangeNotifier {
   final LockHasher hasher;
   final Uint8List Function(int length) random;
 
-  /// Wrong tries in a row after which the local data are wiped (null: off,
-  /// the default). Read at every wrong try (the setting may change).
-  final int? Function()? wipeAfter;
+  /// The setting «стирать после N ошибок» is on. Read at every wrong try;
+  /// wiping also needs [armWipe], which holds N.
+  final bool Function()? wipeOn;
 
   /// Wipes the local data (`LocalDataWiper.wipe`).
   final Future<void> Function()? wipe;
 
   final Stopwatch Function() _stopwatch;
+  final DateTime Function() _now;
 
   LockKind? _kind;
   int _failures = 0;
   Duration _pause = Duration.zero;
   Stopwatch? _pauseClock;
   bool _locked = false;
-  bool _wipeArmed = false;
+  int? _armedLimit;
   bool _loaded = false;
   bool _checking = false;
   Stopwatch? _awayClock;
+  DateTime? _awayWall;
 
   /// The secret is set (the lock is on).
   bool get enabled => _kind != null;
@@ -175,14 +179,34 @@ final class AppLock extends ChangeNotifier {
   bool get checking => _checking;
 
   /// Wiping after wrong tries was confirmed (see [wipeName]).
-  bool get wipeArmed => _wipeArmed;
+  bool get wipeArmed => _armedLimit != null;
 
   /// Wrong tries left before the data are wiped, or null when wiping is
   /// off.
   int? get triesBeforeWipe {
-    final limit = wipeAfter?.call();
-    if (!_wipeArmed || limit == null) return null;
+    final limit = _wipeLimit;
+    if (limit == null) return null;
     return (limit - _failures).clamp(0, limit);
+  }
+
+  /// N confirmed by [armWipe], while the setting is on too (review: an
+  /// imported settings file can neither turn wiping on nor lower N).
+  int? get _wipeLimit {
+    final n = _armedLimit;
+    if (n == null || wipeOn?.call() != true) return null;
+    return n;
+  }
+
+  /// The N of the confirmed wipe, or null.
+  int? get wipeArmedLimit => _armedLimit;
+
+  /// Set after a wipe until the user has read about it ([wipeSeen]).
+  bool get wiped => _wiped;
+  bool _wiped = false;
+
+  void wipeSeen() {
+    _wiped = false;
+    notifyListeners();
   }
 
   /// Time left before the next try may be made.
@@ -196,9 +220,18 @@ final class AppLock extends ChangeNotifier {
   /// Reads the state; a set lock starts locked.
   Future<void> load() async {
     final k = await vault.read(kindName);
-    _kind = k == null || k.isEmpty ? null : LockKind.values[k.first];
+    _kind = k == null || k.isEmpty || k.first >= LockKind.values.length
+        ? null
+        : LockKind.values[k.first];
+    // The kind lost but a hash there: still locked (review: fail closed);
+    // the password field takes any text, and «Забыли PIN?» resets it.
+    if (_kind == null && await vault.read(hashName) != null) {
+      _kind = LockKind.password;
+    }
     _failures = _int(await vault.read(failuresName));
-    _wipeArmed = (await vault.read(wipeName))?.firstOrNull == 1;
+    final armed = await vault.read(wipeName);
+    _armedLimit = armed == null || armed.isEmpty ? null : _int(armed);
+    if (_armedLimit == 0) _armedLimit = null;
     final pause = _int(await vault.read(pauseName));
     if (pause > 0) {
       _pause = Duration(milliseconds: pause);
@@ -236,7 +269,7 @@ final class AppLock extends ChangeNotifier {
     for (final n in _names) {
       await vault.delete(n);
     }
-    _wipeArmed = false;
+    _armedLimit = null;
     _kind = null;
     _failures = 0;
     _pause = Duration.zero;
@@ -251,13 +284,48 @@ final class AppLock extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Opens after a check made elsewhere (the storage password of the
-  /// default profile — «Забыли PIN?»); the caller removes or replaces the
-  /// secret next.
-  Future<void> unlockByStoragePassword() async {
-    await _resetFailures();
-    _locked = false;
+  /// «Забыли PIN?»: [check] tries the storage password of the default
+  /// profile. Counted like a wrong PIN (review: no free guessing) — the
+  /// same pauses, the same wipe; success opens, and the caller removes or
+  /// replaces the secret next.
+  Future<UnlockResult> unlockByStoragePassword(
+    Future<bool> Function() check,
+  ) async {
+    if (_kind == null || !_locked) return const Unlocked();
+    if (_checking) return WrongSecret(_failures);
+    final left = remainingPause;
+    if (left > Duration.zero) return WaitBeforeTry(left);
+    await _forgetPause();
+    _checking = true;
     notifyListeners();
+    try {
+      _failures++;
+      await vault.write(failuresName, _bytes(_failures));
+      final bool ok;
+      try {
+        ok = await check();
+      } on Object {
+        // Not checked (no network): the try is not held against the user.
+        _failures--;
+        await vault.write(failuresName, _bytes(_failures));
+        rethrow;
+      }
+      if (!ok) return await _wrong();
+      await _resetFailures();
+      _locked = false;
+      return const Unlocked();
+    } finally {
+      _checking = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _forgetPause() async {
+    if (_pauseClock == null) return;
+    // The pause is over: forget it (the count stays).
+    _pauseClock = null;
+    _pause = Duration.zero;
+    await vault.delete(pauseName);
   }
 
   /// Checks [secret]; it is zeroed when the call returns. The wrong try is
@@ -269,12 +337,7 @@ final class AppLock extends ChangeNotifier {
       if (_checking) return WrongSecret(_failures);
       final left = remainingPause;
       if (left > Duration.zero) return WaitBeforeTry(left);
-      if (_pauseClock != null) {
-        // The pause is over: forget it (the count stays).
-        _pauseClock = null;
-        _pause = Duration.zero;
-        await vault.delete(pauseName);
-      }
+      await _forgetPause();
       _checking = true;
       notifyListeners();
       _failures++;
@@ -302,13 +365,14 @@ final class AppLock extends ChangeNotifier {
   }
 
   Future<UnlockResult> _wrong() async {
-    final limit = wipeAfter?.call();
-    if (_wipeArmed && limit != null && _failures >= limit && wipe != null) {
+    final limit = _wipeLimit;
+    if (limit != null && _failures >= limit && wipe != null) {
       await wipe!();
       for (final n in _names) {
         await vault.delete(n);
       }
-      _wipeArmed = false;
+      _armedLimit = null;
+      _wiped = true;
       _kind = null;
       _failures = 0;
       _pause = Duration.zero;
@@ -333,9 +397,10 @@ final class AppLock extends ChangeNotifier {
     await vault.delete(pauseName);
   }
 
-  /// Turns wiping on after the user typed the lock's [secret] (zeroed).
-  /// False: a wrong secret (not counted: the app is open).
-  Future<bool> armWipe(Uint8List secret) async {
+  /// Turns wiping after [limit] wrong tries on after the user typed the
+  /// lock's [secret] (zeroed). False: a wrong secret (not counted: the app
+  /// is open).
+  Future<bool> armWipe(Uint8List secret, int limit) async {
     _requireOpen();
     try {
       if (_kind == null) return false;
@@ -346,8 +411,9 @@ final class AppLock extends ChangeNotifier {
       final ok = _equal(got, stored);
       got.fillRange(0, got.length, 0);
       if (!ok) return false;
-      await vault.write(wipeName, Uint8List.fromList([1]));
-      _wipeArmed = true;
+      if (limit < 1) return false;
+      await vault.write(wipeName, _bytes(limit));
+      _armedLimit = limit;
       notifyListeners();
       return true;
     } finally {
@@ -357,7 +423,7 @@ final class AppLock extends ChangeNotifier {
 
   Future<void> disarmWipe() async {
     await vault.delete(wipeName);
-    _wipeArmed = false;
+    _armedLimit = null;
     notifyListeners();
   }
 
@@ -365,15 +431,25 @@ final class AppLock extends ChangeNotifier {
   void wentAway() {
     if (_kind == null || _locked) return;
     _awayClock = _stopwatch()..start();
+    _awayWall = _now();
   }
 
   /// The app came back: locks if it was away at least [after] (zero:
   /// always).
   void cameBack(Duration after) {
     final c = _awayClock;
+    final wall = _awayWall;
     _awayClock = null;
+    _awayWall = null;
     if (c == null) return;
-    if (c.elapsed >= after) lock();
+    // The monotonic clock may stop in deep sleep (Android): the wall clock
+    // counts too. Moving the clock can then only lock earlier (review).
+    var away = c.elapsed;
+    if (wall != null) {
+      final w = _now().difference(wall);
+      if (w > away) away = w;
+    }
+    if (away >= after) lock();
   }
 
   void _requireOpen() {

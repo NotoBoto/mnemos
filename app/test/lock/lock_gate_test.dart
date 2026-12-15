@@ -167,17 +167,63 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('wipe-confirm')));
     await settle(tester);
     expect(find.text(l.wpWrong), findsOneWidget);
-    expect(env.store.value('wipe_after_failures'), isFalse);
+    // While asking, the setting is on but nothing is armed: no wipe.
+    expect(lockOf(tester).triesBeforeWipe, isNull);
     await tester.enterText(find.byKey(const ValueKey('wipe-secret')), '123456');
     await tester.tap(find.byKey(const ValueKey('wipe-confirm')));
     await settle(tester);
     expect(env.store.value('wipe_after_failures'), isTrue);
-    expect(lockOf(tester).wipeArmed, isTrue);
+    expect(lockOf(tester).wipeArmedLimit, 10);
+
+    // A changed N drops the confirmation (an import cannot lower it).
+    await env.store.set('wipe_attempts', 5);
+    await settle(tester);
+    expect(lockOf(tester).wipeArmed, isFalse);
+    expect(env.store.value('wipe_after_failures'), isFalse);
+    // Turning the setting back on (an import) does not arm it.
+    await env.store.set('wipe_after_failures', true);
+    await settle(tester);
+    expect(lockOf(tester).wipeArmed, isFalse);
+    expect(lockOf(tester).triesBeforeWipe, isNull);
+    await env.store.set('wipe_after_failures', false);
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('setting-wipe_after_failures')));
+    await settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('wipe-secret')), '123456');
+    await tester.tap(find.byKey(const ValueKey('wipe-confirm')));
+    await settle(tester);
+    expect(lockOf(tester).wipeArmedLimit, 5);
 
     // Off at once, without asking.
     await tester.tap(find.byKey(const ValueKey('setting-wipe_after_failures')));
     await settle(tester);
     expect(env.store.value('wipe_after_failures'), isFalse);
     expect(lockOf(tester).wipeArmed, isFalse);
+  });
+
+  testWidgets('while locked: the system Back does not reach the hidden '
+      'app, its snack bars do not show over the lock', (tester) async {
+    await pump(tester, pin: '246810');
+    await tester.enterText(find.byKey(const ValueKey('lock-field')), '246810');
+    await tester.tap(find.byKey(const ValueKey('lock-unlock')));
+    await settle(tester);
+    router(tester).go('/more/settings');
+    await settle(tester);
+    String at() =>
+        router(tester).routerDelegate.currentConfiguration.uri.toString();
+    expect(at(), '/more/settings');
+    lockOf(tester).lock();
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(at(), '/more/settings', reason: 'Back stayed with the lock');
+    expect(find.byKey(const ValueKey('lock-screen')), findsOneWidget);
+
+    // A snack bar of the hidden app.
+    ScaffoldMessenger.of(
+      tester.element(find.byType(AppShell, skipOffstage: false)),
+    ).showSnackBar(const SnackBar(content: Text('secret-name.jpg')));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('secret-name.jpg'), findsNothing);
   });
 }

@@ -1011,17 +1011,18 @@ final class Profile {
       if (found == null) throw StateError('the current keys.bin is not found');
       final bytes = found.$2;
       final sodium = host.crypto.sodium;
-      final copy = Uint8List.fromList(pw);
+      // The isolate gets its own copy of [pw] (zeroed there); this one is
+      // zeroed below once the isolate is done.
       return await sodium.runIsolated((_, _) {
         try {
           KeysService(CryptoPrimitives(sodium))
-              .openWithPassword(KeysFile.parse(bytes), copy)
+              .openWithPassword(KeysFile.parse(bytes), pw)
               .dispose();
           return true;
         } on WrongPasswordException {
           return false;
         } finally {
-          copy.fillRange(0, copy.length, 0);
+          pw.fillRange(0, pw.length, 0);
         }
       });
     } finally {

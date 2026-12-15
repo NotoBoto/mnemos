@@ -20,6 +20,32 @@ const screenChannel = MethodChannel('io.github.notoboto.mnemos/screen');
 /// Android: FLAG_SECURE (no screenshots, a blank app switcher picture).
 const windowChannel = MethodChannel('io.github.notoboto.mnemos/window');
 
+/// The system «Назад» while locked: it must not reach the hidden app's
+/// router (review). Registered before the router's own back dispatcher
+/// ([ensure] from `MnemosApp.build`), so it is asked first.
+final class LockBackGuard with WidgetsBindingObserver {
+  LockBackGuard._();
+  static final instance = LockBackGuard._();
+  static bool _added = false;
+
+  static void ensure() {
+    if (_added) return;
+    _added = true;
+    WidgetsBinding.instance.addObserver(instance);
+  }
+
+  AppLock? lock;
+  final navigatorKey = GlobalKey<NavigatorState>();
+
+  @override
+  Future<bool> didPopRoute() async {
+    if (lock?.locked != true) return false;
+    // A dialog of the lock screen closes; nothing else happens.
+    await navigatorKey.currentState?.maybePop();
+    return true;
+  }
+}
+
 class LockGate extends ConsumerStatefulWidget {
   const LockGate({super.key, required this.child});
   final Widget child;
@@ -53,10 +79,33 @@ class _LockGateState extends ConsumerState<LockGate> {
     });
   }
 
+  /// The wipe needs both the setting and the confirmed N: turning the
+  /// setting off or changing N drops the confirmation (review: a later
+  /// import must not turn it back on, nor lower N).
+  void _checkWipe(SettingsStore store, AppLock lock) {
+    final n = lock.wipeArmedLimit;
+    if (n == null) return;
+    if (store.value('wipe_after_failures') == true &&
+        store.value('wipe_attempts') == n) {
+      return;
+    }
+    // Not during the build: the lock and the store notify.
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (lock.wipeArmedLimit == null) return;
+      await lock.disarmWipe();
+      if (store.value('wipe_after_failures') == true) {
+        await store.set('wipe_after_failures', false).catchError((Object _) {});
+      }
+    });
+  }
+
   @override
   void dispose() {
     _life.dispose();
     screenChannel.setMethodCallHandler(null);
+    if (LockBackGuard.instance.lock == _lock) {
+      LockBackGuard.instance.lock = null;
+    }
     super.dispose();
   }
 
@@ -80,7 +129,7 @@ class _LockGateState extends ConsumerState<LockGate> {
       builder: (context, _) {
         _applySecure(store.value('secure_screen') == true);
         return switch (async) {
-          AsyncData(value: final lock) => _gate(lock),
+          AsyncData(value: final lock) => _gate(store, lock),
           AsyncError() => _LockFailed(
             onRetry: () => ref.invalidate(appLockProvider),
           ),
@@ -102,8 +151,10 @@ class _LockGateState extends ConsumerState<LockGate> {
     );
   }
 
-  Widget _gate(AppLock lock) {
+  Widget _gate(SettingsStore store, AppLock lock) {
     _lock = lock;
+    LockBackGuard.instance.lock = lock;
+    _checkWipe(store, lock);
     return ListenableBuilder(
       listenable: lock,
       builder: (context, _) {
@@ -114,21 +165,68 @@ class _LockGateState extends ConsumerState<LockGate> {
   }
 
   Widget _stack(AppLock lock) {
+    final cover = lock.locked || lock.wiped;
     return Stack(
       children: [
         Offstage(
-          offstage: lock.locked,
-          child: TickerMode(enabled: !lock.locked, child: widget.child),
+          offstage: cover,
+          child: TickerMode(
+            enabled: !cover,
+            // No focus may stay in the hidden app (keys, shortcuts).
+            child: ExcludeFocus(excluding: cover, child: widget.child),
+          ),
         ),
-        // Its own navigator: the lock screen's dialogs and text
-        // selection need one, and the app's navigator stays hidden.
-        if (lock.locked)
-          Navigator(
-            key: const ValueKey('lock-navigator'),
-            onGenerateRoute: (_) =>
-                MaterialPageRoute<void>(builder: (_) => LockScreen(lock: lock)),
+        // Its own navigator (the lock screen's dialogs and text selection
+        // need one) and its own messenger: the hidden app's snack bars do
+        // not show over the lock (review).
+        if (cover)
+          ScaffoldMessenger(
+            child: Navigator(
+              key: LockBackGuard.instance.navigatorKey,
+              onGenerateRoute: (_) => MaterialPageRoute<void>(
+                builder: (_) => lock.wiped
+                    ? _WipedNotice(lock: lock)
+                    : LockScreen(lock: lock),
+              ),
+            ),
           ),
       ],
+    );
+  }
+}
+
+/// After a wipe: what happened and what is left (requirements 8.5).
+class _WipedNotice extends StatelessWidget {
+  const _WipedNotice({required this.lock});
+  final AppLock lock;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    return Scaffold(
+      key: const ValueKey('lock-wiped'),
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(l.lkWiped, textAlign: TextAlign.center),
+                  const SizedBox(height: 24),
+                  FilledButton(
+                    key: const ValueKey('lock-wiped-ok'),
+                    onPressed: lock.wipeSeen,
+                    child: Text(l.frNext),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -205,7 +303,15 @@ class _LockScreenState extends ConsumerState<LockScreen> {
     if (_field.text.isEmpty || lock.checking) return;
     final secret = Uint8List.fromList(utf8.encode(_field.text));
     _field.clear();
-    final r = await lock.unlock(secret);
+    UnlockResult r;
+    try {
+      r = await lock.unlock(secret);
+    } on Object {
+      // A store or wipe failure: the lock stays closed, and says so.
+      if (!mounted) return;
+      setState(() => _error = l.frOther);
+      return;
+    }
     if (!mounted) return;
     setState(() {
       _error = switch (r) {
@@ -309,12 +415,10 @@ class _LockScreenState extends ConsumerState<LockScreen> {
   Future<void> _forgot(BuildContext context) async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (_) => const _ForgotDialog(),
+      builder: (_) => _ForgotDialog(lock: lock),
     );
-    if (ok == true) {
-      await lock.unlockByStoragePassword();
-      await lock.remove();
-    }
+    if (ok == true && !lock.locked && lock.enabled) await lock.remove();
+    if (mounted) setState(_startTick);
   }
 
   static String _duration(MnemosL10n l, Duration d) {
@@ -327,7 +431,8 @@ class _LockScreenState extends ConsumerState<LockScreen> {
 /// «Забыли PIN?»: the storage password of the default profile, checked
 /// against its current `keys.bin`.
 class _ForgotDialog extends ConsumerStatefulWidget {
-  const _ForgotDialog();
+  const _ForgotDialog({required this.lock});
+  final AppLock lock;
 
   @override
   ConsumerState<_ForgotDialog> createState() => _ForgotDialogState();
@@ -362,8 +467,20 @@ class _ForgotDialogState extends ConsumerState<_ForgotDialog> {
       final open = id == null ? null : sessions[id];
       if (open == null) {
         error = l.lkForgotUnavailable;
-      } else if (!await open.profile.checkPassword(pw)) {
-        error = l.lkForgotWrong;
+      } else {
+        // Counted like a wrong PIN: the same pauses and wipe (review).
+        final r = await widget.lock.unlockByStoragePassword(
+          () => open.profile
+              .checkPassword(pw)
+              .timeout(const Duration(seconds: 30)),
+        );
+        error = switch (r) {
+          Unlocked() || DataWiped() => null,
+          WrongSecret() => l.lkForgotWrong,
+          WaitBeforeTry(:final remaining) => l.lkWait(
+            _LockScreenState._duration(l, remaining),
+          ),
+        };
       }
     } on Object {
       error = l.lkForgotUnavailable;
@@ -414,7 +531,8 @@ class _ForgotDialogState extends ConsumerState<_ForgotDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: _busy ? null : () => Navigator.pop(context, false),
+          // Always: a check without a network may take its time.
+          onPressed: () => Navigator.pop(context, false),
           child: Text(l.cancel),
         ),
         FilledButton(

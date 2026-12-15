@@ -15,6 +15,7 @@ import 'dart:io';
 
 import '../core/profile_keys.dart';
 import '../core/profiles.dart';
+import '../first_run/first_run.dart' show FirstRun;
 
 final class LocalDataWiper {
   LocalDataWiper({
@@ -34,9 +35,10 @@ final class LocalDataWiper {
   /// Closes the open profiles (their databases and TDLib clients).
   final Future<void> Function() closeAll;
 
-  /// Logs the profile out of Telegram; errors and timeouts are ignored
-  /// (the local data are wiped anyway).
-  final Future<void> Function(ProfileRecord) logOut;
+  /// Logs the profile out of Telegram, its folder being [dir] (checked by
+  /// [profileDir]); errors and timeouts are ignored (the local data are
+  /// wiped anyway).
+  final Future<void> Function(ProfileRecord p, String dir) logOut;
   final Duration logOutTimeout;
 
   static final _id = RegExp(r'^p-[0-9a-f]{8}$');
@@ -47,6 +49,18 @@ final class LocalDataWiper {
     if (!_id.hasMatch(id)) return null;
     final sep = Platform.pathSeparator;
     final root = Directory('$supportDir${sep}profiles').absolute.path;
+    // The root must be a plain folder at its own path: if it (or a folder
+    // above it) is a link or a junction, nothing is deleted (review).
+    if (FileSystemEntity.typeSync(root, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return null;
+    }
+    try {
+      final real = Directory(root).resolveSymbolicLinksSync();
+      if (_norm(real) != _norm(root)) return null;
+    } on FileSystemException {
+      return null;
+    }
     final dir = '$root$sep$id';
     // Checked by text after normalisation: no `..`, no other root.
     final norm = Directory(dir).absolute.uri.normalizePath().toFilePath();
@@ -55,6 +69,14 @@ final class LocalDataWiper {
       rootNorm.endsWith(sep) ? rootNorm : '$rootNorm$sep',
     );
     return within ? dir : null;
+  }
+
+  static String _norm(String p) {
+    final n = Directory(p).absolute.uri.normalizePath().toFilePath();
+    final t = n.endsWith(Platform.pathSeparator)
+        ? n.substring(0, n.length - 1)
+        : n;
+    return Platform.isWindows ? t.toLowerCase() : t;
   }
 
   Future<void> wipe() async {
@@ -70,17 +92,45 @@ final class LocalDataWiper {
       // Wiping anyway.
     }
     for (final p in list.profiles) {
+      final dir = profileDir(p.id);
+      if (dir == null) continue;
       try {
-        await logOut(p).timeout(logOutTimeout);
+        await logOut(p, dir).timeout(logOutTimeout);
       } on Object {
         // Offline or refused: the data are wiped anyway.
       }
     }
+    // Each profile on its own: one failure does not stop the others. The
+    // keys go first: without them, what is left cannot be read.
     for (final p in list.profiles) {
-      await _deleteFolder(p.id);
-      await keys.deleteAll(p.id);
+      try {
+        await keys.deleteAll(p.id);
+      } on Object {
+        // The folder still goes.
+      }
+      try {
+        await _deleteFolder(p.id);
+      } on Object {
+        // A file still open (Windows): the folder is marked unfinished, so
+        // the next first run removes it (`cleanupOrphans`).
+        _markUnfinished(p.id);
+      }
     }
     await profiles.write(ProfileList.empty);
+  }
+
+  void _markUnfinished(String id) {
+    final dir = profileDir(id);
+    if (dir == null) return;
+    try {
+      if (FileSystemEntity.typeSync(dir, followLinks: false) ==
+          FileSystemEntityType.directory) {
+        File('$dir${Platform.pathSeparator}${FirstRun.unfinishedMarker}')
+            .writeAsStringSync('');
+      }
+    } on FileSystemException {
+      // Nothing more to do.
+    }
   }
 
   Future<void> _deleteFolder(String id) async {

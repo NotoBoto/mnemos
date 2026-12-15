@@ -192,7 +192,11 @@ final class _TdlibSession implements TelegramSession {
     }
     if (logOut && !client.isClosed) {
       try {
-        await client.send({'@type': 'logOut'});
+        // Without a network the logout may never answer: limited, and the
+        // client is closed anyway (the wipe needs its files free).
+        await client
+            .send({'@type': 'logOut'})
+            .timeout(const Duration(seconds: 10));
       } on Object {
         // Closing anyway.
       }

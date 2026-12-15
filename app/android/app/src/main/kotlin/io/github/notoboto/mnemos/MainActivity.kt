@@ -12,6 +12,17 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private var screen: MethodChannel? = null
+    private var secureSetting = false
+    private var recentsHidden = false
+
+    private fun applySecure() {
+        val on = secureSetting || (recentsHidden && Build.VERSION.SDK_INT < 33)
+        if (on) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
 
     /** The screen went off: the app lock may lock (requirements 8.5). */
     private val screenOff = object : BroadcastReceiver() {
@@ -33,18 +44,18 @@ class MainActivity : FlutterActivity() {
         MethodChannel(messenger, "io.github.notoboto.mnemos/window")
             .setMethodCallHandler { call, result ->
                 if (call.method == "setSecure") {
-                    if (call.arguments == true) {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    } else {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    }
+                    secureSetting = call.arguments == true
+                    applySecure()
                     result.success(null)
                 } else if (call.method == "setRecentsHidden") {
                     // While the app lock is on: no picture of the app in
-                    // the app switcher (requirements 8.5), Android 13+.
+                    // the app switcher (requirements 8.5). Android 13+ has
+                    // a call for it; older ones get FLAG_SECURE.
+                    recentsHidden = call.arguments == true
                     if (Build.VERSION.SDK_INT >= 33) {
-                        setRecentsScreenshotEnabled(call.arguments != true)
+                        setRecentsScreenshotEnabled(!recentsHidden)
                     }
+                    applySecure()
                     result.success(null)
                 } else {
                     result.notImplemented()

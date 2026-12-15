@@ -235,6 +235,11 @@ Future<void> editWipeSetting(BuildContext context) async {
       ..showSnackBar(SnackBar(content: Text(l.wpNeedsLock)));
     return;
   }
+  // The setting first, the confirmation second: a confirmation without
+  // the setting on is dropped by `LockGate` (it guards against imports).
+  // On alone, the setting wipes nothing.
+  await store.set('wipe_after_failures', true);
+  if (!context.mounted) return;
   final ok = await showDialog<bool>(
     context: context,
     builder: (_) => _WipeConfirmDialog(
@@ -242,7 +247,7 @@ Future<void> editWipeSetting(BuildContext context) async {
       attempts: store.value('wipe_attempts')! as int,
     ),
   );
-  if (ok == true) await store.set('wipe_after_failures', true);
+  if (ok != true) await store.set('wipe_after_failures', false);
 }
 
 class _WipeConfirmDialog extends StatefulWidget {
@@ -273,7 +278,7 @@ class _WipeConfirmDialogState extends State<_WipeConfirmDialog> {
     final secret = Uint8List.fromList(utf8.encode(_field.text));
     _field.clear();
     setState(() => _busy = true);
-    final ok = await widget.lock.armWipe(secret);
+    final ok = await widget.lock.armWipe(secret, widget.attempts);
     if (!mounted) return;
     if (ok) {
       Navigator.pop(context, true);

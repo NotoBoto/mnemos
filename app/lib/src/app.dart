@@ -32,6 +32,8 @@ class MnemosApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // Before the router's back dispatcher: asked first (lock_screen.dart).
+    LockBackGuard.ensure();
     final store = ref.watch(settingsStoreProvider);
     final router = ref.watch(routerProvider);
     final platform = ref.watch(platformProvider);

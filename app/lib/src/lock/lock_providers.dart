@@ -27,9 +27,7 @@ final appLockProvider = FutureProvider<AppLock>((ref) async {
     vault: ref.watch(keyVaultProvider),
     hasher: await ref.watch(lockHasherProvider.future),
     random: crypto.randomBytes,
-    wipeAfter: () => store.value('wipe_after_failures') == true
-        ? store.value('wipe_attempts')! as int
-        : null,
+    wipeOn: () => store.value('wipe_after_failures') == true,
     wipe: () => ref.read(localDataWiperProvider.future).then((w) async {
       await w.wipe();
       ref.invalidate(profilesProvider);
@@ -51,7 +49,7 @@ final localDataWiperProvider = FutureProvider<LocalDataWiper>((ref) async {
       final s = await ref.read(sessionsProvider.future);
       await s.closeAll();
     },
-    logOut: (p) => _logOut(ref, keys.tdlibKey, support, p),
+    logOut: (p, dir) => _logOut(ref, keys.tdlibKey, dir, p),
   );
 });
 
@@ -60,18 +58,25 @@ final localDataWiperProvider = FutureProvider<LocalDataWiper>((ref) async {
 Future<void> _logOut(
   Ref ref,
   Future<Uint8List> Function(String, {bool create}) tdlibKey,
-  String support,
+  String profileDir,
   ProfileRecord p,
 ) async {
   final sessions = ref.read(telegramSessionsProvider);
   if (sessions == null) return;
-  final sep = Platform.pathSeparator;
-  final dir = '$support${sep}profiles$sep${p.id}${sep}tdlib';
+  final dir = '$profileDir${Platform.pathSeparator}tdlib';
   if (!Directory(dir).existsSync()) return;
   final s = await sessions.start(dir, await tdlibKey(p.id));
   try {
-    await s.steps.firstWhere((x) => x is! LoginStarting);
+    if (s.step is LoginStarting) {
+      await s.steps
+          .firstWhere((x) => x is! LoginStarting)
+          .timeout(const Duration(seconds: 10));
+    }
+  } on Object {
+    // Not known: closed without a logout.
   } finally {
+    // `close` limits the logout itself and always closes the client, so
+    // the files are free for deleting.
     await s.close(logOut: s.step is LoginReady);
   }
 }

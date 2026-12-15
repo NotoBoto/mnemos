@@ -37,13 +37,15 @@ void main() {
   late _Clock clock;
   var r = 0;
 
-  AppLock make({int? wipeAfter, Future<void> Function()? wipe}) => AppLock(
+  var wall = DateTime(2026, 12, 16);
+  AppLock make({bool wipeOn = false, Future<void> Function()? wipe}) => AppLock(
     vault: vault,
     hasher: hasher,
     random: (n) => Uint8List.fromList(List.filled(n, ++r)),
-    wipeAfter: () => wipeAfter,
+    wipeOn: () => wipeOn,
     wipe: wipe,
     stopwatch: clock.make,
+    now: () => wall,
   );
 
   setUp(() {
@@ -165,12 +167,12 @@ void main() {
   test('wipe after N wrong tries in a row: only when on, only at N; a right '
       'PIN in between starts the count again', () async {
     var wiped = 0;
-    final lock = make(wipeAfter: 5, wipe: () async => wiped++);
+    final lock = make(wipeOn: true, wipe: () async => wiped++);
     await lock.load();
     await lock.setSecret(LockKind.pin, _b('246810'));
-    expect(await lock.armWipe(_b('000000')), isFalse);
+    expect(await lock.armWipe(_b('000000'), 5), isFalse);
     expect(lock.wipeArmed, isFalse);
-    expect(await lock.armWipe(_b('246810')), isTrue);
+    expect(await lock.armWipe(_b('246810'), 5), isTrue);
     expect(lock.triesBeforeWipe, 5);
     lock.lock();
     for (var i = 0; i < 4; i++) {
@@ -185,6 +187,7 @@ void main() {
     expect(await lock.unlock(_b('111111')), isA<DataWiped>());
     expect(wiped, 1);
     expect(lock.enabled, isFalse);
+    expect(lock.wiped, isTrue, reason: 'the user is told');
     expect(vault.values, isEmpty);
 
     // Off: never wiped, however many tries.
@@ -202,7 +205,7 @@ void main() {
   test('the setting alone (an edited or imported settings file) never '
       'wipes: only a confirmation with the secret arms it', () async {
     var wiped = 0;
-    final lock = make(wipeAfter: 5, wipe: () async => wiped++);
+    final lock = make(wipeOn: true, wipe: () async => wiped++);
     await lock.load();
     await lock.setSecret(LockKind.pin, _b('246810'));
     lock.lock();
@@ -212,6 +215,95 @@ void main() {
     }
     expect(wiped, 0);
     expect(lock.triesBeforeWipe, isNull);
+  });
+
+  test('the wipe counts with the confirmed N and needs the setting on; '
+      '«Забыли PIN?» tries count too', () async {
+    var wiped = 0;
+    var on = true;
+    final lock = AppLock(
+      vault: vault,
+      hasher: hasher,
+      random: (n) => Uint8List.fromList(List.filled(n, ++r)),
+      wipeOn: () => on,
+      wipe: () async => wiped++,
+      stopwatch: clock.make,
+    );
+    await lock.load();
+    await lock.setSecret(LockKind.pin, _b('246810'));
+    expect(await lock.armWipe(_b('246810'), 6), isTrue);
+    expect(lock.wipeArmedLimit, 6);
+    lock.lock();
+    on = false;
+    for (var i = 0; i < 8; i++) {
+      clock.now += const Duration(hours: 2);
+      await lock.unlock(_b('111111'));
+    }
+    expect(wiped, 0, reason: 'the setting is off');
+    on = true;
+    expect(lock.triesBeforeWipe, 0);
+    clock.now += const Duration(hours: 2);
+    expect(
+      await lock.unlockByStoragePassword(() async => false),
+      isA<DataWiped>(),
+    );
+    expect(wiped, 1);
+  });
+
+  test('«Забыли PIN?»: counted before the check, paused like a PIN; a '
+      'check that fails (no network) is not held against the user', () async {
+    final lock = make();
+    await lock.load();
+    await lock.setSecret(LockKind.pin, _b('246810'));
+    lock.lock();
+    for (var i = 0; i < 5; i++) {
+      expect(
+        await lock.unlockByStoragePassword(() async => false),
+        isA<WrongSecret>(),
+      );
+    }
+    expect(
+      await lock.unlockByStoragePassword(() async => true),
+      isA<WaitBeforeTry>(),
+    );
+    clock.now += const Duration(seconds: 30);
+    await expectLater(
+      lock.unlockByStoragePassword(() async => throw TimeoutException('x')),
+      throwsA(isA<TimeoutException>()),
+    );
+    expect(lock.failures, 5);
+    expect(
+      await lock.unlockByStoragePassword(() async => true),
+      isA<Unlocked>(),
+    );
+    expect(lock.locked, isFalse);
+    expect(lock.failures, 0);
+  });
+
+  test(
+    'a lost kind with the hash still there stays locked (fail closed)',
+    () async {
+      final lock = make();
+      await lock.load();
+      await lock.setSecret(LockKind.pin, _b('246810'));
+      await vault.delete(AppLock.kindName);
+      final again = make();
+      await again.load();
+      expect(again.locked, isTrue);
+      expect(await again.unlock(_b('246810')), isA<Unlocked>());
+    },
+  );
+
+  test('auto-lock counts deep sleep: the wall clock when the monotonic one '
+      'stood still', () async {
+    final lock = make();
+    await lock.load();
+    await lock.setSecret(LockKind.pin, _b('246810'));
+    lock.wentAway();
+    wall = wall.add(const Duration(hours: 2));
+    clock.now += const Duration(seconds: 3);
+    lock.cameBack(const Duration(minutes: 5));
+    expect(lock.locked, isTrue);
   });
 
   test('auto-lock: after the chosen time away; zero — at once', () async {

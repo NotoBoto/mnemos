@@ -91,7 +91,10 @@ void main() {
       profiles: profilesFile,
       keys: keys,
       closeAll: () async => closed = true,
-      logOut: (p) async => loggedOut.add(p.id),
+      logOut: (p, dir) async {
+        expect(dir, endsWith('profiles$sep${p.id}'));
+        loggedOut.add(p.id);
+      },
     ).wipe();
 
     expect(closed, isTrue);
@@ -124,7 +127,7 @@ void main() {
       profiles: profilesFile,
       keys: ProfileKeyStore(MemoryKeyVault(), crypto),
       closeAll: () async => throw StateError('x'),
-      logOut: (p) => Completer<void>().future,
+      logOut: (p, _) => Completer<void>().future,
       logOutTimeout: const Duration(milliseconds: 10),
     ).wipe();
     expect(
@@ -133,13 +136,72 @@ void main() {
     );
   });
 
+  test('a folder that cannot be deleted: the keys go anyway, the folder is '
+      'marked for the next first run, the others go on', () async {
+    final busy = Directory('$support${sep}profiles${sep}p-0000000a')
+      ..createSync(recursive: true);
+    put('$support${sep}profiles${sep}p-0000000b${sep}x.db');
+    final profilesFile = MemoryProfilesFile();
+    await profilesFile.write(
+      ProfileList([rec('p-0000000a'), rec('p-0000000b')]),
+    );
+    final vault = MemoryKeyVault();
+    final keys = ProfileKeyStore(vault, crypto);
+    await vault.write(
+      '${ProfileKeyStore.prefix('p-0000000a')}db',
+      Uint8List(32),
+    );
+    // An open file: Windows refuses to delete it.
+    final held = File('${busy.path}${sep}td.binlog')
+        .openSync(mode: FileMode.write);
+    try {
+      await LocalDataWiper(
+        supportDir: support,
+        profiles: profilesFile,
+        keys: keys,
+        closeAll: () async {},
+        logOut: (_, _) async {},
+      ).wipe();
+    } finally {
+      held.closeSync();
+    }
+    expect(vault.values, isEmpty);
+    expect(
+      Directory('$support${sep}profiles${sep}p-0000000b').existsSync(),
+      isFalse,
+    );
+    expect((await profilesFile.read()).profiles, isEmpty);
+    if (Platform.isWindows) {
+      expect(
+        File('${busy.path}${sep}first-run.unfinished').existsSync(),
+        isTrue,
+      );
+    }
+  });
+
+  test('profiles root that is a link: nothing is deleted through it', () {
+    final elsewhere = Directory('${root.path}${sep}elsewhere')..createSync();
+    put('${elsewhere.path}${sep}p-0000000a${sep}keep.db');
+    final app2 = '${root.path}${sep}app2';
+    Directory(app2).createSync();
+    Link('$app2${sep}profiles').createSync(elsewhere.path);
+    final w = LocalDataWiper(
+      supportDir: app2,
+      profiles: MemoryProfilesFile(),
+      keys: ProfileKeyStore(MemoryKeyVault(), crypto),
+      closeAll: () async {},
+      logOut: (_, _) async {},
+    );
+    expect(w.profileDir('p-0000000a'), isNull);
+  });
+
   test('profileDir: only `p-` and 8 hex digits under <data>/profiles', () {
     final w = LocalDataWiper(
       supportDir: support,
       profiles: MemoryProfilesFile(),
       keys: ProfileKeyStore(MemoryKeyVault(), crypto),
       closeAll: () async {},
-      logOut: (_) async {},
+      logOut: (_, _) async {},
     );
     expect(w.profileDir('p-0123abcd'), endsWith('profiles${sep}p-0123abcd'));
     for (final bad in [
