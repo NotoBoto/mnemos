@@ -125,31 +125,60 @@ final class AccountGuard implements ChannelBackend {
   ChannelCheck _check = ChannelCheck.fine;
   StreamSubscription<ChannelCheck>? _checks;
 
+  /// The backend can check its channel, and no check has answered yet:
+  /// the next write asks first (review of 3b PR 2: records left from the
+  /// last session must not go out before the check).
+  late var _unchecked = _source != null;
+
+  /// Generation of checks: an answer to an older request does not
+  /// overwrite a newer state (review of 3b PR 2).
+  var _gen = 0;
+
   /// Called after the channel problems changed.
   void Function()? onChannelChanged;
 
-  /// The last check of the channel (SYNC-13-b); before the first answer
-  /// the channel counts as fine. Not stored: every opening checks again.
+  /// The last check of the channel (SYNC-13-b). Not stored: every opening
+  /// checks again; until then the first write checks before it is sent.
   ChannelCheck get channelCheck => _check;
   List<ChannelProblem> get channelProblems => _check.problems;
 
   /// SYNC-13-b: writes wait until the channel is fixed.
   bool get channelHeld => _check.holdsWrites;
 
-  /// Asks the backend for a check now and follows its changes, if it can
-  /// check its channel. Errors leave the last check as it is.
-  Future<void> checkChannel() async {
+  ChannelCheckSource? get _source {
     final Object b = inner;
-    if (b is! ChannelCheckSource) return;
-    _checks ??= b.channelChecks.listen(_setCheck, onError: (Object _) {});
+    return b is ChannelCheckSource ? b : null;
+  }
+
+  /// Asks the backend for a check now and follows its changes, if it can
+  /// check its channel. Errors leave the channel unchecked: the next write
+  /// asks again (no timers, INVARIANTS.md #31).
+  Future<void> checkChannel() async {
+    final src = _source;
+    if (src == null) return;
+    _checks ??= src.channelChecks.listen((c) {
+      _gen++;
+      _setCheck(c);
+    }, onError: (Object _) {});
+    final gen = ++_gen;
     try {
-      _setCheck(await b.checkChannel());
+      final c = await src.checkChannel();
+      if (gen == _gen) _setCheck(c);
     } on Object {
-      // A network error: the next update or opening checks again.
+      // A network error: the next write or update checks again.
     }
   }
 
+  /// Before a write: a channel never checked is checked now; if that
+  /// fails, the write fails as a network error and is sent later.
+  Future<void> _ensureChecked() async {
+    if (!_unchecked) return;
+    await checkChannel();
+    if (_unchecked) throw const NetworkError('channel not checked yet');
+  }
+
   void _setCheck(ChannelCheck c) {
+    _unchecked = false;
     final before = _check;
     _check = c;
     final was = before.problems, now = c.problems;
@@ -224,6 +253,7 @@ final class AccountGuard implements ChannelBackend {
   // ========================================================== requests
 
   Future<T> _write<T>(Future<T> Function() call) async {
+    await _ensureChecked();
     // SYNC-13-b: an unfit channel holds every write, without a probe.
     if (channelHeld) throw ChannelUnfit(_check.problems);
     if (_status != AccountStatus.ok) {
@@ -327,6 +357,7 @@ final class AccountGuard implements ChannelBackend {
   Future<void> setPinned(int msgId, {required bool pinned}) async {
     // SYNC-13-b: without the right to pin, pinning is skipped (the history
     // is searched instead, CRYPTO-4.3-f); the interface warns.
+    await _ensureChecked();
     if (!_check.canPin && !channelHeld) return;
     return _write(() => inner.setPinned(msgId, pinned: pinned));
   }

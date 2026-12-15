@@ -36,12 +36,30 @@ void main() {
   });
 
   var nextId = 1 << 20;
-  Map<String, dynamic> text(String t, int chat) => {
+  Map<String, dynamic> keysDoc(int chat) => {
     '@type': 'message',
     'id': nextId += 1 << 20,
     'chat_id': chat,
     'date': 1,
-    'is_pinned': true,
+    'is_pinned': false,
+    'content': {
+      '@type': 'messageDocument',
+      'document': {
+        '@type': 'document',
+        'file_name': keysFileName,
+        'mime_type': 'application/octet-stream',
+        'document': {'@type': 'file', 'id': 9, 'size': 300},
+      },
+      'caption': {'@type': 'formattedText', 'text': '', 'entities': <Object>[]},
+    },
+  };
+
+  Map<String, dynamic> text(String t, int chat, {bool pinned = true}) => {
+    '@type': 'message',
+    'id': nextId += 1 << 20,
+    'chat_id': chat,
+    'date': 1,
+    'is_pinned': pinned,
     'content': {
       '@type': 'messageText',
       'text': {'@type': 'formattedText', 'text': t, 'entities': <Object>[]},
@@ -128,6 +146,58 @@ void main() {
     await StorageFinder(client).deleteUnfinished(found[-2001]!);
     expect(tg.deletedChats, [-2001]);
   });
+
+  test(
+    'review of PR 2: keys.bin sent but not pinned (a crash, or '
+    'unpinned by hand) still counts as a storage and is never deleted',
+    () async {
+      tg.chats[-2001] = FakeChat(
+        title: 'storage, keys unpinned',
+        supergroupId: 2001,
+        pinned: [text(storageNotice, -2001)],
+        unpinned: [keysDoc(-2001)],
+      );
+      final found = (await StorageFinder(
+        client,
+      ).find()).where((f) => f.chatId == -2001).single;
+      expect(found.kind, StorageChannelKind.storage);
+      expect(
+        () => StorageFinder(client).deleteUnfinished(found),
+        throwsArgumentError,
+      );
+      // Even a stale «unfinished» from an earlier search is checked again.
+      final stale = FoundChannel(
+        chatId: -2001,
+        title: '',
+        kind: StorageChannelKind.unfinished,
+        isOwner: true,
+        check: ChannelCheck.fine,
+      );
+      await expectLater(
+        StorageFinder(client).deleteUnfinished(stale),
+        throwsStateError,
+      );
+      tg.chats[-2002] = FakeChat(
+        title: 'notice and a post of the user',
+        supergroupId: 2002,
+        pinned: [text(storageNotice, -2002)],
+        unpinned: [text('my notes', -2002, pinned: false)],
+      );
+      await expectLater(
+        StorageFinder(client).deleteUnfinished(
+          FoundChannel(
+            chatId: -2002,
+            title: '',
+            kind: StorageChannelKind.unfinished,
+            isOwner: true,
+            check: ChannelCheck.fine,
+          ),
+        ),
+        throwsStateError,
+      );
+      expect(tg.deletedChats, isEmpty);
+    },
+  );
 
   group('account security', () {
     test('TTL and 2FA are read', () async {

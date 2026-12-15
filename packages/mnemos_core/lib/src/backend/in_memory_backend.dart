@@ -228,9 +228,14 @@ class InMemoryChannelBackend
   @override
   Stream<ChannelCheck> get channelChecks => _checks.stream;
 
+  /// While set, [checkChannel] answers only after it completes (tests of
+  /// writes racing the first check).
+  Future<void>? checkGate;
+
   @override
   Future<ChannelCheck> checkChannel() async {
     await _request('checkChannel');
+    await checkGate;
     return check;
   }
 

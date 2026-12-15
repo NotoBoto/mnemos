@@ -70,6 +70,19 @@ final class LoginNeedsRegistration extends LoginStep {
   const LoginNeedsRegistration();
 }
 
+/// Telegram asks for an e-mail address or its code (a new login on some
+/// accounts): Mnemos does not do it; the user finishes the login in the
+/// official app once and tries again (review of PR 2).
+final class LoginNeedsOfficialApp extends LoginStep {
+  const LoginNeedsOfficialApp();
+}
+
+/// Logged in, but asking who the account is failed (no network): the
+/// screen offers [TelegramLogin.retry] (review of PR 2).
+final class LoginCheckFailed extends LoginStep {
+  const LoginCheckFailed();
+}
+
 /// Logged in as [userId].
 final class LoginReady extends LoginStep {
   const LoginReady(this.userId);
@@ -225,6 +238,9 @@ final class TelegramLogin {
         _set(LoginQr(state['link'] as String));
       case 'authorizationStateWaitRegistration':
         _set(const LoginNeedsRegistration());
+      case 'authorizationStateWaitEmailAddress' ||
+          'authorizationStateWaitEmailCode':
+        _set(const LoginNeedsOfficialApp());
       case 'authorizationStateReady':
         if (!_readyChecked) {
           _readyChecked = true;
@@ -261,8 +277,13 @@ final class TelegramLogin {
       }
       _set(LoginReady(id));
     } on TdError {
-      _readyChecked = false; // asked again at the next Ready
+      _set(const LoginCheckFailed());
     }
+  }
+
+  /// After [LoginCheckFailed]: asks again who the account is.
+  Future<void> retry() async {
+    if (_step is LoginCheckFailed) await _whoAmI();
   }
 
   Future<void> _answer(TdObject request) async {

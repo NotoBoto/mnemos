@@ -2,6 +2,8 @@
 /// (docs/ARCHITECTURE.md, section 10, «Первый запуск»).
 library;
 
+import 'dart:io';
+
 import 'package:mnemos_core/mnemos_core.dart';
 
 import '../backend/td_errors.dart';
@@ -89,11 +91,19 @@ final class StorageFinder {
         continue;
       }
       final check = TdlibChannelBackend.channelCheckOf(chat, sg);
+      var kind = await _kind(id);
+      // Review of PR 2: keys.bin sent but not pinned (a crash between the
+      // two, or unpinned by hand) is still a storage: openStorage finds it
+      // in the history (CRYPTO-4.3-f).
+      if (kind == StorageChannelKind.unfinished &&
+          (await _whole(id)).any((e) => e.fileName == keysFileName)) {
+        kind = StorageChannelKind.storage;
+      }
       found.add(
         FoundChannel(
           chatId: id,
           title: (chat['title'] ?? '') as String,
-          kind: await _kind(id),
+          kind: kind,
           isOwner: check.isOwner,
           check: check,
         ),
@@ -134,14 +144,55 @@ final class StorageFinder {
   /// Pinned messages read per channel at most.
   static const maxPinned = 100;
 
+  /// Every message of [chatId] (an unfinished channel holds few).
+  Future<List<ChannelEntry>> _whole(int chatId) async {
+    final b = TdlibChannelBackend(
+      client,
+      chatId: chatId,
+      tempDir: Directory.systemTemp,
+      ownsClient: false,
+    );
+    try {
+      return await readWholeChannel(b).toList();
+    } finally {
+      await b.close();
+    }
+  }
+
   /// Deletes a channel Mnemos created with this account and left
-  /// unfinished (INVARIANTS.md #38: never another chat): refused unless
-  /// [channel] is unfinished and owned.
+  /// unfinished (INVARIANTS.md #38: never another chat). Checked again
+  /// right before `deleteChat`, not taken from [channel] (review of PR 2:
+  /// a storage whose keys.bin was unpinned, or finished meanwhile by
+  /// another device, must never be deleted): the account still owns it and
+  /// the only messages are the notice of Mnemos and Telegram service
+  /// messages. Throws [StateError] otherwise.
   Future<void> deleteUnfinished(FoundChannel channel) async {
     if (channel.kind != StorageChannelKind.unfinished || !channel.isOwner) {
       throw ArgumentError('only an unfinished channel of this account');
     }
-    await _call({'@type': 'deleteChat', 'chat_id': channel.chatId});
+    final id = channel.chatId;
+    final chat = await _call({'@type': 'getChat', 'chat_id': id});
+    final type = chat['type'] as TdObject?;
+    if (type?['@type'] != 'chatTypeSupergroup') {
+      throw StateError('not a channel');
+    }
+    final sg = await _call({
+      '@type': 'getSupergroup',
+      'supergroup_id': type!['supergroup_id'],
+    });
+    if ((sg['status'] as TdObject?)?['@type'] != 'chatMemberStatusCreator') {
+      throw StateError('the account does not own the channel');
+    }
+    var notice = false;
+    for (final e in await _whole(id)) {
+      if (e.text == storageNotice) {
+        notice = true;
+      } else if (e.text != null || e.fileName != null || e.caption != null) {
+        throw StateError('the channel holds more than the notice');
+      }
+    }
+    if (!notice) throw StateError('no notice of Mnemos');
+    await _call({'@type': 'deleteChat', 'chat_id': id});
   }
 }
 

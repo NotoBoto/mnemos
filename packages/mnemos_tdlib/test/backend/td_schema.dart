@@ -70,6 +70,7 @@ const excerptNames = [
   'authorizationStateWaitPassword',
   'authorizationStateWaitOtherDeviceConfirmation',
   'authorizationStateWaitRegistration',
+  'authorizationStateWaitEmailAddress',
   'authenticationCodeInfo',
   'authenticationCodeTypeTelegramMessage',
   'authenticationCodeTypeSms',

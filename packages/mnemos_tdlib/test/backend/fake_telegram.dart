@@ -512,7 +512,11 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
         }
         final offset = r['offset'] as int;
         final limit = r['limit'] as int;
-        final all = messages.keys.toList()..sort((a, b) => b.compareTo(a));
+        final other = chats[r['chat_id']];
+        final source = other == null
+            ? messages
+            : {for (final m in other.history) m['id'] as int: m};
+        final all = source.keys.toList()..sort((a, b) => b.compareTo(a));
         // Index of the first message not newer than `from`.
         var start = all.indexWhere((id) => id <= from);
         if (start < 0) start = all.length;
@@ -525,7 +529,7 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
         }
         return {
           '@type': 'messages',
-          'messages': [for (final id in ids) messages[id]],
+          'messages': [for (final id in ids) source[id]],
         };
       case 'deleteMessages':
         for (final id in (r['message_ids'] as List)) {
@@ -685,7 +689,9 @@ final class FakeChat {
     this.autoDelete = 0,
     Map<String, dynamic>? status,
     this.pinned = const [],
-  }) : status =
+    List<Map<String, dynamic>> unpinned = const [],
+  }) : history = [...pinned, ...unpinned],
+       status =
            status ??
            {
              '@type': 'chatMemberStatusCreator',
@@ -701,4 +707,7 @@ final class FakeChat {
 
   /// Pinned messages, newest first (TDLib `message` objects).
   final List<Map<String, dynamic>> pinned;
+
+  /// Every message: [pinned] and the unpinned ones.
+  final List<Map<String, dynamic>> history;
 }

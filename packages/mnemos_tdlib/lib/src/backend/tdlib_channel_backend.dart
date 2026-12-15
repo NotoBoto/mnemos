@@ -131,8 +131,9 @@ final class TdlibChannelBackend
 
   final _checks = StreamController<ChannelCheck>.broadcast();
 
-  /// The supergroup of [chatId], known after the first check.
+  /// The supergroup of [chatId], known after the first `getChat`.
   int? _supergroupId;
+  var _recheckGen = 0;
 
   @override
   Stream<ChannelCheck> get channelChecks => _checks.stream;
@@ -181,9 +182,11 @@ final class TdlibChannelBackend
   /// again (two requests; such updates are rare).
   void _recheck() {
     if (_closed) return;
+    // Only the newest of overlapping re-checks is told (review of PR 2).
+    final gen = ++_recheckGen;
     checkChannel().then(
       (c) {
-        if (!_checks.isClosed) _checks.add(c);
+        if (gen == _recheckGen && !_checks.isClosed) _checks.add(c);
       },
       onError: (Object _) {
         // No network: the next update or opening checks again.

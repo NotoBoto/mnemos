@@ -197,6 +197,39 @@ void main() {
     expect(login.step, isA<LoginNeedsRegistration>());
   });
 
+  test(
+    'review of PR 2: an e-mail step sends the user to the official app',
+    () async {
+      await begin();
+      tg.push({
+        '@type': 'updateAuthorizationState',
+        'authorization_state': {
+          '@type': 'authorizationStateWaitEmailAddress',
+          'allow_apple_id': false,
+          'allow_google_id': false,
+        },
+      });
+      await settle();
+      expect(login.step, isA<LoginNeedsOfficialApp>());
+    },
+  );
+
+  test('review of PR 2: getMe failing after login is a step with retry, '
+      'not a hang', () async {
+    tg.hasPassword = false;
+    await begin();
+    await login.submitPhone('+99966');
+    await settle();
+    tg.faults['getMe'] = [
+      {'code': 500, 'message': 'Connection closed'},
+    ];
+    await login.submitCode('22222');
+    await settle();
+    expect(login.step, isA<LoginCheckFailed>());
+    await login.retry();
+    expect((login.step as LoginReady).userId, tg.meId);
+  });
+
   test('the code can be sent the other way', () async {
     await begin();
     await login.submitPhone('+99966');

@@ -271,24 +271,68 @@ void main() {
     expect(a.engine.pendingOps(), isEmpty);
   });
 
-  test('SYNC-13-b: a check that fails (no network) leaves the channel as it '
-      'was: no error, no hold; the next update checks again', () async {
+  test('SYNC-13-b: a check that fails leaves the channel unchecked: the '
+      'next write checks first and is held if the channel turned unfit '
+      'without an update (review of PR 2)', () async {
     final s = await create();
     channel.online = false;
     final a = await open('A', s);
     await settle();
     expect(checks(), isEmpty);
-    // Offline, the first sync fails too (a HostError of its own); the
-    // channel is not held.
     channel.online = true;
-    a.mkdirs('Before');
-    await a.flush();
-    expect(a.engine.pendingOps(), isEmpty);
-    channel.setCheck(const ChannelCheck(autoDeleteSeconds: 60));
-    await settle();
-    expect(checks().single.problems, [ChannelProblem.autoDelete]);
+    // Unfit, and the client was not told.
+    channel.setCheck(const ChannelCheck(autoDeleteSeconds: 60), signal: false);
+    final w = writes(channel);
     a.mkdirs('Docs');
     await expectLater(a.flush(), throwsA(isA<ChannelUnfit>()));
+    expect(writes(channel), w);
+    expect(checks().single.problems, [ChannelProblem.autoDelete]);
+    channel.setCheck(ChannelCheck.fine);
+    await settle();
+    await a.flush();
+    expect(a.engine.pendingOps(), isEmpty);
+  });
+
+  test('SYNC-13-b: a write before the first check answers waits for it '
+      'and is held if the channel is unfit (review of PR 2: records left '
+      'from the last session)', () async {
+    channel.setCheck(
+      const ChannelCheck(autoDeleteSeconds: 3600),
+      signal: false,
+    );
+    final gate = Completer<void>();
+    channel.checkGate = gate.future;
+    final guard = AccountGuard(channel, nowMs: () => nowMs);
+    final opening = guard.checkChannel(); // as Profile._start does
+    final write = guard.sendText('μj1:left over');
+    await settle();
+    expect(writes(channel), 0);
+    gate.complete();
+    await opening;
+    await expectLater(write, throwsA(isA<ChannelUnfit>()));
+    expect(writes(channel), 0);
+    // Without any check started, the write starts one itself.
+    final fresh = AccountGuard(channel.reopen(), nowMs: () => nowMs);
+    await expectLater(fresh.sendText('μj1:x'), throwsA(isA<ChannelUnfit>()));
+    await guard.close();
+    await fresh.close();
+  });
+
+  test('SYNC-13-b: an answer to an older check does not overwrite a newer '
+      'update (review of PR 2)', () async {
+    final s = await create();
+    final a = await open('A', s);
+    await settle();
+    // A slow check is in flight while the update arrives.
+    channel.latency = const Duration(milliseconds: 20);
+    final slow = a.guard.checkChannel();
+    channel.setCheck(const ChannelCheck(autoDeleteSeconds: 60));
+    // The slow answer was the channel before the update... but the fake
+    // answers with the current state; make it stale by hand:
+    channel.check = ChannelCheck.fine;
+    await slow;
+    channel.latency = Duration.zero;
+    expect(a.guard.channelHeld, isTrue);
   });
 
   test('SYNC-13-b: ChannelUnfit names the problems', () {

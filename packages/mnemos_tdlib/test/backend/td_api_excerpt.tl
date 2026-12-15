@@ -39,6 +39,12 @@ authorizationStateWaitTdlibParameters = AuthorizationState;
 //-or use requestQrCodeAuthentication, getAuthenticationPasskeyParameters, checkAuthenticationWebToken, or checkAuthenticationBotToken for other authentication options
 authorizationStateWaitPhoneNumber = AuthorizationState;
 
+//@description TDLib needs the user's email address to authorize.
+//-Call setAuthenticationEmailAddress to provide the email address, or directly call checkAuthenticationEmailCode with an Apple ID/Google ID token if allowed
+//@allow_apple_id True, if authorization through Apple ID is allowed
+//@allow_google_id True, if authorization through Google ID is allowed
+authorizationStateWaitEmailAddress allow_apple_id:Bool allow_google_id:Bool = AuthorizationState;
+
 //@description TDLib needs the user's authentication code to authorize. Call checkAuthenticationCode to check the code
 //@code_info Information about the authorization code that was sent
 authorizationStateWaitCode code_info:authenticationCodeInfo = AuthorizationState;
