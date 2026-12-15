@@ -25,10 +25,11 @@ void main() {
   });
 
   tearDown(() async {
-    // Every request had the shape TDLib 1.8.71 takes (td_schema.dart).
-    expect(tg.schemaErrors, isEmpty);
     if (!client.isClosed) await client.close();
     await td.dispose();
+    // Every request, answer and update, closing included, had the shape
+    // of TDLib 1.8.71 (td_schema.dart).
+    expect(tg.schemaErrors, isEmpty);
   });
 
   List<String> steps() => [
@@ -78,6 +79,23 @@ void main() {
       throwsA(isA<MirrorRightsMismatch>()),
     );
     expect(tg.loggedOut, isTrue);
+  });
+
+  test('a right on top of posting is refused, also one postOnlyRights '
+      'does not name (SYNC-12.4-a)', () async {
+    for (final extra in ['can_manage_tags', 'can_send_future_thing']) {
+      tg.extraRights
+        ..clear()
+        ..[extra] = true;
+      tg.loggedOut = false;
+      await expectLater(
+        second.setUp(mainUserId: mainUser),
+        throwsA(isA<MirrorRightsMismatch>()),
+      );
+      expect(tg.loggedOut, isTrue);
+    }
+    // The made-up right is not in 1.8.71 on purpose (a newer TDLib).
+    tg.schemaErrors.removeWhere((e) => e.contains('can_send_future_thing'));
   });
 
   test('before a switch the old main account is removed and that is '

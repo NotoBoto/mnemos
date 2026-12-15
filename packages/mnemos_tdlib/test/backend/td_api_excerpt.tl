@@ -3,14 +3,62 @@
 # Cut by packages/mnemos_tdlib/tool/td_api_excerpt.dart; read by
 # test/backend/td_schema.dart. Do not edit by hand.
 
+//@description An object of this type can be returned on every function call, in case of an error
+//@code Error code; subject to future changes. If the error code is 406, the error message must not be processed in any way and must not be displayed to the user
+//@message Error message; subject to future changes
+error code:int32 message:string = Error;
+
+//@description An object of this type is returned on a successful function call for certain functions
+ok = Ok;
+
 //@description A text with some entities @text The text @entities Entities contained in the text. Entities can be nested, but must not mutually intersect with each other.
 //-Pre, Code, PreCode, and DateTime entities can't contain other entities. BlockQuote entities can't contain other BlockQuote entities.
 //-Bold, Italic, Underline, Strikethrough, and Spoiler entities can contain and can be part of any other entities.
 //-All other entities can't contain each other
 formattedText text:string entities:vector<textEntity> = FormattedText;
 
+//@description TDLib needs the user's phone number to authorize. Call setAuthenticationPhoneNumber to provide the phone number,
+//-or use requestQrCodeAuthentication, getAuthenticationPasskeyParameters, checkAuthenticationWebToken, or checkAuthenticationBotToken for other authentication options
+authorizationStateWaitPhoneNumber = AuthorizationState;
+
+//@description The user has been successfully authorized. TDLib is now ready to answer general requests
+authorizationStateReady = AuthorizationState;
+
+//@description The user is currently logging out
+authorizationStateLoggingOut = AuthorizationState;
+
+//@description The TDLib client is in its final state. All databases are closed and all resources are released. No other updates will be received after this. All queries will be responded to
+//-with error code 500. To continue working, one must create a new instance of the TDLib client
+authorizationStateClosed = AuthorizationState;
+
+//@description Represents the current state of 2-step verification
+//@has_password True, if a 2-step verification password is set
+//@password_hint Hint for the password; may be empty
+//@has_recovery_email_address True, if a recovery email is set
+//@has_passport_data True, if some Telegram Passport elements were saved
+//@recovery_email_address_code_info Information about the recovery email address to which the confirmation email was sent; may be null
+//@login_email_address_pattern Pattern of the email address set up for logging in
+//@pending_reset_date If not 0, point in time (Unix timestamp) after which the 2-step verification password can be reset immediately using resetPassword
+passwordState has_password:Bool password_hint:string has_recovery_email_address:Bool has_passport_data:Bool recovery_email_address_code_info:emailAddressAuthenticationCodeInfo login_email_address_pattern:string pending_reset_date:int32 = PasswordState;
+
+//@description Represents a file
+//@id Unique file identifier
+//@size File size, in bytes; 0 if unknown
+//@expected_size Approximate file size in bytes in case the exact file size is unknown. Can be used to show download/upload progress
+//@local Information about the local copy of the file
+//@remote Information about the remote copy of the file
+file id:int32 size:int53 expected_size:int53 local:localFile remote:remoteFile = File;
+
 //@description A file defined by a local path @path Local path to the file
 inputFileLocal path:string = InputFile;
+
+//@description Describes a document of any type
+//@file_name Original name of the file; as defined by the sender
+//@mime_type MIME type of the file; as defined by the sender
+//@minithumbnail Document minithumbnail; may be null
+//@thumbnail Document thumbnail in JPEG or PNG format (PNG will be used only for background patterns); as defined by the sender; may be null
+//@document File containing the document
+document file_name:string mime_type:string minithumbnail:minithumbnail thumbnail:thumbnail document:file = Document;
 
 //@description Describes rights of the administrator
 //@can_manage_chat True, if the administrator can access the chat event log, get the boost list, see hidden supergroup and channel members, report supergroup spam messages,
@@ -44,11 +92,45 @@ chatAdministratorRights can_manage_chat:Bool can_change_info:Bool can_post_messa
 //@show_above_text True, if the link preview must be shown above the message text; otherwise, the link preview will be shown below the message text; ignored in secret chats
 linkPreviewOptions is_disabled:Bool url:string force_small_media:Bool force_large_media:Bool show_above_text:Bool = LinkPreviewOptions;
 
+//@description Represents a user
+//@id User identifier
+//@first_name First name of the user
+//@last_name Last name of the user
+//@usernames Usernames of the user; may be null
+//@phone_number Phone number of the user
+//@status Current online status of the user
+//@profile_photo Profile photo of the user; may be null
+//@accent_color_id Identifier of the accent color for name, and backgrounds of profile photo, reply header, and link preview
+//@background_custom_emoji_id Identifier of a custom emoji to be shown on the reply header and link preview background; 0 if none
+//@upgraded_gift_colors Color scheme based on an upgraded gift to be used for the user instead of accent_color_id and background_custom_emoji_id; may be null if none
+//@profile_accent_color_id Identifier of the accent color for the user's profile; -1 if none
+//@profile_background_custom_emoji_id Identifier of a custom emoji to be shown on the background of the user's profile; 0 if none
+//@emoji_status Emoji status to be shown instead of the default Telegram Premium badge; may be null
+//@is_contact The user is a contact of the current user
+//@is_mutual_contact The user is a contact of the current user and the current user is a contact of the user
+//@is_close_friend The user is a close friend of the current user; implies that the user is a contact
+//@verification_status Information about the verification status of the user; may be null if none
+//@is_premium True, if the user is a Telegram Premium user
+//@is_support True, if the user is a Telegram support account
+//@restriction_info Information about restrictions that must be applied to the corresponding private chat; may be null if none
+//@active_story_state State of active stories of the user; may be null if the user has no active stories
+//@restricts_new_chats True, if the user may restrict new chats with non-contacts. Use canSendMessageToUser to check whether the current user can message the user or try to create a chat with them
+//@paid_message_star_count Number of Telegram Stars that must be paid by a general user for each sent message to the user.
+//-If positive and userFullInfo is unknown, use canSendMessageToUser to check whether the current user must pay
+//@have_access If false, the user is inaccessible, and the only information known about the user is inside this class. The identifier of the user can't be passed to any method
+//@type Type of the user
+//@language_code IETF language tag of the user's language; only available to bots
+//@added_to_attachment_menu True, if the user added the current bot to the attachment menu; only available to bots
+user id:int53 first_name:string last_name:string usernames:usernames phone_number:string status:UserStatus profile_photo:profilePhoto accent_color_id:int32 background_custom_emoji_id:int64 upgraded_gift_colors:upgradedGiftColors profile_accent_color_id:int32 profile_background_custom_emoji_id:int64 emoji_status:emojiStatus is_contact:Bool is_mutual_contact:Bool is_close_friend:Bool verification_status:verificationStatus is_premium:Bool is_support:Bool restriction_info:restrictionInfo active_story_state:ActiveStoryState restricts_new_chats:Bool paid_message_star_count:int53 have_access:Bool type:UserType language_code:string added_to_attachment_menu:Bool = User;
+
 //@description The user is a member of the chat and has some additional privileges. In basic groups, administrators have all applicable rights.
 //-In supergroups and channels, any subset of the rights can be chosen for an administrator
 //@can_be_edited True, if the current user can edit the administrator privileges for the called user
 //@rights Rights of the administrator
 chatMemberStatusAdministrator can_be_edited:Bool rights:chatAdministratorRights = ChatMemberStatus;
+
+//@description The user or the chat is not a chat member
+chatMemberStatusLeft = ChatMemberStatus;
 
 //@description The user or the chat was banned (and hence is not a member of the chat).
 //-Implies the user can't return to the chat, view messages, or be used as a participant identifier to join a video chat of the chat
@@ -56,8 +138,160 @@ chatMemberStatusAdministrator can_be_edited:Bool rights:chatAdministratorRights 
 //-or for less than 30 seconds from the current time, the user is considered to be banned forever. Always 0 in basic groups
 chatMemberStatusBanned banned_until_date:int32 = ChatMemberStatus;
 
+//@description Describes a user or a chat as a member of another chat
+//@member_id Identifier of the chat member. Currently, other chats can only be Left or Banned.
+//-Only supergroups and channels can have other chats as Left or Banned members and these chats must be supergroups or channels
+//@tag Tag of the chat member or its custom title if the member is an administrator of the chat; 0-16 characters without emoji; applicable to basic groups and supergroups only
+//@inviter_user_id Identifier of a user who invited/promoted/banned this member in the chat; 0 if unknown
+//@joined_chat_date Point in time (Unix timestamp) when the user joined/was promoted/was banned in the chat
+//@status Status of the member in the chat
+chatMember member_id:MessageSender tag:string inviter_user_id:int53 joined_chat_date:int32 status:ChatMemberStatus = ChatMember;
+
+//@description Contains a chat invite link
+//@invite_link Chat invite link
+//@name Name of the link
+//@creator_user_id User identifier of an administrator who created the link
+//@date Point in time (Unix timestamp) when the link was created
+//@edit_date Point in time (Unix timestamp) when the link was last edited; 0 if never or unknown
+//@expiration_date Point in time (Unix timestamp) when the link will expire; 0 if never
+//@subscription_pricing Information about the subscription plan that is applied to the users joining the chat by the link; may be null if the link doesn't require a subscription
+//@member_limit The maximum number of members who can join the chat using the link simultaneously; 0 if not limited. Always 0 if the link requires approval
+//@member_count Number of chat members who joined the chat using the link
+//@expired_member_count Number of chat members who joined the chat using the link, but have already left because of an expired subscription; for subscription links only
+//@pending_join_request_count Number of pending join requests created using this link
+//@creates_join_request True, if the link only creates a join request. If true, the total number of joining members will be unlimited
+//@is_primary True, if the link is primary. A primary invite link can't have a name, expiration date, or usage limit.
+//-A primary link can create join requests only if this is set up using toggleSupergroupJoinByRequest.
+//-There is exactly one primary invite link for each administrator with can_invite_users right at a given time
+//@is_revoked True, if the link was revoked
+chatInviteLink invite_link:string name:string creator_user_id:int53 date:int32 edit_date:int32 expiration_date:int32 subscription_pricing:starSubscriptionPricing member_limit:int32 member_count:int32 expired_member_count:int32 pending_join_request_count:int32 creates_join_request:Bool is_primary:Bool is_revoked:Bool = ChatInviteLink;
+
 //@description The message was sent by a known user @user_id Identifier of the user who sent the message
 messageSenderUser user_id:int53 = MessageSender;
+
+//@description The message is being sent now, but has not yet been delivered to the server @sending_id Non-persistent message sending identifier, specified by the application
+messageSendingStatePending sending_id:int32 = MessageSendingState;
+
+//@description Describes a message
+//@id Message identifier; unique for the chat to which the message belongs
+//@sender_id Identifier of the sender of the message
+//@receiver_id Identifier of the user or the chat that received the ephemeral message; may be null. Always null for non-ephemeral messages
+//@chat_id Chat identifier
+//@sending_state The sending state of the message; may be null if the message isn't being sent and didn't fail to be sent
+//@scheduling_state The scheduling state of the message; may be null if the message isn't scheduled
+//@is_outgoing True, if the message is outgoing
+//@is_pinned True, if the message is pinned
+//@is_from_offline True, if the message was sent because of a scheduled action by the message sender, for example, as an away or greeting service message
+//@can_be_saved True, if the content of the message can be saved locally
+//@has_timestamped_media True, if media timestamp entities refer to media in this message as opposed to media in the replied-to message
+//@is_channel_post True, if the message is a channel post. All messages to channels are channel posts; all other messages are not channel posts
+//@is_paid_star_suggested_post True, if the message is a suggested channel post that was paid for in Telegram Stars;
+//-a warning must be shown if the message is deleted in less than getOption("suggested_post_lifetime_min") seconds after sending
+//@is_paid_gram_suggested_post True, if the message is a suggested channel post that was paid for in TON Grams;
+//-a warning must be shown if the message is deleted in less than getOption("suggested_post_lifetime_min") seconds after sending
+//@contains_unread_mention True, if the message contains an unread mention for the current user
+//@contains_unread_poll_votes True, if the message is a poll message with unread votes
+//@date Point in time (Unix timestamp) when the message was sent; 0 for scheduled messages
+//@edit_date Point in time (Unix timestamp) when the message was last edited; 0 for scheduled messages. If getOption("show_message_edit_date_by_default") is true,
+//-then the date must be shown along with the message instead of the date when the message was sent
+//@forward_info Information about the initial message sender; may be null if none or unknown
+//@import_info Information about the initial message for messages created with importMessages; may be null if the message isn't imported
+//@interaction_info Information about interactions with the message; may be null if none
+//@unread_reactions Information about unread reactions added to the message
+//@fact_check Information about the fact-check added to the message; may be null if none
+//@suggested_post_info Information about the suggested post; may be null if the message isn't a suggested post
+//@reply_to Information about the message or the story this message is replying to; may be null if none
+//@topic_id Identifier of the topic within the chat to which the message belongs; may be null if none; may change when the chat is converted to a forum or back
+//@self_destruct_type The message's self-destruct type; may be null if none
+//@self_destruct_in Time left before the message self-destruct timer expires, in seconds; 0 if self-destruction isn't scheduled yet
+//@auto_delete_in Time left before the message will be automatically deleted by the message_auto_delete_time setting of the chat, in seconds; 0 if never
+//@via_bot_user_id If non-zero, the user identifier of the inline bot through which this message was sent
+//@guest_bot_caller_id The identifier of the user or chat that used a guest bot to send the message; may be null if none
+//@sender_business_bot_user_id If non-zero, the user identifier of the business bot that sent this message
+//@sender_boost_count Number of times the sender of the message boosted the supergroup at the time the message was sent; 0 if none or unknown.
+//-For messages sent by the current user, supergroupFullInfo.my_boost_count must be used instead
+//@sender_tag Tag of the sender of the message in the supergroup at the time the message was sent; may be empty if none or unknown.
+//-For messages sent in basic groups or by supergroup administrators, the current custom title or tag must be used instead
+//@paid_message_star_count The number of Telegram Stars the sender paid to send the message
+//@author_signature For channel posts and anonymous group messages, optional author signature
+//@media_album_id Unique identifier of an album this message belongs to; 0 if none. Only audios, documents, photos and videos can be grouped together in albums
+//@effect_id Unique identifier of the effect added to the message; 0 if none
+//@restriction_info Information about the restrictions that must be applied to the message content; may be null if none
+//@summary_language_code IETF language tag of the message language in which it can be summarized; empty if a summary isn't available for the message
+//@content Content of the message
+//@ephemeral_content Content of the message, which is visible only to the current user and must be shown instead of the regular content; may be null if none
+//@reply_markup Reply markup for the message; may be null if none
+//@ephemeral_message_id Unique identifier of the ephemeral message if the message is ephemeral; for bots only
+//@chat_instance Identifier that uniquely corresponds to the chat to which the message was sent; for bots only
+message id:int53 sender_id:MessageSender receiver_id:MessageSender chat_id:int53 sending_state:MessageSendingState scheduling_state:MessageSchedulingState is_outgoing:Bool is_pinned:Bool is_from_offline:Bool can_be_saved:Bool has_timestamped_media:Bool is_channel_post:Bool is_paid_star_suggested_post:Bool is_paid_gram_suggested_post:Bool contains_unread_mention:Bool contains_unread_poll_votes:Bool date:int32 edit_date:int32 forward_info:messageForwardInfo import_info:messageImportInfo interaction_info:messageInteractionInfo unread_reactions:vector<unreadReaction> fact_check:factCheck suggested_post_info:suggestedPostInfo reply_to:MessageReplyTo topic_id:MessageTopic self_destruct_type:MessageSelfDestructType self_destruct_in:double auto_delete_in:double via_bot_user_id:int53 guest_bot_caller_id:MessageSender sender_business_bot_user_id:int53 sender_boost_count:int32 sender_tag:string paid_message_star_count:int53 author_signature:string media_album_id:int64 effect_id:int64 restriction_info:restrictionInfo summary_language_code:string content:MessageContent ephemeral_content:ephemeralMessageContent reply_markup:ReplyMarkup ephemeral_message_id:int32 chat_instance:int64 = Message;
+
+//@description Contains a list of messages @total_count Approximate total number of messages found @messages List of messages; messages may be null
+messages total_count:int32 messages:vector<message> = Messages;
+
+//@description Contains a list of messages found by a search in a given chat
+//@total_count Approximate total number of messages found; -1 if unknown
+//@messages List of messages
+//@next_from_message_id The offset for the next request. If 0, there are no more results
+foundChatMessages total_count:int32 messages:vector<message> next_from_message_id:int53 = FoundChatMessages;
+
+//@description A chat; can be a private chat, basic group, supergroup, or secret chat
+//@id Chat unique identifier
+//@type Type of the chat
+//@title Chat title
+//@photo Chat photo; may be null
+//@accent_color_id Identifier of the accent color for message sender name, and backgrounds of chat photo, reply header, and link preview
+//@background_custom_emoji_id Identifier of a custom emoji to be shown on the reply header and link preview background for messages sent by the chat; 0 if none
+//@upgraded_gift_colors Color scheme based on an upgraded gift to be used for the chat instead of accent_color_id and background_custom_emoji_id; may be null if none
+//@profile_accent_color_id Identifier of the profile accent color for the chat's profile; -1 if none
+//@profile_background_custom_emoji_id Identifier of a custom emoji to be shown on the background of the chat's profile; 0 if none
+//@permissions Actions that non-administrator chat members are allowed to take in the chat
+//@last_message Last message in the chat; may be null if none or unknown
+//@positions Positions of the chat in chat lists
+//@chat_lists Chat lists to which the chat belongs.
+//-A chat can have a non-zero position in a chat list even if it doesn't belong to the chat list and have no position in a chat list even if it belongs to the chat list
+//@message_sender_id Identifier of a user or chat that is selected to send messages in the chat; may be null if the user can't change the message sender
+//@block_list Block list to which the chat is added; may be null if none
+//@has_protected_content True, if chat content can't be saved locally, forwarded, or copied
+//@is_translatable True, if translation of all messages in the chat must be suggested to the user
+//@is_marked_as_unread True, if the chat is marked as unread
+//@view_as_topics True, if the chat is a forum supergroup that must be shown in the "View as topics" mode, or the Saved Messages chat that must be shown in the "View as chats" mode
+//@has_scheduled_messages True, if the chat has scheduled messages
+//@has_welcome_messages True, if the chat has welcome messages; for chat administrators with can_change_info administrator right only
+//@can_be_deleted_only_for_self True, if the chat messages can be deleted only for the current user while other users will continue to see the messages
+//@can_be_deleted_for_all_users True, if the chat messages can be deleted for all users
+//@can_be_reported True, if the chat can be reported to Telegram moderators through reportChat or reportChatPhoto
+//@default_disable_notification Default value of the disable_notification parameter, used when a message is sent to the chat
+//@unread_count Number of unread messages in the chat
+//@last_read_inbox_message_id Identifier of the last read incoming message
+//@last_read_outbox_message_id Identifier of the last read outgoing message
+//@unread_mention_count Number of unread messages with a mention/reply in the chat
+//@unread_reaction_count Number of messages with unread reactions in the chat
+//@unread_poll_vote_count Number of messages with unread poll votes in the chat
+//@notification_settings Notification settings for the chat
+//@available_reactions Types of reaction available in the chat
+//@message_auto_delete_time Current message auto-delete or self-destruct timer setting for the chat, in seconds; 0 if disabled.
+//-The self-destruct timer in secret chats starts after the message or its content is viewed. The auto-delete timer in other chats starts from the send date
+//@emoji_status Emoji status to be shown along with the chat title; may be null
+//@background Background set for the chat; may be null if none
+//@theme Theme set for the chat; may be null if none
+//@action_bar Information about actions that must be possible to do through the chat action bar; may be null if none
+//@business_bot_manage_bar Information about the bar for managing a business bot in the chat; may be null if none
+//@video_chat Information about the video chat of the chat
+//@pending_join_requests Information about pending join requests; may be null if none
+//@reply_markup_message_id Identifier of the message from which the reply markup needs to be used; 0 if there is no reply markup in the chat
+//@draft_message A draft of a message in the chat; may be null if none
+//@text_composition_parameters Default parameters for text composition with AI in the chat; may be null if none
+//@client_data Application-specific data associated with the chat, for example, the chat scroll position or local chat notification settings. Persistent if the message database is used
+chat id:int53 type:ChatType title:string photo:chatPhotoInfo accent_color_id:int32 background_custom_emoji_id:int64 upgraded_gift_colors:upgradedGiftColors profile_accent_color_id:int32 profile_background_custom_emoji_id:int64 permissions:chatPermissions last_message:message positions:vector<chatPosition> chat_lists:vector<ChatList> message_sender_id:MessageSender block_list:BlockList has_protected_content:Bool is_translatable:Bool is_marked_as_unread:Bool view_as_topics:Bool has_scheduled_messages:Bool has_welcome_messages:Bool can_be_deleted_only_for_self:Bool can_be_deleted_for_all_users:Bool can_be_reported:Bool default_disable_notification:Bool unread_count:int32 last_read_inbox_message_id:int53 last_read_outbox_message_id:int53 unread_mention_count:int32 unread_reaction_count:int32 unread_poll_vote_count:int32 notification_settings:chatNotificationSettings available_reactions:ChatAvailableReactions message_auto_delete_time:int32 emoji_status:emojiStatus background:chatBackground theme:ChatTheme action_bar:ChatActionBar business_bot_manage_bar:businessBotManageBar video_chat:videoChat pending_join_requests:chatJoinRequestsInfo reply_markup_message_id:int53 draft_message:draftMessage text_composition_parameters:textCompositionParameters client_data:string = Chat;
+
+//@description A text message
+//@text Text of the message
+//@link_preview A link preview attached to the message; may be null
+//@link_preview_options Options that were used for generation of the link preview; may be null if default options were used
+messageText text:formattedText link_preview:linkPreview link_preview_options:linkPreviewOptions = MessageContent;
+
+//@description A document message (general file) @document The document description @caption Document caption
+messageDocument document:document caption:formattedText = MessageContent;
 
 //@description A document (general file) to be sent
 //@document File to be sent
@@ -79,6 +313,63 @@ inputMessageDocument document:inputDocument caption:formattedText = InputMessage
 
 //@description Returns only pinned messages
 searchMessagesFilterPinned = SearchMessagesFilter;
+
+//@description Represents a string option @value The value of the option
+optionValueString value:string = OptionValue;
+
+//@description Contains information about one session in a Telegram application used by the current user. Sessions must be shown to the user in the returned order
+//@id Session identifier
+//@is_current True, if this session is the current session
+//@is_password_pending True, if a 2-step verification password is needed to complete authorization of the session
+//@is_unconfirmed True, if the session wasn't confirmed from another session
+//@can_accept_secret_chats True, if incoming secret chats can be accepted by the session
+//@can_accept_calls True, if incoming calls can be accepted by the session
+//@device_type Session device type based on the system and application version, which can be used to display a corresponding icon
+//@api_id Telegram API identifier, as provided by the application
+//@application_name Name of the application, as provided by the application
+//@application_version The version of the application, as provided by the application
+//@is_official_application True, if the application is an official application or uses the api_id of an official application
+//@device_model Model of the device the application has been run or is running on, as provided by the application
+//@platform Operating system the application has been run or is running on, as provided by the application
+//@system_version Version of the operating system the application has been run or is running on, as provided by the application
+//@log_in_date Point in time (Unix timestamp) when the user logged in
+//@last_active_date Point in time (Unix timestamp) when the session was last used
+//@ip_address IP address from which the session was created, in human-readable format
+//@location A human-readable description of the location from which the session was created, based on the IP address
+session id:int64 is_current:Bool is_password_pending:Bool is_unconfirmed:Bool can_accept_secret_chats:Bool can_accept_calls:Bool device_type:SessionDeviceType api_id:int32 application_name:string application_version:string is_official_application:Bool device_model:string platform:string system_version:string log_in_date:int32 last_active_date:int32 ip_address:string location:string = Session;
+
+//@description Contains a list of sessions
+//@sessions List of sessions
+//@inactive_session_ttl_days Number of days of inactivity before sessions will automatically be terminated; 1-366 days
+sessions sessions:vector<session> inactive_session_ttl_days:int32 = Sessions;
+
+//@description Contains some binary data @data Data
+data data:bytes = Data;
+
+//@description The user authorization state has changed @authorization_state New authorization state
+updateAuthorizationState authorization_state:AuthorizationState = Update;
+
+//@description A new message was received; can also be an outgoing message @message The new message
+updateNewMessage message:message = Update;
+
+//@description A message has been successfully sent
+//@message The sent message. Almost any field of the new message can be different from the corresponding field of the original message.
+//-For example, the field scheduling_state may change, making the message scheduled or non-scheduled
+//@old_message_id The previous temporary message identifier
+updateMessageSendSucceeded message:message old_message_id:int53 = Update;
+
+//@description A message failed to send. Be aware that some messages being sent can be irrecoverably deleted, in which case updateDeleteMessages will be received instead of this update
+//@message The message that failed to send
+//@old_message_id The previous temporary message identifier
+//@error The cause of the message sending failure
+updateMessageSendFailed message:message old_message_id:int53 error:error = Update;
+
+//@description The freeze state of the current user's account has changed
+//@is_frozen True, if the account is frozen
+//@freezing_date Point in time (Unix timestamp) when the account was frozen; 0 if the account isn't frozen
+//@deletion_date Point in time (Unix timestamp) when the account will be deleted and can't be unfrozen; 0 if the account isn't frozen
+//@appeal_link The link to open to send an appeal to unfreeze the account
+updateFreezeState is_frozen:Bool freezing_date:int32 deletion_date:int32 appeal_link:string = Update;
 
 ---functions---
 

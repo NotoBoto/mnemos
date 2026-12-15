@@ -32,6 +32,36 @@ const excerptNames = [
   'chatAdministratorRights',
   'chatMemberStatusAdministrator',
   'chatMemberStatusBanned',
+  // What the fake answers and pushes (checked with checkAnswer).
+  'ok',
+  'error',
+  'message',
+  'messages',
+  'foundChatMessages',
+  'messageText',
+  'messageDocument',
+  'document',
+  'file',
+  'data',
+  'chat',
+  'chatInviteLink',
+  'session',
+  'sessions',
+  'passwordState',
+  'chatMember',
+  'chatMemberStatusLeft',
+  'user',
+  'optionValueString',
+  'messageSendingStatePending',
+  'updateNewMessage',
+  'updateMessageSendSucceeded',
+  'updateMessageSendFailed',
+  'updateAuthorizationState',
+  'updateFreezeState',
+  'authorizationStateReady',
+  'authorizationStateClosed',
+  'authorizationStateLoggingOut',
+  'authorizationStateWaitPhoneNumber',
   // Functions.
   'setTdlibParameters',
   'setAuthenticationPhoneNumber',
@@ -231,31 +261,68 @@ final class TdSchema {
     if (f == null || !f.function) {
       return 'unknown function $type (not in td_api_excerpt.tl)';
     }
-    return _object(request, f, type as String);
+    return _object(request, f, type as String, strict: true);
   }
 
-  String? _object(Map<String, dynamic> o, TdConstructor c, String path) {
+  /// What is wrong with [object], an answer to [function] (null: an
+  /// update) the fake gives back: its constructor must be in the schema,
+  /// of the result type of [function] (or `error`), with only fields the
+  /// schema has. Missing fields are fine: the fake fills in what the code
+  /// reads.
+  String? checkAnswer(Map<String, dynamic> object, {String? function}) {
+    final type = object['@type'] as String?;
+    final c = byName[type];
+    if (c == null || c.function) {
+      return 'answer: unknown constructor $type (not in td_api_excerpt.tl)';
+    }
+    if (function != null && type != 'error') {
+      final f = byName[function];
+      if (f != null && f.result != c.result) {
+        return 'answer: $type is not a ${f.result} ($function)';
+      }
+    }
+    return _object(object, c, 'answer $type', strict: false);
+  }
+
+  String? _object(
+    Map<String, dynamic> o,
+    TdConstructor c,
+    String path, {
+    required bool strict,
+  }) {
     final names = {for (final f in c.fields) f.name};
     for (final key in o.keys) {
-      if (key == '@type' || key == '@extra') continue;
+      if (key == '@type' || key == '@extra' || key == '@client_id') continue;
       if (!names.contains(key)) {
         return '$path: ${c.name} has no field $key';
       }
     }
     for (final f in c.fields) {
-      final e = _value(o[f.name], f.type, '$path.${f.name}', f.nullable);
+      final e = _value(
+        o[f.name],
+        f.type,
+        '$path.${f.name}',
+        f.nullable || !strict,
+        strict,
+      );
       if (e != null) return e;
     }
     return null;
   }
 
-  String? _value(Object? v, String type, String path, bool nullable) {
+  String? _value(
+    Object? v,
+    String type,
+    String path,
+    bool nullable,
+    bool strict,
+  ) {
     if (type.startsWith('vector<')) {
       if (v == null) return null; // An empty vector.
       if (v is! List) return '$path: expected a list';
       final inner = type.substring(7, type.length - 1);
       for (var i = 0; i < v.length; i++) {
-        final e = _value(v[i], inner, '$path[$i]', false);
+        final e = _value(v[i], inner, '$path[$i]', !strict, strict);
         if (e != null) return e;
       }
       return null;
@@ -287,6 +354,6 @@ final class TdSchema {
     if (bare ? t != type : c.result != type) {
       return '$path: $t is not a $type';
     }
-    return _object(v, c, '$path($t)');
+    return _object(v, c, '$path($t)', strict: strict);
   }
 }

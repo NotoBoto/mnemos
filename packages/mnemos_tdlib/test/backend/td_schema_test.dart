@@ -119,12 +119,47 @@ void main() {
       );
       await backend.replaceDocument(sent.id, 'k.bin', part, caption: 'c2');
       expect(await backend.downloadDocument(sent.id), part);
-      expect(tg.schemaErrors, isEmpty);
     } finally {
       await backend.close();
       await td.dispose();
       await temp.delete(recursive: true);
     }
+    expect(tg.schemaErrors, isEmpty);
+  });
+
+  test('answers of the fake are checked too: type of the result, known '
+      'fields', () {
+    // The fake answered readFilePart with a `filePart` before this check.
+    expect(
+      schema.checkAnswer({
+        '@type': 'filePart',
+        'data': '',
+      }, function: 'readFilePart'),
+      contains('unknown constructor filePart'),
+    );
+    expect(
+      schema.checkAnswer({'@type': 'file', 'id': 1}, function: 'readFilePart'),
+      contains('is not a Data'),
+    );
+    expect(
+      schema.checkAnswer({
+        '@type': 'data',
+        'data': '',
+      }, function: 'readFilePart'),
+      isNull,
+    );
+    expect(
+      schema.checkAnswer({
+        '@type': 'error',
+        'code': 400,
+        'message': 'x',
+      }, function: 'readFilePart'),
+      isNull,
+    );
+    expect(
+      schema.checkAnswer({'@type': 'message', 'id': 1, 'pinned': true}),
+      contains('has no field pinned'),
+    );
   });
 
   test('setTdlibParameters of a session has the 1.8.71 shape', () {

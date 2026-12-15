@@ -29,10 +29,11 @@ void main() {
   });
 
   tearDown(() async {
-    // Every request had the shape TDLib 1.8.71 takes (td_schema.dart).
-    expect(tg.schemaErrors, isEmpty);
     await backend.close();
     await td.dispose();
+    // Every request, answer and update, closing included, had the shape
+    // of TDLib 1.8.71 (td_schema.dart).
+    expect(tg.schemaErrors, isEmpty);
     await temp.delete(recursive: true);
   });
 

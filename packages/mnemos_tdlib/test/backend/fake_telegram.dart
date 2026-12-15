@@ -66,6 +66,9 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   /// less than asked); null keeps everything.
   Set<String>? grantedRights;
 
+  /// Rights `setChatMemberStatus` grants on top of those asked for.
+  final extraRights = <String, bool>{};
+
   @override
   int createClientId() => 1;
 
@@ -81,8 +84,13 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   @override
   Future<void> stop() => _events.close();
 
-  void push(Map<String, dynamic> object) =>
-      _events.add({...object, '@client_id': 1});
+  /// Gives [object] to the client: an answer to [function] or an update.
+  /// It too must be what TDLib 1.8.71 could send ([TdSchema.checkAnswer]).
+  void push(Map<String, dynamic> object, {String? function}) {
+    final wrong = TdSchema.excerpt().checkAnswer(object, function: function);
+    if (wrong != null) schemaErrors.add(wrong);
+    _events.add({...object, '@client_id': 1});
+  }
 
   @override
   void send(int clientId, String request) {
@@ -107,9 +115,10 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
     final after = [..._after];
     _after.clear();
     scheduleMicrotask(() {
-      if (!updatesFirst) push({...answer, '@extra': extra});
+      final type = r['@type'] as String?;
+      if (!updatesFirst) push({...answer, '@extra': extra}, function: type);
       after.forEach(push);
-      if (updatesFirst) push({...answer, '@extra': extra});
+      if (updatesFirst) push({...answer, '@extra': extra}, function: type);
     });
   }
 
@@ -369,6 +378,12 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
               e.key as String: e.key == '@type' || keep.contains(e.key)
                   ? e.value
                   : false,
+          };
+        }
+        if (extraRights.isNotEmpty && status['rights'] is Map) {
+          status['rights'] = <String, dynamic>{
+            ...(status['rights'] as Map<String, dynamic>),
+            ...extraRights,
           };
         }
         members.putIfAbsent(r['chat_id'] as int, () => {})[user] = status;
