@@ -164,7 +164,7 @@ class _AppActions extends ConsumerWidget {
         onInvoke: (i) => router.go(i.section.path),
       ),
       OpenSettingsIntent: CallbackAction<OpenSettingsIntent>(
-        onInvoke: (_) => router.go('/settings'),
+        onInvoke: (_) => router.go('/more/settings'),
       ),
       SearchIntent: CallbackAction<SearchIntent>(
         onInvoke: (_) => ref.read(searchFocusProvider).current?.requestFocus(),

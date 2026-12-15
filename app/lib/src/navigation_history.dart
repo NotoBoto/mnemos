@@ -102,16 +102,6 @@ final class NavigationHistory extends ChangeNotifier {
     back();
   }
 
-  /// The system «Back» (Android, and a mouse's back button there): the
-  /// same history as the side button (review of the live phone: a page
-  /// opened with `go` left nothing to pop and Back closed the app). An
-  /// open popup is left to the navigator; false: nothing to go back to,
-  /// the system decides (leaves the app).
-  bool systemBack() {
-    if (popups.open) return false;
-    return back();
-  }
-
   /// Side button «forward»: ignored while a popup is open.
   void mouseForward() {
     if (popups.open) return;

@@ -171,8 +171,8 @@ class MoreScreen extends StatelessWidget {
           ])
             tile(e.icon, e.label(l), e.path),
           const Divider(),
-          tile(Icons.settings_outlined, l.navSettings, '/settings'),
-          tile(Icons.info_outline, l.navAbout, '/about'),
+          tile(Icons.settings_outlined, l.navSettings, '/more/settings'),
+          tile(Icons.info_outline, l.navAbout, '/more/about'),
         ],
       ),
     );

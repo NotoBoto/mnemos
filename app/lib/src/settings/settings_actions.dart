@@ -15,9 +15,9 @@ void openSettingEditor(
 ) {
   switch (def.editor ?? def.key) {
     case 'theme_picker':
-      context.go('/settings/theme');
+      context.go('/more/settings/theme');
     case 'hotkeys':
-      context.go('/settings/hotkeys');
+      context.go('/more/settings/hotkeys');
     case 'settings_export':
       showDialog<void>(
         context: context,

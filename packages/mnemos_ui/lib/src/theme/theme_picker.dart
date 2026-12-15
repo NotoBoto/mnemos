@@ -320,7 +320,12 @@ class _ModeChoice extends StatelessWidget {
               for (final m in _modes)
                 ButtonSegment(
                   value: m,
-                  label: Text(label(m), maxLines: 1, softWrap: false),
+                  label: Text(
+                    label(m),
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
             ],
             selected: {mode},

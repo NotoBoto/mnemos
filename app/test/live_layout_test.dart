@@ -21,7 +21,7 @@ void main() {
       final mode = store.definition('theme_mode')!;
       ProviderScope.containerOf(tester.element(find.byType(MnemosApp)))
           .read(routerProvider)
-          .go('/settings/theme');
+          .go('/more/settings/theme');
       await tester.pumpAndSettle();
       // One line, nothing cut: the whole text fits the width it got and
       // is as tall as one line of «Тёмная».
