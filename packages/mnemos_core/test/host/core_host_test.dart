@@ -147,6 +147,102 @@ void main() {
     s.recoveryKey!.dispose();
   });
 
+  group('SYNC-5.5-r: a rollback of the channel is seen at each sync '
+      '(review C3)', () {
+    /// Ids of journal records in the channel, oldest first.
+    List<int> records() => [
+      for (final m in channel.messages)
+        if (m.text?.startsWith('μj1:') ?? false) m.id,
+    ];
+
+    test('the newest record vanished, then new messages came: the warning '
+        'stays until the user decides', () async {
+      final s = await create();
+      final a = await open('A', s);
+      final b = await open('B', await join());
+      await a.flush();
+      await b.flush();
+      b.mkdirs('Из B/1');
+      await b.flush();
+      await a.flush();
+      expect(a.rollbackSuspected, isFalse);
+      // Telegram (or someone) drops the tail; then B writes again.
+      final tail = records().last;
+      events.clear();
+      await channel.deleteMessages([tail]);
+      b.mkdirs('Из B/2');
+      await b.flush();
+      await a.flush();
+      expect(a.rollbackSuspected, isTrue);
+      // B's own record vanished too.
+      expect(
+        events.whereType<RollbackSuspected>().map((e) => e.profile).toSet(),
+        {'A', 'B'},
+      );
+      // Another sync: no new event, the mark stays.
+      events.clear();
+      await a.flush();
+      expect(a.rollbackSuspected, isTrue);
+      expect(events.whereType<RollbackSuspected>(), isEmpty);
+      // The user sends the state anew.
+      final snapsBefore = channel.messages.length;
+      await a.resolveRollback(republish: true);
+      expect(a.rollbackSuspected, isFalse);
+      expect(channel.messages.length, greaterThan(snapsBefore));
+      await a.flush();
+      expect(a.rollbackSuspected, isFalse);
+    });
+
+    test('an own record vanished under newer ones of another device', () async {
+      final s = await create();
+      final a = await open('A', s);
+      final b = await open('B', await join());
+      await a.flush();
+      await b.flush();
+      a.mkdirs('Из A');
+      await a.flush();
+      final own = records().last;
+      b.mkdirs('Из B');
+      await b.flush();
+      await a.flush();
+      await channel.deleteMessages([own]);
+      await a.flush();
+      expect(a.rollbackSuspected, isTrue);
+      await a.resolveRollback(republish: false);
+      expect(a.rollbackSuspected, isFalse);
+    });
+
+    test('missing seq of another device is warned at sync, not only in '
+        'the integrity check (SYNC-5.5-g)', () async {
+      final s = await create();
+      final a = await open('A', s);
+      final b = await open('B', await join());
+      await a.flush();
+      await b.flush();
+      await a.flush();
+      // A misses the live stream while B writes two records; the first one
+      // is lost before A reads the history.
+      channel.liveEvents = false;
+      b.mkdirs('Из B/1');
+      await b.flush();
+      final lost = records().last;
+      b.mkdirs('Из B/2');
+      await b.flush();
+      await channel.deleteMessages([lost]);
+      channel.liveEvents = true;
+      await a.flush();
+      expect(events.whereType<SeqGapsWarning>(), isEmpty);
+      expect(a.rollbackSuspected, isFalse, reason: 'A never saw it');
+      nowMs += 11 * 60 * 1000;
+      channel.clock += 11 * 60;
+      b.mkdirs('Из B/3');
+      await b.flush();
+      await a.flush();
+      final w = events.whereType<SeqGapsWarning>().single;
+      expect(w.devices.values.single, 1);
+    });
+  });
+
   test('two devices: folders, upload, download, rename, trash', () async {
     final s = await create();
     final a = await open('A', s);

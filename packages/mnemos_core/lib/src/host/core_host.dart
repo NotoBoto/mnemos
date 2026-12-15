@@ -91,6 +91,20 @@ final class ChannelOutdated extends HostEvent {
   final int knownEpoch;
 }
 
+/// SYNC-5.5-r: part of the storage history vanished from Telegram (the
+/// channel "got younger"). Local data is not rolled back; the user may send
+/// the state anew or accept ([Profile.resolveRollback]).
+final class RollbackSuspected extends HostEvent {
+  const RollbackSuspected(super.profile);
+}
+
+/// SYNC-5.5-g: records of these devices (hex id → count) are missing for
+/// more than 10 minutes.
+final class SeqGapsWarning extends HostEvent {
+  const SeqGapsWarning(super.profile, this.devices);
+  final Map<String, int> devices;
+}
+
 /// An error the UI should show; [kind] is a short machine word, never
 /// personal data (the details are in the diagnostic log).
 final class HostError extends HostEvent {
@@ -491,6 +505,7 @@ final class Profile {
         // No usable snapshot: the journal from the start.
       }
     }
+    final probes = engine.rollbackProbe();
     for (var round = 0; round < 100000 && !_closed; round++) {
       final stop = await _pull();
       if (stop == null && _resetSends) {
@@ -514,6 +529,13 @@ final class Profile {
     // collected is uploaded again as soon as the device applies that, not
     // only in the maintenance window (its local original may be gone).
     if (!_closed) transfers.requeueLost();
+    if (!_closed) await _checkRollback(probes);
+    final gaps = engine.gapWarnings(_nowSeconds);
+    final gapsKey = gaps.toString();
+    if (gaps.isNotEmpty && gapsKey != _lastGaps) {
+      host._emit(SeqGapsWarning(id, gaps));
+    }
+    _lastGaps = gapsKey;
     final w = engine.integrityWarnings;
     if (w > _lastWarnings) {
       _lastWarnings = w;
@@ -522,6 +544,35 @@ final class Profile {
     host._emit(
       SyncProgress(id, engine.appliedUpto, engine.pendingOps().length),
     );
+  }
+
+  String _lastGaps = '{}';
+
+  /// SYNC-5.5-r (review C3): after the channel is read, the newest record
+  /// seen before and after reading and the last own record must still be
+  /// there; a rollback between two syncs is caught even when new messages
+  /// came after it.
+  Future<void> _checkRollback(List<int> before) async {
+    if (engine.rollbackDetected) return;
+    final ids = engine.rollbackProbe(also: before);
+    if (ids.isEmpty) return;
+    final got = await scheduler.request(() => backend.getMessages(ids));
+    if (got.any((e) => e == null)) {
+      engine.markRollback();
+      host._emit(RollbackSuspected(id));
+    }
+  }
+
+  /// Whether a rollback of the channel is waiting for the user's decision
+  /// (SYNC-5.5-r).
+  bool get rollbackSuspected => engine.rollbackDetected;
+
+  /// The user's decision on a rollback: with [republish], a new snapshot
+  /// of the local state goes out first (what vanished is in it); otherwise
+  /// the rollback is accepted as it is. Local data is never rolled back.
+  Future<void> resolveRollback({required bool republish}) async {
+    if (republish) await snapshots.publish();
+    engine.resolveRollback();
   }
 
   /// SYNC-6.6-a/c: after a `state_hash` mismatch the state is rebuilt like

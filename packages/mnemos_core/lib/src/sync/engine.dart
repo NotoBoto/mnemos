@@ -285,6 +285,7 @@ final class SyncEngine {
     } on MnemosCryptoException {
       return _skip(m, 'not authentic');
     }
+    _noteMax('hw_record', m.id);
 
     // ---- decode the record (SYNC-4.4-a) --------------------------------
     final JournalRecord record;
@@ -395,7 +396,10 @@ final class SyncEngine {
           ((_sql.local('ops_since_checkpoint') as int?) ?? 0) + ops.length,
         );
         _advance(m.id);
-        if (own) _confirmAppliedOwn(record.seq, ops.cast<KnownOp>(), m.id);
+        if (own) {
+          _confirmAppliedOwn(record.seq, ops.cast<KnownOp>(), m.id);
+          _noteMax('last_own_msg', m.id);
+        }
       });
     } on StopApply catch (e) {
       return _stopReadOnly(e.reason);
@@ -543,12 +547,48 @@ final class SyncEngine {
   }
 
   /// SYNC-5.5-r: the channel "got younger" when its newest message is below
-  /// the highest journal message this device has seen. Only a warning: the
-  /// local state is never rolled back automatically.
+  /// the highest journal message this device has seen, or a rollback was
+  /// detected at a sync ([rollbackDetected]). Only a warning: the local
+  /// state is never rolled back automatically.
   bool rollbackSuspected(int channelTopMsgId) {
     final hw = (_sql.local('high_water') as int?) ?? 0;
-    return channelTopMsgId < hw;
+    return rollbackDetected || channelTopMsgId < hw;
   }
+
+  void _noteMax(String key, int msgId) {
+    final v = (_sql.local(key) as int?) ?? 0;
+    if (msgId > v) _sql.setLocal(key, msgId);
+  }
+
+  /// SYNC-5.5-r (review C3): the messages to look up after each sync: the
+  /// newest authentic journal record seen and the last own applied record.
+  /// Those before the start of history may be gone legitimately ("Сжать
+  /// историю") and are not asked for.
+  /// [also]: the probes taken before the channel was read (the newest
+  /// record then may have been dropped with new messages after it).
+  List<int> rollbackProbe({Iterable<int> also = const []}) {
+    final start = _sql.metaInt('history_start_msg', 0);
+    return {
+      for (final k in const ['hw_record', 'last_own_msg'])
+        if (_sql.local(k) case final int id) id,
+      ...also,
+    }.where((id) => id > start).toList()..sort();
+  }
+
+  /// A rollback found at a sync; kept until the user decides
+  /// ([resolveRollback]).
+  bool get rollbackDetected => _sql.local('rollback_detected') == 1;
+
+  void markRollback() => _sql.setLocal('rollback_detected', 1);
+
+  /// The user accepted the rollback (or the state was sent anew): the
+  /// warning goes and the probes start again from what follows.
+  void resolveRollback() => _tx(() {
+    for (final k in const ['rollback_detected', 'hw_record', 'last_own_msg']) {
+      _sql.setLocal(k, null);
+    }
+    _sql.setLocal('high_water', appliedUpto);
+  });
 
   // ======================================================= 2c bookkeeping
 
@@ -1206,6 +1246,9 @@ final class SyncEngine {
     }
     for (final k in const [
       'high_water',
+      'hw_record',
+      'last_own_msg',
+      'rollback_detected',
       'mismatch_open',
       'mismatch_at',
       'rebuilt_for',
