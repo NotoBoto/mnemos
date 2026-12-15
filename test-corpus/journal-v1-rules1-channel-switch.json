@@ -1,0 +1,40 @@
+{
+ "format": "mnemos-journal-corpus",
+ "corpus_version": 1,
+ "name": "journal-v1-rules1-channel-switch",
+ "journal_record_version": 1,
+ "rules_version": 1,
+ "unicode": "15.1.0",
+ "storage_id": "e3e10948ce9289726d5d7797054dab86",
+ "masters": {
+  "1": "f8d215cbb50113826dce721a43cbeab67d5f29aaabed996c8fff7cfbaa8c04b0"
+ },
+ "messages": [
+  {
+   "id": 2,
+   "date": 1765700001,
+   "text": "μj1:AQAAAAET6Zraim1fV3mlQyK9cnAh0-sdG5y6SkHUG-SDNo7BDYQhtJtnlyRpHOL7UdDqKxJIJcjVbg-tkA7naAcn9ug5VuJYWNpQfjbLP3MuYW-mZyfGAR9FR9W0vXb3utSyRtGPvsPRzKFRNMssxwXlVZ1SPb3pMzV2Eqao-qfL0X3b1aBEO-1PA8hJrv6paWp4PU5KXFPTUR1jEOvXbVs8bN8QCZ8nQ9afUzT8SN4YIVuHUAjJgvQhxJuXm4nL_qAHoQUclgqFCp0behJLZxmGEz8nIzHQaBU3qZWrARSEQ8ASeCt0OvB23Zm5vl0iPM6_v7pQAdSLSJOKLLVTs57UDRcoWJAsB87XyJEPpGYM65tQV37qDUmg41LbR0cJ2HFwjmPNd7fYwCzW9A"
+  },
+  {
+   "id": 3,
+   "date": 1765700002,
+   "text": "μj1:AQAAAAFoYir4TRT6m2KGiLFwOoi5S00Uuxqd8NRm0g05ncW8ojGkaHRcNWKjQ8hTUCuiIol3kM8Q8eFgLrXEjdgyM5lDUQEVuDXIKG9No06XddwNAZqZOj-28sXJH_Z8BUUsaUe9T3he_rwpTfXuSqqCc-2bHxta4f019pUrZn4O37TPhco-HtH4Vibb5vXhei37uSC_1aVEf_0QQI_0MdSLinPB6HjhWUFT0BJGsV-2fHjZ2_gbQxO7ZGNPbFVue-vXEKqKV97jS-2z0U6fCnFP5YfGpTEGWdzDbmFkJlYaQiLel2QdaN3PFntrgog12nv7bEW2tlDfKsPzWEZKyBTXmVkPhICmpVdG8wPOi0tDEDgsKpcXbuD9O3jJYULjGUWJSvirtS3Z0kUVlA"
+  },
+  {
+   "id": 5,
+   "date": 1765700003,
+   "text": "μj1:AQAAAAGCAucEWLBbz9bv47U-lySNSsLlk4eMzfKsNV5QKVqF0cwzi-_a_uKBMxQluerY5trTexGXPFBjZ5wsVHbFc2DFWEKyqOben6qw6mKjgmQtZxCBFfMtTBDTZtf2KuqYNKsQeQAAWIGAJ9vFtC9DPTePlLtn2QaW52a5SxvFU7aYUr8g0zZRmfwuHcecpvqrZKuf4bycneZ8amrdywCGyNGN-Z2Gm1kJVvhrX78lmhm5QUeOaL6vzP351uYB4KnWYUjq63EMGJamb7u9JWd1uFUUtUaSZGmeLr5lnSQSUgJJ-ya5mZvQrgUh3sT7K8mPhaJcRdvluysqPuwgvr7ryOIXKRDr1jbkCWQ5tVDYmKJDSgwpq0j6d75TiKBd1-dqJdlWM_4W3k9A3Vg-oo1i_72Z9BZJiNBYCb-oaFJhAtFXRema6-Ir7QWsdzgAGv7ZmGiiW0jYK3Nt4VUcF5YUH88ydRwzm1VZ8c5a2ThymbuVQKbLn2_tpvWOhjN690uvgZ2P5mzX-hqKzmCAC4gUkDIYINyx82DfXCxDSZw3cRclVe2fJe0Gzu1kvNvi8heEUheegxEUQFPV3c4PvgxMPV2XjQkCNp2K1vYFDM9jhRHCu8IsplVeTIG2e1GNS32NQMF-TZnZK2YAUoLhnp1Wx9iS0fn91MBm6Sph3t1QPQyYiabIiGU7PY0X9EGNx1SNHzA-t76SH2Yz5nSVRMWckNZasFh3ZDAAg68"
+  }
+ ],
+ "blocks": {},
+ "expect": {
+  "hashes": {
+   "2": "4cd63ec65aee899f23b14dfddf7b6bdf48e81eabb3e095ad2387cc1c447b990a",
+   "3": "4cd63ec65aee899f23b14dfddf7b6bdf48e81eabb3e095ad2387cc1c447b990a"
+  },
+  "final_state_hash": "4cd63ec65aee899f23b14dfddf7b6bdf48e81eabb3e095ad2387cc1c447b990a",
+  "stopped_at": "5:hashMismatch",
+  "key_version": 1,
+  "rules_version": 1
+ }
+}

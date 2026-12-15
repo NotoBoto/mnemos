@@ -208,6 +208,7 @@ OpenedSnapshot openSnapshotFile({
     // UTF-8 only (6.1): text order in state_hash depends on the encoding.
     final enc = db.select('PRAGMA encoding').first.values.first;
     if (enc != 'UTF-8') throw SnapshotRejected('encoding $enc');
+    _checkSchemaObjects(db);
     final sql = Sql(db);
     try {
       Object? meta(String k) {
@@ -232,7 +233,12 @@ OpenedSnapshot openSnapshotFile({
         step(db);
         db.execute('COMMIT');
       }
-      final rules = (meta('rules_version') as int?) ?? 1;
+      // The table list of section 3.1 is the one of this code's schema; a
+      // test hook migrating to another target has its own tables.
+      if (targetSchema == schemaVersion) _checkTables(db);
+      // SYNC-6.1-c: the row is always there (SYNC-5.8-a); no "absent = 1".
+      final rules = meta('rules_version');
+      if (rules is! int) throw const SnapshotRejected('no rules_version');
       if (!supportedRulesVersions.contains(rules)) {
         throw SnapshotRejected('rules_version $rules');
       }
@@ -279,6 +285,69 @@ OpenedSnapshot openSnapshotFile({
   } catch (_) {
     _closeAndDrop(sqlite, db, path);
     rethrow;
+  }
+}
+
+/// SYNC-6.1-d (question Q14 of the independent reader), before anything
+/// runs on the file: only tables and indexes; views, triggers and virtual
+/// tables are refused (a trigger would run here during a migration).
+void _checkSchemaObjects(CommonDatabase db) {
+  for (final r in db.select('SELECT type, sql FROM sqlite_master')) {
+    final type = r['type'] as String?;
+    if (type == 'index') continue;
+    if (type != 'table') {
+      throw SnapshotRejected('unexpected schema object $type');
+    }
+    final sql = (r['sql'] as String? ?? '').trimLeft().toUpperCase();
+    if (sql.startsWith('CREATE VIRTUAL')) {
+      throw const SnapshotRejected('virtual table');
+    }
+  }
+}
+
+/// SYNC-6.1-d, after migrations: exactly the tables of section 3.1 (and
+/// SQLite's own `sqlite_*` tables), ordinary rowid tables with the same
+/// columns in the same order. REAL values are refused by the state hash.
+void _checkTables(CommonDatabase db) {
+  final expected = {for (final t in syncedTables) t.name: t};
+  final seen = <String>{};
+  for (final r in db.select(
+    "SELECT name FROM sqlite_master WHERE type = 'table'",
+  )) {
+    final name = r['name'] as String? ?? '';
+    if (name.startsWith('sqlite_')) continue;
+    if (!expected.containsKey(name)) {
+      throw const SnapshotRejected('unexpected table');
+    }
+    seen.add(name);
+  }
+  if (seen.length != expected.length) {
+    throw const SnapshotRejected('missing table');
+  }
+  for (final r in db.select(
+    "SELECT name, type, wr FROM pragma_table_list WHERE schema = 'main'",
+  )) {
+    final name = r['name'] as String? ?? '';
+    if (!expected.containsKey(name)) continue;
+    if (r['type'] != 'table' || r['wr'] != 0) {
+      throw const SnapshotRejected('not an ordinary rowid table');
+    }
+  }
+  for (final t in syncedTables) {
+    final cols = [
+      // table_xinfo, not table_info: generated columns are hidden from the
+      // latter (hidden != 0 here) and are refused.
+      for (final c in db.select(
+        'SELECT name, hidden FROM pragma_table_xinfo(?)',
+        [t.name],
+      ))
+        c['hidden'] == 0 ? c['name'] : null,
+    ];
+    if (cols.length != t.columns.length ||
+        Iterable<int>.generate(cols.length)
+            .any((i) => cols[i] != t.columns[i])) {
+      throw const SnapshotRejected('columns differ from section 3.1');
+    }
   }
 }
 

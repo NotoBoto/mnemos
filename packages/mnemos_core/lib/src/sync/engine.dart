@@ -234,6 +234,8 @@ final class SyncEngine {
       _sql.setLocal('rebuilt_for', _sql.local('mismatch_at'));
       final epoch = channelEpoch;
       clearSyncedState(_db);
+      // SYNC-5.8-a: the empty state already carries rules_version = 1.
+      seedSyncedState(_db);
       // CRYPTO-6-d / SYNC-6.6-c: the channel keeps its epoch; records of
       // another epoch must not open while the state is rebuilt.
       if (epoch > 0) _sql.setMeta('channel_epoch', epoch);
@@ -288,10 +290,10 @@ final class SyncEngine {
     // record that switches to it (checked once decoded).
     final epoch = channelEpoch;
     final codec = EnvelopeCodec(_crypto, _keys);
-    Uint8List payload;
+    Uint8List padded;
     var nextEpoch = false;
     try {
-      payload = codec.openJournal(
+      padded = codec.openJournalPadded(
         text,
         storageId: _storageId,
         channelEpoch: epoch,
@@ -299,7 +301,7 @@ final class SyncEngine {
       );
     } on MnemosCryptoException {
       try {
-        payload = codec.openJournal(
+        padded = codec.openJournalPadded(
           text,
           storageId: _storageId,
           channelEpoch: epoch + 1,
@@ -312,8 +314,17 @@ final class SyncEngine {
     }
 
     // ---- decode the record (SYNC-4.4-a) --------------------------------
+    // CRYPTO-6-c: the envelope is authentic, so a bad padding is a record
+    // not understood (stop, SYNC-4.2-u), like bad gzip or CBOR inside it;
+    // this holds for a record opened in epoch E + 1 too (CRYPTO-6-d).
     final JournalRecord record;
     try {
+      final Uint8List payload;
+      try {
+        payload = unpadJournalPayload(padded);
+      } on MalformedDataException catch (e) {
+        throw RecordFormatException('padding: ${e.message}');
+      }
       record = decodeRecordPayload(payload);
     } on RecordFormatException catch (e) {
       return _stopReadOnly(e.message);

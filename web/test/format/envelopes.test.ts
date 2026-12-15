@@ -34,10 +34,10 @@ describe('caption envelope (CRYPTO-6-a, 6-b)', () => {
   it('opens with CapK of key_version 2', () => {
     const o = openCaptionText(c.text, ring(), fromHex(c.object_id), c.part_index);
     expect(o.keyVersion).toBe(2);
-    // The vector's `plaintext` is the caption payload; the envelope holds it padded to
-    // 700 bytes as length(u32) || payload || zeros (CRYPTO-7-d; finding V2).
+    // The vector's `payload` is the caption CBOR; the envelope holds it padded to
+    // 700 bytes as length(u32) || payload || zeros (CRYPTO-7-d; remark V2).
     expect(o.plaintext.length).toBe(700);
-    expect(toHex(unpadCaption(o.plaintext))).toBe(c.plaintext);
+    expect(toHex(unpadCaption(o.plaintext))).toBe(c.payload);
   });
   it('AD binds object_id and part_index', () => {
     expect(() => openCaptionText(c.text, ring(), flip(fromHex(c.object_id), 0), c.part_index)).toThrow(/env-auth/);
@@ -149,10 +149,10 @@ describe('epoch E + 1 path (CRYPTO-6-d)', () => {
     const t = await sealRecord(record([mk]), ring(), sid, 1);
     expect(() => openRecord(t, { ring: ring(), storageId: sid, epoch: 0 })).toThrow(/unauthentic/);
   });
-  it('E + 1 that cannot be parsed is unauthentic, not a stop', async () => {
+  it('E + 1 that cannot be parsed is not understood: a stop, like in E (question Q9)', async () => {
     const bad = CborMap.of({ v: 2, dev: new Uint8Array(16), seq: 1, at: 0, ops: [sw] });
     const t = await sealRecord(bad, ring(), sid, 1);
-    expect(() => openRecord(t, { ring: ring(), storageId: sid, epoch: 0 })).toThrow(/unauthentic: next-epoch/);
+    expect(() => openRecord(t, { ring: ring(), storageId: sid, epoch: 0 })).toThrow(/not-understood: version/);
   });
   it('E + 2 is never tried', async () => {
     const t = await sealRecord(record([sw]), ring(), sid, 2);
@@ -201,13 +201,14 @@ describe('caption CBOR (CRYPTO-7-a, 7-b, 7-c, 7-e)', () => {
     expect(c.path!.length).toBeLessThan(C.truncated_path.full_path.length);
     expect(fromHex(C.truncated_path.cbor).length).toBeLessThanOrEqual(696);
   });
-  it('snapshot caption: kw, no p and c, mime application/x-sqlite3', () => {
+  it('snapshot caption: kw, no p and c, mime octet-stream, m = created_at × 1000 (SYNC-6.1-a)', () => {
     const c = parseCaptionCbor(fromHex(C.snapshot));
     expect(c.type).toBe(2);
     expect(c.fkWrapped?.length).toBe(76);
     expect(c.fk).toBeUndefined();
     expect(c.path).toBeUndefined();
-    expect(c.mtime).toBe(0);
+    expect(c.mime).toBe('application/octet-stream');
+    expect(c.mtime).toBe(1765700000000);
   });
   it('mtime at ±8.64·10^15 is accepted, one beyond is rejected (CRYPTO-7-e)', () => {
     expect(parseCaptionCbor(fromHex(C.mtime_limits.at_max)).mtime).toBe(DATE_LIMIT_MS);

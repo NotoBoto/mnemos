@@ -94,7 +94,9 @@ describe('object vectors', () => {
         expect(() => readObject([part], fk, { type: o.type === 1 ? 2 : 1 })).toThrow(/obj-wrong-type/);
       });
       it('rejects a changed flags byte (padded bit is in the AD, CRYPTO-5.6-d)', () => {
-        expect(() => readObject([flip(part, 11)], fk)).toThrow(/obj-segment/);
+        // A user file without the flag fails in the segment AD; types 2–8 without it are
+        // rejected before decryption (CRYPTO-5.6-e, question Q5).
+        expect(() => readObject([flip(part, 11)], fk)).toThrow(o.type === 1 || !o.padded ? /obj-segment/ : /obj-not-padded/);
       });
     });
   }

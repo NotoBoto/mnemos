@@ -28,6 +28,7 @@ void main() {
   for (final (name, scenario) in <(String, Future<SimNet> Function())>[
     ('journal-v1-rules1-all-ops', _allOpsScenario),
     ('journal-v1-rules1-unknown-op', _unknownOpScenario),
+    ('journal-v1-rules1-channel-switch', _channelSwitchScenario),
   ]) {
     final file = File('$corpusDir/$name.json');
     test('corpus $name (SYNC-5.8-c)', () async {
@@ -94,6 +95,174 @@ void main() {
       opened.close();
     }
   });
+
+  // Snapshot files a reader refuses (SYNC-6.1-c, SYNC-6.1-d): the frozen
+  // snapshot above, changed with SQLite. The bytes depend on the SQLite
+  // version, so they are written once into the corpus, not regenerated.
+  final negFile = File('$corpusDir/snapshot-v1-schema1-negative.json');
+  test('corpus snapshot-v1-schema1-negative is refused (SYNC-6.1-c, 6.1-d)', () async {
+    if (write) {
+      final c = (jsonDecode(snapFile.readAsStringSync()) as Map)
+          .cast<String, Object?>();
+      final db = gunzipBounded(
+        base64.decode(c['snapshot_gz']! as String),
+        1 << 30,
+      );
+      final cases = <Map<String, Object?>>[];
+      for (final (id, rule, sql, _) in _snapshotMutations) {
+        cases.add({
+          'id': id,
+          'rule': rule,
+          'sql': sql,
+          'expect': 'reject',
+          'snapshot_gz': base64.encode(gzipBytes(_mutateDb(db, sql))),
+        });
+      }
+      negFile.writeAsStringSync(
+        '${const JsonEncoder.withIndent(' ').convert({'format': 'mnemos-snapshot-negative-corpus', 'corpus_version': 1, 'from': 'snapshot-v1-schema1', 'description': 'Snapshot files a reader refuses (INDEX_SYNC_SPEC.md SYNC-6.1-c, SYNC-6.1-d): the frozen snapshot changed by the given SQL', 'cases': cases})}\n',
+      );
+      return;
+    }
+    expect(negFile.existsSync(), isTrue, reason: 'run tools/gen_corpus.sh');
+    final c = (jsonDecode(negFile.readAsStringSync()) as Map)
+        .cast<String, Object?>();
+    final cases = (c['cases']! as List).cast<Map<String, Object?>>();
+    expect(cases.length, _snapshotMutations.length);
+    for (final k in cases) {
+      // The reason each case must be refused for, not just any refusal.
+      final why = _snapshotMutations.firstWhere((m) => m.$1 == k['id']).$4;
+      expect(
+        () => openSnapshotFile(
+          sqlite: sqlite3,
+          crypto: crypto,
+          gz: base64.decode(k['snapshot_gz']! as String),
+        ).close(),
+        throwsA(
+          isA<SnapshotRejected>().having(
+            (e) => e.reason,
+            'reason',
+            contains(why),
+          ),
+        ),
+        reason: '${k['rule']} ${k['id']}',
+      );
+    }
+  });
+}
+
+/// Changes of the frozen snapshot that a reader refuses, with the reason the
+/// core gives. After the change `state_hash` is recomputed where the tables
+/// still allow it, so that each case is refused by its own rule and not by
+/// a stale hash.
+const _snapshotMutations = <(String, String, String, String)>[
+  (
+    'no-rules-version',
+    'SYNC-6.1-c',
+    "DELETE FROM meta WHERE key = 'rules_version'",
+    'no rules_version',
+  ),
+  (
+    'extra-table',
+    'SYNC-6.1-d',
+    'CREATE TABLE extra(a INTEGER)',
+    'unexpected table',
+  ),
+  (
+    'view',
+    'SYNC-6.1-d',
+    'CREATE VIEW v AS SELECT 1',
+    'unexpected schema object',
+  ),
+  (
+    'trigger',
+    'SYNC-6.1-d',
+    'CREATE TRIGGER t AFTER INSERT ON meta BEGIN SELECT 1; END',
+    'unexpected schema object',
+  ),
+  (
+    'extra-column',
+    'SYNC-6.1-d',
+    'ALTER TABLE nodes ADD COLUMN extra TEXT',
+    'columns differ',
+  ),
+  (
+    'missing-column',
+    'SYNC-6.1-d',
+    'ALTER TABLE nodes DROP COLUMN conflict_of',
+    'columns differ',
+  ),
+  (
+    'generated-column',
+    'SYNC-6.1-d',
+    'ALTER TABLE texts ADD COLUMN g INTEGER GENERATED ALWAYS AS (idx + 1) VIRTUAL',
+    'columns differ',
+  ),
+  (
+    'reordered-columns',
+    'SYNC-6.1-d',
+    'ALTER TABLE texts RENAME TO texts_old; '
+        'CREATE TABLE texts(pack_id BLOB, object_id BLOB PRIMARY KEY, idx INTEGER); '
+        'INSERT INTO texts(object_id, pack_id, idx) '
+        'SELECT object_id, pack_id, idx FROM texts_old; '
+        'DROP TABLE texts_old',
+    'columns differ',
+  ),
+  (
+    'without-rowid',
+    'SYNC-6.1-d',
+    'ALTER TABLE synced_settings RENAME TO ss_old; '
+        'CREATE TABLE synced_settings(scope TEXT NOT NULL, key TEXT NOT NULL, '
+        'value BLOB, PRIMARY KEY (scope, key)) WITHOUT ROWID; '
+        'INSERT INTO synced_settings SELECT scope, key, value FROM ss_old; '
+        'DROP TABLE ss_old',
+    'not an ordinary rowid table',
+  ),
+  (
+    'virtual-table',
+    'SYNC-6.1-d',
+    'DROP TABLE texts; CREATE VIRTUAL TABLE texts USING fts5(object_id, pack_id, idx)',
+    'virtual table',
+  ),
+  ('missing-table', 'SYNC-6.1-d', 'DROP TABLE nodes', 'missing table'),
+  (
+    'real-value',
+    'SYNC-6.1-d',
+    'UPDATE nodes SET modified_at = 1.5 WHERE rowid = (SELECT min(rowid) FROM nodes)',
+    'REAL',
+  ),
+];
+
+/// Applies [sql] to a copy of the SQLite file [db] and returns the bytes.
+Uint8List _mutateDb(Uint8List db, String sql) {
+  final dir = Directory.systemTemp.createTempSync('mnemos-snap-');
+  try {
+    final f = File('${dir.path}/s.db')..writeAsBytesSync(db);
+    final d = sqlite3.open(f.path);
+    try {
+      d.execute(sql);
+    } on Object catch (e) {
+      d.close();
+      throw StateError('mutation failed: $sql: $e');
+    }
+    try {
+      final q = Sql(d);
+      final Uint8List h;
+      try {
+        h = stateHash(q, crypto);
+      } finally {
+        q.dispose();
+      }
+      d.execute("UPDATE meta SET value = ? WHERE key = 'state_hash'", [
+        cborEncode(h),
+      ]);
+    } on Object {
+      // The tables no longer allow a hash: the case is refused before it.
+    }
+    d.close();
+    return f.readAsBytesSync();
+  } finally {
+    dir.deleteSync(recursive: true);
+  }
 }
 
 /// Replays a corpus file on a fresh device and compares every hash.
@@ -587,6 +756,74 @@ Future<SimNet> _unknownOpScenario() async {
     final out = b.engine.nextOutgoing(caughtUp: true, nowMs: 0)!;
     net.post(out.text);
     b.dispose();
+    return net;
+  } finally {
+    a.dispose();
+  }
+}
+
+/// CRYPTO-6-d, SYNC-12.6-d (question Q19 of the independent reader): a
+/// device in epoch 0 reads records sealed with epoch 1. One without
+/// `channel.switch` is unauthentic (skipped); the channel switch record as
+/// the restoring device writes it after S' (sealed with E + 1) opens, and
+/// its `checkpoint` (state of S', epoch 1 in `state_hash`) stops apply with
+/// a mismatch: the reader then rebuilds from S' (6.6).
+Future<SimNet> _channelSwitchScenario() async {
+  final net = SimNet(seed: 2028);
+  final a = SimDevice(net, 'A');
+  try {
+    await a.run([register(a), folder(net.id(), null, 'эпоха 0')]);
+    String sealE1(List<KnownOp> ops, int seq, Uint8List dev) => envelopeToText(
+      EnvelopeFormat.journalPrefix,
+      sealEnvelope(
+        crypto: crypto,
+        key: a.ring.journalKey(1),
+        keyVersion: 1,
+        plaintext: padJournalPayload(
+          gzipBytes(
+            cborEncode({
+              'v': 1,
+              'dev': dev,
+              'seq': seq,
+              'at': 0,
+              'ops': [for (final o in ops) o.toCbor()],
+            }),
+          ),
+        ),
+        ad: EnvelopeCodec.journalAd(1, net.storageId, 1),
+      ),
+    );
+    final restorer = net.id();
+    // Epoch 1 without channel.switch: unauthentic for an epoch-0 reader.
+    net.post(sealE1([folder(net.id(), null, 'без смены канала')], 1, restorer));
+    final upto = net.messages.last.id;
+    final snapshot = net.id();
+    final hash = net.bytes(32);
+    net.post(
+      sealE1(
+        [
+          KnownOp('checkpoint', {
+            'upto_msg': upto,
+            'rules_version': 1,
+            'state_hash': hash,
+          }),
+          KnownOp('channel.switch', {
+            'epoch': 1,
+            'storage_id': net.storageId,
+            'from_upto_msg': upto,
+            'snapshot_object': snapshot,
+            'state_hash': hash,
+          }),
+          KnownOp('history.compact', {
+            'snapshot_object': snapshot,
+            'upto_msg': upto,
+            'state_hash': hash,
+          }),
+        ],
+        2,
+        restorer,
+      ),
+    );
     return net;
   } finally {
     a.dispose();

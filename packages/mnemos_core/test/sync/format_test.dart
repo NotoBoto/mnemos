@@ -16,6 +16,35 @@ Uint8List key([int fill = 2]) => Uint8List(32)..fillRange(0, 32, fill);
 void main() {
   setUpAll(initCrypto);
 
+  test('SYNC-5.8-a an existing database without meta.rules_version gets it on '
+      'open and the same state_hash as a new one (database from before '
+      '15.12.2026, or restored from an old copy)', () {
+    final fresh = sqlite3.openInMemory();
+    final old = sqlite3.openInMemory();
+    addTearDown(fresh.close);
+    addTearDown(old.close);
+    createSchema(fresh);
+    createSchema(old);
+    old.execute("DELETE FROM meta WHERE key = 'rules_version'");
+    expect(stateHash(Sql(old), crypto), isNot(stateHash(Sql(fresh), crypto)));
+    createSchema(old); // the next open of the same file
+    expect(stateHash(Sql(old), crypto), stateHash(Sql(fresh), crypto));
+    // INSERT OR IGNORE: a version raised by rules.upgrade is kept.
+    old.execute("UPDATE meta SET value = ? WHERE key = 'rules_version'", [
+      cborEncode(2),
+    ]);
+    createSchema(old);
+    expect(
+      cborDecode(
+        old
+                .select("SELECT value FROM meta WHERE key = 'rules_version'")
+                .single['value']
+            as Uint8List,
+      ),
+      2,
+    );
+  });
+
   group('operations (SYNC-4.4-a)', () {
     test('every v1 type has a schema and round-trips through CBOR', () {
       expect(opSchemas.keys, hasLength(42));
@@ -292,7 +321,9 @@ void main() {
       expect(stateHash(x, crypto), stateHash(y, crypto));
       x.setMeta('applied_upto_msg', 5);
       expect(stateHash(x, crypto), stateHash(y, crypto));
-      x.setMeta('rules_version', 1);
+      // rules_version is always in the state (SYNC-5.8-a) and hashed.
+      expect(x.meta('rules_version'), 1);
+      x.setMeta('rules_version', 2);
       expect(stateHash(x, crypto), isNot(stateHash(y, crypto)));
       x.db.close();
       y.db.close();
