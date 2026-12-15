@@ -37,6 +37,12 @@ class AccountNotices extends Notifier<Map<String, AccountNoticeState>> {
     }
     state = next;
   }
+
+  /// The profile closed or was removed: its notice goes too.
+  void clear(String profile) {
+    if (!state.containsKey(profile)) return;
+    state = {...state}..remove(profile);
+  }
 }
 
 final accountNoticesProvider =

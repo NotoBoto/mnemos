@@ -3,8 +3,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'diagnostics.dart';
+import 'navigation_history.dart';
 
 /// Settings of the app. Overridden in `main` with the loaded store (and in
 /// tests with one over a memory file).
@@ -32,3 +34,29 @@ final wallpaperAccentProvider = FutureProvider<Color?>((ref) async {
 final diagnosticsProvider = FutureProvider<Diagnostics>(
   (ref) => Diagnostics.run(),
 );
+
+/// Opens a link outside the app (owner's decision 15.12.2026: ＠SpamBot and
+/// the appeal link of a frozen account). Only `https` links to Telegram's
+/// own sites: the appeal link comes from Telegram and is not trusted to be
+/// anything else.
+final linkOpenerProvider = Provider<LinkOpener>((ref) => openExternalLink);
+
+Future<bool> openExternalLink(String url) async {
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.scheme != 'https' || !telegramHost(uri.host)) {
+    return false;
+  }
+  return launchUrl(uri, mode: LaunchMode.externalApplication);
+}
+
+/// `t.me`, `telegram.org` and their subdomains.
+bool telegramHost(String host) {
+  final h = host.toLowerCase();
+  return h == 't.me' ||
+      h == 'telegram.org' ||
+      h.endsWith('.t.me') ||
+      h.endsWith('.telegram.org');
+}
+
+/// Popups of the root navigator (the side mouse buttons close them first).
+final popupTrackerProvider = Provider<PopupTracker>((ref) => PopupTracker());

@@ -1336,4 +1336,25 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get accDetails => 'Подробнее';
+
+  @override
+  String get sMouseBackForward => 'Боковые кнопки мыши «назад» и «вперёд»';
+
+  @override
+  String get dMouseBackForward =>
+      'Переходят назад и вперёд по истории, как в браузере';
+
+  @override
+  String get accOpenSpamBot => 'Открыть @SpamBot';
+
+  @override
+  String get accOpenAppeal => 'Подать апелляцию';
+
+  @override
+  String get accOpenFailed => 'Не удалось открыть ссылку — она скопирована';
+
+  @override
+  String accBannerOfProfile(String profile, String title) {
+    return '$profile: $title';
+  }
 }

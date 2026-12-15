@@ -1329,4 +1329,25 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get accDetails => 'Details';
+
+  @override
+  String get sMouseBackForward => 'Mouse back and forward buttons';
+
+  @override
+  String get dMouseBackForward =>
+      'Go back and forward through your history, like in a browser';
+
+  @override
+  String get accOpenSpamBot => 'Open @SpamBot';
+
+  @override
+  String get accOpenAppeal => 'Appeal';
+
+  @override
+  String get accOpenFailed => 'Couldn\'t open the link, so it was copied';
+
+  @override
+  String accBannerOfProfile(String profile, String title) {
+    return '$profile: $title';
+  }
 }

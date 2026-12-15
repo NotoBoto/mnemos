@@ -51,16 +51,21 @@ final class AccountNoticeText {
   };
 }
 
+/// Opens [url] outside the app (browser or Telegram); false when it could
+/// not. The app passes `url_launcher` (owner's decision 15.12.2026).
+typedef LinkOpener = Future<bool> Function(String url);
+
 /// The full message about an account problem (requirements 3.9): what
-/// happened, what still works, what to do, with the link to copy
-/// (＠SpamBot, or the appeal link Telegram gave with a freeze). The badge
-/// in «Здоровье хранилища» comes with stage 5.
+/// happened, what still works, what to do, with the link to open and to
+/// copy (＠SpamBot, or the appeal link Telegram gave with a freeze). The
+/// badge in «Здоровье хранилища» comes with stage 5.
 class AccountNotice extends StatelessWidget {
   const AccountNotice({
     super.key,
     required this.kind,
     this.recheckHours = 6,
     this.appealLink,
+    this.onOpenLink,
   });
 
   final AccountNoticeKind kind;
@@ -68,6 +73,9 @@ class AccountNotice extends StatelessWidget {
 
   /// From Telegram with a freeze; null: the ＠SpamBot link is offered.
   final String? appealLink;
+
+  /// Null: only «copy» is offered.
+  final LinkOpener? onOpenLink;
 
   @override
   Widget build(BuildContext context) {
@@ -79,6 +87,7 @@ class AccountNotice extends StatelessWidget {
       AccountNoticeKind.spam => spamBotLink,
       _ => null,
     };
+    final appeal = kind == AccountNoticeKind.frozen && appealLink != null;
     Widget section(String label, String text) => Padding(
       padding: const EdgeInsets.only(top: 12),
       child: Column(
@@ -107,20 +116,42 @@ class AccountNotice extends StatelessWidget {
         section(l.accTodoLabel, t.todo),
         if (link != null) ...[
           const SizedBox(height: 16),
-          OutlinedButton.icon(
-            key: const ValueKey('account-copy-link'),
-            icon: const Icon(Icons.copy),
-            label: Text(
-              kind == AccountNoticeKind.frozen && appealLink != null
-                  ? l.accCopyAppeal
-                  : l.accCopySpamBot,
-            ),
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: link));
-              if (!context.mounted) return;
-              ScaffoldMessenger.maybeOf(context)
-                  ?.showSnackBar(SnackBar(content: Text(l.accCopied)));
-            },
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (onOpenLink case final open?)
+                FilledButton.icon(
+                  key: const ValueKey('account-open-link'),
+                  icon: const Icon(Icons.open_in_new),
+                  label: Text(appeal ? l.accOpenAppeal : l.accOpenSpamBot),
+                  onPressed: () async {
+                    var opened = false;
+                    try {
+                      opened = await open(link);
+                    } on Object {
+                      opened = false;
+                    }
+                    if (opened) return;
+                    await Clipboard.setData(ClipboardData(text: link));
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.maybeOf(
+                      context,
+                    )?.showSnackBar(SnackBar(content: Text(l.accOpenFailed)));
+                  },
+                ),
+              OutlinedButton.icon(
+                key: const ValueKey('account-copy-link'),
+                icon: const Icon(Icons.copy),
+                label: Text(appeal ? l.accCopyAppeal : l.accCopySpamBot),
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: link));
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.maybeOf(context)
+                      ?.showSnackBar(SnackBar(content: Text(l.accCopied)));
+                },
+              ),
+            ],
           ),
         ],
       ],
@@ -130,10 +161,18 @@ class AccountNotice extends StatelessWidget {
 
 /// A one-line banner above the sections; [onDetails] opens [AccountNotice].
 class AccountBanner extends StatelessWidget {
-  const AccountBanner({super.key, required this.kind, required this.onDetails});
+  const AccountBanner({
+    super.key,
+    required this.kind,
+    required this.onDetails,
+    this.profileName,
+  });
 
   final AccountNoticeKind kind;
   final VoidCallback onDetails;
+
+  /// Named when there is more than one profile (review of 3d).
+  final String? profileName;
 
   @override
   Widget build(BuildContext context) {
@@ -155,7 +194,9 @@ class AccountBanner extends StatelessWidget {
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    t.title,
+                    profileName == null
+                        ? t.title
+                        : l.accBannerOfProfile(profileName!, t.title),
                     style: TextStyle(color: s.onErrorContainer),
                   ),
                 ),
@@ -182,6 +223,7 @@ Future<void> showAccountNotice(
   required AccountNoticeKind kind,
   int recheckHours = 6,
   String? appealLink,
+  LinkOpener? onOpenLink,
 }) => showDialog<void>(
   context: context,
   builder: (context) => AlertDialog(
@@ -190,6 +232,7 @@ Future<void> showAccountNotice(
         kind: kind,
         recheckHours: recheckHours,
         appealLink: appealLink,
+        onOpenLink: onOpenLink,
       ),
     ),
     actions: [

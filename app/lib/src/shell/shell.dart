@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../account/account_state.dart';
+import '../core/core_providers.dart';
 import '../providers.dart';
 import '../transfer_settings.dart';
 import 'destinations.dart';
@@ -76,18 +77,25 @@ class AccountBannerArea extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final notices = ref.watch(accountNoticesProvider);
     if (notices.isEmpty) return child;
-    final n = notices.values.first;
+    final MapEntry(key: profileId, value: n) = notices.entries.first;
+    // Named when the device has several profiles (review of 3d).
+    final profiles = ref.watch(profilesProvider).value;
+    final name = profiles != null && profiles.profiles.length > 1
+        ? profiles.byId(profileId)?.name
+        : null;
     final hours = restrictionRecheckOf(ref.watch(settingsStoreProvider))
         .inHours;
     return Column(
       children: [
         AccountBanner(
           kind: n.kind,
+          profileName: name,
           onDetails: () => showAccountNotice(
             context,
             kind: n.kind,
             recheckHours: hours,
             appealLink: n.appealLink,
+            onOpenLink: ref.read(linkOpenerProvider),
           ),
         ),
         Expanded(child: child),

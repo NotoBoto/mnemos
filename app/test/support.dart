@@ -1,7 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos/src/app.dart';
+import 'package:mnemos/src/core/core_providers.dart';
+import 'package:mnemos/src/core/key_vault.dart';
+import 'package:mnemos/src/core/profiles.dart';
 import 'package:mnemos/src/diagnostics.dart';
 import 'package:mnemos/src/providers.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
@@ -33,6 +37,10 @@ Future<SettingsStore> pumpApp(
   Size size = phone,
   UiPlatform platform = UiPlatform.android,
   SettingsStore? store,
+  LinkOpener? openLink,
+  ProfilesFile? profiles,
+  KeyVault? vault,
+  List<Override> overrides = const [],
 }) async {
   tester.view
     ..physicalSize = size
@@ -49,6 +57,12 @@ Future<SettingsStore> pumpApp(
         platformProvider.overrideWithValue(platform),
         diagnosticsProvider.overrideWith((ref) async => fakeDiagnostics),
         wallpaperAccentProvider.overrideWith((ref) async => null),
+        linkOpenerProvider.overrideWithValue(openLink ?? (_) async => true),
+        profilesFileProvider.overrideWithValue(
+          profiles ?? MemoryProfilesFile(),
+        ),
+        keyVaultProvider.overrideWithValue(vault ?? MemoryKeyVault()),
+        ...overrides,
       ],
       child: const MnemosApp(),
     ),

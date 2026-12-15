@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos/src/account/account_state.dart';
 import 'package:mnemos/src/app.dart';
+import 'package:mnemos/src/core/profiles.dart';
+import 'package:mnemos/src/providers.dart';
 import 'package:mnemos/src/transfer_settings.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
@@ -122,6 +124,148 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('account-details')));
     await tester.pumpAndSettle();
     expect(find.text('Скопировать ссылку на апелляцию'), findsOneWidget);
+  });
+
+  group('links open outside the app (owner\'s decision 15.12.2026)', () {
+    String? copied;
+    void watchClipboard(WidgetTester tester) {
+      copied = null;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String;
+          }
+          return null;
+        },
+      );
+    }
+
+    Future<void> openDetails(WidgetTester tester, AccountStateChanged e) async {
+      await _event(tester, e);
+      await tester.tap(find.byKey(const ValueKey('account-details')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('account-open-link')),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('«Открыть @SpamBot» opens the bot; copying stays', (
+      tester,
+    ) async {
+      final opened = <String>[];
+      await pumpApp(
+        tester,
+        openLink: (u) async {
+          opened.add(u);
+          return true;
+        },
+      );
+      watchClipboard(tester);
+      await openDetails(
+        tester,
+        const AccountStateChanged('p', AccountStatus.spam),
+      );
+      expect(find.text('Открыть @SpamBot'), findsOneWidget);
+      expect(find.byKey(const ValueKey('account-copy-link')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('account-open-link')));
+      await tester.pumpAndSettle();
+      expect(opened, [spamBotLink]);
+      expect(copied, isNull);
+    });
+
+    testWidgets('«Подать апелляцию» opens the link Telegram gave', (
+      tester,
+    ) async {
+      final opened = <String>[];
+      await pumpApp(
+        tester,
+        openLink: (u) async {
+          opened.add(u);
+          return true;
+        },
+      );
+      await openDetails(
+        tester,
+        const AccountStateChanged(
+          'p',
+          AccountStatus.frozen,
+          appealLink: 'https://t.me/spambot?start=appeal',
+        ),
+      );
+      await tester.tap(find.text('Подать апелляцию'));
+      await tester.pumpAndSettle();
+      expect(opened, ['https://t.me/spambot?start=appeal']);
+    });
+
+    testWidgets('a link that does not open is copied, with a message', (
+      tester,
+    ) async {
+      await pumpApp(tester, openLink: (_) async => false);
+      watchClipboard(tester);
+      await openDetails(
+        tester,
+        const AccountStateChanged('p', AccountStatus.spam),
+      );
+      await tester.tap(find.byKey(const ValueKey('account-open-link')));
+      await tester.pump();
+      expect(copied, spamBotLink);
+      expect(
+        find.text('Не удалось открыть ссылку — она скопирована'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('an opener that throws counts as «not opened»', (tester) async {
+      await pumpApp(tester, openLink: (_) => throw StateError('no plugin'));
+      watchClipboard(tester);
+      await openDetails(
+        tester,
+        const AccountStateChanged('p', AccountStatus.spam),
+      );
+      await tester.tap(find.byKey(const ValueKey('account-open-link')));
+      await tester.pump();
+      expect(copied, spamBotLink);
+    });
+
+    test('only https links are opened', () async {
+      for (final bad in [
+        'https://evil.example/t.me',
+        'https://t.me.evil.example/x',
+        'https://nottelegram.org/x',
+        'http://t.me/SpamBot',
+        'tg://resolve?domain=SpamBot',
+        'javascript:alert(1)',
+        'file:///etc/passwd',
+        'https://',
+        'not a link',
+      ]) {
+        expect(await openExternalLink(bad), isFalse, reason: bad);
+      }
+      for (final good in ['t.me', 'telegram.org', 'www.telegram.org']) {
+        expect(telegramHost(good), isTrue, reason: good);
+      }
+    });
+  });
+
+  testWidgets('with several profiles the banner names the profile '
+      '(review of 3d); with one it does not', (tester) async {
+    ProfileRecord rec(String id, String name) => ProfileRecord(
+      id: id,
+      name: name,
+      chatId: -100,
+      storageId: Uint8List(16),
+      deviceId: Uint8List(16),
+    );
+    await pumpApp(
+      tester,
+      profiles: MemoryProfilesFile(
+        ProfileList.empty.put(rec('p1', 'Личное')).put(rec('p2', 'Работа')),
+      ),
+    );
+    await _event(tester, const AccountStateChanged('p2', AccountStatus.spam));
+    expect(find.text('Работа: Telegram ограничил аккаунт'), findsOneWidget);
   });
 
   testWidgets('every notice has its texts in both languages', (tester) async {
