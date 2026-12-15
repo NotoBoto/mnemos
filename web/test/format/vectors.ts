@@ -1,0 +1,55 @@
+// Shared access to the vectors produced by mnemos_core (packages/mnemos_core/test/vectors)
+// and the compatibility corpus (test-corpus). The reader is checked against these files only.
+import objects from '../../../packages/mnemos_core/test/vectors/objects.json';
+import keysBin from '../../../packages/mnemos_core/test/vectors/keys_bin.json';
+import kdf from '../../../packages/mnemos_core/test/vectors/kdf.json';
+import fkWrapped from '../../../packages/mnemos_core/test/vectors/fk_wrapped.json';
+import envelopes from '../../../packages/mnemos_core/test/vectors/envelopes.json';
+import captions from '../../../packages/mnemos_core/test/vectors/captions.json';
+import padme from '../../../packages/mnemos_core/test/vectors/padme.json';
+import cid from '../../../packages/mnemos_core/test/vectors/cid.json';
+import linkWrap from '../../../packages/mnemos_core/test/vectors/link_wrap.json';
+import recoveryKey from '../../../packages/mnemos_core/test/vectors/recovery_key.json';
+import layouts from '../../../packages/mnemos_core/test/vectors/layouts.json';
+import corpusAllOps from '../../../test-corpus/journal-v1-rules1-all-ops.json';
+import corpusUnknownOp from '../../../test-corpus/journal-v1-rules1-unknown-op.json';
+import corpusSnapshot from '../../../test-corpus/snapshot-v1-schema1.json';
+
+export const V = {
+  objects,
+  keysBin,
+  kdf,
+  fkWrapped,
+  envelopes,
+  captions,
+  padme,
+  cid,
+  linkWrap,
+  recoveryKey,
+  layouts,
+  corpusAllOps,
+  corpusUnknownOp,
+  corpusSnapshot,
+};
+
+/**
+ * Test data pattern of the vectors (`data_pattern_seed`). Not described in the specs or
+ * the vector files; inferred from the vectors (finding V1 in docs/reviews/TS_READER.md).
+ */
+export function pattern(seed: number, length: number): Uint8Array {
+  const out = new Uint8Array(length);
+  for (let i = 0; i < length; i++) out[i] = (seed + 7 * i) & 0xff;
+  return out;
+}
+
+/** gzip by the platform (CompressionStream), to build test inputs. */
+export async function gzip(data: Uint8Array): Promise<Uint8Array> {
+  const s = new Blob([data as BlobPart]).stream().pipeThrough(new CompressionStream('gzip'));
+  return new Uint8Array(await new Response(s).arrayBuffer());
+}
+
+export function flip(b: Uint8Array, i: number): Uint8Array {
+  const c = b.slice();
+  c[i]! ^= 1;
+  return c;
+}
