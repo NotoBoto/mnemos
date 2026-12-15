@@ -78,6 +78,7 @@ const excerptNames = [
   'chatTypeSupergroup',
   'supergroup',
   'chatMemberStatusCreator',
+  'chatMemberStatusMember',
   'updateChatMessageAutoDeleteTime',
   'updateChatHasProtectedContent',
   'updateSupergroup',

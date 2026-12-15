@@ -110,6 +110,14 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
         : {'@type': 'authorizationStateReady'},
   });
 
+  // Other chats of the account (StorageFinder): id → chat.
+  final chats = <int, FakeChat>{};
+  final deletedChats = <int>[];
+  var accountTtl = 180;
+
+  /// `setAccountTtl` above this is refused (a server with a lower limit).
+  var maxTtl = 730;
+
   // SYNC-13-b: the storage channel as `getChat` / `getSupergroup` see it.
   var supergroupId = 4242;
   var isChannel = true;
@@ -403,6 +411,71 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
       case 'unpinChatMessage':
         _existing(r)['is_pinned'] = false;
         return {'@type': 'ok'};
+      case 'searchChatMessages' when chats.containsKey(r['chat_id']):
+        final c = chats[r['chat_id']]!;
+        final from = r['from_message_id'] as int;
+        final page = c.pinned
+            .where((m) => from == 0 || (m['id'] as int) < from)
+            .take(2)
+            .toList();
+        return {
+          '@type': 'foundChatMessages',
+          'messages': page,
+          'next_from_message_id': page.length < 2 ? 0 : page.last['id'],
+        };
+      case 'getChat' when chats.containsKey(r['chat_id']):
+        final c = chats[r['chat_id']]!;
+        return {
+          '@type': 'chat',
+          'id': r['chat_id'],
+          'title': c.title,
+          'type': c.isChannel
+              ? {
+                  '@type': 'chatTypeSupergroup',
+                  'supergroup_id': c.supergroupId,
+                  'is_channel': true,
+                }
+              : {
+                  '@type': 'chatTypeSupergroup',
+                  'supergroup_id': c.supergroupId,
+                  'is_channel': false,
+                },
+          'message_auto_delete_time': c.autoDelete,
+          'has_protected_content': false,
+        };
+      case 'getSupergroup'
+          when chats.values.any((c) => c.supergroupId == r['supergroup_id']):
+        final c = chats.values.firstWhere(
+          (c) => c.supergroupId == r['supergroup_id'],
+        );
+        return {
+          '@type': 'supergroup',
+          'id': c.supergroupId,
+          'status': c.status,
+          'is_channel': c.isChannel,
+          'is_forum': false,
+        };
+      case 'loadChats':
+        throw _Err(404, 'Not Found');
+      case 'getChats':
+        final list = (r['chat_list'] as Map)['@type'];
+        final ids = [
+          if (list == 'chatListMain') chatId,
+          for (final e in chats.entries)
+            if (e.value.archived == (list == 'chatListArchive')) e.key,
+        ];
+        return {'@type': 'chats', 'total_count': ids.length, 'chat_ids': ids};
+      case 'deleteChat':
+        deletedChats.add(r['chat_id'] as int);
+        chats.remove(r['chat_id']);
+        return {'@type': 'ok'};
+      case 'getAccountTtl':
+        return {'@type': 'accountTtl', 'days': accountTtl};
+      case 'setAccountTtl':
+        final days = (r['ttl'] as Map)['days'] as int;
+        if (days > maxTtl) throw _Err(400, 'TTL_DAYS_INVALID');
+        accountTtl = days;
+        return {'@type': 'ok'};
       case 'searchChatMessages':
         final pinned =
             messages.values.where((m) => m['is_pinned'] as bool).toList()
@@ -600,4 +673,32 @@ final class _Err implements Exception {
   _Err(this.code, this.message);
   final int code;
   final String message;
+}
+
+/// Another chat of the account (StorageFinder tests).
+final class FakeChat {
+  FakeChat({
+    required this.title,
+    required this.supergroupId,
+    this.isChannel = true,
+    this.archived = false,
+    this.autoDelete = 0,
+    Map<String, dynamic>? status,
+    this.pinned = const [],
+  }) : status =
+           status ??
+           {
+             '@type': 'chatMemberStatusCreator',
+             'is_anonymous': false,
+             'is_member': true,
+           };
+  final String title;
+  final int supergroupId;
+  final bool isChannel;
+  final bool archived;
+  final int autoDelete;
+  final Map<String, dynamic> status;
+
+  /// Pinned messages, newest first (TDLib `message` objects).
+  final List<Map<String, dynamic>> pinned;
 }

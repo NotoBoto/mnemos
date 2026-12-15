@@ -8,6 +8,7 @@ export 'src/client.dart';
 export 'src/native.dart'
     show TdJsonApi, TdJsonFfi, defaultLibraryPath, tdjsonPathVariable;
 export 'src/receiver.dart' show TdEventSource, TdReceiverIsolate;
+export 'src/account/storage_finder.dart';
 export 'src/account/telegram_login.dart';
 export 'src/backend/mirror_account.dart';
 export 'src/backend/td_errors.dart';
