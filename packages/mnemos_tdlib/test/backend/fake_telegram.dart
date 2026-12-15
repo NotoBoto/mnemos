@@ -69,6 +69,65 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   /// Rights `setChatMemberStatus` grants on top of those asked for.
   final extraRights = <String, bool>{};
 
+  // SYNC-13-b: the storage channel as `getChat` / `getSupergroup` see it.
+  var supergroupId = 4242;
+  var isChannel = true;
+  var isForum = false;
+  var autoDelete = 0;
+  var protectedContent = false;
+
+  /// The account's status in the channel; the owner by default.
+  Map<String, dynamic> myStatus = {
+    '@type': 'chatMemberStatusCreator',
+    'is_anonymous': false,
+    'is_member': true,
+  };
+
+  /// The account becomes an administrator with only [rights] (names of
+  /// `chatAdministratorRights` fields).
+  static Map<String, dynamic> adminWith(Set<String> rights) => {
+    '@type': 'chatMemberStatusAdministrator',
+    'can_be_edited': false,
+    'rights': {
+      '@type': 'chatAdministratorRights',
+      for (final r in rights) r: true,
+    },
+  };
+
+  Map<String, dynamic> _supergroup() => {
+    '@type': 'supergroup',
+    'id': supergroupId,
+    'status': myStatus,
+    'is_channel': isChannel,
+    'is_forum': isForum,
+  };
+
+  /// The owner changes auto-delete: TDLib tells the client.
+  void setAutoDelete(int seconds) {
+    autoDelete = seconds;
+    push({
+      '@type': 'updateChatMessageAutoDeleteTime',
+      'chat_id': chatId,
+      'message_auto_delete_time': seconds,
+    });
+  }
+
+  /// The owner changes protected content.
+  void setProtectedContent(bool on) {
+    protectedContent = on;
+    push({
+      '@type': 'updateChatHasProtectedContent',
+      'chat_id': chatId,
+      'has_protected_content': on,
+    });
+  }
+
+  /// The account's rights change ([status] as in [myStatus]).
+  void setMyStatus(Map<String, dynamic> status) {
+    myStatus = status;
+    push({'@type': 'updateSupergroup', 'supergroup': _supergroup()});
+  }
+
   @override
   int createClientId() => 1;
 
@@ -414,8 +473,20 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
         return {
           '@type': 'chat',
           'id': chatId,
+          'type': {
+            '@type': 'chatTypeSupergroup',
+            'supergroup_id': supergroupId,
+            'is_channel': isChannel,
+          },
           'last_message': ids.isEmpty ? null : messages[ids.last],
+          'has_protected_content': protectedContent,
+          'message_auto_delete_time': autoDelete,
         };
+      case 'getSupergroup':
+        if (r['supergroup_id'] != supergroupId) {
+          throw _Err(400, 'Supergroup not found');
+        }
+        return _supergroup();
     }
     throw _Err(400, 'unknown request ${r['@type']}');
   }

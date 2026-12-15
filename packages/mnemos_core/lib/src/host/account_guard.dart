@@ -139,22 +139,23 @@ final class AccountGuard implements ChannelBackend {
   /// Asks the backend for a check now and follows its changes, if it can
   /// check its channel. Errors leave the last check as it is.
   Future<void> checkChannel() async {
-    final b = inner;
+    final Object b = inner;
     if (b is! ChannelCheckSource) return;
-    final src = b as ChannelCheckSource;
-    _checks ??= src.channelChecks.listen(_setCheck, onError: (Object _) {});
+    _checks ??= b.channelChecks.listen(_setCheck, onError: (Object _) {});
     try {
-      _setCheck(await src.checkChannel());
+      _setCheck(await b.checkChannel());
     } on Object {
       // A network error: the next update or opening checks again.
     }
   }
 
   void _setCheck(ChannelCheck c) {
-    final before = _check.problems;
+    final before = _check;
     _check = c;
-    final now = c.problems;
-    if (before.length == now.length && before.every((p) => now.contains(p))) {
+    final was = before.problems, now = c.problems;
+    if (before.isOwner == c.isOwner &&
+        was.length == now.length &&
+        was.every(now.contains)) {
       return;
     }
     onChannelChanged?.call();

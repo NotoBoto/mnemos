@@ -146,8 +146,6 @@ final class AccountStateChanged extends HostEvent {
   final String? appealLink;
 }
 
-/// An error the UI should show; [kind] is a short machine word, never
-/// personal data (the details are in the diagnostic log).
 /// SYNC-13-b: the storage channel's problems changed; empty: it is fit
 /// again and held writes go out. [isOwner] false: a foreign channel (the
 /// interface warns that its owner can delete it).
@@ -161,6 +159,8 @@ final class ChannelCheckChanged extends HostEvent {
   final bool isOwner;
 }
 
+/// An error the UI should show; [kind] is a short machine word, never
+/// personal data (the details are in the diagnostic log).
 final class HostError extends HostEvent {
   const HostError(super.profile, this.kind);
   final String kind;

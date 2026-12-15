@@ -298,6 +298,128 @@ void main() {
     );
   });
 
+  group('SYNC-13-b: channel checks', () {
+    test('the owner of a plain channel: fine', () async {
+      final c = await backend.checkChannel();
+      expect(c.problems, isEmpty);
+      expect(c.isOwner, isTrue);
+      expect(
+        tg.requests.where((r) => r['@type'] == 'getSupergroup').single,
+        containsPair('supergroup_id', tg.supergroupId),
+      );
+    });
+
+    test('auto-delete, protected content, a group or a forum', () async {
+      tg
+        ..autoDelete = 86400
+        ..protectedContent = true;
+      expect((await backend.checkChannel()).problems, [
+        ChannelProblem.autoDelete,
+        ChannelProblem.protectedContent,
+      ]);
+      tg
+        ..autoDelete = 0
+        ..protectedContent = false
+        ..isChannel = false;
+      expect((await backend.checkChannel()).problems, [
+        ChannelProblem.notChannel,
+      ]);
+      tg
+        ..isChannel = true
+        ..isForum = true;
+      expect((await backend.checkChannel()).problems, [
+        ChannelProblem.notChannel,
+      ]);
+    });
+
+    test('an administrator: every missing right; in a channel editing '
+        'also pins', () async {
+      tg.myStatus = FakeTelegram.adminWith({
+        'can_post_messages',
+        'can_edit_messages',
+        'can_delete_messages',
+      });
+      var c = await backend.checkChannel();
+      expect(c.problems, isEmpty);
+      expect(c.isOwner, isFalse);
+      tg.myStatus = FakeTelegram.adminWith({
+        'can_post_messages',
+        'can_delete_messages',
+        'can_pin_messages', // groups only: does not count in a channel
+      });
+      c = await backend.checkChannel();
+      expect(c.problems, [ChannelProblem.cannotEdit, ChannelProblem.cannotPin]);
+      tg.myStatus = {'@type': 'chatMemberStatusLeft'};
+      c = await backend.checkChannel();
+      expect(c.problems, [
+        ChannelProblem.cannotPost,
+        ChannelProblem.cannotEdit,
+        ChannelProblem.cannotDelete,
+        ChannelProblem.cannotPin,
+      ]);
+      expect(c.holdsWrites, isTrue);
+    });
+
+    test('updates of this chat check again; other chats do not', () async {
+      final seen = <ChannelCheck>[];
+      final sub = backend.channelChecks.listen(seen.add);
+      await backend.checkChannel(); // learns the supergroup id
+      Future<void> settle() async {
+        for (var i = 0; i < 10; i++) {
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+
+      tg.setAutoDelete(3600);
+      await settle();
+      expect(seen.last.problems, [ChannelProblem.autoDelete]);
+      tg.setAutoDelete(0);
+      tg.setProtectedContent(true);
+      await settle();
+      expect(seen.last.problems, [ChannelProblem.protectedContent]);
+      tg.setProtectedContent(false);
+      tg.setMyStatus(FakeTelegram.adminWith({'can_post_messages'}));
+      await settle();
+      expect(seen.last.problems, contains(ChannelProblem.cannotDelete));
+      final n = seen.length;
+      tg.push({
+        '@type': 'updateChatMessageAutoDeleteTime',
+        'chat_id': tg.chatId - 1,
+        'message_auto_delete_time': 60,
+      });
+      tg.push({
+        '@type': 'updateSupergroup',
+        'supergroup': {'@type': 'supergroup', 'id': tg.supergroupId + 1},
+      });
+      await settle();
+      expect(seen, hasLength(n));
+      await sub.cancel();
+    });
+
+    test('a check that fails is an error of the call; an update whose '
+        'check fails is skipped', () async {
+      tg.faults['getChat'] = [
+        {'code': 500, 'message': 'Internal'},
+      ];
+      await expectLater(
+        backend.checkChannel(),
+        throwsA(isA<ChannelException>()),
+      );
+      await backend.checkChannel();
+      final seen = <ChannelCheck>[];
+      final sub = backend.channelChecks.listen(seen.add);
+      tg.faults['getChat'] = [
+        {'code': 500, 'message': 'Internal'},
+      ];
+      tg.setAutoDelete(60);
+      for (var i = 0; i < 10; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(seen, isEmpty);
+      await sub.cancel();
+    });
+  });
+
   test('missing messages are ChannelNotFound', () async {
     await expectLater(
       backend.documentSize(42),

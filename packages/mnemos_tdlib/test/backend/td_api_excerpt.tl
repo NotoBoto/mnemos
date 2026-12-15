@@ -11,6 +11,13 @@ error code:int32 message:string = Error;
 //@description An object of this type is returned on a successful function call for certain functions
 ok = Ok;
 
+//@description Information about the authentication code that was sent
+//@phone_number A phone number that is being authenticated
+//@type The way the code was sent to the user
+//@next_type The way the next code will be sent to the user; may be null
+//@timeout Timeout before the code can be re-sent, in seconds
+authenticationCodeInfo phone_number:string type:AuthenticationCodeType next_type:AuthenticationCodeType timeout:int32 = AuthenticationCodeInfo;
+
 //@description A text with some entities @text The text @entities Entities contained in the text. Entities can be nested, but must not mutually intersect with each other.
 //-Pre, Code, PreCode, and DateTime entities can't contain other entities. BlockQuote entities can't contain other BlockQuote entities.
 //-Bold, Italic, Underline, Strikethrough, and Spoiler entities can contain and can be part of any other entities.
@@ -23,6 +30,27 @@ authorizationStateWaitTdlibParameters = AuthorizationState;
 //@description TDLib needs the user's phone number to authorize. Call setAuthenticationPhoneNumber to provide the phone number,
 //-or use requestQrCodeAuthentication, getAuthenticationPasskeyParameters, checkAuthenticationWebToken, or checkAuthenticationBotToken for other authentication options
 authorizationStateWaitPhoneNumber = AuthorizationState;
+
+//@description TDLib needs the user's authentication code to authorize. Call checkAuthenticationCode to check the code
+//@code_info Information about the authorization code that was sent
+authorizationStateWaitCode code_info:authenticationCodeInfo = AuthorizationState;
+
+//@description The user needs to confirm authorization on another logged-in device by scanning a QR code with the provided link
+//@link A tg:// URL for the QR code. The link will be updated frequently
+authorizationStateWaitOtherDeviceConfirmation link:string = AuthorizationState;
+
+//@description The user is unregistered and needs to accept the terms of service and enter their first name and last name to finish registration.
+//-Call registerUser to accept the terms of service and provide the data
+//@terms_of_service Telegram terms of service; may be null if there are no terms of service to accept
+authorizationStateWaitRegistration terms_of_service:termsOfService = AuthorizationState;
+
+//@description The user has been authorized, but needs to enter a 2-step verification password to start using the application.
+//-Call checkAuthenticationPassword to provide the password, or requestAuthenticationPasswordRecovery to recover the password, or deleteAccount to delete the account after a week
+//@password_hint Hint for the password; may be empty
+//@has_recovery_email_address True, if a recovery email address has been set up
+//@has_passport_data True, if some Telegram Passport elements were saved
+//@recovery_email_address_pattern Pattern of the email address to which the recovery email was sent; empty until a recovery email has been sent
+authorizationStateWaitPassword password_hint:string has_recovery_email_address:Bool has_passport_data:Bool recovery_email_address_pattern:string = AuthorizationState;
 
 //@description The user has been successfully authorized. TDLib is now ready to answer general requests
 authorizationStateReady = AuthorizationState;
@@ -126,6 +154,11 @@ linkPreviewOptions is_disabled:Bool url:string force_small_media:Bool force_larg
 //@added_to_attachment_menu True, if the user added the current bot to the attachment menu; only available to bots
 user id:int53 first_name:string last_name:string usernames:usernames phone_number:string status:UserStatus profile_photo:profilePhoto accent_color_id:int32 background_custom_emoji_id:int64 upgraded_gift_colors:upgradedGiftColors profile_accent_color_id:int32 profile_background_custom_emoji_id:int64 emoji_status:emojiStatus is_contact:Bool is_mutual_contact:Bool is_close_friend:Bool verification_status:verificationStatus is_premium:Bool is_support:Bool restriction_info:restrictionInfo active_story_state:ActiveStoryState restricts_new_chats:Bool paid_message_star_count:int53 have_access:Bool type:UserType language_code:string added_to_attachment_menu:Bool = User;
 
+//@description The user is the owner of the chat and has all the administrator privileges
+//@is_anonymous True, if the creator isn't shown in the chat member list and sends messages anonymously; applicable to supergroups only
+//@is_member True, if the user is a member of the chat
+chatMemberStatusCreator is_anonymous:Bool is_member:Bool = ChatMemberStatus;
+
 //@description The user is a member of the chat and has some additional privileges. In basic groups, administrators have all applicable rights.
 //-In supergroups and channels, any subset of the rights can be chosen for an administrator
 //@can_be_edited True, if the current user can edit the administrator privileges for the called user
@@ -168,6 +201,38 @@ chatMember member_id:MessageSender tag:string inviter_user_id:int53 joined_chat_
 //-There is exactly one primary invite link for each administrator with can_invite_users right at a given time
 //@is_revoked True, if the link was revoked
 chatInviteLink invite_link:string name:string creator_user_id:int53 date:int32 edit_date:int32 expiration_date:int32 subscription_pricing:starSubscriptionPricing member_limit:int32 member_count:int32 expired_member_count:int32 pending_join_request_count:int32 creates_join_request:Bool is_primary:Bool is_revoked:Bool = ChatInviteLink;
+
+//@description Represents a supergroup or channel with zero or more members (subscribers in the case of channels)
+//@id Supergroup or channel identifier
+//@usernames Usernames of the supergroup or channel; may be null
+//@date Point in time (Unix timestamp) when the current user joined, or the point in time when the supergroup or channel was created, in case the user is not a member
+//@status Status of the current user in the supergroup or channel
+//@member_count Number of members in the supergroup or channel; 0 if unknown. Currently, it is guaranteed to be known only if the supergroup or channel was received through
+//-getChatSimilarChats, getChatsToPostStories, getCreatedPublicChats, getGroupsInCommon, getInactiveSupergroupChats, getRecommendedChats, getSuitableDiscussionChats,
+//-getUserPrivacySettingRules, getVideoChatAvailableParticipants, searchPublicChats, or in chatFolderInviteLinkInfo.missing_chat_ids, or in userFullInfo.personal_chat_id,
+//-or for chats with messages or stories from publicForwards and foundStories
+//@boost_level Approximate boost level for the chat
+//@has_automatic_translation True, if automatic translation of messages is enabled in the channel
+//@has_linked_chat True, if the channel has a discussion group, or the supergroup is the designated discussion group for a channel
+//@has_location True, if the supergroup is connected to a location, i.e., the supergroup is a location-based supergroup
+//@sign_messages True, if messages sent to the channel contain the name of the sender. This field is only applicable to channels
+//@show_message_sender True, if messages sent to the channel have information about the sender user. This field is only applicable to channels
+//@join_to_send_messages True, if users need to join the supergroup before they can send messages. May be false only for discussion supergroups and channel direct messages groups
+//@join_by_request True, if all users directly joining the supergroup need to be approved by supergroup administrators
+//@is_slow_mode_enabled True, if the slow mode is enabled in the supergroup
+//@is_channel True, if the supergroup is a channel, which can have an unlimited number of subscribers, but only administrators can post there and see the list of subscribers
+//@is_broadcast_group True, if the supergroup is a broadcast group, i.e., only administrators can send messages and there is no limit on the number of members
+//@is_forum True, if the supergroup is a forum with topics
+//@is_direct_messages_group True, if the supergroup is a direct messages group for a channel chat
+//@is_administered_direct_messages_group True, if the supergroup is a direct messages group for a channel chat that is administered by the current user
+//@verification_status Information about the verification status of the supergroup or channel; may be null if none
+//@has_direct_messages_group True, if the channel has a direct messages group
+//@has_forum_tabs True, if the supergroup is a forum whose topics are shown in the same way as in channel direct messages groups
+//@has_forum_sidebar True, if the supergroup is a forum whose topics are shown in a sidebar. If true, then has_forum_tabs is false
+//@restriction_info Information about the restrictions that must be applied to the corresponding supergroup or channel chat; may be null if none
+//@paid_message_star_count Number of Telegram Stars that must be paid by non-administrator users of the supergroup chat for each sent message
+//@active_story_state State of active stories of the supergroup or channel; may be null if there are no active stories
+supergroup id:int53 usernames:usernames date:int32 status:ChatMemberStatus member_count:int32 boost_level:int32 has_automatic_translation:Bool has_linked_chat:Bool has_location:Bool sign_messages:Bool show_message_sender:Bool join_to_send_messages:Bool join_by_request:Bool is_slow_mode_enabled:Bool is_channel:Bool is_broadcast_group:Bool is_forum:Bool is_direct_messages_group:Bool is_administered_direct_messages_group:Bool verification_status:verificationStatus has_direct_messages_group:Bool has_forum_tabs:Bool has_forum_sidebar:Bool restriction_info:restrictionInfo paid_message_star_count:int53 active_story_state:ActiveStoryState = Supergroup;
 
 //@description The message was sent by a known user @user_id Identifier of the user who sent the message
 messageSenderUser user_id:int53 = MessageSender;
@@ -237,6 +302,15 @@ messages total_count:int32 messages:vector<message> = Messages;
 //@next_from_message_id The offset for the next request. If 0, there are no more results
 foundChatMessages total_count:int32 messages:vector<message> next_from_message_id:int53 = FoundChatMessages;
 
+//@description A supergroup or channel (with unlimited members) @supergroup_id Supergroup or channel identifier @is_channel True, if the supergroup is a channel
+chatTypeSupergroup supergroup_id:int53 is_channel:Bool = ChatType;
+
+//@description A main list of chats
+chatListMain = ChatList;
+
+//@description A list of chats usually located at the top of the main chat list. Unmuted chats are automatically moved from the Archive to the Main chat list when a new message arrives
+chatListArchive = ChatList;
+
 //@description A chat; can be a private chat, basic group, supergroup, or secret chat
 //@id Chat unique identifier
 //@type Type of the chat
@@ -287,6 +361,9 @@ foundChatMessages total_count:int32 messages:vector<message> next_from_message_i
 //@client_data Application-specific data associated with the chat, for example, the chat scroll position or local chat notification settings. Persistent if the message database is used
 chat id:int53 type:ChatType title:string photo:chatPhotoInfo accent_color_id:int32 background_custom_emoji_id:int64 upgraded_gift_colors:upgradedGiftColors profile_accent_color_id:int32 profile_background_custom_emoji_id:int64 permissions:chatPermissions last_message:message positions:vector<chatPosition> chat_lists:vector<ChatList> message_sender_id:MessageSender block_list:BlockList has_protected_content:Bool is_translatable:Bool is_marked_as_unread:Bool view_as_topics:Bool has_scheduled_messages:Bool has_welcome_messages:Bool can_be_deleted_only_for_self:Bool can_be_deleted_for_all_users:Bool can_be_reported:Bool default_disable_notification:Bool unread_count:int32 last_read_inbox_message_id:int53 last_read_outbox_message_id:int53 unread_mention_count:int32 unread_reaction_count:int32 unread_poll_vote_count:int32 notification_settings:chatNotificationSettings available_reactions:ChatAvailableReactions message_auto_delete_time:int32 emoji_status:emojiStatus background:chatBackground theme:ChatTheme action_bar:ChatActionBar business_bot_manage_bar:businessBotManageBar video_chat:videoChat pending_join_requests:chatJoinRequestsInfo reply_markup_message_id:int53 draft_message:draftMessage text_composition_parameters:textCompositionParameters client_data:string = Chat;
 
+//@description Represents a list of chats @total_count Approximate total number of chats found @chat_ids List of chat identifiers
+chats total_count:int32 chat_ids:vector<int53> = Chats;
+
 //@description A text message
 //@text Text of the message
 //@link_preview A link preview attached to the message; may be null
@@ -319,6 +396,10 @@ searchMessagesFilterPinned = SearchMessagesFilter;
 
 //@description Represents a string option @value The value of the option
 optionValueString value:string = OptionValue;
+
+//@description Contains information about the period of inactivity after which the current user's account will automatically be deleted
+//@days Number of days of inactivity before the account will be flagged for deletion; 30-730 days
+accountTtl days:int32 = AccountTtl;
 
 //@description Contains information about one session in a Telegram application used by the current user. Sessions must be shown to the user in the returned order
 //@id Session identifier
@@ -367,6 +448,18 @@ updateMessageSendSucceeded message:message old_message_id:int53 = Update;
 //@error The cause of the message sending failure
 updateMessageSendFailed message:message old_message_id:int53 error:error = Update;
 
+//@description The message auto-delete or self-destruct timer setting for a chat was changed
+//@chat_id Chat identifier
+//@message_auto_delete_time New value of message_auto_delete_time
+updateChatMessageAutoDeleteTime chat_id:int53 message_auto_delete_time:int32 = Update;
+
+//@description Chat content was allowed or restricted for saving @chat_id Chat identifier @has_protected_content New value of has_protected_content
+updateChatHasProtectedContent chat_id:int53 has_protected_content:Bool = Update;
+
+//@description Some data of a supergroup or a channel has changed. This update is guaranteed to come before the supergroup identifier is returned to the application
+//@supergroup New data about the supergroup
+updateSupergroup supergroup:supergroup = Update;
+
 //@description The freeze state of the current user's account has changed
 //@is_frozen True, if the account is frozen
 //@freezing_date Point in time (Unix timestamp) when the account was frozen; 0 if the account isn't frozen
@@ -403,6 +496,12 @@ setAuthenticationPhoneNumber phone_number:string settings:phoneNumberAuthenticat
 //@description Checks the authentication code. Works only when the current authorization state is authorizationStateWaitCode @code Authentication code to check
 checkAuthenticationCode code:string = Ok;
 
+//@description Requests QR code authentication by scanning a QR code on another logged-in device. Works only when the current authorization state is authorizationStateWaitPhoneNumber,
+//-or if there is no pending authentication query and the current authorization state is authorizationStateWaitPremiumPurchase, authorizationStateWaitEmailAddress,
+//-authorizationStateWaitEmailCode, authorizationStateWaitCode, authorizationStateWaitRegistration, or authorizationStateWaitPassword
+//@other_user_ids List of user identifiers of other users currently using the application
+requestQrCodeAuthentication other_user_ids:vector<int53> = Ok;
+
 //@description Checks the 2-step verification password for correctness. Works only when the current authorization state is authorizationStateWaitPassword
 //@password The 2-step verification password to check
 checkAuthenticationPassword password:string = Ok;
@@ -421,6 +520,10 @@ getPasswordState = PasswordState;
 //@description Returns the current user
 getMe = User;
 
+//@description Returns information about a supergroup or a channel by its identifier. This is an offline method if the current user is not a bot
+//@supergroup_id Supergroup or channel identifier
+getSupergroup supergroup_id:int53 = Supergroup;
+
 //@description Returns information about a chat by its identifier. This is an offline method if the current user is not a bot @chat_id Chat identifier
 getChat chat_id:int53 = Chat;
 
@@ -434,6 +537,19 @@ getMessage chat_id:int53 message_id:int53 = Message;
 //@message_ids Identifiers of the messages to get
 getMessages chat_id:int53 message_ids:vector<int53> = Messages;
 
+//@description Loads more chats from a chat list. The loaded chats and their positions in the chat list will be sent through updates.
+//-Chats are sorted by the pair (chatPosition.order, chat.id) in descending order. Returns a 404 error if all chats have been loaded
+//@chat_list The chat list in which to load chats; pass null to load chats from the main chat list
+//@limit The maximum number of chats to be loaded.
+//-For optimal performance, the number of loaded chats is chosen by TDLib and can be smaller than the specified limit, even if the end of the list is not reached
+loadChats chat_list:ChatList limit:int32 = Ok;
+
+//@description Returns an ordered list of chats from the beginning of a chat list. For informational purposes only.
+//-Use loadChats and updates processing instead to maintain chat lists in a consistent state
+//@chat_list The chat list in which to return chats; pass null to get chats from the main chat list
+//@limit The maximum number of chats to be returned
+getChats chat_list:ChatList limit:int32 = Chats;
+
 //@description Returns messages in a chat. The messages are returned in reverse chronological order (i.e., in order of decreasing message.id).
 //-For optimal performance, the number of returned messages is chosen by TDLib. This is an offline method if only_local is true
 //@chat_id Chat identifier
@@ -443,6 +559,11 @@ getMessages chat_id:int53 message_ids:vector<int53> = Messages;
 //-For optimal performance, the number of returned messages is chosen by TDLib and can be smaller than the specified limit
 //@only_local Pass true to get only messages that are available without sending network requests
 getChatHistory chat_id:int53 from_message_id:int53 offset:int32 limit:int32 only_local:Bool = Messages;
+
+//@description Deletes a chat along with all messages in the corresponding chat for all chat members. For group chats, this will release the usernames and remove all members.
+//-Use the field chat.can_be_deleted_for_all_users to find whether the method can be applied to the chat
+//@chat_id Chat identifier
+deleteChat chat_id:int53 = Ok;
 
 //@description Searches for messages with given words in the chat. Returns the results in reverse chronological order, i.e., in order of decreasing message.id.
 //-Cannot be used in secret chats with a non-empty query
@@ -583,6 +704,12 @@ terminateSession session_id:int64 = Ok;
 //-Can be called synchronously for options "version" and "commit_hash"
 //@name The name of the option
 getOption name:string = OptionValue;
+
+//@description Changes the period of inactivity after which the account of the current user will automatically be deleted @ttl New account TTL
+setAccountTtl ttl:accountTtl = Ok;
+
+//@description Returns the period of inactivity after which the account of the current user will automatically be deleted
+getAccountTtl = AccountTtl;
 
 //@description Sets the verbosity level of the internal logging of TDLib. Can be called synchronously
 //@new_verbosity_level New value of the verbosity level for logging. Value 0 corresponds to fatal errors, value 1 corresponds to errors, value 2 corresponds to warnings and debug warnings,

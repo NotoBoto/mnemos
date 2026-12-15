@@ -32,6 +32,9 @@ const excerptNames = [
   'chatAdministratorRights',
   'chatMemberStatusAdministrator',
   'chatMemberStatusBanned',
+  'chatListMain',
+  'chatListArchive',
+  'accountTtl',
   // What the fake answers and pushes (checked with checkAnswer).
   'ok',
   'error',
@@ -63,6 +66,18 @@ const excerptNames = [
   'authorizationStateLoggingOut',
   'authorizationStateWaitPhoneNumber',
   'authorizationStateWaitTdlibParameters',
+  'authorizationStateWaitCode',
+  'authorizationStateWaitPassword',
+  'authorizationStateWaitOtherDeviceConfirmation',
+  'authorizationStateWaitRegistration',
+  'authenticationCodeInfo',
+  'chats',
+  'chatTypeSupergroup',
+  'supergroup',
+  'chatMemberStatusCreator',
+  'updateChatMessageAutoDeleteTime',
+  'updateChatHasProtectedContent',
+  'updateSupergroup',
   // Functions.
   'setTdlibParameters',
   'setAuthenticationPhoneNumber',
@@ -96,6 +111,13 @@ const excerptNames = [
   'terminateSession',
   'getOption',
   'setLogVerbosityLevel',
+  'getSupergroup',
+  'requestQrCodeAuthentication',
+  'getChats',
+  'loadChats',
+  'getAccountTtl',
+  'setAccountTtl',
+  'deleteChat',
 ];
 
 /// The excerpt file next to this one.
