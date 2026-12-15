@@ -17,7 +17,9 @@ import '../backend/channel_backend.dart';
 import '../backend/channel_errors.dart';
 import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
+import '../crypto/primitives.dart';
 import '../crypto/envelope.dart';
+import '../crypto/errors.dart';
 import '../crypto/object_cipher.dart';
 import '../format/caption.dart';
 import '../format/cbor.dart';
@@ -777,12 +779,20 @@ final class FileTransfers {
     final fk = engine.crypto.secureCopy(
       Uint8List.fromList(o['fk']! as Uint8List),
     );
+    final hashes = (cborDecode(o['part_hashes']! as Uint8List)! as List)
+        .cast<Uint8List>();
+    final parts = _HashedParts(
+      engine.crypto,
+      _BackendParts(backend, scheduler, msgIds),
+      hashes,
+      msgIds.length,
+    );
     ObjectReader? reader;
     try {
       reader = await ObjectReader.open(
         crypto: engine.crypto,
         fk: fk,
-        source: _BackendParts(backend, scheduler, msgIds),
+        source: parts,
         dataLength: size,
         partCount: msgIds.length,
         expectedObjectId: item['obj']! as Uint8List,
@@ -804,11 +814,15 @@ final class FileTransfers {
         onProgress?.call(_info(id, false, item));
       }
       await reader.verifyTail();
+      // CRYPTO-5.3-c (review B2): every part against its part_hash before
+      // the result is final.
+      await parts.verifyAll();
       await sink.finish(size);
       engine.sql.exec('DELETE FROM download_queue WHERE id = ?', [id]);
       return true;
     } finally {
       reader?.close();
+      parts.close();
       fk.dispose();
       await sink.close();
     }
@@ -951,6 +965,94 @@ final class _BackendParts implements PartSource {
   @override
   Future<Uint8List> read(int partIndex, int offset, int length) => scheduler
       .request(() => backend.readRange(_msg(partIndex), offset, length));
+}
+
+/// CRYPTO-5.3-c (review B2): hashes each part as it is read, in order.
+/// Bytes the reader skips (a download resumed in the middle of a part, the
+/// header read before the data) are read once more to fill the gap, so
+/// [verifyAll] can check every whole part against its `part_hash`.
+final class _HashedParts implements PartSource {
+  _HashedParts(this.crypto, this.inner, this.hashes, this.partCount);
+  final CryptoPrimitives crypto;
+  final int partCount;
+  final PartSource inner;
+  final List<Uint8List> hashes;
+  final Map<int, _PartHash> _parts = {};
+
+  _PartHash _part(int p) => _parts.putIfAbsent(p, () => _PartHash(crypto));
+
+  @override
+  Future<int> partLength(int partIndex) => inner.partLength(partIndex);
+
+  @override
+  Future<Uint8List> read(int partIndex, int offset, int length) async {
+    final h = _part(partIndex);
+    await _fill(partIndex, h, offset);
+    final b = await inner.read(partIndex, offset, length);
+    h.feed(offset, b);
+    return b;
+  }
+
+  /// Reads (and hashes) the bytes of part [p] between what is hashed and
+  /// [to].
+  Future<void> _fill(int p, _PartHash h, int to) async {
+    while (h.done < to) {
+      final n = to - h.done < ObjectFormat.chunkSize
+          ? to - h.done
+          : ObjectFormat.chunkSize;
+      h.feed(h.done, await inner.read(p, h.done, n));
+    }
+  }
+
+  Future<void> verifyAll() async {
+    if (hashes.length != partCount) {
+      throw const IntegrityException('part_hashes do not match the parts');
+    }
+    for (var p = 0; p < hashes.length; p++) {
+      final h = _part(p);
+      await _fill(p, h, await inner.partLength(p));
+      final got = await h.finish();
+      if (hashes[p].length != 32 ||
+          !crypto.constantTimeEquals(got, hashes[p])) {
+        throw const IntegrityException('part_hash does not match');
+      }
+    }
+  }
+
+  void close() {
+    for (final h in _parts.values) {
+      h.close();
+    }
+  }
+}
+
+final class _PartHash {
+  _PartHash(CryptoPrimitives crypto) {
+    _result = crypto.blake2bStream(_in.stream);
+    // An unfinished hash (the download failed) must not be reported.
+    _result.ignore();
+  }
+  final StreamController<List<int>> _in = StreamController();
+  late final Future<Uint8List> _result;
+  int done = 0;
+
+  /// Takes the bytes of [b] (read at [at]) past [done]; earlier ones were
+  /// hashed already.
+  void feed(int at, Uint8List b) {
+    final from = done - at;
+    if (from < 0 || from >= b.length) return;
+    _in.add(from == 0 ? b : Uint8List.sublistView(b, from));
+    done = at + b.length;
+  }
+
+  Future<Uint8List> finish() {
+    _in.close();
+    return _result;
+  }
+
+  void close() {
+    if (!_in.isClosed) _in.close();
+  }
 }
 
 /// Batches of [StorageChannel.batch] for callers of this file.

@@ -320,6 +320,79 @@ void main() {
     expect(Uint8List.fromList(sinks['dl']!.bytes), data);
   });
 
+  group('CRYPTO-5.3-c: a twin part is caught on a whole download (review '
+      'B2)', () {
+    /// Replaces the only part of [r]'s object with a twin: the same header
+    /// and FK, other content, so every segment still opens.
+    Future<void> swapForTwin(UploadResult r, int size) async {
+      final o = objectRow(a, r.objectId);
+      final msg = (cborDecode(o['part_msg_ids']! as Uint8List)! as List)
+          .cast<int>()
+          .single;
+      final h = ObjectHeader.decode(
+        Uint8List.sublistView(
+          net.documents[msg]!,
+          0,
+          ObjectFormat.objectHeaderSize,
+        ),
+      );
+      final fk = crypto.secureCopy(Uint8List.fromList(o['fk']! as Uint8List));
+      addTearDown(fk.dispose);
+      final b = BytesBuilder();
+      await for (final c in ObjectEncryptor(crypto).encrypt(
+        fk: fk,
+        header: h,
+        dataLength: size,
+        data: Stream.value(file(size, 77)),
+      )) {
+        b.add(c.bytes);
+      }
+      final twin = b.takeBytes();
+      expect(twin.length, net.documents[msg]!.length);
+      net.documents[msg] = twin;
+    }
+
+    test('from the start', () async {
+      const size = 200000;
+      final r = await upload(a, 't', file(size, 5));
+      await swapForTwin(r, size);
+      await b.pull();
+      final tb = transfers(b);
+      final id = tb.enqueueDownload(nodeId: r.nodeId, destKey: 'tw');
+      await expectLater(tb.runDownload(id), throwsA(isA<IntegrityException>()));
+      expect(sinks['tw']!.finished, isFalse);
+    });
+
+    test('resumed in the middle of the part: the bytes before it are read '
+        'again for the hash', () async {
+      final size = 3 * 1024 * 1024 + 5;
+      final r = await upload(a, 't', file(size, 6));
+      await b.pull();
+      final s = scheduler(policy: const TransferPolicy(networkRetries: 0));
+      final id = transfers(
+        b,
+        s: s,
+      ).enqueueDownload(nodeId: r.nodeId, destKey: 'tw');
+      var reads = 0;
+      net.onDownload = (msg, bytes) {
+        if (++reads == 4) throw const NetworkError('dropped');
+        return bytes;
+      };
+      await expectLater(
+        transfers(b, s: s).runDownload(id),
+        throwsA(isA<NetworkError>()),
+      );
+      net.onDownload = null;
+      expect(transfers(b).list().single.done, greaterThan(0));
+      await swapForTwin(r, size);
+      await expectLater(
+        transfers(b).runDownload(id),
+        throwsA(isA<IntegrityException>()),
+      );
+      expect(sinks['tw']!.finished, isFalse);
+    });
+  });
+
   test('priorities: interactive before backup before maintenance', () async {
     final s = scheduler(policy: const TransferPolicy(maxParallel: 1))
       ..setNetwork(NetworkType.wifi);
