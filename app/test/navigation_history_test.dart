@@ -193,4 +193,68 @@ void main() {
     }
     expect(steps, 100);
   });
+
+  group('system «Back» on a phone (live phone: it closed the app)', () {
+    Future<void> tapText(WidgetTester tester, String text) async {
+      await tester.tap(find.text(text).last);
+      await tester.pumpAndSettle();
+    }
+
+    Future<bool> systemBack(WidgetTester tester) async {
+      final handled = await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      return handled;
+    }
+
+    testWidgets('«Ещё» → «Настройки» → a category: Back goes the same way '
+        'as the mouse, back to «Ещё»', (tester) async {
+      await pumpApp(tester);
+      final l = await MnemosL10n.delegate.load(const Locale('ru'));
+      await tapText(tester, l.navMore);
+      expect(_at(tester), '/more');
+      await tapText(tester, l.navSettings);
+      expect(_at(tester), '/settings');
+      await tester.tap(find.byType(ListTile).first);
+      await tester.pumpAndSettle();
+      expect(_at(tester), startsWith('/settings/'));
+
+      expect(await systemBack(tester), isTrue);
+      expect(_at(tester), '/settings');
+      expect(await systemBack(tester), isTrue);
+      expect(_at(tester), '/more');
+      expect(await systemBack(tester), isTrue);
+      expect(_at(tester), '/photos');
+    });
+
+    testWidgets('«Ещё» → «О программе»: Back returns to «Ещё»', (tester) async {
+      await pumpApp(tester);
+      final l = await MnemosL10n.delegate.load(const Locale('ru'));
+      await tapText(tester, l.navMore);
+      await tapText(tester, l.navAbout);
+      expect(_at(tester), '/about');
+      expect(await systemBack(tester), isTrue);
+      expect(_at(tester), '/more');
+    });
+
+    testWidgets('an open dialog closes first; with nothing behind, the '
+        'system decides', (tester) async {
+      await pumpApp(tester);
+      final l = await MnemosL10n.delegate.load(const Locale('ru'));
+      await tapText(tester, l.navMore);
+      final ctx = tester.element(find.byType(Scaffold).last);
+      unawaited(
+        showDialog<void>(
+          context: ctx,
+          builder: (_) => const AlertDialog(content: Text('dlg')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(await systemBack(tester), isTrue);
+      expect(find.text('dlg'), findsNothing);
+      expect(_at(tester), '/more');
+      expect(await systemBack(tester), isTrue);
+      expect(_at(tester), '/photos');
+      expect(await systemBack(tester), isFalse, reason: 'leaves the app');
+    });
+  });
 }

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../account/account_state.dart';
+import '../app.dart';
 import '../core/core_providers.dart';
 import '../providers.dart';
 import '../transfer_settings.dart';
@@ -24,7 +25,13 @@ class AppShell extends ConsumerWidget {
       shell.goBranch(index, initialLocation: index == shell.currentIndex);
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context, WidgetRef ref) => BackButtonListener(
+    onBackButtonPressed: () async =>
+        ref.read(navigationHistoryProvider).systemBack(),
+    child: _shell(context, ref),
+  );
+
+  Widget _shell(BuildContext context, WidgetRef ref) {
     final l = MnemosL10n.of(context);
     final wide = MediaQuery.sizeOf(context).width >= compactWidth;
     if (!wide) {

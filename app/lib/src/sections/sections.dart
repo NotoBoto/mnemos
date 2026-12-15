@@ -68,6 +68,9 @@ class PhotosScreen extends StatelessWidget {
           bottom: TabBar(
             isScrollable: true,
             tabAlignment: TabAlignment.start,
+            // Narrower than the default 16: the four tabs fit a phone at
+            // 110% font (live phone check); larger fonts scroll.
+            labelPadding: const EdgeInsets.symmetric(horizontal: 12),
             tabs: [for (final t in tabs) Tab(text: t)],
           ),
         ),
