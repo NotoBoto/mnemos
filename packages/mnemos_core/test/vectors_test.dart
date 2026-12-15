@@ -229,6 +229,19 @@ void main() {
     expect(c.pathTruncated, isTrue);
     expect((t['full_path']! as String).endsWith(c.path!), isTrue);
     expect(Caption.decode(h(v['snapshot'])).fkWrapped, isNotNull);
+    final lim = v['mtime_limits']! as Map<String, Object?>;
+    final max = lim['max_ms']! as int;
+    expect(max, maxUserDateMs);
+    expect(Caption.decode(h(lim['at_max'])).mtime, max);
+    expect(Caption.decode(h(lim['at_min'])).mtime, -max);
+    for (final m in [max + 1, -max - 1]) {
+      final forged = (cborDecode(h(lim['at_max']))! as Map<Object, Object?>)
+        ..['m'] = m;
+      expect(
+        () => Caption.decode(cborEncode(forged)),
+        throwsA(isA<MalformedDataException>()),
+      );
+    }
   });
 
   test('CRYPTO-8-a cid vector', () async {

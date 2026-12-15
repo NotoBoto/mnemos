@@ -22,6 +22,17 @@ import '../crypto/errors.dart';
 /// readers reject it.
 const int cborMaxInt = 9007199254740991;
 
+/// Dates of the user (`mtime` of a caption, `modified_at`, `taken_at`) are
+/// milliseconds since 1970 within ±[maxUserDateMs]: the range of `Date` in
+/// JavaScript and `DateTime` in Dart (CRYPTO-7-e, SYNC-4.4-t).
+const int maxUserDateMs = 8640000000000000;
+
+/// A local file date brought into ±[maxUserDateMs] before it is written
+/// (a writer never writes a date out of range).
+int clampUserDateMs(int ms) => ms < -maxUserDateMs
+    ? -maxUserDateMs
+    : (ms > maxUserDateMs ? maxUserDateMs : ms);
+
 /// Encodes [value] deterministically: shortest argument encodings, map keys
 /// sorted by their encoded bytes, definite lengths only.
 Uint8List cborEncode(Object? value) {

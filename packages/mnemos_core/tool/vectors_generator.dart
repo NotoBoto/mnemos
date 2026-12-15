@@ -315,7 +315,37 @@ Map<String, Object?> _captions() {
   );
   final longPath = '${'Папка с длинным именем/' * 30}видео.mp4';
   return {
-    'description': 'Caption CBOR (CRYPTO-7-a, 7-b, 7-c)',
+    'description': 'Caption CBOR (CRYPTO-7-a, 7-b, 7-c, 7-e)',
+    // CRYPTO-7-e: mtime at both limits (±8.64e15 ms); one more is refused.
+    'mtime_limits': {
+      'max_ms': maxUserDateMs,
+      'at_max': _hex(
+        Caption(
+          partHash: Uint8List.fromList(List.filled(32, 0xab)),
+          objectId: objectId,
+          type: ObjectType.file,
+          partIndex: 0,
+          partCount: 1,
+          size: 1,
+          mtime: maxUserDateMs,
+          mime: 'text/plain',
+          fk: vectorPattern(32, 3),
+        ).encode(),
+      ),
+      'at_min': _hex(
+        Caption(
+          partHash: Uint8List.fromList(List.filled(32, 0xab)),
+          objectId: objectId,
+          type: ObjectType.file,
+          partIndex: 0,
+          partCount: 1,
+          size: 1,
+          mtime: -maxUserDateMs,
+          mime: 'text/plain',
+          fk: vectorPattern(32, 3),
+        ).encode(),
+      ),
+    },
     'with_cid': _hex(
       cap('Видео/2026/отпуск.mp4', cid: vectorPattern(32, 4)).encode(),
     ),

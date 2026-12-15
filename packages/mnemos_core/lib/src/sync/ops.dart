@@ -11,7 +11,7 @@ library;
 import 'dart:typed_data';
 
 import '../crypto/bytes.dart' show bytesEqual;
-import '../format/cbor.dart' show cborMaxInt;
+import '../format/cbor.dart' show cborMaxInt, maxUserDateMs;
 
 /// Field kinds of the schema.
 enum FieldKind {
@@ -106,14 +106,15 @@ const _signedMax = cborMaxInt;
 
 /// Dates of the user (taken, modified) in ms since 1970 are signed: a file
 /// dated before 1970 keeps its date (INDEX_SYNC_SPEC.md 4.4, changed
-/// 15.12.2026 by the stage 2 review).
+/// 15.12.2026 by the stage 2 review), within ±[maxUserDateMs]
+/// (SYNC-4.4-t): beyond it the operation is not understood.
 Field _date(String n, {bool opt = false, bool nul = false}) => Field(
   n,
   FieldKind.any,
   optional: opt,
   nullable: nul,
-  min: -cborMaxInt,
-  max: cborMaxInt,
+  min: -maxUserDateMs,
+  max: maxUserDateMs,
 );
 
 /// Latitude/longitude in degrees × 10^7 are signed (section 3.1 note).
