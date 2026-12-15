@@ -225,17 +225,17 @@ final List<Scene> allScenes = [
 
   // Settings --------------------------------------------------------------
   Scene('settings', gSettings, 'Настройки: категории', (t, c) async {
-    await c.go('/settings');
+    await c.go('/more/settings');
   }),
   Scene('settings-search', gSettings, 'Поиск по настройкам', (t, c) async {
-    await c.go('/settings');
+    await c.go('/more/settings');
     await _search(t, c.en ? 'theme' : 'тем');
   }),
   Scene('settings-search-empty', gSettings, 'Поиск: ничего не найдено', (
     t,
     c,
   ) async {
-    await c.go('/settings');
+    await c.go('/more/settings');
     await _search(t, c.en ? 'qwerty' : 'йцукен');
   }),
   for (final cat in SettingCategory.values)
@@ -243,7 +243,7 @@ final List<Scene> allScenes = [
       'settings-${cat.id}',
       gSettings,
       'Настройки → ${_categoryNames[cat]}',
-      (t, c) => c.go('/settings/${cat.id}'),
+      (t, c) => c.go('/more/settings/${cat.id}'),
       on: (d) => categoriesOn(d).contains(cat),
     ),
   Scene(
@@ -251,7 +251,7 @@ final List<Scene> allScenes = [
     gSettings,
     'Профили и Telegram, когда хранилище подключено',
     (t, c) async {
-      await c.go('/settings/profiles');
+      await c.go('/more/settings/profiles');
     },
     prep: () => Prep(storage: true),
   ),
@@ -260,15 +260,15 @@ final List<Scene> allScenes = [
     gSettings,
     'Корзина, когда хранилище подключено',
     (t, c) async {
-      await c.go('/settings/trash');
+      await c.go('/more/settings/trash');
     },
     prep: () => Prep(storage: true),
   ),
   Scene('theme-picker', gSettings, 'Выбор цветовой темы', (t, c) async {
-    await c.go('/settings/theme');
+    await c.go('/more/settings/theme');
   }),
   Scene('hotkeys', gSettings, 'Горячие клавиши', (t, c) async {
-    await c.go('/settings/hotkeys');
+    await c.go('/more/settings/hotkeys');
   }, on: _desktop),
 
   // Dialogs ---------------------------------------------------------------
@@ -276,25 +276,25 @@ final List<Scene> allScenes = [
     t,
     c,
   ) async {
-    await c.go('/settings/appearance');
+    await c.go('/more/settings/appearance');
     await c.tapKey('setting-theme_mode');
   }, parts: false),
   Scene('dialog-language', gDialogs, 'Выбор из списка: язык', (t, c) async {
-    await c.go('/settings/appearance');
+    await c.go('/more/settings/appearance');
     await c.tapKey('setting-language');
   }, parts: false),
   Scene('dialog-number', gDialogs, 'Число: одновременные передачи', (
     t,
     c,
   ) async {
-    await c.go('/settings/transfer');
+    await c.go('/more/settings/transfer');
     await c.tapKey('setting-parallel_transfers');
   }, parts: false),
   Scene('snackbar-soon', gDialogs, 'Сообщение «скоро» у неготового пункта', (
     t,
     c,
   ) async {
-    await c.go('/settings/transfer');
+    await c.go('/more/settings/transfer');
     await c.tapKey('setting-proxy');
   }, parts: false),
   Scene(
@@ -302,7 +302,7 @@ final List<Scene> allScenes = [
     gDialogs,
     'Экспорт настроек',
     (t, c) async {
-      await c.go('/settings/data');
+      await c.go('/more/settings/data');
       await c.tapKey('setting-settings_export');
     },
     prep: () => Prep(
@@ -316,14 +316,14 @@ final List<Scene> allScenes = [
     parts: false,
   ),
   Scene('dialog-import', gDialogs, 'Импорт настроек', (t, c) async {
-    await c.go('/settings/data');
+    await c.go('/more/settings/data');
     await c.tapKey('setting-settings_import');
   }, parts: false),
   Scene('dialog-import-error', gDialogs, 'Импорт: не файл настроек', (
     t,
     c,
   ) async {
-    await c.go('/settings/data');
+    await c.go('/more/settings/data');
     await c.tapKey('setting-settings_import');
     await t.enterText(
       find.descendant(
@@ -339,7 +339,7 @@ final List<Scene> allScenes = [
     t,
     c,
   ) async {
-    await c.go('/settings/data');
+    await c.go('/more/settings/data');
     await c.tapKey('setting-settings_reset');
   }, parts: false),
   Scene(
@@ -347,7 +347,7 @@ final List<Scene> allScenes = [
     gStates,
     'Настройки не сохраняются (диск полон или только чтение)',
     (t, c) async {
-      await c.go('/settings');
+      await c.go('/more/settings');
       final store = c.container.read(settingsStoreProvider);
       await store.set('animations', false);
       await t.pumpAndSettle();
@@ -356,9 +356,9 @@ final List<Scene> allScenes = [
   ),
 
   // About -----------------------------------------------------------------
-  Scene('about', gAbout, 'О программе', (t, c) => c.go('/about')),
+  Scene('about', gAbout, 'О программе', (t, c) => c.go('/more/about')),
   Scene('about-components', gAbout, 'О программе → Компоненты', (t, c) async {
-    await c.go('/about');
+    await c.go('/more/about');
     await t.tap(find.byType(ExpansionTile));
     await t.pumpAndSettle();
   }),
@@ -367,7 +367,7 @@ final List<Scene> allScenes = [
     gStates,
     'Компоненты: идёт проверка',
     (t, c) async {
-      await c.go('/about');
+      await c.go('/more/about');
       await t.tap(find.byType(ExpansionTile));
       await t.pump(const Duration(milliseconds: 400));
     },
@@ -379,7 +379,7 @@ final List<Scene> allScenes = [
     gStates,
     'Компоненты: ошибка проверки',
     (t, c) async {
-      await c.go('/about');
+      await c.go('/more/about');
       await t.tap(find.byType(ExpansionTile));
       await t.pumpAndSettle();
     },
@@ -387,7 +387,7 @@ final List<Scene> allScenes = [
     parts: false,
   ),
   Scene('about-licenses', gAbout, 'Лицензии', (t, c) async {
-    await c.go('/about');
+    await c.go('/more/about');
     await t.tap(find.byIcon(Icons.gavel_outlined));
     await t.pumpAndSettle();
     // The list of licenses is read and parsed off the fake clock.
@@ -403,7 +403,7 @@ final List<Scene> allScenes = [
     t,
     c,
   ) async {
-    await c.go('/about');
+    await c.go('/more/about');
     for (var i = 0; i < 4; i++) {
       await t.tap(find.byKey(const ValueKey('about-version')));
       await t.pump(const Duration(milliseconds: 100));
@@ -414,7 +414,7 @@ final List<Scene> allScenes = [
     t,
     c,
   ) async {
-    await c.go('/about');
+    await c.go('/more/about');
     for (var i = 0; i < 7; i++) {
       await t.tap(find.byKey(const ValueKey('about-version')));
       await t.pump(const Duration(milliseconds: 100));
@@ -469,7 +469,7 @@ final List<Scene> allScenes = [
     gAccount,
     'Баннер: очень длинное имя профиля',
     (t, c) async {
-      await c.go('/settings');
+      await c.go('/more/settings');
       await c.account(AccountStatus.frozen);
     },
     prep: () => Prep(twoProfiles: true, longProfileName: true),

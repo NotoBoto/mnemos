@@ -37,8 +37,8 @@ final searchFocusProvider = Provider<SearchFocusRegistry>(
 );
 
 /// Routes (`ARCHITECTURE.md`, section 10): five branches; settings, the
-/// theme picker and «О программе» live in the «Ещё» branch so the
-/// navigation stays visible.
+/// theme picker and «О программе» are pages over «Ещё» in its branch, so
+/// the navigation stays visible and Back returns to «Ещё».
 GoRouter buildRouter(Ref ref, {String? initialLocation}) {
   final store = ref.read(settingsStoreProvider);
   final start = Section.byId(store.value('start_section'));
@@ -88,7 +88,48 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
               GoRoute(
                 path: Section.more.path,
                 pageBuilder: (c, s) => page(s, const MoreScreen()),
+                // Settings and «О программе» are pages over «Ещё»: Back (also
+                // Android's predictive one) and the app bar arrow return
+                // there (live phone: Back closed the app).
                 routes: [
+                  GoRoute(
+                    path: 'settings',
+                    pageBuilder: (c, s) => page(s, const _SettingsHome()),
+                    routes: [
+                      GoRoute(
+                        path: 'theme',
+                        pageBuilder: (c, s) =>
+                            page(s, ThemePickerScreen(store: store)),
+                      ),
+                      GoRoute(
+                        path: 'hotkeys',
+                        pageBuilder: (c, s) => page(s, const _Hotkeys()),
+                      ),
+                      GoRoute(
+                        path: ':category',
+                        pageBuilder: (c, s) {
+                          final cat = SettingCategory.byId(
+                            s.pathParameters['category']!,
+                          );
+                          return page(
+                            s,
+                            cat == null
+                                ? const _SettingsHome()
+                                : SettingsCategoryScreen(
+                                    store: store,
+                                    category: cat,
+                                    onEditor: (ctx, d) =>
+                                        openSettingEditor(ctx, d, store),
+                                  ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                  GoRoute(
+                    path: 'about',
+                    pageBuilder: (c, s) => page(s, const AboutScreen()),
+                  ),
                   GoRoute(
                     path: ':extra',
                     pageBuilder: (c, s) {
@@ -100,44 +141,6 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
                     },
                   ),
                 ],
-              ),
-              GoRoute(
-                path: '/settings',
-                pageBuilder: (c, s) => page(s, const _SettingsHome()),
-                routes: [
-                  GoRoute(
-                    path: 'theme',
-                    pageBuilder: (c, s) =>
-                        page(s, ThemePickerScreen(store: store)),
-                  ),
-                  GoRoute(
-                    path: 'hotkeys',
-                    pageBuilder: (c, s) => page(s, const _Hotkeys()),
-                  ),
-                  GoRoute(
-                    path: ':category',
-                    pageBuilder: (c, s) {
-                      final cat = SettingCategory.byId(
-                        s.pathParameters['category']!,
-                      );
-                      return page(
-                        s,
-                        cat == null
-                            ? const _SettingsHome()
-                            : SettingsCategoryScreen(
-                                store: store,
-                                category: cat,
-                                onEditor: (ctx, d) =>
-                                    openSettingEditor(ctx, d, store),
-                              ),
-                      );
-                    },
-                  ),
-                ],
-              ),
-              GoRoute(
-                path: '/about',
-                pageBuilder: (c, s) => page(s, const AboutScreen()),
               ),
             ],
           ),
@@ -184,14 +187,14 @@ class _SettingsHomeState extends ConsumerState<_SettingsHome> {
     return SettingsHomeScreen(
       key: _key,
       store: store,
-      onOpenCategory: (ctx, c) => ctx.go('/settings/${c.id}'),
+      onOpenCategory: (ctx, c) => ctx.go('/more/settings/${c.id}'),
       onEditor: (ctx, d) => openSettingEditor(ctx, d, store),
       actions: [
         IconButton(
           key: const ValueKey('settings-about'),
           tooltip: MnemosL10n.of(context).navAbout,
           icon: const Icon(Icons.info_outline),
-          onPressed: () => context.go('/about'),
+          onPressed: () => context.go('/more/about'),
         ),
       ],
     );
