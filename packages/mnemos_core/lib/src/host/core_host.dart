@@ -663,6 +663,17 @@ final class Profile {
   /// The user's decision on a rollback: with [republish], a new snapshot
   /// of the local state goes out first (what vanished is in it); otherwise
   /// the rollback is accepted as it is. Local data is never rolled back.
+  /// SYNC-4.4-b: the message whose journal block is unavailable (apply
+  /// stopped on it; it is retried at each sync), if any.
+  int? get unavailableRecord => engine.unavailableBlockMsg;
+
+  /// SYNC-4.4-b, «Пропустить недоступную запись»: an explicit user action;
+  /// the next checkpoint shows whether the state diverged.
+  Future<void> skipUnavailableRecord() async {
+    engine.skipUnavailableBlock();
+    await sync();
+  }
+
   Future<void> resolveRollback({required bool republish}) async {
     if (republish) await snapshots.publish();
     engine.resolveRollback();

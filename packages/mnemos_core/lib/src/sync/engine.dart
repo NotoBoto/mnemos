@@ -26,6 +26,7 @@ import 'object_io.dart' show openPartCaption;
 import 'seen_ops.dart';
 import 'snapshot_file.dart';
 import 'state_hash.dart' as sh;
+import '../backend/channel_errors.dart' show ChannelNotFound;
 import '../backend/storage_channel.dart' show ChannelEntry;
 
 /// A message of the storage channel, as the engine needs it.
@@ -86,6 +87,11 @@ enum StopReason {
   /// `state_hash` differs from a `checkpoint` (SYNC-6.6-a): rebuild from
   /// the start ([SyncEngine.resetForRebuild]) and feed the channel again.
   hashMismatch,
+
+  /// SYNC-4.4-b: the journal block of an authentic record cannot be read
+  /// (a part deleted or damaged). Apply stops on it and retries at the next
+  /// sync; only the user may skip it ([SyncEngine.skipUnavailableBlock]).
+  blockUnavailable,
 }
 
 sealed class IngestResult {
@@ -363,11 +369,26 @@ final class SyncEngine {
       if (loader == null) {
         throw StateError('a journal block needs a JournalBlockLoader');
       }
+      if (_sql.local('skip_block_msg') == m.id) {
+        // The user chose to skip it: no seen_ops, the next checkpoint
+        // tells whether the state diverged (6.6).
+        _tx(() {
+          _sql.setLocal('skip_block_msg', null);
+          _sql.setLocal('block_stop_msg', null);
+          _advance(m.id);
+        });
+        return const Skipped('unavailable journal block skipped by the user');
+      }
       final Uint8List plain;
       try {
         plain = await loader(block);
-      } on MnemosCryptoException {
-        return _skip(m, 'journal block not authentic');
+      } on MnemosCryptoException catch (e) {
+        return _blockUnavailable(m, e.toString());
+      } on ChannelNotFound catch (e) {
+        return _blockUnavailable(m, e.toString());
+      }
+      if (_sql.local('block_stop_msg') == m.id) {
+        _sql.setLocal('block_stop_msg', null);
       }
       try {
         if (plain.length != block.size) {
@@ -501,6 +522,27 @@ final class SyncEngine {
   void _bumpHighWater(int msgId) {
     final hw = (_sql.local('high_water') as int?) ?? 0;
     if (msgId > hw) _sql.setLocal('high_water', msgId);
+  }
+
+  Stopped _blockUnavailable(ChannelMessage m, String why) {
+    if (_sql.local('block_stop_msg') != m.id) {
+      _tx(() {
+        _sql.setLocal('integrity_warnings', integrityWarnings + 1);
+        _sql.setLocal('block_stop_msg', m.id);
+      });
+    }
+    return Stopped(StopReason.blockUnavailable, 'msg ${m.id}: $why');
+  }
+
+  /// SYNC-4.4-b: the message apply stopped on because its journal block is
+  /// unavailable, if any.
+  int? get unavailableBlockMsg => _sql.local('block_stop_msg') as int?;
+
+  /// SYNC-4.4-b, «Пропустить недоступную запись»: the user skips the record
+  /// apply stopped on. It is not added to `seen_ops`.
+  void skipUnavailableBlock() {
+    final id = unavailableBlockMsg;
+    if (id != null) _sql.setLocal('skip_block_msg', id);
   }
 
   Skipped _skip(ChannelMessage m, String reason) {
@@ -1396,6 +1438,8 @@ final class SyncEngine {
       'hw_record',
       'last_own_msg',
       'rollback_detected',
+      'block_stop_msg',
+      'skip_block_msg',
       'mismatch_open',
       'mismatch_at',
       'rebuilt_for',

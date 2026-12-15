@@ -134,6 +134,21 @@ void main() {
       path: path,
     );
 
+    test('CRYPTO-7-a mtime is signed: a file dated before 1970', () {
+      final c = Caption(
+        partHash: Uint8List.fromList(List.filled(32, 0xab)),
+        objectId: objectId,
+        type: ObjectType.file,
+        partIndex: 0,
+        partCount: 1,
+        size: 1,
+        mtime: -86400000 * 365,
+        mime: 'text/plain',
+        fk: fk,
+      );
+      expect(Caption.decode(c.encode()).mtime, -86400000 * 365);
+    });
+
     test('CRYPTO-7-a short keys, strict round trip', () {
       final enc = file(path: 'Фото/2026/IMG_0001.jpg', c: cid).encode();
       final m = cborDecode(enc)! as Map<Object, Object?>;

@@ -390,6 +390,55 @@ void main() {
     });
   });
 
+  group('SYNC-4.4-b an unavailable journal block stops apply (review C5)', () {
+    Future<String> bigRecord() async {
+      await a.run([
+        for (var i = 0; i < 300; i++) folder(net.id(), null, 'папка $i'),
+      ]);
+      return net.blocks.keys.single;
+    }
+
+    test('retried at each sync, not skipped, no seen_ops; goes on when the '
+        'block is back', () async {
+      final key = await bigRecord();
+      final block = net.blocks.remove(key)!;
+      final w = b.engine.integrityWarnings;
+      final at = b.engine.appliedUpto;
+      await b.pull();
+      expect(b.stopped?.reason, StopReason.blockUnavailable);
+      expect(b.engine.unavailableBlockMsg, greaterThan(at));
+      expect(b.engine.appliedUpto, lessThan(b.engine.unavailableBlockMsg!));
+      expect(b.engine.seenOps.maxSeq(a.deviceId), 1);
+      await b.pull();
+      expect(b.stopped?.reason, StopReason.blockUnavailable);
+      expect(b.engine.integrityWarnings, w + 1, reason: 'warned once');
+      // Its own records wait: the journal is not read to the end.
+      b.enqueue([folder(net.id(), null, 'от B')]);
+      expect(b.engine.nextOutgoing(caughtUp: false, nowMs: 0), isNull);
+      net.blocks[key] = block;
+      await b.settle();
+      expect(b.stopped, isNull);
+      expect(b.engine.unavailableBlockMsg, isNull);
+      await a.settle();
+      expect(b.hash, a.hash);
+    });
+
+    test('only the user skips it; it is not counted as seen', () async {
+      final key = await bigRecord();
+      net.blocks.remove(key);
+      await b.pull();
+      expect(b.stopped?.reason, StopReason.blockUnavailable);
+      b.engine.skipUnavailableBlock();
+      await b.pull();
+      expect(b.stopped, isNull);
+      expect(b.engine.seenOps.maxSeq(a.deviceId), 1);
+      expect(liveNodes(b.engine.sql), isEmpty);
+      await a.run([folder(net.id(), null, 'после')]);
+      await b.pull();
+      expect(liveNodes(b.engine.sql).keys, ['после']);
+    });
+  });
+
   group('optimistic layer (5.1)', () {
     test('own pending ops are shown on top and recomputed', () async {
       final x = net.id();
