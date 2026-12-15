@@ -114,6 +114,52 @@ void main() {
     s.recoveryKey!.dispose();
   });
 
+  test('CRYPTO-4.3-f: login takes the first keys.bin that opens; a planted '
+      'one that does not open is not a wrong password; ATTACK', () async {
+    final s = await create();
+    final realId = channel.pinned.last;
+    // Planted: same storage, version 2, another password (pinned, so it is
+    // tried first), and an oversized one that is never downloaded.
+    final planted = fastKeys().rotate(
+      KeysFile.parse(await channel.downloadDocument(realId)),
+      s.keys,
+      pw('a different long password'),
+    );
+    planted.recoveryKey.dispose();
+    planted.newMasterKey!.dispose();
+    final p = channel.post(
+      null,
+      fileName: keysFileName,
+      bytes: planted.keysFile.encode(),
+    );
+    await channel.setPinned(p, pinned: true);
+    final big = channel.post(
+      null,
+      fileName: keysFileName,
+      bytes: Uint8List(maxKeysFileBytes + 1),
+    );
+    await channel.setPinned(big, pinned: true);
+    final j = await join();
+    expect(j.keysHash, s.keysHash);
+    j.keys.dispose();
+    await expectLater(
+      openStorage(
+        crypto: crypto,
+        channel: channel,
+        password: pw('wrong password here'),
+        keysService: fastKeys(),
+      ),
+      throwsA(isA<WrongPasswordException>()),
+    );
+    // The real file lost its pin: it is found in the history.
+    await channel.setPinned(realId, pinned: false);
+    final h = await join();
+    expect(h.keysHash, s.keysHash);
+    h.keys.dispose();
+    s.keys.dispose();
+    s.recoveryKey!.dispose();
+  });
+
   test('SYNC-1-a, SYNC-13-a: a channel with Telegram service messages and '
       'foreign '
       'posts is empty for a new storage; one with Mnemos data is not (review '

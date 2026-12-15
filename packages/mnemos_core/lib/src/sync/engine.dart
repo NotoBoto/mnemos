@@ -14,6 +14,7 @@ import '../crypto/bytes.dart';
 import '../crypto/envelope.dart';
 import '../crypto/errors.dart';
 import '../crypto/key_hierarchy.dart';
+import '../crypto/keys_selection.dart' show AcceptedKeys;
 import '../crypto/primitives.dart';
 import '../db/schema.dart';
 import '../format/part_header.dart';
@@ -1010,6 +1011,31 @@ final class SyncEngine {
   /// SYNC-7.5-a: this device was retired (`device.retire` with its id, in
   /// the journal or in a loaded snapshot). Its records are ignored by
   /// everyone, so it sends none; reading goes on.
+  /// CRYPTO-4.3-f: the device logged in with a `keys.bin` the journal does
+  /// not announce (a rollback or a planted file): it sends nothing until
+  /// the user enters the password of the current file.
+  bool get keysHeld => _sql.local('keys_held') != null;
+  set keysHeld(bool v) => _sql.setLocal('keys_held', v ? 1 : null);
+
+  /// CRYPTO-4.3-c item 3: hash and `current_key_version` of the last
+  /// accepted `keys.bin`, kept locally.
+  AcceptedKeys? get acceptedKeys {
+    final h = _sql.local('accepted_keys_hash');
+    final v = _sql.local('accepted_keys_version');
+    return h is Uint8List && v is int
+        ? AcceptedKeys(hash: h, keyVersion: v)
+        : null;
+  }
+
+  set acceptedKeys(AcceptedKeys? k) => _tx(() {
+    _sql.setLocal('accepted_keys_hash', k?.hash);
+    _sql.setLocal('accepted_keys_version', k?.keyVersion);
+  });
+
+  /// `keys_hash` of the last `keys.update` or winning `keys.rotate` of the
+  /// journal (CRYPTO-4.3-c item 3), null if there is none.
+  Uint8List? get announcedKeysHash => _sql.meta('keys_hash') as Uint8List?;
+
   bool get retired => _sql.exists(
     'SELECT 1 FROM devices WHERE device_id = ? AND retired = 1',
     [_deviceId],
@@ -1086,7 +1112,12 @@ final class SyncEngine {
   /// the end ([caughtUp], SYNC-4.1-e), in read-only mode or without the MK
   /// of the current key version.
   OutgoingRecord? nextOutgoing({required bool caughtUp, required int nowMs}) {
-    if (!caughtUp || readOnly || needsPassword || behindEpoch || retired) {
+    if (!caughtUp ||
+        readOnly ||
+        needsPassword ||
+        behindEpoch ||
+        retired ||
+        keysHeld) {
       return null;
     }
     var rec = _sql.one('SELECT * FROM pending_records ORDER BY seq LIMIT 1');
