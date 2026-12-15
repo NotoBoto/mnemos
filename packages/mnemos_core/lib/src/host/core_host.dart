@@ -501,11 +501,7 @@ final class Profile {
       }
       if (stop != null) {
         if (stop.reason == StopReason.hashMismatch) {
-          // SYNC-6.6-a: rebuild from the start once; a second mismatch of
-          // the same checkpoint makes the profile read-only.
-          snapshots.rejectLoaded();
-          engine.resetForRebuild();
-          final again = await _pull();
+          final again = await _rebuild();
           if (again != null) _stopped(again);
         } else {
           _stopped(stop);
@@ -526,6 +522,37 @@ final class Profile {
     host._emit(
       SyncProgress(id, engine.appliedUpto, engine.pendingOps().length),
     );
+  }
+
+  /// SYNC-6.6-a/c: after a `state_hash` mismatch the state is rebuilt like
+  /// a joining device (6.4): the best snapshot not rejected yet, then the
+  /// journal after it; each candidate that disagrees is rejected and the
+  /// next one tried. From message 0 only while the start of history is
+  /// unknown (after «Сжать историю» the journal before S is gone). Returns
+  /// the final stop, if any.
+  Future<Stopped?> _rebuild() async {
+    for (var attempt = 0; attempt < 1000 && !_closed; attempt++) {
+      snapshots.rejectLoaded(); // marks the loaded one bad, drops the state
+      SnapshotCandidate? c;
+      try {
+        c = await snapshots.loadBest();
+      } on MnemosCryptoException {
+        c = null;
+      }
+      if (c == null) {
+        if (engine.historyStartKnown) {
+          return engine.stopReadOnly('state_hash mismatch: no snapshot left');
+        }
+        // The whole journal is still there: rebuild from the start once; a
+        // second mismatch of the same checkpoint makes it read-only.
+        return _pull();
+      }
+      final again = await _pull();
+      if (again == null || again.reason != StopReason.hashMismatch) {
+        return again;
+      }
+    }
+    return null;
   }
 
   /// In the move's transaction: files with a local source are queued for

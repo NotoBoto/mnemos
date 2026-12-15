@@ -225,7 +225,11 @@ final class SyncEngine {
     _tx(() {
       // The checkpoint that failed: failing again after this rebuild is final.
       _sql.setLocal('rebuilt_for', _sql.local('mismatch_at'));
+      final epoch = channelEpoch;
       clearSyncedState(_db);
+      // CRYPTO-6-d / SYNC-6.6-c: the channel keeps its epoch; records of
+      // another epoch must not open while the state is rebuilt.
+      if (epoch > 0) _sql.setMeta('channel_epoch', epoch);
       _sql.setLocal('last_journal_msg', null);
       _sql.setLocal('ops_since_checkpoint', null);
       _sql.setLocal('snapshot_upto', null);
@@ -295,7 +299,20 @@ final class SyncEngine {
     final seen = seenOps;
     final own = bytesEqual(record.dev, _deviceId);
     if (seen.contains(record.dev, record.seq)) {
-      if (own) _confirmOwn(record.seq);
+      // SYNC-5.5-o: an own duplicate confirms the pending record only when
+      // it carries the same operations (a database restored from an old
+      // copy may have numbered other operations with the same seq).
+      if (own) {
+        final dupOps = record.block == null ? record.ops : null;
+        _tx(() {
+          _noteOwnSeq(record.seq);
+          if (dupOps == null || _sameAsPending(record.seq, dupOps)) {
+            _confirmOwn(record.seq);
+          } else {
+            _renumberPendingFrom(record.seq);
+          }
+        });
+      }
       _tx(() => _advance(m.id));
       return const Skipped('duplicate (dev, seq)');
     }
@@ -378,7 +395,7 @@ final class SyncEngine {
           ((_sql.local('ops_since_checkpoint') as int?) ?? 0) + ops.length,
         );
         _advance(m.id);
-        if (own) _confirmOwn(record.seq, msgId: m.id);
+        if (own) _confirmAppliedOwn(record.seq, ops.cast<KnownOp>(), m.id);
       });
     } on StopApply catch (e) {
       return _stopReadOnly(e.reason);
@@ -430,6 +447,7 @@ final class SyncEngine {
         ).openJournal(text, storageId: _storageId, minKeyVersion: kv),
       );
       if (!bytesEqual(r.dev, _deviceId)) return;
+      _noteOwnSeq(r.seq);
       _sql.exec(
         'UPDATE pending_records SET state = ?, sent_msg_id = NULL '
         'WHERE seq = ?',
@@ -455,6 +473,25 @@ final class SyncEngine {
       _advance(m.id);
     });
     return Skipped(reason);
+  }
+
+  /// Makes the profile read-only (SYNC-6.6-c: no snapshot left to rebuild
+  /// from and the start of history is known).
+  Stopped stopReadOnly(String reason) => _stopReadOnly(reason);
+
+  /// SYNC-6.6-c: whether the start of history is known — a compaction was
+  /// applied, a loaded snapshot carried `history_start_msg`, or the channel
+  /// is of a later epoch (its history starts at S'). Then a rebuild never
+  /// starts from message 0: the journal before S is gone. Survives
+  /// [resetForRebuild].
+  bool get historyStartKnown =>
+      ((_sql.local('history_start_known') as int?) ?? 0) > 0 ||
+      channelEpoch > 0;
+
+  void _noteHistoryStart(int msgId) {
+    if (msgId > ((_sql.local('history_start_known') as int?) ?? 0)) {
+      _sql.setLocal('history_start_known', msgId);
+    }
   }
 
   Stopped _stopReadOnly(String reason) {
@@ -589,6 +626,7 @@ final class SyncEngine {
     for (final op in ops.where((o) => o.type == 'history.compact')) {
       if (_sql.meta('history_compact_msg') == m.id) {
         _sql.setLocal('compact_snapshot', [m.id, op.id('snapshot_object')]);
+        _noteHistoryStart(op.integer('upto_msg'));
       }
     }
     for (final op in ops.where((o) => o.type == 'object.gc')) {
@@ -702,6 +740,11 @@ final class SyncEngine {
       _sql.setLocal('snapshot_upto', info.appliedUpto);
       _sql.setLocal('snapshot_key_version', info.keyVersion);
       _sql.setLocal('mismatch_open', null);
+      // SYNC-6.6-c: a snapshot is a new base; the next candidate may fail
+      // the same checkpoint without making the profile read-only.
+      _sql.setLocal('rebuilt_for', null);
+      final start = _sql.metaInt('history_start_msg', 0);
+      if (start > 0) _noteHistoryStart(start);
       noteKnownEpoch(info.channelEpoch);
       _bumpHighWater(info.appliedUpto);
       for (final r in _sql.select(
@@ -713,6 +756,7 @@ final class SyncEngine {
         ]);
       }
       final seen = seenOps;
+      adoptSeqFromSeen(); // SYNC-5.5-o
       for (final r in _sql.select('SELECT seq FROM pending_records')) {
         final seq = r['seq']! as int;
         if (seen.contains(_deviceId, seq)) {
@@ -837,7 +881,7 @@ final class SyncEngine {
         items += n;
         bytes += b.length;
       }
-      final seq = _lastSeq + 1;
+      final seq = _nextSeq();
       _tx(() {
         for (final r in pending) {
           _sql.exec('UPDATE pending_ops SET seq = ? WHERE local_id = ?', [
@@ -970,6 +1014,105 @@ final class SyncEngine {
     pruneOwnRecords();
   }
 
+  /// SYNC-5.5-o: the next own seq is above every own number this device
+  /// has seen (local counter, `seen_ops`, own records in the channel).
+  int _nextSeq() {
+    final top = seenOps.maxSeq(_deviceId);
+    return (top > _lastSeq ? top : _lastSeq) + 1;
+  }
+
+  /// SYNC-5.5-o: an own record seen in the channel lifts the counter.
+  void _noteOwnSeq(int seq) {
+    if (seq > _lastSeq) _sql.setLocal('last_seq', seq);
+  }
+
+  List<Uint8List> _pendingOpBytes(int seq) => [
+    for (final r in _sql.select(
+      'SELECT op FROM pending_ops WHERE seq = ? ORDER BY local_id',
+      [seq],
+    ))
+      r['op']! as Uint8List,
+  ];
+
+  bool _sameOps(List<Uint8List> a, List<KnownOp> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!bytesEqual(a[i], cborEncode(b[i].toCbor()))) return false;
+    }
+    return true;
+  }
+
+  /// Whether pending record [seq] holds exactly [ops] (true when there is
+  /// no pending record [seq]: nothing to lose).
+  bool _sameAsPending(int seq, List<Op> ops) {
+    final mine = _pendingOpBytes(seq);
+    if (mine.isEmpty) return true;
+    return ops.every((o) => o is KnownOp) &&
+        _sameOps(mine, ops.cast<KnownOp>());
+  }
+
+  /// An own record was applied from the channel (SYNC-4.1-c, 5.5-o).
+  void _confirmAppliedOwn(int seq, List<KnownOp> ops, int msgId) {
+    _noteOwnSeq(seq);
+    final mine = _pendingOpBytes(seq);
+    if (mine.isNotEmpty) {
+      if (_sameOps(mine, ops)) {
+        _confirmOwn(seq, msgId: msgId);
+      } else {
+        // Another numbering of the same seq (restored database): ours are
+        // not in the channel yet; send them again under new numbers.
+        _renumberPendingFrom(seq);
+      }
+      return;
+    }
+    // No pending record with this seq. A restored database may still hold
+    // these very operations unnumbered: they are confirmed, not resent.
+    final queued = _sql.select(
+      'SELECT local_id, op FROM pending_ops WHERE seq IS NULL '
+      'ORDER BY local_id LIMIT ?',
+      [ops.length],
+    );
+    if (queued.length == ops.length &&
+        _sameOps([for (final r in queued) r['op']! as Uint8List], ops)) {
+      for (final r in queued) {
+        _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [
+          r['local_id'],
+        ]);
+      }
+    }
+  }
+
+  /// SYNC-5.5-o: pending records from [seq] on get fresh numbers above
+  /// every own seq seen, in the same order, and are sent again.
+  void _renumberPendingFrom(int seq) {
+    final recs = [
+      for (final r in _sql.select(
+        'SELECT seq FROM pending_records WHERE seq >= ? ORDER BY seq',
+        [seq],
+      ))
+        r['seq']! as int,
+    ];
+    if (recs.isEmpty) return;
+    var next = _nextSeq();
+    final top = recs.last;
+    if (next <= top) next = top + 1;
+    // Two passes through negative numbers keep the primary key unique.
+    for (final s in recs) {
+      _sql.exec('UPDATE pending_records SET seq = ? WHERE seq = ?', [-s, s]);
+      _sql.exec('UPDATE pending_ops SET seq = ? WHERE seq = ?', [-s, s]);
+    }
+    for (final s in recs) {
+      _sql.exec(
+        'UPDATE pending_records SET seq = ?, state = ?, sent_msg_id = NULL '
+        'WHERE seq = ?',
+        [next, _Rec.retry, -s],
+      );
+      _sql.exec('UPDATE pending_ops SET seq = ? WHERE seq = ?', [next, -s]);
+      _sql.setLocal('last_seq', next);
+      next++;
+    }
+  }
+
   bool get _keepOwnRecords =>
       _sql.exists('SELECT 1 FROM mirrors WHERE enabled = 1');
 
@@ -1047,6 +1190,7 @@ final class SyncEngine {
       'rebuilt_for',
       'reencrypt_progress_msg',
       'compact_snapshot',
+      'history_start_known',
       'compact_from_s',
       'compaction_done',
       'loaded_snapshot',

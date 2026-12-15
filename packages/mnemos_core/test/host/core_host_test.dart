@@ -463,4 +463,80 @@ void main() {
       isNotEmpty,
     );
   });
+
+  test('SYNC-6.6-c: a state_hash mismatch after «Сжать историю» rebuilds from '
+      'S, not from message 0 (review A2)', () async {
+    final s = await create();
+    final a = await open('A', s);
+    await a.flush();
+    final b = await open('B', await join());
+    await b.flush();
+    a.mkdirs('Old');
+    await a.flush();
+    await b.sync();
+    var started = false;
+    for (var k = 0; k < 3 && !started; k++) {
+      started = await a.compactNow(); // the first asks for a checkpoint
+      await b.sync();
+    }
+    expect(started, isTrue);
+    await b.runMaintenance(unmeteredOrPc: true); // device.seen after compact
+    await a.runMaintenance(unmeteredOrPc: true); // step 5: old journal gone
+    final start = a.engine.sql.meta('history_start_msg')! as int;
+    expect(
+      channel.messages.where(
+        (m) => m.id < start && (m.text?.startsWith('μj1:') ?? false),
+      ),
+      isEmpty,
+      reason: 'the journal before S is deleted',
+    );
+    a.mkdirs('New');
+    await a.flush();
+    await b.sync();
+
+    // B's database goes wrong (for example a broken copy): its state no
+    // longer matches the next checkpoint.
+    b.engine.sql.exec("UPDATE nodes SET name = 'broken' WHERE name = 'Old'");
+    await a.snapshotNow(); // snapshot + checkpoint
+    events.clear();
+    await b.sync();
+    expect(b.engine.readOnly, isFalse, reason: '${b.engine.readOnlyReason}');
+    expect(b.engine.stateHash(), a.engine.stateHash());
+    expect(b.list('').map((n) => n.name), containsAll(['Old', 'New']));
+
+    // Pending work of B still goes out after the rebuild.
+    b.mkdirs('From B');
+    await b.flush();
+    await a.sync();
+    expect(a.list('').map((n) => n.name), contains('From B'));
+  });
+
+  test('SYNC-6.6-c: no snapshot left after the compaction → read-only, not '
+      'a rebuild from message 0', () async {
+    final s = await create();
+    final a = await open('A', s);
+    await a.flush();
+    a.mkdirs('Old');
+    await a.flush();
+    var started = false;
+    for (var k = 0; k < 3 && !started; k++) {
+      started = await a.compactNow();
+    }
+    expect(started, isTrue);
+    await a.runMaintenance(unmeteredOrPc: true);
+    final b = await open('B', await join());
+    await b.flush();
+    await a.sync();
+    a.engine.sql.exec("UPDATE nodes SET name = 'broken' WHERE name = 'Old'");
+    await b.snapshotNow(); // snapshot + checkpoint
+    // Every snapshot in the channel is gone (deleted outside Mnemos).
+    for (final m in [...channel.messages]) {
+      if (m.fileName?.endsWith('.mnm') ?? false) {
+        await channel.deleteMessages([m.id]);
+      }
+    }
+    await a.sync();
+    expect(a.engine.readOnly, isTrue);
+    expect(a.engine.readOnlyReason, contains('no snapshot left'));
+  });
 }
