@@ -230,6 +230,21 @@ jobs:
       - name: Build Windows
         working-directory: app
         run: flutter build windows --release
+      # Size of the release build for every PR (user's rule 15.12.2026: a
+      # new dependency states what it adds).
+      - name: Report Windows build size
+        shell: bash
+        working-directory: app/build/windows/x64/runner/Release
+        run: |
+          {
+            echo "### Windows release size"
+            echo
+            echo "Total: $(du -sb . | cut -f1) bytes"
+            echo
+            echo '```'
+            find . -type f -printf '%s\t%p\n' | sort -rn | head -25
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   linux:
     name: Build Linux (release)
