@@ -176,22 +176,38 @@ jobs:
             sleep $((attempt * 90))
           done
           exit 1
-      # Written only by trusted runs: a push to main, or a manual run by someone with
-      # write access (its cache stays scoped to that branch). Pull requests, forks
-      # included, never write it.
+      # Written only by a push to main. Pull requests (forks included), other branches
+      # and manual runs never write it.
+      # Housekeeping never fails the build (continue-on-error), but the cache is saved
+      # only if the cleanup itself succeeded (outcome, not conclusion: with
+      # continue-on-error the conclusion is always success), so a half-deleted cache
+      # is never saved.
+      # Gradle daemons must be gone before the cleanup: on 04f566c a daemon that was
+      # still shutting down wrote to ~/.gradle/caches/9.5.0 while rm deleted it.
       - name: Keep only dependencies in the Gradle cache
         id: gradle-prune
         if: >-
           steps.gradle-cache.outputs.cache-hit != 'true' &&
-          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-           github.event_name == 'workflow_dispatch')
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
         run: |
           (cd app/android && ./gradlew --stop) || true
+          # A polite stop first; wait up to 30 s for the daemons to exit, then kill.
+          for _ in $(seq 30); do
+            pgrep -f 'GradleDaemon|KotlinCompileDaemon' > /dev/null || break
+            sleep 1
+          done
+          if pgrep -f 'GradleDaemon|KotlinCompileDaemon' > /dev/null; then
+            echo "::warning::Gradle daemons still running after 30 s; killing them"
+            pkill -9 -f 'GradleDaemon|KotlinCompileDaemon' || true
+            sleep 2
+          fi
           find ~/.gradle/caches -mindepth 1 -maxdepth 1 ! -name modules-2 -exec rm -rf {} +
           find ~/.gradle/caches/modules-2 -maxdepth 1 -name '*.lock' -delete
           du -sh ~/.gradle/caches ~/.gradle/wrapper
       - name: Save Gradle cache
         if: steps.gradle-prune.outcome == 'success'
+        continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
