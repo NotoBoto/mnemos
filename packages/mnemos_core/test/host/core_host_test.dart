@@ -236,6 +236,124 @@ void main() {
     s.recoveryKey!.dispose();
   });
 
+  group('first run (stage 3b): keys before the channel, unfinished '
+      'channels', () {
+    test('storageKindOf: a pinned keys.bin, only the notice, nothing', () {
+      ChannelEntry e({String? text, String? file}) =>
+          ChannelEntry(id: 1, date: 1, text: text, fileName: file);
+      expect(
+        storageKindOf([e(text: storageNotice), e(file: keysFileName)]),
+        StorageChannelKind.storage,
+      );
+      expect(
+        storageKindOf([e(text: storageNotice)]),
+        StorageChannelKind.unfinished,
+      );
+      expect(storageKindOf([e(text: 'hello')]), StorageChannelKind.other);
+      expect(storageKindOf(const []), StorageChannelKind.other);
+    });
+
+    test('the recovery key exists before the channel is touched; the '
+        'storage made from it opens with the key and the password', () async {
+      final draft = prepareStorage(
+        crypto: crypto,
+        password: pw('correct horse battery'),
+        keysService: fastKeys(),
+      );
+      expect(channel.messages, isEmpty);
+      final words = draft.recoveryKey.toWords();
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: draft,
+      );
+      expect(s.storageId, draft.keysFile.storageId);
+      final byKey = await openStorage(
+        crypto: crypto,
+        channel: channel,
+        recoveryKey: RecoveryKey.fromWords(crypto, words),
+        keysService: fastKeys(),
+      );
+      expect(byKey.storageId, s.storageId);
+      final byPw = await join();
+      expect(byPw.keysHash, s.keysHash);
+      await expectLater(
+        createStorage(
+          crypto: crypto,
+          channel: InMemoryChannelBackend(random: null),
+          password: pw('x'),
+          prepared: draft,
+        ),
+        throwsArgumentError,
+      );
+      for (final k in [s.keys, byKey.keys, byPw.keys]) {
+        k.dispose();
+      }
+    });
+
+    test('an unfinished channel (only the notice) is ended with '
+        'reuseNotice: no second notice, the old one pinned again; without '
+        'reuseNotice, or with keys.bin, it is refused', () async {
+      channel.post(null);
+      final notice = channel.post(storageNotice);
+      expect(
+        storageKindOf([
+          for (final m in channel.messages)
+            if (channel.pinned.contains(m.id))
+              ChannelEntry(
+                id: m.id,
+                date: m.date,
+                text: m.text,
+                fileName: m.fileName,
+              ),
+        ]),
+        StorageChannelKind.other,
+      );
+      await expectLater(create(), throwsStateError);
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        password: pw('correct horse battery'),
+        reuseNotice: true,
+        keysService: fastKeys(),
+      );
+      expect(
+        channel.messages.where((m) => m.text == storageNotice),
+        hasLength(1),
+      );
+      expect(channel.pinned, contains(notice));
+      expect(
+        storageKindOf([
+          for (final m in channel.messages)
+            if (channel.pinned.contains(m.id))
+              ChannelEntry(
+                id: m.id,
+                date: m.date,
+                text: m.text,
+                fileName: m.fileName,
+              ),
+        ]),
+        StorageChannelKind.storage,
+      );
+      final j = await join();
+      expect(j.storageId, s.storageId);
+      await expectLater(
+        createStorage(
+          crypto: crypto,
+          channel: channel,
+          password: pw('correct horse battery'),
+          reuseNotice: true,
+          keysService: fastKeys(),
+        ),
+        throwsStateError,
+      );
+      for (final k in [s.keys, j.keys]) {
+        k.dispose();
+      }
+      s.recoveryKey!.dispose();
+    });
+  });
+
   group('SYNC-5.5-r: a rollback of the channel is seen at each sync '
       '(review C3)', () {
     /// Ids of journal records in the channel, oldest first.

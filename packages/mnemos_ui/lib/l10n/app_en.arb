@@ -405,5 +405,11 @@
   "accCopyAppeal": "Copy the appeal link",
   "accCopySpamBot": "Copy the @SpamBot link",
   "accCopied": "Link copied",
-  "accDetails": "Details"
+  "accDetails": "Details",
+  "sMouseBackForward": "Mouse back and forward buttons",
+  "dMouseBackForward": "Go back and forward through your history, like in a browser",
+  "accOpenSpamBot": "Open @SpamBot",
+  "accOpenAppeal": "Appeal",
+  "accOpenFailed": "Couldn't open the link, so it was copied",
+  "accBannerOfProfile": "{profile}: {title}"
 }

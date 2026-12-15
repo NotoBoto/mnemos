@@ -5,6 +5,11 @@
 // MNEMOS_LIVE_PRODUCTION=1 and is refused in CI (INVARIANTS.md #22).
 // Run by tools/live_tests.ps1, by hand. Creates one channel, works in it and
 // deletes it.
+//
+// Diagnostics: MNEMOS_LIVE_TDLIB_LOG=<file outside the repository> writes
+// TDLib's own log there at verbosity 3 (it holds personal data: never
+// commit or attach it, INVARIANTS.md #25), and a failed read prints the
+// state of the file (sizes and flags only, no paths).
 @TestOn('vm')
 @Tags(['live'])
 library;
@@ -32,6 +37,19 @@ void main() {
     () async {
       final config = devSessionConfig(account!);
       final td = TdJson.open();
+      final log = env['MNEMOS_LIVE_TDLIB_LOG'];
+      if (log != null && log.isNotEmpty) {
+        td.execute({
+          '@type': 'setLogStream',
+          'log_stream': {
+            '@type': 'logStreamFile',
+            'path': log,
+            'max_file_size': 64 << 20,
+            'redirect_stderr': false,
+          },
+        });
+        td.execute({'@type': 'setLogVerbosityLevel', 'new_verbosity_level': 3});
+      }
       final client = await td.createClient();
       await authorize(client, config, allowProduction: liveProductionAllowed());
       int? chatId;
@@ -53,10 +71,15 @@ void main() {
           Stream.value(data),
           caption: () async => 'μ1:live',
         );
-        expect(
-          await backend.readRange(part.id, 100, 1000),
-          data.sublist(100, 1100),
-        );
+        try {
+          expect(
+            await backend.readRange(part.id, 100, 1000),
+            data.sublist(100, 1100),
+          );
+        } catch (_) {
+          await _printFileState(client, chatId, part.id);
+          rethrow;
+        }
         final history = await backend.history(afterId: text.id - 1);
         expect(history.map((e) => e.id), containsAll([text.id, part.id]));
         await backend.setPinned(part.id, pinned: true);
@@ -82,4 +105,36 @@ void main() {
     skip: skip,
     timeout: const Timeout(Duration(minutes: 3)),
   );
+}
+
+/// Sizes and flags of the document file of [msgId]; no paths, no ids
+/// beyond the run's own (INVARIANTS.md #25).
+Future<void> _printFileState(TdClient client, int chatId, int msgId) async {
+  try {
+    final m = await client.send({
+      '@type': 'getMessage',
+      'chat_id': chatId,
+      'message_id': msgId,
+    });
+    final file = ((m['content'] as Map)['document'] as Map)['document'] as Map;
+    final local = file['local'] as Map;
+    final remote = file['remote'] as Map;
+    // ignore: avoid_print
+    print(
+      'file state: size=${file['size']} expected=${file['expected_size']} '
+      'local: completed=${local['is_downloading_completed']} '
+      'active=${local['is_downloading_active']} '
+      'can_download=${local['can_be_downloaded']} '
+      'offset=${local['download_offset']} '
+      'prefix=${local['downloaded_prefix_size']} '
+      'downloaded=${local['downloaded_size']} '
+      'path_set=${(local['path'] as String? ?? '').isNotEmpty} '
+      'remote: uploaded=${remote['is_uploading_completed']} '
+      'uploading=${remote['is_uploading_active']} '
+      'uploaded_size=${remote['uploaded_size']}',
+    );
+  } catch (e) {
+    // ignore: avoid_print
+    print('file state not available: $e');
+  }
 }

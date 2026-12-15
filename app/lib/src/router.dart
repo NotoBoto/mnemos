@@ -46,6 +46,7 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
       MaterialPage<void>(key: s.pageKey, child: child);
   return GoRouter(
     initialLocation: initialLocation ?? start.path,
+    observers: [ref.read(popupTrackerProvider)],
     routes: [
       StatefulShellRoute.indexedStack(
         builder: (context, state, shell) => AppShell(shell: shell),

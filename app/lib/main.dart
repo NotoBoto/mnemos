@@ -5,6 +5,8 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'src/app.dart';
+import 'src/core/core_providers.dart';
+import 'src/core/profiles.dart';
 import 'src/providers.dart';
 import 'src/settings/settings_file.dart';
 
@@ -18,7 +20,12 @@ Future<void> main() async {
   await store.load();
   runApp(
     ProviderScope(
-      overrides: [settingsStoreProvider.overrideWithValue(store)],
+      overrides: [
+        settingsStoreProvider.overrideWithValue(store),
+        profilesFileProvider.overrideWithValue(
+          JsonProfilesFile('${dir.path}${_sep}profiles.json'),
+        ),
+      ],
       child: const MnemosApp(),
     ),
   );

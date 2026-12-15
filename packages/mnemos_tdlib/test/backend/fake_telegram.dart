@@ -5,16 +5,25 @@ import 'dart:typed_data';
 
 import 'package:mnemos_tdlib/mnemos_tdlib.dart';
 
+import 'td_schema.dart';
+
 /// A tiny Telegram behind the tdjson interface: one channel, its messages
 /// and files, answering the requests [TdlibChannelBackend] makes the way
 /// TDLib 1.8.71 does (temporary ids, `updateMessageSendSucceeded`,
 /// `getChatHistory` offsets, file parts).
+///
+/// Every request is first checked against the TDLib 1.8.71 schema
+/// ([TdSchema], `td_api_excerpt.tl`); one TDLib would not take is answered
+/// with error 400 and kept in [schemaErrors].
 final class FakeTelegram implements TdJsonApi, TdEventSource {
   FakeTelegram({this.chatId = -1001});
 
   final int chatId;
   final _events = StreamController<Map<String, dynamic>>();
   final requests = <Map<String, dynamic>>[];
+
+  /// Requests refused by the schema check, with the reason.
+  final schemaErrors = <String>[];
 
   /// Messages of the channel by id; ids grow by 1 << 20 like TDLib's.
   final messages = <int, Map<String, dynamic>>{};
@@ -57,6 +66,117 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   /// less than asked); null keeps everything.
   Set<String>? grantedRights;
 
+  /// Rights `setChatMemberStatus` grants on top of those asked for.
+  final extraRights = <String, bool>{};
+
+  // Login (TelegramLogin): off unless [beginLogin] is called.
+  var _login = false;
+  var phone = '+99966';
+  var code = '22222';
+  var password = 'hunter2';
+  var registered = true;
+  var codeAttempts = 0;
+
+  /// Too many wrong codes: after this many, FLOOD_WAIT.
+  var codeAttemptLimit = 5;
+
+  void _auth(Map<String, dynamic> state) => _after.add({
+    '@type': 'updateAuthorizationState',
+    'authorization_state': state,
+  });
+
+  /// A fresh TDLib: asks for its parameters.
+  void beginLogin() {
+    _login = true;
+    push({
+      '@type': 'updateAuthorizationState',
+      'authorization_state': {'@type': 'authorizationStateWaitTdlibParameters'},
+    });
+  }
+
+  Map<String, dynamic> get _waitPassword => {
+    '@type': 'authorizationStateWaitPassword',
+    'password_hint': 'pet',
+    'has_recovery_email_address': true,
+    'has_passport_data': false,
+    'recovery_email_address_pattern': '',
+  };
+
+  /// The QR code was scanned in another app.
+  void confirmQr() => push({
+    '@type': 'updateAuthorizationState',
+    'authorization_state': hasPassword
+        ? _waitPassword
+        : {'@type': 'authorizationStateReady'},
+  });
+
+  // Other chats of the account (StorageFinder): id → chat.
+  final chats = <int, FakeChat>{};
+  final deletedChats = <int>[];
+  var accountTtl = 180;
+
+  /// `setAccountTtl` above this is refused (a server with a lower limit).
+  var maxTtl = 730;
+
+  // SYNC-13-b: the storage channel as `getChat` / `getSupergroup` see it.
+  var supergroupId = 4242;
+  var isChannel = true;
+  var isForum = false;
+  var autoDelete = 0;
+  var protectedContent = false;
+
+  /// The account's status in the channel; the owner by default.
+  Map<String, dynamic> myStatus = {
+    '@type': 'chatMemberStatusCreator',
+    'is_anonymous': false,
+    'is_member': true,
+  };
+
+  /// The account becomes an administrator with only [rights] (names of
+  /// `chatAdministratorRights` fields).
+  static Map<String, dynamic> adminWith(Set<String> rights) => {
+    '@type': 'chatMemberStatusAdministrator',
+    'can_be_edited': false,
+    'rights': {
+      '@type': 'chatAdministratorRights',
+      for (final r in rights) r: true,
+    },
+  };
+
+  Map<String, dynamic> _supergroup() => {
+    '@type': 'supergroup',
+    'id': supergroupId,
+    'status': myStatus,
+    'is_channel': isChannel,
+    'is_forum': isForum,
+  };
+
+  /// The owner changes auto-delete: TDLib tells the client.
+  void setAutoDelete(int seconds) {
+    autoDelete = seconds;
+    push({
+      '@type': 'updateChatMessageAutoDeleteTime',
+      'chat_id': chatId,
+      'message_auto_delete_time': seconds,
+    });
+  }
+
+  /// The owner changes protected content.
+  void setProtectedContent(bool on) {
+    protectedContent = on;
+    push({
+      '@type': 'updateChatHasProtectedContent',
+      'chat_id': chatId,
+      'has_protected_content': on,
+    });
+  }
+
+  /// The account's rights change ([status] as in [myStatus]).
+  void setMyStatus(Map<String, dynamic> status) {
+    myStatus = status;
+    push({'@type': 'updateSupergroup', 'supergroup': _supergroup()});
+  }
+
   @override
   int createClientId() => 1;
 
@@ -72,8 +192,13 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   @override
   Future<void> stop() => _events.close();
 
-  void push(Map<String, dynamic> object) =>
-      _events.add({...object, '@client_id': 1});
+  /// Gives [object] to the client: an answer to [function] or an update.
+  /// It too must be what TDLib 1.8.71 could send ([TdSchema.checkAnswer]).
+  void push(Map<String, dynamic> object, {String? function}) {
+    final wrong = TdSchema.excerpt().checkAnswer(object, function: function);
+    if (wrong != null) schemaErrors.add(wrong);
+    _events.add({...object, '@client_id': 1});
+  }
 
   @override
   void send(int clientId, String request) {
@@ -82,7 +207,11 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
     final extra = r['@extra'];
     Map<String, dynamic> answer;
     final queued = faults[r['@type']];
-    if (queued != null && queued.isNotEmpty) {
+    final wrong = TdSchema.excerpt().check(r);
+    if (wrong != null) {
+      schemaErrors.add(wrong);
+      answer = {'@type': 'error', 'code': 400, 'message': 'schema: $wrong'};
+    } else if (queued != null && queued.isNotEmpty) {
       answer = {'@type': 'error', ...queued.removeAt(0)};
     } else {
       try {
@@ -94,9 +223,10 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
     final after = [..._after];
     _after.clear();
     scheduleMicrotask(() {
-      if (!updatesFirst) push({...answer, '@extra': extra});
+      final type = r['@type'] as String?;
+      if (!updatesFirst) push({...answer, '@extra': extra}, function: type);
       after.forEach(push);
-      if (updatesFirst) push({...answer, '@extra': extra});
+      if (updatesFirst) push({...answer, '@extra': extra}, function: type);
     });
   }
 
@@ -116,8 +246,11 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
       case 'inputMessageText':
         return {'@type': 'messageText', 'text': input['text']};
       case 'inputMessageDocument':
-        final path =
-            (input['document'] as Map<String, dynamic>)['path'] as String;
+        // inputMessageDocument → inputDocument → inputFileLocal.
+        final file =
+            (input['document'] as Map<String, dynamic>)['document']
+                as Map<String, dynamic>;
+        final path = file['path'] as String;
         uploadedPaths.add(path);
         final bytes = File(path).readAsBytesSync();
         final fileId = _nextFile++;
@@ -197,6 +330,58 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
     switch (r['@type']) {
       case 'getOption':
         return {'@type': 'optionValueString', 'value': '1.8.71'};
+      case 'setTdlibParameters':
+        if (_login) _auth({'@type': 'authorizationStateWaitPhoneNumber'});
+        return {'@type': 'ok'};
+      case 'setAuthenticationPhoneNumber':
+        if (r['phone_number'] != phone) {
+          throw _Err(400, 'PHONE_NUMBER_INVALID');
+        }
+        _auth({
+          '@type': 'authorizationStateWaitCode',
+          'code_info': {
+            '@type': 'authenticationCodeInfo',
+            'phone_number': phone,
+            'type': {
+              '@type': 'authenticationCodeTypeTelegramMessage',
+              'length': code.length,
+            },
+            'next_type': {
+              '@type': 'authenticationCodeTypeSms',
+              'length': code.length,
+            },
+            'timeout': 60,
+          },
+        });
+        return {'@type': 'ok'};
+      case 'resendAuthenticationCode':
+        return {'@type': 'ok'};
+      case 'requestQrCodeAuthentication':
+        _auth({
+          '@type': 'authorizationStateWaitOtherDeviceConfirmation',
+          'link': 'tg://login?token=abc',
+        });
+        return {'@type': 'ok'};
+      case 'checkAuthenticationCode':
+        if (++codeAttempts > codeAttemptLimit) {
+          throw _Err(429, 'Too Many Requests: retry after 300');
+        }
+        if (r['code'] != code) throw _Err(400, 'PHONE_CODE_INVALID');
+        _auth(
+          !registered
+              ? {
+                  '@type': 'authorizationStateWaitRegistration',
+                  'terms_of_service': null,
+                }
+              : hasPassword
+              ? _waitPassword
+              : {'@type': 'authorizationStateReady'},
+        );
+        return {'@type': 'ok'};
+      case 'checkAuthenticationPassword':
+        if (r['password'] != password) throw _Err(400, 'PASSWORD_HASH_INVALID');
+        _auth({'@type': 'authorizationStateReady'});
+        return {'@type': 'ok'};
       case 'getMe':
         return {'@type': 'user', 'id': meId};
       case 'close':
@@ -226,6 +411,71 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
       case 'unpinChatMessage':
         _existing(r)['is_pinned'] = false;
         return {'@type': 'ok'};
+      case 'searchChatMessages' when chats.containsKey(r['chat_id']):
+        final c = chats[r['chat_id']]!;
+        final from = r['from_message_id'] as int;
+        final page = c.pinned
+            .where((m) => from == 0 || (m['id'] as int) < from)
+            .take(2)
+            .toList();
+        return {
+          '@type': 'foundChatMessages',
+          'messages': page,
+          'next_from_message_id': page.length < 2 ? 0 : page.last['id'],
+        };
+      case 'getChat' when chats.containsKey(r['chat_id']):
+        final c = chats[r['chat_id']]!;
+        return {
+          '@type': 'chat',
+          'id': r['chat_id'],
+          'title': c.title,
+          'type': c.isChannel
+              ? {
+                  '@type': 'chatTypeSupergroup',
+                  'supergroup_id': c.supergroupId,
+                  'is_channel': true,
+                }
+              : {
+                  '@type': 'chatTypeSupergroup',
+                  'supergroup_id': c.supergroupId,
+                  'is_channel': false,
+                },
+          'message_auto_delete_time': c.autoDelete,
+          'has_protected_content': false,
+        };
+      case 'getSupergroup'
+          when chats.values.any((c) => c.supergroupId == r['supergroup_id']):
+        final c = chats.values.firstWhere(
+          (c) => c.supergroupId == r['supergroup_id'],
+        );
+        return {
+          '@type': 'supergroup',
+          'id': c.supergroupId,
+          'status': c.status,
+          'is_channel': c.isChannel,
+          'is_forum': false,
+        };
+      case 'loadChats':
+        throw _Err(404, 'Not Found');
+      case 'getChats':
+        final list = (r['chat_list'] as Map)['@type'];
+        final ids = [
+          if (list == 'chatListMain') chatId,
+          for (final e in chats.entries)
+            if (e.value.archived == (list == 'chatListArchive')) e.key,
+        ];
+        return {'@type': 'chats', 'total_count': ids.length, 'chat_ids': ids};
+      case 'deleteChat':
+        deletedChats.add(r['chat_id'] as int);
+        chats.remove(r['chat_id']);
+        return {'@type': 'ok'};
+      case 'getAccountTtl':
+        return {'@type': 'accountTtl', 'days': accountTtl};
+      case 'setAccountTtl':
+        final days = (r['ttl'] as Map)['days'] as int;
+        if (days > maxTtl) throw _Err(400, 'TTL_DAYS_INVALID');
+        accountTtl = days;
+        return {'@type': 'ok'};
       case 'searchChatMessages':
         final pinned =
             messages.values.where((m) => m['is_pinned'] as bool).toList()
@@ -250,10 +500,23 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
       case 'getMessage':
         return _existing(r);
       case 'getChatHistory':
-        final from = r['from_message_id'] as int;
+        // MessagesManager::get_dialog_history: 0 (or above max) reads from
+        // the newest; anything else must be a valid MessageId.
+        var from = r['from_message_id'] as int;
+        if (from == 0 || from > maxMessageId) from = maxMessageId;
+        if (!isValidMessageId(from)) {
+          throw _Err(
+            400,
+            'Invalid value of parameter from_message_id specified',
+          );
+        }
         final offset = r['offset'] as int;
         final limit = r['limit'] as int;
-        final all = messages.keys.toList()..sort((a, b) => b.compareTo(a));
+        final other = chats[r['chat_id']];
+        final source = other == null
+            ? messages
+            : {for (final m in other.history) m['id'] as int: m};
+        final all = source.keys.toList()..sort((a, b) => b.compareTo(a));
         // Index of the first message not newer than `from`.
         var start = all.indexWhere((id) => id <= from);
         if (start < 0) start = all.length;
@@ -266,7 +529,7 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
         }
         return {
           '@type': 'messages',
-          'messages': [for (final id in ids) messages[id]],
+          'messages': [for (final id in ids) source[id]],
         };
       case 'deleteMessages':
         for (final id in (r['message_ids'] as List)) {
@@ -282,7 +545,7 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
         final offset = r['offset'] as int;
         final count = r['count'] as int;
         return {
-          '@type': 'filePart',
+          '@type': 'data',
           'data': base64.encode(
             file.sublist(offset, (offset + count).clamp(0, file.length)),
           ),
@@ -355,6 +618,12 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
                   : false,
           };
         }
+        if (extraRights.isNotEmpty && status['rights'] is Map) {
+          status['rights'] = <String, dynamic>{
+            ...(status['rights'] as Map<String, dynamic>),
+            ...extraRights,
+          };
+        }
         members.putIfAbsent(r['chat_id'] as int, () => {})[user] = status;
         return {'@type': 'ok'};
       case 'getChatMember':
@@ -372,15 +641,73 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
         return {
           '@type': 'chat',
           'id': chatId,
+          'type': {
+            '@type': 'chatTypeSupergroup',
+            'supergroup_id': supergroupId,
+            'is_channel': isChannel,
+          },
           'last_message': ids.isEmpty ? null : messages[ids.last],
+          'has_protected_content': protectedContent,
+          'message_auto_delete_time': autoDelete,
         };
+      case 'getSupergroup':
+        if (r['supergroup_id'] != supergroupId) {
+          throw _Err(400, 'Supergroup not found');
+        }
+        return _supergroup();
     }
     throw _Err(400, 'unknown request ${r['@type']}');
   }
+}
+
+/// TDLib's `MessageId::max()`: the largest server message id.
+const maxMessageId = 0x7fffffff << 20;
+
+/// TDLib's `MessageId::is_valid()` (td/telegram/MessageId.cpp at the pinned
+/// commit): a server id (low 20 bits zero), or a yet-unsent (type 1) or
+/// local (type 2) one.
+bool isValidMessageId(int id) {
+  if (id <= 0 || id > maxMessageId) return false;
+  if (id & ((1 << 20) - 1) == 0) return true;
+  final type = id & 7;
+  return type == 1 || type == 2;
 }
 
 final class _Err implements Exception {
   _Err(this.code, this.message);
   final int code;
   final String message;
+}
+
+/// Another chat of the account (StorageFinder tests).
+final class FakeChat {
+  FakeChat({
+    required this.title,
+    required this.supergroupId,
+    this.isChannel = true,
+    this.archived = false,
+    this.autoDelete = 0,
+    Map<String, dynamic>? status,
+    this.pinned = const [],
+    List<Map<String, dynamic>> unpinned = const [],
+  }) : history = [...pinned, ...unpinned],
+       status =
+           status ??
+           {
+             '@type': 'chatMemberStatusCreator',
+             'is_anonymous': false,
+             'is_member': true,
+           };
+  final String title;
+  final int supergroupId;
+  final bool isChannel;
+  final bool archived;
+  final int autoDelete;
+  final Map<String, dynamic> status;
+
+  /// Pinned messages, newest first (TDLib `message` objects).
+  final List<Map<String, dynamic>> pinned;
+
+  /// Every message: [pinned] and the unpinned ones.
+  final List<Map<String, dynamic>> history;
 }

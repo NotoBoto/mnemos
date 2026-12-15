@@ -139,14 +139,25 @@ jobs:
           distribution: temurin
           # The same major as Android Studio's bundled JBR on the dev machine.
           java-version: '21'
-      - name: Cache Gradle
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Gradle dependencies and wrapper (everything else under ~/.gradle/caches is
+      # dropped before saving), so the build does not ask Maven Central
+      # (it answers 429 to GitHub runners). Only main writes the cache; pull requests
+      # and other branches only read it. The key covers everything that decides the
+      # dependency set: our Gradle files, Flutter plugins' Gradle files (through
+      # pubspec.lock) and the Flutter version (its Gradle plugin).
+      - name: Restore Gradle cache
+        id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties', '.flutter-version') }}
-          restore-keys: gradle-${{ runner.os }}-
+          key: gradle-deps-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'packages/*/android/**/*.gradle*', 'pubspec.lock', '.flutter-version') }}
+          # The last prefix is the cache written before this key existed (same paths,
+          # so it still matches): a cold start against Maven Central fails with 429.
+          restore-keys: |
+            gradle-deps-${{ runner.os }}-
+            gradle-${{ runner.os }}-
       - uses: ./.github/actions/setup-flutter
       - name: Fetch TDLib
         run: bash tools/fetch_tdlib.sh android
@@ -154,12 +165,55 @@ jobs:
         working-directory: app
         # Maven Central sometimes answers 429 to GitHub runners; retry with a pause.
         run: |
+          count() { find ~/.gradle/caches/modules-2/files-2.1 -type f 2>/dev/null | wc -l; }
+          before=$(count)
           for attempt in 1 2 3; do
-            flutter build apk --debug && exit 0
+            if flutter build apk --debug; then
+              echo "Gradle dependency files: $before from the cache, $(( $(count) - before )) downloaded"
+              exit 0
+            fi
             echo "::warning::APK build attempt $attempt failed; retrying in $((attempt * 90))s"
             sleep $((attempt * 90))
           done
           exit 1
+      # Written only by a push to main. Pull requests (forks included), other branches
+      # and manual runs never write it.
+      # Housekeeping never fails the build (continue-on-error), but the cache is saved
+      # only if the cleanup itself succeeded (outcome, not conclusion: with
+      # continue-on-error the conclusion is always success), so a half-deleted cache
+      # is never saved.
+      # Gradle daemons must be gone before the cleanup: on 04f566c a daemon that was
+      # still shutting down wrote to ~/.gradle/caches/9.5.0 while rm deleted it.
+      - name: Keep only dependencies in the Gradle cache
+        id: gradle-prune
+        if: >-
+          steps.gradle-cache.outputs.cache-hit != 'true' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        run: |
+          (cd app/android && ./gradlew --stop) || true
+          # A polite stop first; wait up to 30 s for the daemons to exit, then kill.
+          for _ in $(seq 30); do
+            pgrep -f 'GradleDaemon|KotlinCompileDaemon' > /dev/null || break
+            sleep 1
+          done
+          if pgrep -f 'GradleDaemon|KotlinCompileDaemon' > /dev/null; then
+            echo "::warning::Gradle daemons still running after 30 s; killing them"
+            pkill -9 -f 'GradleDaemon|KotlinCompileDaemon' || true
+            sleep 2
+          fi
+          find ~/.gradle/caches -mindepth 1 -maxdepth 1 ! -name modules-2 -exec rm -rf {} +
+          find ~/.gradle/caches/modules-2 -maxdepth 1 -name '*.lock' -delete
+          du -sh ~/.gradle/caches ~/.gradle/wrapper
+      - name: Save Gradle cache
+        if: steps.gradle-prune.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
   windows:
     name: Build Windows (release)

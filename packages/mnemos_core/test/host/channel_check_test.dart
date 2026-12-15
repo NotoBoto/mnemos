@@ -1,0 +1,343 @@
+// Channel checks (SYNC-13-b; INDEX_SYNC_SPEC.md 13; stage 3b), through the
+// host as the app uses it: InMemoryChannelBackend says what Telegram says
+// about the channel (auto-delete, protected content, rights, owner) and
+// tells the client when it changes.
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:sqlite3/sqlite3.dart';
+import 'package:test/test.dart';
+
+import '../support/crypto_env.dart';
+
+int writes(InMemoryChannelBackend c) =>
+    [for (final op in InMemoryChannelBackend.writeOps) c.calls[op] ?? 0]
+        .fold(0, (a, b) => a + b);
+
+void main() {
+  setUpAll(initCrypto);
+
+  late InMemoryChannelBackend channel;
+  late CoreHost host;
+  late int nowMs;
+  late Map<String, LocalSource> files;
+  late Map<String, MemorySink> sinks;
+  final dbs = <Database>[];
+  final events = <HostEvent>[];
+  final slept = <Duration>[];
+  Completer<void>? sleepGate;
+  StreamSubscription<HostEvent>? sub;
+
+  setUp(() {
+    channel = InMemoryChannelBackend(random: null);
+    nowMs = channel.clock * 1000;
+    slept.clear();
+    sleepGate = null;
+    host = CoreHost(
+      crypto: crypto,
+      nowMs: () => nowMs,
+      sleep: (d) async {
+        slept.add(d);
+        await sleepGate?.future;
+        nowMs += d.inMilliseconds;
+      },
+    );
+    files = {};
+    sinks = {};
+    events.clear();
+    sub = host.events.listen(events.add);
+  });
+
+  tearDown(() async {
+    await sub?.cancel();
+    await host.dispose();
+    for (final d in dbs) {
+      d.close();
+    }
+    dbs.clear();
+  });
+
+  Future<OpenedStorage> create() => createStorage(
+    crypto: crypto,
+    channel: channel,
+    password: pw('correct horse battery'),
+    keysService: fastKeys(),
+  );
+
+  Future<OpenedStorage> join([InMemoryChannelBackend? on]) => openStorage(
+    crypto: crypto,
+    channel: on ?? channel,
+    password: pw('correct horse battery'),
+    keysService: fastKeys(),
+  );
+
+  Database newDb() {
+    final db = sqlite3.openInMemory();
+    dbs.add(db);
+    return db;
+  }
+
+  Future<Profile> open(
+    String id,
+    OpenedStorage s, {
+    ChannelBackend? on,
+    Database? db,
+    Uint8List? deviceId,
+    DiagLog? log,
+    Duration recheck = defaultRestrictionRecheck,
+  }) => host.openProfile(
+    ProfileConfig(
+      id: id,
+      db: db ?? newDb(),
+      sqlite: sqlite3,
+      backend: on ?? channel,
+      keys: s.keys,
+      storageId: s.storageId,
+      deviceId: deviceId ?? crypto.randomBytes(16),
+      deviceName: id,
+      sources: (k) => files[k],
+      sinks: (k, {required resumeAt}) async =>
+          sinks.putIfAbsent(k, MemorySink.new),
+      batchDelay: Duration.zero,
+      log: log,
+      restrictionRecheck: recheck,
+      loginKeys: AcceptedKeys(
+        hash: s.keysHash,
+        keyVersion: s.keys.currentVersion,
+      ),
+    ),
+  );
+
+  Future<void> settle() async {
+    for (var i = 0; i < 5; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+
+  List<ChannelCheckChanged> checks() =>
+      events.whereType<ChannelCheckChanged>().toList();
+
+  group('ChannelCheck', () {
+    test('SYNC-13-b: every problem, in a fixed order; only «cannot pin» '
+        'lets writes go on', () {
+      expect(ChannelCheck.fine.problems, isEmpty);
+      expect(ChannelCheck.fine.holdsWrites, isFalse);
+      const all = ChannelCheck(
+        isChannel: false,
+        autoDeleteSeconds: 86400,
+        protectedContent: true,
+        canPost: false,
+        canEdit: false,
+        canDelete: false,
+        canPin: false,
+      );
+      expect(all.problems, ChannelProblem.values);
+      for (final p in ChannelProblem.values) {
+        expect(p.holdsWrites, p != ChannelProblem.cannotPin, reason: p.name);
+      }
+      expect(const ChannelCheck(canPin: false).holdsWrites, isFalse);
+      expect(const ChannelCheck(autoDeleteSeconds: 1).holdsWrites, isTrue);
+      // Not owning the channel is a warning, not a problem.
+      expect(const ChannelCheck(isOwner: false).problems, isEmpty);
+    });
+  });
+
+  test('SYNC-13-b: a channel with auto-delete holds every write from the '
+      'opening on, without a request; reading and downloads go on; fixed '
+      '— the held records go out by themselves', () async {
+    final s = await create();
+    final a = await open('A', s);
+    final before = patternBytes(300 * 1024, 1);
+    files['old'] = MemorySource(before);
+    a.putFile('old', 'Docs/old.bin');
+    expect(await a.runTransfers(), 1);
+    await a.flush();
+    await host.closeProfile('A');
+
+    // The owner turned auto-delete on while the app was closed.
+    channel = channel.reopen()
+      ..setCheck(const ChannelCheck(autoDeleteSeconds: 86400), signal: false);
+    final b = await open('A2', await join());
+    await settle();
+    expect(checks().single.problems, [ChannelProblem.autoDelete]);
+    expect(events.whereType<HostError>(), isEmpty);
+    await b.sync();
+    final w = writes(channel);
+
+    b.mkdirs('New');
+    await expectLater(b.flush(), throwsA(isA<ChannelUnfit>()));
+    files['new'] = MemorySource(patternBytes(200 * 1024, 2));
+    b.putFile('new', 'Docs/new.bin');
+    b.download('Docs/old.bin', 'out');
+    expect(await b.runTransfers(), 1); // only the download
+    expect(Uint8List.fromList(sinks['out']!.bytes), before);
+    await b.runMaintenance(unmeteredOrPc: true);
+    await expectLater(b.snapshotNow(), throwsA(isA<ChannelUnfit>()));
+    // Nothing reached Telegram: no probe as with a restriction.
+    expect(writes(channel), w);
+    expect(b.engine.pendingOps(), isNotEmpty);
+    expect(b.hasPendingWork, isFalse);
+    // Reading goes on.
+    final other = channel.post('not a record');
+    await b.sync();
+    expect(b.engine.appliedUpto, greaterThanOrEqualTo(other));
+
+    // Fixed: Telegram tells the client; the records go out.
+    channel.setCheck(ChannelCheck.fine);
+    await settle();
+    expect(checks().last.problems, isEmpty);
+    expect(b.hasPendingWork, isTrue);
+    expect(await b.runTransfers(), 1);
+    await b.flush();
+    expect(b.engine.pendingOps(), isEmpty);
+    expect(b.transfers.list(), isEmpty);
+    expect(events.whereType<HostError>(), isEmpty);
+  });
+
+  test(
+    'SYNC-13-b: a change while the profile is open (rights taken, '
+    'protected content) is seen through the update, without asking',
+    () async {
+      final a = await open('A', await create());
+      await settle();
+      expect(checks(), isEmpty); // fine from the start: no event
+      final asked = channel.calls['checkChannel'];
+      expect(asked, 1);
+
+      channel.setCheck(const ChannelCheck(canPost: false, canDelete: false));
+      await settle();
+      expect(checks().single.problems, [
+        ChannelProblem.cannotPost,
+        ChannelProblem.cannotDelete,
+      ]);
+      a.mkdirs('X');
+      await expectLater(a.flush(), throwsA(isA<ChannelUnfit>()));
+
+      // The same problems again: no new event.
+      channel.setCheck(const ChannelCheck(canPost: false, canDelete: false));
+      await settle();
+      expect(checks(), hasLength(1));
+
+      channel.setCheck(const ChannelCheck(protectedContent: true));
+      await settle();
+      expect(checks().last.problems, [ChannelProblem.protectedContent]);
+      await expectLater(a.flush(), throwsA(isA<ChannelUnfit>()));
+      expect(channel.calls['checkChannel'], asked);
+
+      channel.setCheck(ChannelCheck.fine);
+      await settle();
+      await a.flush();
+      expect(a.engine.pendingOps(), isEmpty);
+    },
+  );
+
+  test(
+    'SYNC-13-b: without the right to pin, writes go on and pinning is '
+    'skipped; another device still finds keys.bin through the history',
+    () async {
+      final s = await create();
+      channel.setCheck(const ChannelCheck(canPin: false), signal: false);
+      final pinnedBefore = {...channel.pinned};
+      final pins = channel.calls['pin'];
+      final a = await open('A', s);
+      await settle();
+      expect(checks().single.problems, [ChannelProblem.cannotPin]);
+      a.mkdirs('Docs');
+      await a.flush();
+      await a.snapshotNow();
+      expect(a.engine.pendingOps(), isEmpty);
+      expect(channel.pinned, pinnedBefore);
+      expect(channel.calls['pin'], pins);
+      expect(events.whereType<HostError>(), isEmpty);
+
+      final b = await open('B', await join());
+      await b.sync();
+      expect(b.engine.stateHash(), a.engine.stateHash());
+    },
+  );
+
+  test('SYNC-13-b: a foreign channel is no problem but the event says so '
+      '(the interface warns that its owner can delete it)', () async {
+    final s = await create();
+    channel.setCheck(const ChannelCheck(isOwner: false), signal: false);
+    final a = await open('A', s);
+    await settle();
+    final e = checks().single;
+    expect(e.problems, isEmpty);
+    expect(e.isOwner, isFalse);
+    a.mkdirs('Docs');
+    await a.flush();
+    expect(a.engine.pendingOps(), isEmpty);
+  });
+
+  test('SYNC-13-b: a check that fails leaves the channel unchecked: the '
+      'next write checks first and is held if the channel turned unfit '
+      'without an update (review of PR 2)', () async {
+    final s = await create();
+    channel.online = false;
+    final a = await open('A', s);
+    await settle();
+    expect(checks(), isEmpty);
+    channel.online = true;
+    // Unfit, and the client was not told.
+    channel.setCheck(const ChannelCheck(autoDeleteSeconds: 60), signal: false);
+    final w = writes(channel);
+    a.mkdirs('Docs');
+    await expectLater(a.flush(), throwsA(isA<ChannelUnfit>()));
+    expect(writes(channel), w);
+    expect(checks().single.problems, [ChannelProblem.autoDelete]);
+    channel.setCheck(ChannelCheck.fine);
+    await settle();
+    await a.flush();
+    expect(a.engine.pendingOps(), isEmpty);
+  });
+
+  test('SYNC-13-b: a write before the first check answers waits for it '
+      'and is held if the channel is unfit (review of PR 2: records left '
+      'from the last session)', () async {
+    channel.setCheck(
+      const ChannelCheck(autoDeleteSeconds: 3600),
+      signal: false,
+    );
+    final gate = Completer<void>();
+    channel.checkGate = gate.future;
+    final guard = AccountGuard(channel, nowMs: () => nowMs);
+    final opening = guard.checkChannel(); // as Profile._start does
+    final write = guard.sendText('μj1:left over');
+    await settle();
+    expect(writes(channel), 0);
+    gate.complete();
+    await opening;
+    await expectLater(write, throwsA(isA<ChannelUnfit>()));
+    expect(writes(channel), 0);
+    // Without any check started, the write starts one itself.
+    final fresh = AccountGuard(channel.reopen(), nowMs: () => nowMs);
+    await expectLater(fresh.sendText('μj1:x'), throwsA(isA<ChannelUnfit>()));
+    await guard.close();
+    await fresh.close();
+  });
+
+  test('SYNC-13-b: an answer to an older check does not overwrite a newer '
+      'update (review of PR 2)', () async {
+    final s = await create();
+    final a = await open('A', s);
+    await settle();
+    // A slow check is in flight while the update arrives.
+    channel.latency = const Duration(milliseconds: 20);
+    final slow = a.guard.checkChannel();
+    channel.setCheck(const ChannelCheck(autoDeleteSeconds: 60));
+    // The slow answer was the channel before the update... but the fake
+    // answers with the current state; make it stale by hand:
+    channel.check = ChannelCheck.fine;
+    await slow;
+    channel.latency = Duration.zero;
+    expect(a.guard.channelHeld, isTrue);
+  });
+
+  test('SYNC-13-b: ChannelUnfit names the problems', () {
+    final e = ChannelUnfit([ChannelProblem.autoDelete]);
+    expect(e.problems, [ChannelProblem.autoDelete]);
+    expect(e, isA<ChannelException>());
+  });
+}

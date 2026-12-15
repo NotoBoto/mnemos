@@ -18,7 +18,11 @@ import 'td_errors.dart';
 /// `FILE_REFERENCE_EXPIRED`. Parts are written to [tempDir] before sending
 /// and removed afterwards (section 5).
 final class TdlibChannelBackend
-    implements ChannelBackend, AccountSessions, AccountStatusSource {
+    implements
+        ChannelBackend,
+        AccountSessions,
+        AccountStatusSource,
+        ChannelCheckSource {
   TdlibChannelBackend(
     this.client, {
     required this.chatId,
@@ -123,8 +127,80 @@ final class TdlibChannelBackend
     _ => false,
   };
 
+  // ============================================ channel checks (13-b)
+
+  final _checks = StreamController<ChannelCheck>.broadcast();
+
+  /// The supergroup of [chatId], known after the first `getChat`.
+  int? _supergroupId;
+  var _recheckGen = 0;
+
+  @override
+  Stream<ChannelCheck> get channelChecks => _checks.stream;
+
+  /// SYNC-13-b: `getChat` (type, auto-delete, protected content) and
+  /// `getSupergroup` (the account's status and rights in it).
+  @override
+  Future<ChannelCheck> checkChannel() async {
+    final chat = await _call({'@type': 'getChat', 'chat_id': chatId});
+    final type = chat['type'] as TdObject?;
+    if (type == null || type['@type'] != 'chatTypeSupergroup') {
+      return channelCheckOf(chat, null);
+    }
+    final id = type['supergroup_id'] as int;
+    _supergroupId = id;
+    final sg = await _call({'@type': 'getSupergroup', 'supergroup_id': id});
+    return channelCheckOf(chat, sg);
+  }
+
+  /// What the chat and its supergroup say, as a [ChannelCheck]. In a
+  /// channel `can_edit_messages` also pins (td_api.tl).
+  static ChannelCheck channelCheckOf(TdObject chat, TdObject? supergroup) {
+    final isChannel =
+        supergroup != null &&
+        (supergroup['is_channel'] ?? false) as bool &&
+        !((supergroup['is_forum'] ?? false) as bool);
+    final status = supergroup?['status'] as TdObject?;
+    final owner = status?['@type'] == 'chatMemberStatusCreator';
+    final rights = status?['@type'] == 'chatMemberStatusAdministrator'
+        ? (status!['rights'] as Map?) ?? const <String, Object?>{}
+        : const <String, Object?>{};
+    bool right(String name) => owner || (rights[name] ?? false) == true;
+    return ChannelCheck(
+      isChannel: isChannel,
+      autoDeleteSeconds: (chat['message_auto_delete_time'] ?? 0) as int,
+      protectedContent: (chat['has_protected_content'] ?? false) as bool,
+      canPost: right('can_post_messages'),
+      canEdit: right('can_edit_messages'),
+      canDelete: right('can_delete_messages'),
+      canPin: right('can_edit_messages'),
+      isOwner: owner,
+    );
+  }
+
+  /// A change of the chat's settings or of the account's rights: checked
+  /// again (two requests; such updates are rare).
+  void _recheck() {
+    if (_closed) return;
+    // Only the newest of overlapping re-checks is told (review of PR 2).
+    final gen = ++_recheckGen;
+    checkChannel().then(
+      (c) {
+        if (gen == _recheckGen && !_checks.isClosed) _checks.add(c);
+      },
+      onError: (Object _) {
+        // No network: the next update or opening checks again.
+      },
+    );
+  }
+
   void _onUpdate(TdObject u) {
     switch (u['@type']) {
+      case 'updateChatMessageAutoDeleteTime' || 'updateChatHasProtectedContent':
+        if (u['chat_id'] == chatId) _recheck();
+      case 'updateSupergroup':
+        final id = (u['supergroup'] as TdObject?)?['id'];
+        if (id != null && id == _supergroupId) _recheck();
       case 'updateFreezeState':
         if (!_signals.isClosed) _signals.add(freezeSignalOf(u));
       case 'updateAuthorizationState':
@@ -219,10 +295,17 @@ final class TdlibChannelBackend
     }
   }
 
+  /// TDLib 1.8.71: the file and its options sit in an `inputDocument`
+  /// (an `inputFileLocal` right in `document` is read as an empty
+  /// `inputDocument`: «InputFile is not specified»). Checked against
+  /// `td_api.tl` in the tests (test/backend/td_schema.dart).
   static TdObject _document(File file, String? caption) => {
     '@type': 'inputMessageDocument',
-    'document': {'@type': 'inputFileLocal', 'path': file.path},
-    'disable_content_type_detection': true,
+    'document': {
+      '@type': 'inputDocument',
+      'document': {'@type': 'inputFileLocal', 'path': file.path},
+      'disable_content_type_detection': true,
+    },
     if (caption != null) 'caption': _text(caption),
   };
 
@@ -362,12 +445,18 @@ final class TdlibChannelBackend
     // offset adds newer messages. From id 1 (older than any message) it
     // gives the oldest ones. TDLib may answer with fewer messages than
     // exist, so an empty page is retried while the channel has newer ones.
+    //
+    // TDLib takes only a valid message id there (MessageId::is_valid,
+    // «Invalid value of parameter from_message_id specified»), and
+    // [afterId] may be any number: start from the server id at or below
+    // it (low 20 bits cleared); the filter below drops what is not newer.
     final newer = min(limit, StorageChannel.batch - 1);
+    final server = afterId & ~((1 << 20) - 1);
     for (var attempt = 0; attempt < 3; attempt++) {
       final r = await _call({
         '@type': 'getChatHistory',
         'chat_id': chatId,
-        'from_message_id': afterId == 0 ? 1 : afterId,
+        'from_message_id': server <= 0 ? 1 : server,
         'offset': -newer,
         'limit': newer + 1,
         'only_local': false,
@@ -534,6 +623,7 @@ final class TdlibChannelBackend
     _sending.clear();
     await _new.close();
     await _signals.close();
+    await _checks.close();
     if (ownsClient) await client.close();
   }
 
