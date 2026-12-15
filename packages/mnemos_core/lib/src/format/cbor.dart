@@ -5,7 +5,8 @@
 /// time (fuzzing, CRYPTO_SPEC.md section 13), and the encoder must produce
 /// one canonical encoding (later `state_hash` depends on it).
 ///
-/// Supported data model: `int` (64-bit signed), `Uint8List`, `String`,
+/// Supported data model: `int` within ±(2^53 − 1) ([cborMaxInt], CRYPTO-7-a:
+/// a TypeScript reader takes them as plain numbers), `Uint8List`, `String`,
 /// `List<Object?>`, `Map<Object, Object?>` (keys `int` or `String`), `bool`,
 /// `null`. No floats, tags, undefined or indefinite lengths.
 library;
@@ -15,6 +16,11 @@ import 'dart:typed_data';
 
 import '../crypto/bytes.dart' show bytesEqual;
 import '../crypto/errors.dart';
+
+/// Largest integer magnitude in every v1 CBOR format: 2^53 − 1 (CRYPTO-7-a,
+/// changed 15.12.2026 by the stage 2 review). Writers never write more,
+/// readers reject it.
+const int cborMaxInt = 9007199254740991;
 
 /// Encodes [value] deterministically: shortest argument encodings, map keys
 /// sorted by their encoded bytes, definite lengths only.
@@ -36,6 +42,9 @@ void _encode(BytesBuilder b, Object? v, int depth) {
     case true:
       b.addByte(0xf5);
     case int():
+      if (v > cborMaxInt || v < -cborMaxInt) {
+        throw CryptoUsageError('CBOR integer beyond 2^53 - 1');
+      }
       if (v >= 0) {
         _head(b, 0, v);
       } else {
@@ -194,9 +203,13 @@ final class _Decoder {
     final ai = ib & 0x1f;
     switch (major) {
       case 0:
-        return _arg(ai);
+        final n = _arg(ai);
+        if (n > cborMaxInt) _bad('integer beyond 2^53 - 1');
+        return n;
       case 1:
-        return -1 - _arg(ai);
+        final n = _arg(ai);
+        if (n > cborMaxInt - 1) _bad('integer beyond 2^53 - 1');
+        return -1 - n;
       case 2:
         final n = _arg(ai);
         if (n > data.length - pos) _bad('byte string longer than input');

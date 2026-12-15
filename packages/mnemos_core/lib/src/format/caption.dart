@@ -86,8 +86,9 @@ final class Caption {
         partIndex >= partCount) {
       throw const MalformedDataException('caption: bad part numbers');
     }
-    if (size < 0 || size > ObjectFormat.maxObjectSize || mtime < 0) {
-      throw const MalformedDataException('caption: bad size or mtime');
+    // mtime is signed (CRYPTO-7-a): a file dated before 1970.
+    if (size < 0 || size > ObjectFormat.maxObjectSize) {
+      throw const MalformedDataException('caption: bad size');
     }
     if (pathTruncated && path == null) {
       throw const MalformedDataException('caption: truncated without path');

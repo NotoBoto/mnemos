@@ -53,11 +53,27 @@ void main() {
       expect(cborDecode(enc), {10: 4, 'o': 2, 'mi': 3, 'pc': 1});
     });
 
-    test('max 64-bit values', () {
-      const max = 9223372036854775807;
-      const min = -9223372036854775808;
+    test('CRYPTO-7-a integers within ±(2^53 - 1); ATTACK beyond', () {
+      const max = 9007199254740991;
+      expect(cborMaxInt, max);
       expect(cborDecode(cborEncode(max)), max);
-      expect(cborDecode(cborEncode(min)), min);
+      expect(cborDecode(cborEncode(-max)), -max);
+      expect(hexOf(cborEncode(max)), '1b001fffffffffffff');
+      for (final v in [max + 1, -max - 1, 9223372036854775807]) {
+        expect(() => cborEncode(v), throwsA(isA<CryptoUsageError>()));
+      }
+      for (final hex in [
+        '1b0020000000000000', // 2^53
+        '3b001fffffffffffff', // -(2^53)
+        '3b7fffffffffffffff',
+      ]) {
+        expect(
+          () => cborDecode(h(hex)),
+          throwsA(isA<MalformedDataException>()),
+          reason: hex,
+        );
+      }
+      expect(cborDecode(h('3b001ffffffffffffe')), -max);
     });
 
     final rejected = <String, String>{

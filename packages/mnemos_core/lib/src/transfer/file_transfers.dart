@@ -118,7 +118,7 @@ final class FileTransfers {
       'node': replaceNodeId ?? nodeId ?? newUuidV7(engine.crypto, nowMs()),
       'replace': replaceNodeId != null,
       'base': ?baseObjectId,
-      'mtime': mtimeMs < 0 ? 0 : mtimeMs,
+      'mtime': mtimeMs,
       'mime': mime,
       'path': path ?? name,
       'prio': priority.index,
