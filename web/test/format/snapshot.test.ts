@@ -1,0 +1,52 @@
+// Snapshot v1 of the compatibility corpus (SYNC-6.1-a, 6.1-b, 6.6-a): own SQLite reader.
+import { beforeAll, describe, expect, it } from 'vitest';
+import { concat, fromBase64, toHex } from '../../src/format/bytes';
+import { initSodium } from '../../src/format/primitives';
+import { gunzipSingle } from '../../src/format/gzip';
+import { readSnapshot } from '../../src/format/snapshot';
+import { SqliteFile } from '../../src/format/sqlite';
+import { gzip, V } from './vectors';
+
+beforeAll(initSodium);
+const S = V.corpusSnapshot;
+const gz = fromBase64(S.snapshot_gz);
+
+describe('snapshot-v1-schema1', () => {
+  it('opens; state_hash recomputed equals the recorded one and the journal hash', () => {
+    const s = readSnapshot(gz);
+    expect(toHex(s.stateHash)).toBe(S.state_hash);
+    expect(S.state_hash).toBe(V.corpusAllOps.expect.final_state_hash);
+    expect(s.meta.get('schema_version')).toBe(S.schema_version);
+    expect(s.meta.get('applied_upto_msg')).toBe(S.applied_upto_msg);
+    expect(s.meta.get('key_version')).toBe(V.corpusAllOps.expect.key_version);
+  });
+  it('holds only synced tables (no local tables)', () => {
+    const f = new SqliteFile(gunzipSingle(gz));
+    expect([...f.tables.keys()].sort()).toEqual(
+      ['album_items', 'albums', 'conflicts', 'devices', 'media', 'meta', 'mirrors', 'nodes', 'objects', 'received_shares', 'shares', 'synced_settings', 'texts', 'thumbs', 'transfers', 'versions'],
+    );
+  });
+  it('rejects a file not in UTF-8 (6.1)', async () => {
+    const db = gunzipSingle(gz).slice();
+    db[59] = 2; // text encoding UTF-16le
+    const z = await gzip(db);
+    expect(() => readSnapshot(z)).toThrow(/sqlite-encoding/);
+  });
+  it('rejects two gzip members and trailing bytes (6.1)', () => {
+    expect(() => readSnapshot(concat(gz, gz))).toThrow(/gzip-trailing/);
+    expect(() => readSnapshot(concat(gz, Uint8Array.of(0)))).toThrow(/gzip-trailing/);
+  });
+  it('a changed row breaks state_hash', async () => {
+    const db = gunzipSingle(gz).slice();
+    // change one byte of a node name ("Мои файлы" → another letter)
+    const name = new TextEncoder().encode('Мои файлы');
+    let at = -1;
+    for (let i = 0; i < db.length - name.length && at < 0; i++) {
+      if (name.every((b, j) => db[i + j] === b)) at = i;
+    }
+    expect(at).toBeGreaterThan(0);
+    db[at + 1]! ^= 1;
+    const z = await gzip(db);
+    expect(() => readSnapshot(z)).toThrow(/state-hash-mismatch/);
+  });
+});
