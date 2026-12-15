@@ -358,5 +358,63 @@ void main() {
       );
       expect(tg.requests.length, before);
     });
+
+    test('never_user_ids: refused before any request, and right after a '
+        'login that turned out to be that account (INVARIANTS #22)', () async {
+      final accounts = readDevAccounts(
+        jsonEncode({
+          'version': 1,
+          'never_user_ids': [77],
+          'production': [
+            {'label': 'new', 'user_id': 0},
+            {'label': 'main by mistake', 'user_id': 77},
+          ],
+        }),
+      );
+      expect(accounts.first.forbiddenUserIds, {77});
+      TdlibSessionConfig cfg(DevAccount a) =>
+          TdlibSessionConfig(account: a, dataDir: 'D', apiId: 1, apiHash: 'h');
+
+      final before = tg.requests.length;
+      await expectLater(
+        authorize(client, cfg(accounts[1]), allowProduction: true),
+        throwsA(isA<AccountRefused>()),
+      );
+      expect(tg.requests.length, before);
+
+      // A login (user id still 0) that lands in the forbidden account.
+      tg.push({
+        '@type': 'updateAuthorizationState',
+        'authorization_state': {'@type': 'authorizationStateReady'},
+      });
+      await pumpEventQueue();
+      await expectLater(
+        authorize(client, cfg(accounts[0]), allowProduction: true, login: true),
+        throwsA(isA<AccountRefused>()),
+      );
+      expect(
+        tg.requests.map((r) => r['@type']),
+        containsAllInOrder(['getMe', 'close']),
+      );
+      expect(client.isClosed, isTrue);
+    });
+
+    test('normal-server accounts only by hand: MNEMOS_LIVE_PRODUCTION=1 and '
+        'not in CI', () {
+      expect(liveProductionAllowed({}), isFalse);
+      expect(liveProductionAllowed({liveProductionVariable: '1'}), isTrue);
+      expect(
+        liveProductionAllowed({liveProductionVariable: '1', 'CI': 'true'}),
+        isFalse,
+      );
+      expect(
+        liveProductionAllowed({
+          liveProductionVariable: '1',
+          'GITHUB_ACTIONS': 'true',
+        }),
+        isFalse,
+      );
+      expect(liveProductionAllowed({liveProductionVariable: 'yes'}), isFalse);
+    });
   });
 }

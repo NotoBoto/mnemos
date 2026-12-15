@@ -1,8 +1,10 @@
-// Live check of TdlibChannelBackend on Telegram's test servers
-// (docs/ARCHITECTURE.md, section 7). Needs MNEMOS_LIVE_ACCOUNT (a test_dc
-// label of test_accounts.json, logged in with `mnemos_cli login`),
-// MNEMOS_SECRETS and MNEMOS_TDJSON; skipped otherwise, not run in CI.
-// Creates one channel, works in it and deletes it.
+// Live check of TdlibChannelBackend (docs/LIVE_TESTS.md). Needs
+// MNEMOS_LIVE_ACCOUNT (a label of test_accounts.json, logged in with
+// `mnemos_cli login`), MNEMOS_SECRETS and MNEMOS_TDJSON; skipped otherwise.
+// A test account on the normal servers (`production`) also needs
+// MNEMOS_LIVE_PRODUCTION=1 and is refused in CI (INVARIANTS.md #22).
+// Run by tools/live_tests.ps1, by hand. Creates one channel, works in it and
+// deletes it.
 @TestOn('vm')
 @Tags(['live'])
 library;
@@ -31,7 +33,7 @@ void main() {
       final config = devSessionConfig(account!);
       final td = TdJson.open();
       final client = await td.createClient();
-      await authorize(client, config);
+      await authorize(client, config, allowProduction: liveProductionAllowed());
       final chatId = await createStorageChannel(client, 'Mnemos live test');
       final backend = await TdlibChannelBackend.open(
         client,

@@ -1,18 +1,12 @@
 {
-  "$comment": "Copy to %MNEMOS_SECRETS%\\test_accounts.json (outside the repository; plan/README.md, section 4). Whitelist of Telegram accounts that the Lab, tools and tests may act on. Anything not listed here is refused. See CLAUDE.md, section 'Безопасность разработки'.",
+  "$comment": "Copy to %MNEMOS_SECRETS%\\test_accounts.json (outside the repository; plan/README.md, section 4). Whitelist of Telegram accounts that the Lab, tools and tests may act on; anything not listed is refused. never_user_ids: the user's main account, refused always. production: the user's test accounts on the normal servers (live checks by hand, docs/LIVE_TESTS.md). test_dc: accounts of Telegram's test servers, if any. See CLAUDE.md, section 'Безопасность разработки', and docs/INVARIANTS.md #22.",
   "version": 1,
+  "never_user_ids": [],
   "production": [
     {
-      "label": "user's test account (manual checks)",
+      "label": "user's test account",
       "user_id": 0
     }
   ],
-  "test_dc": [
-    {
-      "label": "CI account A",
-      "phone": "9996610001",
-      "dc": 1,
-      "user_id": 0
-    }
-  ]
+  "test_dc": []
 }
