@@ -370,6 +370,25 @@ void main() {
     expect(await backend.topMessageId(), ids.last);
   });
 
+  test('history after an id that is no message id (live run 15.12.2026: '
+      'TDLib refuses it as from_message_id)', () async {
+    final a = await backend.sendText('a');
+    final b = await backend.sendText('b');
+    for (final after in [a.id - 1, a.id + 3, b.id - 2]) {
+      expect(isValidMessageId(after), isFalse);
+      final page = await backend.history(afterId: after);
+      expect(page.map((e) => e.id), [
+        for (final id in [a.id, b.id])
+          if (id > after) id,
+      ], reason: 'after $after');
+    }
+    final from = [
+      for (final r in tg.requests)
+        if (r['@type'] == 'getChatHistory') r['from_message_id'] as int,
+    ];
+    expect(from.every(isValidMessageId), isTrue);
+  });
+
   test('pins page through searchChatMessages; deletes revoke', () async {
     final ids = [
       for (var i = 0; i < 5; i++) await backend.sendDocument('p$i', bytes(1)),

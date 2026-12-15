@@ -369,12 +369,18 @@ final class TdlibChannelBackend
     // offset adds newer messages. From id 1 (older than any message) it
     // gives the oldest ones. TDLib may answer with fewer messages than
     // exist, so an empty page is retried while the channel has newer ones.
+    //
+    // TDLib takes only a valid message id there (MessageId::is_valid,
+    // «Invalid value of parameter from_message_id specified»), and
+    // [afterId] may be any number: start from the server id at or below
+    // it (low 20 bits cleared); the filter below drops what is not newer.
     final newer = min(limit, StorageChannel.batch - 1);
+    final server = afterId & ~((1 << 20) - 1);
     for (var attempt = 0; attempt < 3; attempt++) {
       final r = await _call({
         '@type': 'getChatHistory',
         'chat_id': chatId,
-        'from_message_id': afterId == 0 ? 1 : afterId,
+        'from_message_id': server <= 0 ? 1 : server,
         'offset': -newer,
         'limit': newer + 1,
         'only_local': false,

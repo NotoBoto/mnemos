@@ -275,7 +275,16 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
       case 'getMessage':
         return _existing(r);
       case 'getChatHistory':
-        final from = r['from_message_id'] as int;
+        // MessagesManager::get_dialog_history: 0 (or above max) reads from
+        // the newest; anything else must be a valid MessageId.
+        var from = r['from_message_id'] as int;
+        if (from == 0 || from > maxMessageId) from = maxMessageId;
+        if (!isValidMessageId(from)) {
+          throw _Err(
+            400,
+            'Invalid value of parameter from_message_id specified',
+          );
+        }
         final offset = r['offset'] as int;
         final limit = r['limit'] as int;
         final all = messages.keys.toList()..sort((a, b) => b.compareTo(a));
@@ -408,6 +417,19 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
     }
     throw _Err(400, 'unknown request ${r['@type']}');
   }
+}
+
+/// TDLib's `MessageId::max()`: the largest server message id.
+const maxMessageId = 0x7fffffff << 20;
+
+/// TDLib's `MessageId::is_valid()` (td/telegram/MessageId.cpp at the pinned
+/// commit): a server id (low 20 bits zero), or a yet-unsent (type 1) or
+/// local (type 2) one.
+bool isValidMessageId(int id) {
+  if (id <= 0 || id > maxMessageId) return false;
+  if (id & ((1 << 20) - 1) == 0) return true;
+  final type = id & 7;
+  return type == 1 || type == 2;
 }
 
 final class _Err implements Exception {
