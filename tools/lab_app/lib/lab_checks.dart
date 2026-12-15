@@ -54,7 +54,7 @@ final class LabContext {
   Future<int> channel(String key, String title) async {
     final saved = state.get<int>('chat.$key');
     if (saved != null) {
-      await session.call({'@type': 'getChat', 'chat_id': saved});
+      await _openChat(saved);
       return saved;
     }
     session.requireWhitelisted();
@@ -72,6 +72,39 @@ final class LabContext {
     await state.set('chat.$key', id);
     log('channel "$key" created');
     return id;
+  }
+
+  /// Opens a saved chat. A fresh TDLib database (a new device, or the same
+  /// account on the phone) does not know the chat yet: then the main chat
+  /// list is loaded until the chat turns up. A saved chat is never created
+  /// again.
+  Future<void> _openChat(int id) async {
+    try {
+      await session.call({'@type': 'getChat', 'chat_id': id});
+      return;
+    } on TdError catch (e) {
+      if (e.code != 400) rethrow;
+    }
+    log('chat not in the local TDLib database yet, loading the chat list');
+    for (var i = 0; i < 50; i++) {
+      try {
+        await session.call({
+          '@type': 'loadChats',
+          'chat_list': {'@type': 'chatListMain'},
+          'limit': 100,
+        });
+      } on TdError catch (e) {
+        if (e.code != 404) rethrow; // 404: the whole list is loaded
+        break;
+      }
+      try {
+        await session.call({'@type': 'getChat', 'chat_id': id});
+        return;
+      } on TdError catch (e) {
+        if (e.code != 400) rethrow;
+      }
+    }
+    await session.call({'@type': 'getChat', 'chat_id': id});
   }
 
   /// Writes [size] random bytes (libsodium randombytes) to [path] unless a

@@ -79,6 +79,23 @@ class _LabScreenState extends State<LabScreen> {
   StreamSubscription<String>? _logSub;
   StreamSubscription<AuthStep>? _authSub;
 
+  /// The test account: `--lab-param=account=...`, else the one used last.
+  /// The phone Lab is often reopened from the launcher, without the intent
+  /// extras; it must not fall back to the first account then.
+  Future<String> _account(LabPaths paths) async {
+    final last = File('${paths.lab.path}${Platform.pathSeparator}account');
+    final given = widget.args.params['account'];
+    if (given != null) {
+      await last.writeAsString(given);
+      return given;
+    }
+    if (await last.exists()) {
+      final saved = (await last.readAsString()).trim();
+      if (saved.isNotEmpty) return saved;
+    }
+    return prodAccount;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -96,7 +113,8 @@ class _LabScreenState extends State<LabScreen> {
       final log = LabLog(paths.logFile);
       _log = log;
       _logSub = log.changes.listen((_) => mounted ? setState(() {}) : null);
-      final account = widget.args.params['account'] ?? prodAccount;
+      final account = await _account(paths);
+      log('account: $account');
       final state = await LabState.load(paths, account);
       final sodium = await SodiumSumoInit.init();
       final c = LabContext(
@@ -175,6 +193,7 @@ class _LabScreenState extends State<LabScreen> {
       'account': c.hasSession && c.session.testDc
           ? 'test-dc (не зачёт)'
           : 'production',
+      'lab_account': c.hasSession ? c.session.account : prodAccount,
       'build': kDebugMode ? 'debug' : (kProfileMode ? 'profile' : 'release'),
       'elapsed_s': sw.elapsed.inSeconds,
       'params': c.params,
