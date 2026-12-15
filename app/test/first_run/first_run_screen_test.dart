@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mnemos/src/app.dart';
 import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/profile_keys.dart';
 import 'package:mnemos/src/core/profile_opener.dart';
@@ -233,6 +234,35 @@ void main() {
     }
     expect(opener.opened, [list.profiles.single.id]);
     expect(find.byKey(const ValueKey('startup-error')), findsNothing);
+
+    // After the wizard: the start section; the wizard is not in the
+    // history, and Back from settings goes to «Ещё», not to the wizard.
+    final router = ProviderScope.containerOf(
+      tester.element(find.byType(MnemosApp)),
+    ).read(routerProvider);
+    String at() => router.routerDelegate.currentConfiguration.uri.toString();
+    expect(at(), '/photos');
+    final history = ProviderScope.containerOf(
+      tester.element(find.byType(MnemosApp)),
+    ).read(navigationHistoryProvider);
+    expect(history.canGoBack, isFalse, reason: 'the wizard is not a place');
+    router.go('/more');
+    await tester.pumpAndSettle();
+    router.go('/more/settings');
+    await tester.pumpAndSettle();
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    expect(at(), '/more');
+    history.mouseBack();
+    await tester.pumpAndSettle();
+    expect(at(), '/more/settings');
+    history
+      ..mouseBack()
+      ..mouseBack()
+      ..mouseBack();
+    await tester.pumpAndSettle();
+    expect(at(), '/photos', reason: 'never back into the wizard');
+    expect(find.byType(FirstRunScreen), findsNothing);
     // One host per process: closed for real before the next test.
     final container = ProviderScope.containerOf(
       tester.element(find.byType(Scaffold).first),
@@ -243,6 +273,22 @@ void main() {
     for (final d in opener.dbs) {
       d.close();
     }
+  });
+
+  testWidgets('while the wizard is open, settings and «О программе» lead '
+      'to it; Back there leaves the app', (tester) async {
+    await startWizard(tester);
+    final router = ProviderScope.containerOf(
+      tester.element(find.byType(MnemosApp)),
+    ).read(routerProvider);
+    String at() => router.routerDelegate.currentConfiguration.uri.toString();
+    for (final place in ['/more/settings', '/more/about', '/more']) {
+      router.go(place);
+      await tester.pumpAndSettle();
+      expect(at(), '/welcome', reason: place);
+    }
+    expect(find.byType(FirstRunScreen), findsOneWidget);
+    expect(await tester.binding.handlePopRoute(), isFalse);
   });
 
   testWidgets('the wizard at 200% font: no overflow, tap targets labelled', (

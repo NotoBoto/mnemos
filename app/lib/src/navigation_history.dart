@@ -12,8 +12,11 @@ import 'package:go_router/go_router.dart';
 /// new location is recorded; going back or forward is not recorded again;
 /// a new location after «back» drops «forward».
 final class NavigationHistory extends ChangeNotifier {
-  NavigationHistory(this.router, {PopupTracker? popups})
-    : popups = popups ?? PopupTracker() {
+  NavigationHistory(
+    this.router, {
+    PopupTracker? popups,
+    this.apart = const {'/welcome'},
+  }) : popups = popups ?? PopupTracker() {
     _current = _location;
     router.routerDelegate.addListener(_onChange);
   }
@@ -22,6 +25,12 @@ final class NavigationHistory extends ChangeNotifier {
   static const int limit = 100;
 
   final GoRouter router;
+
+  /// Places outside the history: entering or leaving one forgets it all.
+  /// The first-run wizard: «back» after it must not start it again, and
+  /// nothing before it is a place to return to (review of 3b PR 3).
+  final Set<String> apart;
+
   final List<String> _back = [];
   final List<String> _forward = [];
   String? _current;
@@ -55,6 +64,13 @@ final class NavigationHistory extends ChangeNotifier {
     }
     if (loc == _current) return;
     final previous = _current;
+    if (apart.contains(loc) || (previous != null && apart.contains(previous))) {
+      _back.clear();
+      _forward.clear();
+      _current = loc;
+      notifyListeners();
+      return;
+    }
     if (previous != null) {
       _back.add(previous);
       if (_back.length > limit) _back.removeAt(0);
