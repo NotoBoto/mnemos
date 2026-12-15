@@ -161,13 +161,16 @@ final class VideoCheck extends LabCheck {
   }
 
   /// Waits until playback runs past [target] (position moved after the seek).
+  /// Positions far past the target are stale ones from before a backward
+  /// seek: they are skipped, or the wait would compare against them forever.
   static Future<void> _playing(Player player, Duration target) async {
     final floor = target - const Duration(seconds: 1);
+    final ceiling = target + const Duration(seconds: 10);
     Duration? first;
     await player.stream.position
         .firstWhere((p) {
-          if (p < floor) return false;
-          first ??= p;
+          if (p < floor || p > ceiling) return false;
+          if (first == null || p < first!) first = p;
           return p - first! >= const Duration(milliseconds: 300);
         })
         .timeout(const Duration(minutes: 1));
