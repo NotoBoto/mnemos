@@ -55,7 +55,11 @@ void main(List<String> args) {
   final code = <String, Set<String>>{};
   final tests = <String, Set<String>>{};
   final packages = Directory('packages');
-  for (final pkg in packages.listSync().whereType<Directory>()) {
+  // The app too: device storage and the lock (CRYPTO-10-a) live there.
+  for (final pkg in [
+    ...packages.listSync().whereType<Directory>(),
+    Directory('app'),
+  ]) {
     for (final (sub, map) in [('lib', code), ('test', tests)]) {
       final dir = Directory('${pkg.path}/$sub');
       if (!dir.existsSync()) continue;

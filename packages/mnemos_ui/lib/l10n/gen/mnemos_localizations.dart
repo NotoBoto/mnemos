@@ -3268,6 +3268,252 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Если сохраните ключ в PDF, перенесите файл на флешку или в другое надёжное место и удалите с телефона.'**
   String get frKeyPrintWarning;
+
+  /// No description provided for @lkTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Mnemos заблокирован'**
+  String get lkTitle;
+
+  /// No description provided for @lkPin.
+  ///
+  /// In ru, this message translates to:
+  /// **'PIN-код'**
+  String get lkPin;
+
+  /// No description provided for @lkPassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль приложения'**
+  String get lkPassword;
+
+  /// No description provided for @lkUnlock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Открыть'**
+  String get lkUnlock;
+
+  /// No description provided for @lkWrong.
+  ///
+  /// In ru, this message translates to:
+  /// **'Неверно. Ошибок подряд: {count}'**
+  String lkWrong(int count);
+
+  /// No description provided for @lkWait.
+  ///
+  /// In ru, this message translates to:
+  /// **'Слишком много ошибок. Следующая попытка через {time}'**
+  String lkWait(String time);
+
+  /// No description provided for @lkWipeWarning.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ещё неверных попыток до стирания данных на этом устройстве: {count}'**
+  String lkWipeWarning(int count);
+
+  /// No description provided for @lkWiped.
+  ///
+  /// In ru, this message translates to:
+  /// **'После неверных попыток данные на этом устройстве стёрты. Данные в Telegram целы: войдите заново с паролем хранилища.'**
+  String get lkWiped;
+
+  /// No description provided for @lkForgot.
+  ///
+  /// In ru, this message translates to:
+  /// **'Забыли PIN или пароль?'**
+  String get lkForgot;
+
+  /// No description provided for @lkForgotTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сброс по паролю хранилища'**
+  String get lkForgotTitle;
+
+  /// No description provided for @lkForgotText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Введите пароль хранилища профиля «{name}». Замок выключится, и его можно будет задать заново в настройках.'**
+  String lkForgotText(String name);
+
+  /// No description provided for @lkStoragePassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль хранилища'**
+  String get lkStoragePassword;
+
+  /// No description provided for @lkForgotWrong.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль хранилища не подошёл.'**
+  String get lkForgotWrong;
+
+  /// No description provided for @lkForgotUnavailable.
+  ///
+  /// In ru, this message translates to:
+  /// **'Профиль ещё не открыт: нужна связь с Telegram. Попробуйте чуть позже.'**
+  String get lkForgotUnavailable;
+
+  /// No description provided for @lkChecking.
+  ///
+  /// In ru, this message translates to:
+  /// **'Проверяю…'**
+  String get lkChecking;
+
+  /// No description provided for @lkReset.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сбросить'**
+  String get lkReset;
+
+  /// No description provided for @hkLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Заблокировать'**
+  String get hkLock;
+
+  /// No description provided for @alOff.
+  ///
+  /// In ru, this message translates to:
+  /// **'Замок выключен. Mnemos открывается без PIN-кода.'**
+  String get alOff;
+
+  /// No description provided for @alOnPin.
+  ///
+  /// In ru, this message translates to:
+  /// **'Включён: PIN-код'**
+  String get alOnPin;
+
+  /// No description provided for @alOnPassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Включён: пароль приложения'**
+  String get alOnPassword;
+
+  /// No description provided for @alSetPin.
+  ///
+  /// In ru, this message translates to:
+  /// **'Задать PIN-код'**
+  String get alSetPin;
+
+  /// No description provided for @alSetPassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Задать пароль приложения'**
+  String get alSetPassword;
+
+  /// No description provided for @alChange.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сменить'**
+  String get alChange;
+
+  /// No description provided for @alRemove.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выключить замок'**
+  String get alRemove;
+
+  /// No description provided for @alLockNow.
+  ///
+  /// In ru, this message translates to:
+  /// **'Заблокировать сейчас'**
+  String get alLockNow;
+
+  /// No description provided for @alPinRule.
+  ///
+  /// In ru, this message translates to:
+  /// **'6–12 цифр'**
+  String get alPinRule;
+
+  /// No description provided for @alPasswordRule.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не короче 8 символов'**
+  String get alPasswordRule;
+
+  /// No description provided for @alRepeat.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ещё раз'**
+  String get alRepeat;
+
+  /// No description provided for @alMismatch.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не совпадает'**
+  String get alMismatch;
+
+  /// No description provided for @alBackgroundNote.
+  ///
+  /// In ru, this message translates to:
+  /// **'Замок закрывает интерфейс. Ключи остаются в системном хранилище, поэтому фоновый бэкап работает и при заблокированном приложении.'**
+  String get alBackgroundNote;
+
+  /// No description provided for @alSaving.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сохраняю…'**
+  String get alSaving;
+
+  /// No description provided for @wpTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Стирать данные после неверных попыток?'**
+  String get wpTitle;
+
+  /// No description provided for @wpBody.
+  ///
+  /// In ru, this message translates to:
+  /// **'После {count} неверных попыток подряд Mnemos выйдет из Telegram и сотрёт с этого устройства базы, кэш, ключи и сессии всех профилей. Данные в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища.\n\nНа ПК это не защищает от того, кто заранее скопировал папку приложения.'**
+  String wpBody(int count);
+
+  /// No description provided for @wpConfirm.
+  ///
+  /// In ru, this message translates to:
+  /// **'Чтобы включить, введите PIN-код или пароль приложения'**
+  String get wpConfirm;
+
+  /// No description provided for @wpTurnOn.
+  ///
+  /// In ru, this message translates to:
+  /// **'Включить стирание'**
+  String get wpTurnOn;
+
+  /// No description provided for @wpWrong.
+  ///
+  /// In ru, this message translates to:
+  /// **'Неверно.'**
+  String get wpWrong;
+
+  /// No description provided for @wpNeedsLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сначала включите замок приложения: стирание срабатывает только на неверный PIN-код или пароль.'**
+  String get wpNeedsLock;
+
+  /// No description provided for @frProtectTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Защитите приложение'**
+  String get frProtectTitle;
+
+  /// No description provided for @frProtectText.
+  ///
+  /// In ru, this message translates to:
+  /// **'PIN-код или пароль приложения закрывает Mnemos от того, кто возьмёт ваш разблокированный телефон или ПК. Фоновый бэкап при этом работает. Это можно сделать и позже в настройках.'**
+  String get frProtectText;
+
+  /// No description provided for @frProtectSkip.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пропустить'**
+  String get frProtectSkip;
+
+  /// No description provided for @lkSeconds.
+  ///
+  /// In ru, this message translates to:
+  /// **'{count} с'**
+  String lkSeconds(int count);
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

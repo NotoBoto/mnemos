@@ -7,6 +7,8 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
+import '../lock/app_lock_screen.dart';
+
 /// Custom editors, actions and screens of settings ([SettingDef.editor]).
 void openSettingEditor(
   BuildContext context,
@@ -18,6 +20,10 @@ void openSettingEditor(
       context.go('/more/settings/theme');
     case 'hotkeys':
       context.go('/more/settings/hotkeys');
+    case 'app_lock':
+      context.go('/more/settings/app-lock');
+    case 'wipe_after_failures':
+      editWipeSetting(context);
     case 'settings_export':
       showDialog<void>(
         context: context,

@@ -996,6 +996,39 @@ final class Profile {
     await sync();
   }
 
+  /// Whether [password] is the storage password: it opens the `keys.bin`
+  /// the journal announces last. Nothing changes; the app uses it to let
+  /// the user reset a forgotten PIN (requirements 8.5). Argon2id runs in
+  /// another isolate, so the interface keeps drawing. [password] is zeroed.
+  /// [StateError] when the current `keys.bin` is not found.
+  Future<bool> checkPassword(Uint8List password) async {
+    final pw = Uint8List.fromList(password);
+    password.fillRange(0, password.length, 0);
+    try {
+      final latest = engine.announcedKeysHash ?? engine.acceptedKeys?.hash;
+      if (latest == null) throw StateError('no announced keys.bin');
+      final found = await _findKeysFile(latest);
+      if (found == null) throw StateError('the current keys.bin is not found');
+      final bytes = found.$2;
+      final sodium = host.crypto.sodium;
+      final copy = Uint8List.fromList(pw);
+      return await sodium.runIsolated((_, _) {
+        try {
+          KeysService(CryptoPrimitives(sodium))
+              .openWithPassword(KeysFile.parse(bytes), copy)
+              .dispose();
+          return true;
+        } on WrongPasswordException {
+          return false;
+        } finally {
+          copy.fillRange(0, copy.length, 0);
+        }
+      });
+    } finally {
+      pw.fillRange(0, pw.length, 0);
+    }
+  }
+
   Future<(int, Uint8List, KeysFile)> _readyForKeys() async {
     await sync();
     if (engine.writesBlocked || engine.retired) {

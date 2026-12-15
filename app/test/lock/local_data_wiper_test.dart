@@ -1,0 +1,158 @@
+// Wiping the local data after too many wrong tries (requirements 8.5): only
+// the app's own profile folders and keys, never anything beside them
+// (dispatcher's conditions 16.12.2026).
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mnemos/src/core/key_vault.dart';
+import 'package:mnemos/src/core/profile_keys.dart';
+import 'package:mnemos/src/core/profiles.dart';
+import 'package:mnemos/src/lock/local_data_wiper.dart';
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:sodium/sodium_sumo.dart';
+
+void main() {
+  late CryptoPrimitives crypto;
+  late Directory root;
+  late String support;
+  final sep = Platform.pathSeparator;
+
+  setUpAll(() async {
+    crypto = CryptoPrimitives(await SodiumSumoInit.init());
+  });
+
+  setUp(() {
+    root = Directory.systemTemp.createTempSync('mnemos_wipe');
+    support = '${root.path}${sep}app';
+    Directory('$support${sep}profiles').createSync(recursive: true);
+  });
+  tearDown(() => root.deleteSync(recursive: true));
+
+  ProfileRecord rec(String id) => ProfileRecord(
+    id: id,
+    name: id,
+    chatId: -100,
+    storageId: Uint8List(16),
+    deviceId: Uint8List(16),
+  );
+
+  File put(String path, [String text = 'x']) => File(path)
+    ..createSync(recursive: true)
+    ..writeAsStringSync(text);
+
+  test('only the listed profiles\' folders and keys go; whatever lies '
+      'beside them stays: other folders, an unlisted profile, a planted id, '
+      'the target of a link', () async {
+    // The app's data.
+    put('$support${sep}profiles${sep}p-0000000a${sep}db${sep}local.db');
+    put(
+      '$support${sep}profiles${sep}p-0000000a${sep}tdlib${sep}db${sep}td.binlog',
+    );
+    put('$support${sep}profiles${sep}p-0000000b${sep}cache${sep}x.bin');
+    // Beside them: must stay.
+    final secrets = put(
+      '${root.path}${sep}mnemos-dev${sep}secrets${sep}telegram.json',
+    );
+    final tdlibData = put(
+      '${root.path}${sep}mnemos-dev${sep}tdlib-data${sep}main${sep}td.binlog',
+    );
+    final lab = put('${root.path}${sep}lab${sep}data.db');
+    final settings = put('$support${sep}settings.json', '{}');
+    final unlisted = put('$support${sep}profiles${sep}p-0000000c${sep}keep.db');
+    final orphan = put('$support${sep}profiles${sep}notes.txt');
+    // A link inside a profile that points outside: only the link goes.
+    Link('$support${sep}profiles${sep}p-0000000b${sep}out')
+        .createSync('${root.path}${sep}mnemos-dev');
+
+    final profilesFile = MemoryProfilesFile();
+    await profilesFile.write(
+      ProfileList([
+        rec('p-0000000a'),
+        rec('p-0000000b'),
+        // Planted ids: never followed.
+        rec('..'),
+        rec('p-0000000a$sep..$sep..$sep..${sep}mnemos-dev'),
+        rec('C:${sep}Windows'),
+      ], defaultId: 'p-0000000a'),
+    );
+    final vault = MemoryKeyVault();
+    final keys = ProfileKeyStore(vault, crypto);
+    for (final id in ['p-0000000a', 'p-0000000b', 'p-0000000c']) {
+      await vault.write('${ProfileKeyStore.prefix(id)}db', Uint8List(32));
+    }
+    await vault.write('mnemos-dev.other', Uint8List(4));
+    final loggedOut = <String>[];
+    var closed = false;
+
+    await LocalDataWiper(
+      supportDir: support,
+      profiles: profilesFile,
+      keys: keys,
+      closeAll: () async => closed = true,
+      logOut: (p) async => loggedOut.add(p.id),
+    ).wipe();
+
+    expect(closed, isTrue);
+    expect(loggedOut, containsAll(['p-0000000a', 'p-0000000b']));
+    expect(
+      Directory('$support${sep}profiles${sep}p-0000000a').existsSync(),
+      isFalse,
+    );
+    expect(
+      Directory('$support${sep}profiles${sep}p-0000000b').existsSync(),
+      isFalse,
+    );
+    for (final f in [secrets, tdlibData, lab, settings, unlisted, orphan]) {
+      expect(f.existsSync(), isTrue, reason: f.path);
+    }
+    expect(Directory('${root.path}${sep}mnemos-dev').existsSync(), isTrue);
+    expect((await profilesFile.read()).profiles, isEmpty);
+    expect(vault.values.keys, {
+      '${ProfileKeyStore.prefix('p-0000000c')}db',
+      'mnemos-dev.other',
+    });
+  });
+
+  test('a logout that fails or hangs does not stop the wipe', () async {
+    put('$support${sep}profiles${sep}p-0000000a${sep}db${sep}local.db');
+    final profilesFile = MemoryProfilesFile();
+    await profilesFile.write(ProfileList([rec('p-0000000a')]));
+    await LocalDataWiper(
+      supportDir: support,
+      profiles: profilesFile,
+      keys: ProfileKeyStore(MemoryKeyVault(), crypto),
+      closeAll: () async => throw StateError('x'),
+      logOut: (p) => Completer<void>().future,
+      logOutTimeout: const Duration(milliseconds: 10),
+    ).wipe();
+    expect(
+      Directory('$support${sep}profiles${sep}p-0000000a').existsSync(),
+      isFalse,
+    );
+  });
+
+  test('profileDir: only `p-` and 8 hex digits under <data>/profiles', () {
+    final w = LocalDataWiper(
+      supportDir: support,
+      profiles: MemoryProfilesFile(),
+      keys: ProfileKeyStore(MemoryKeyVault(), crypto),
+      closeAll: () async {},
+      logOut: (_) async {},
+    );
+    expect(w.profileDir('p-0123abcd'), endsWith('profiles${sep}p-0123abcd'));
+    for (final bad in [
+      '..',
+      '.',
+      '',
+      'p-0123ABCD',
+      'p-0123abc',
+      'x',
+      'p-0123abcd/..',
+      '/',
+    ]) {
+      expect(w.profileDir(bad), isNull, reason: bad);
+    }
+  });
+}

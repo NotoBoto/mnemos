@@ -14,6 +14,9 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../providers.dart';
 import '../shell/destinations.dart';
+import '../lock/app_lock.dart' show LockKind;
+import '../lock/app_lock_screen.dart';
+import '../lock/lock_providers.dart';
 import 'first_run.dart';
 import 'first_run_providers.dart';
 import 'key_printer.dart';
@@ -83,8 +86,9 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
       setting: 'first_run_mirror',
       title: (l) => l.frMirrorTitle,
       text: (l) => l.frMirrorText,
-      next: w.done,
+      next: w.toProtect,
     ),
+    FirstRunStage.protect => _Protect(w),
   };
 }
 
@@ -104,6 +108,26 @@ class _Frame extends StatelessWidget {
         w.stage.index < FirstRunStage.working.index &&
         !w.busy;
     final problem = w.problem;
+    // The system «Назад» goes one step back (dispatcher 16.12.2026); on
+    // the first step it is the system's. A route that cannot pop tells
+    // Android 16's predictive back that the app handles it.
+    return PopScope(
+      canPop: w.stage == FirstRunStage.welcome,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (w.back() == WizardBack.confirmLeave) _confirmLeave(context, w);
+      },
+      child: _scaffold(context, l, w, canLeave, problem),
+    );
+  }
+
+  Widget _scaffold(
+    BuildContext context,
+    MnemosL10n l,
+    FirstRun w,
+    bool canLeave,
+    FirstRunProblem? problem,
+  ) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Mnemos'),
@@ -945,6 +969,54 @@ class _Question extends ConsumerWidget {
               key: const ValueKey('fr-yes'),
               onPressed: () => answer('yes'),
               child: Text(l.frYes),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// «Защитите приложение» (requirements 8.4): a PIN or app password now,
+/// or later in the settings.
+class _Protect extends ConsumerWidget {
+  const _Protect(this.w);
+  final FirstRun w;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = MnemosL10n.of(context);
+    final lock = ref.watch(appLockProvider).value;
+    Future<void> set(LockKind kind) async {
+      if (lock == null) return;
+      if (await setLockSecret(context, lock, kind)) w.done();
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _title(context, l.frProtectTitle),
+        Text(l.frProtectText),
+        const SizedBox(height: 24),
+        Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            TextButton(
+              key: const ValueKey('fr-protect-skip'),
+              onPressed: w.done,
+              child: Text(l.frProtectSkip),
+            ),
+            OutlinedButton(
+              key: const ValueKey('fr-protect-password'),
+              onPressed: lock == null ? null : () => set(LockKind.password),
+              child: Text(l.alSetPassword),
+            ),
+            FilledButton(
+              key: const ValueKey('fr-protect-pin'),
+              onPressed: lock == null ? null : () => set(LockKind.pin),
+              child: Text(l.alSetPin),
             ),
           ],
         ),

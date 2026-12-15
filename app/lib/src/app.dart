@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import 'app_shortcuts.dart';
+import 'lock/lock_providers.dart';
+import 'lock/lock_screen.dart';
 import 'navigation_history.dart';
 import 'providers.dart';
 import 'router.dart';
@@ -107,17 +109,21 @@ class MnemosApp extends ConsumerWidget {
               textScaler: _ScaledTextScaler(mq.textScaler, scale),
               disableAnimations: mq.disableAnimations || !animations,
             ),
-            child: MouseBackForward(
-              history: ref.read(navigationHistoryProvider),
-              enabled:
-                  platform.isDesktop &&
-                  store.value('mouse_back_forward') == true,
-              child: _AppActions(
-                router: router,
-                child: PhysicalShortcuts(
-                  platform: platform,
-                  bindings: appBindings,
-                  child: child!,
+            // The lock sits above the shortcuts and the mouse buttons:
+            // while locked they do not reach the hidden app.
+            child: LockGate(
+              child: MouseBackForward(
+                history: ref.read(navigationHistoryProvider),
+                enabled:
+                    platform.isDesktop &&
+                    store.value('mouse_back_forward') == true,
+                child: _AppActions(
+                  router: router,
+                  child: PhysicalShortcuts(
+                    platform: platform,
+                    bindings: appBindings,
+                    child: child!,
+                  ),
                 ),
               ),
             ),
@@ -165,6 +171,9 @@ class _AppActions extends ConsumerWidget {
       ),
       OpenSettingsIntent: CallbackAction<OpenSettingsIntent>(
         onInvoke: (_) => router.go('/more/settings'),
+      ),
+      LockAppIntent: CallbackAction<LockAppIntent>(
+        onInvoke: (_) => ref.read(appLockProvider).value?.lock(),
       ),
       SearchIntent: CallbackAction<SearchIntent>(
         onInvoke: (_) => ref.read(searchFocusProvider).current?.requestFocus(),

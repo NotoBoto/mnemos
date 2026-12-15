@@ -1,0 +1,183 @@
+// The lock over the app: the lock screen hides it, Ctrl+L locks, the
+// settings screen sets a PIN, wiping is turned on only with the PIN.
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mnemos/src/app.dart';
+import 'package:mnemos/src/core/core_providers.dart';
+import 'package:mnemos/src/core/key_vault.dart';
+import 'package:mnemos/src/core/profiles.dart';
+import 'package:mnemos/src/lock/app_lock.dart';
+import 'package:mnemos/src/lock/lock_providers.dart';
+import 'package:mnemos/src/shell/shell.dart';
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+import 'package:sodium/sodium_sumo.dart';
+
+import '../support.dart';
+import 'fake_hasher.dart';
+
+void main() {
+  late CryptoPrimitives crypto;
+  setUpAll(() async {
+    crypto = CryptoPrimitives(await SodiumSumoInit.init());
+  });
+
+  final record = ProfileRecord(
+    id: 'p-0000000a',
+    name: 'Mnemos',
+    chatId: -1,
+    storageId: Uint8List(16),
+    deviceId: Uint8List(16),
+  );
+
+  Uint8List b(String s) => Uint8List.fromList(utf8.encode(s));
+
+  Future<({MemoryKeyVault vault, SettingsStore store})> pump(
+    WidgetTester tester, {
+    String? pin,
+  }) async {
+    final vault = MemoryKeyVault();
+    if (pin != null) {
+      final lock = AppLock(
+        vault: vault,
+        hasher: FakeHasher(),
+        random: crypto.randomBytes,
+      );
+      await lock.load();
+      await lock.setSecret(LockKind.pin, b(pin));
+    }
+    final store = await pumpApp(
+      tester,
+      size: desktop,
+      platform: UiPlatform.windows,
+      vault: vault,
+      profiles: MemoryProfilesFile(ProfileList([record], defaultId: record.id)),
+      overrides: [
+        cryptoProvider.overrideWith((ref) async => crypto),
+        lockHasherProvider.overrideWith((ref) async => FakeHasher()),
+      ],
+    );
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pumpAndSettle();
+    }
+    return (vault: vault, store: store);
+  }
+
+  GoRouter router(WidgetTester tester) =>
+      ProviderScope.containerOf(tester.element(find.byType(MnemosApp)))
+          .read(routerProvider);
+
+  AppLock lockOf(WidgetTester tester) =>
+      ProviderScope.containerOf(tester.element(find.byType(MnemosApp)))
+          .read(appLockProvider)
+          .requireValue;
+
+  Future<void> settle(WidgetTester tester) async {
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pumpAndSettle();
+    }
+  }
+
+  testWidgets('a set lock: the app starts hidden behind the lock screen; a '
+      'wrong PIN is counted; the right one opens; Ctrl+L locks again', (
+    tester,
+  ) async {
+    await pump(tester, pin: '246810');
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    expect(find.byKey(const ValueKey('lock-screen')), findsOneWidget);
+    // The app is there but offstage: not hit-testable, not in semantics.
+    expect(find.byType(AppShell), findsNothing);
+    expect(find.byType(AppShell, skipOffstage: false), findsOneWidget);
+
+    await tester.enterText(find.byKey(const ValueKey('lock-field')), '111111');
+    await tester.tap(find.byKey(const ValueKey('lock-unlock')));
+    await settle(tester);
+    expect(find.text(l.lkWrong(1)), findsOneWidget);
+    expect(find.byKey(const ValueKey('lock-screen')), findsOneWidget);
+
+    await tester.enterText(find.byKey(const ValueKey('lock-field')), '246810');
+    await tester.tap(find.byKey(const ValueKey('lock-unlock')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('lock-screen')), findsNothing);
+    expect(find.byType(AppShell), findsOneWidget);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(
+      const LogicalKeyboardKey(0x0434), // «д» on the L key
+      physicalKey: PhysicalKeyboardKey.keyL,
+      platform: 'ios',
+    );
+    await tester.sendKeyUpEvent(
+      const LogicalKeyboardKey(0x0434),
+      physicalKey: PhysicalKeyboardKey.keyL,
+      platform: 'ios',
+    );
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('lock-screen')), findsOneWidget);
+  });
+
+  testWidgets('the settings screen sets a PIN; wiping after wrong tries is '
+      'turned on only after a warning and the PIN', (tester) async {
+    final env = await pump(tester);
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    expect(find.byKey(const ValueKey('lock-screen')), findsNothing);
+
+    // Wiping without a lock: refused with a line.
+    router(tester).go('/more/settings/security');
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('setting-wipe_after_failures')));
+    await settle(tester);
+    expect(find.text(l.wpNeedsLock), findsOneWidget);
+    expect(env.store.value('wipe_after_failures'), isFalse);
+
+    router(tester).go('/more/settings/app-lock');
+    await settle(tester);
+    expect(find.text(l.alOff), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('al-set-pin')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('ns-a')), '123456');
+    await tester.enterText(find.byKey(const ValueKey('ns-b')), '123457');
+    await tester.pump();
+    expect(find.text(l.alMismatch), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('ns-b')), '123456');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('ns-ok')));
+    await settle(tester);
+    expect(find.text(l.alOnPin), findsOneWidget);
+    expect(env.vault.values.keys, contains(AppLock.hashName));
+
+    router(tester).go('/more/settings/security');
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('setting-wipe_after_failures')));
+    await settle(tester);
+    expect(find.text(l.wpTitle), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('wipe-secret')), '000000');
+    await tester.tap(find.byKey(const ValueKey('wipe-confirm')));
+    await settle(tester);
+    expect(find.text(l.wpWrong), findsOneWidget);
+    expect(env.store.value('wipe_after_failures'), isFalse);
+    await tester.enterText(find.byKey(const ValueKey('wipe-secret')), '123456');
+    await tester.tap(find.byKey(const ValueKey('wipe-confirm')));
+    await settle(tester);
+    expect(env.store.value('wipe_after_failures'), isTrue);
+    expect(lockOf(tester).wipeArmed, isTrue);
+
+    // Off at once, without asking.
+    await tester.tap(find.byKey(const ValueKey('setting-wipe_after_failures')));
+    await settle(tester);
+    expect(env.store.value('wipe_after_failures'), isFalse);
+    expect(lockOf(tester).wipeArmed, isFalse);
+  });
+}

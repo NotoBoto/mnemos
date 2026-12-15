@@ -1,0 +1,344 @@
+// «Замок приложения» (category «Безопасность»): set, change or turn off
+// the PIN or app password; lock now. Also the dialog that asks for a new
+// secret, shared with the first-run step «Защитите приложение».
+
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+
+import '../providers.dart';
+import 'app_lock.dart';
+import 'lock_providers.dart';
+
+class AppLockScreen extends ConsumerWidget {
+  const AppLockScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = MnemosL10n.of(context);
+    final async = ref.watch(appLockProvider);
+    return Scaffold(
+      appBar: AppBar(title: Text(l.sAppLock)),
+      body: switch (async) {
+        AsyncData(value: final lock) => ListenableBuilder(
+          listenable: lock,
+          builder: (context, _) => _body(context, ref, l, lock),
+        ),
+        _ => const Center(child: CircularProgressIndicator()),
+      },
+    );
+  }
+
+  Widget _body(
+    BuildContext context,
+    WidgetRef ref,
+    MnemosL10n l,
+    AppLock lock,
+  ) {
+    final platform = ref.watch(platformProvider);
+    return ListView(
+      children: [
+        ListTile(
+          key: const ValueKey('al-state'),
+          leading: Icon(lock.enabled ? Icons.lock : Icons.lock_open),
+          title: Text(switch (lock.kind) {
+            LockKind.pin => l.alOnPin,
+            LockKind.password => l.alOnPassword,
+            null => l.alOff,
+          }),
+        ),
+        ListTile(
+          key: const ValueKey('al-set-pin'),
+          leading: const Icon(Icons.pin_outlined),
+          title: Text(lock.kind == LockKind.pin ? l.alChange : l.alSetPin),
+          subtitle: Text(l.alPinRule),
+          onTap: () => setLockSecret(context, lock, LockKind.pin),
+        ),
+        ListTile(
+          key: const ValueKey('al-set-password'),
+          leading: const Icon(Icons.password),
+          title: Text(
+            lock.kind == LockKind.password ? l.alChange : l.alSetPassword,
+          ),
+          subtitle: Text(l.alPasswordRule),
+          onTap: () => setLockSecret(context, lock, LockKind.password),
+        ),
+        if (lock.enabled) ...[
+          ListTile(
+            key: const ValueKey('al-lock-now'),
+            leading: const Icon(Icons.lock_clock),
+            title: Text(l.alLockNow),
+            trailing: platform.isDesktop
+                ? Text(
+                    const KeyCombo(
+                      PhysicalKeyboardKey.keyL,
+                      primary: true,
+                    ).label(platform),
+                  )
+                : null,
+            onTap: lock.lock,
+          ),
+          ListTile(
+            key: const ValueKey('al-remove'),
+            leading: const Icon(Icons.no_encryption_outlined),
+            title: Text(l.alRemove),
+            onTap: () async {
+              await lock.disarmWipe();
+              await lock.remove();
+              await ref
+                  .read(settingsStoreProvider)
+                  .set('wipe_after_failures', false);
+            },
+          ),
+        ],
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(l.alBackgroundNote),
+        ),
+      ],
+    );
+  }
+}
+
+/// Asks for a new [kind] secret twice and sets it. True when set.
+Future<bool> setLockSecret(
+  BuildContext context,
+  AppLock lock,
+  LockKind kind,
+) async {
+  final secret = await showDialog<Uint8List>(
+    context: context,
+    builder: (_) => NewSecretDialog(kind: kind),
+  );
+  if (secret == null) return false;
+  await lock.setSecret(kind, secret);
+  return true;
+}
+
+/// A new PIN or app password, typed twice. Pops the UTF-8 bytes.
+class NewSecretDialog extends StatefulWidget {
+  const NewSecretDialog({super.key, required this.kind});
+  final LockKind kind;
+
+  @override
+  State<NewSecretDialog> createState() => _NewSecretDialogState();
+}
+
+class _NewSecretDialogState extends State<NewSecretDialog> {
+  final _a = TextEditingController();
+  final _b = TextEditingController();
+
+  @override
+  void dispose() {
+    _a
+      ..clear()
+      ..dispose();
+    _b
+      ..clear()
+      ..dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final pin = widget.kind == LockKind.pin;
+    final valid = validSecret(widget.kind, _a.text);
+    final same = _a.text == _b.text;
+    InputDecoration deco(String label, {String? error}) => InputDecoration(
+      labelText: label,
+      helperText: label == l.alRepeat
+          ? null
+          : (pin ? l.alPinRule : l.alPasswordRule),
+      errorText: error,
+      border: const OutlineInputBorder(),
+    );
+    TextField field(
+      TextEditingController c,
+      String label,
+      Key key, {
+      String? error,
+    }) => TextField(
+      key: key,
+      controller: c,
+      obscureText: true,
+      autofocus: c == _a,
+      enableSuggestions: false,
+      autocorrect: false,
+      keyboardType: pin ? TextInputType.number : TextInputType.visiblePassword,
+      inputFormatters: pin
+          ? [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(12),
+            ]
+          : null,
+      decoration: deco(label, error: error),
+      onChanged: (_) => setState(() {}),
+    );
+    return AlertDialog(
+      title: Text(pin ? l.alSetPin : l.alSetPassword),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          field(_a, pin ? l.lkPin : l.lkPassword, const ValueKey('ns-a')),
+          const SizedBox(height: 12),
+          field(
+            _b,
+            l.alRepeat,
+            const ValueKey('ns-b'),
+            error: _b.text.isNotEmpty && !same ? l.alMismatch : null,
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(l.cancel),
+        ),
+        FilledButton(
+          key: const ValueKey('ns-ok'),
+          onPressed: valid && same
+              ? () {
+                  final bytes = Uint8List.fromList(utf8.encode(_a.text));
+                  _a.clear();
+                  _b.clear();
+                  Navigator.pop(context, bytes);
+                }
+              : null,
+          child: Text(l.frNext),
+        ),
+      ],
+    );
+  }
+}
+
+/// «Стирать данные после N неверных попыток»: off at once; on only with
+/// a warning and the lock's secret (dispatcher's conditions 16.12.2026).
+Future<void> editWipeSetting(BuildContext context) async {
+  final l = MnemosL10n.of(context);
+  final container = ProviderScope.containerOf(context);
+  final store = container.read(settingsStoreProvider);
+  final lock = await container.read(appLockProvider.future);
+  if (store.value('wipe_after_failures') == true || lock.wipeArmed) {
+    await lock.disarmWipe();
+    await store.set('wipe_after_failures', false);
+    return;
+  }
+  if (!context.mounted) return;
+  if (!lock.enabled) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(l.wpNeedsLock)));
+    return;
+  }
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (_) => _WipeConfirmDialog(
+      lock: lock,
+      attempts: store.value('wipe_attempts')! as int,
+    ),
+  );
+  if (ok == true) await store.set('wipe_after_failures', true);
+}
+
+class _WipeConfirmDialog extends StatefulWidget {
+  const _WipeConfirmDialog({required this.lock, required this.attempts});
+  final AppLock lock;
+  final int attempts;
+
+  @override
+  State<_WipeConfirmDialog> createState() => _WipeConfirmDialogState();
+}
+
+class _WipeConfirmDialogState extends State<_WipeConfirmDialog> {
+  final _field = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _field
+      ..clear()
+      ..dispose();
+    super.dispose();
+  }
+
+  Future<void> _confirm() async {
+    final l = MnemosL10n.of(context);
+    if (_field.text.isEmpty || _busy) return;
+    final secret = Uint8List.fromList(utf8.encode(_field.text));
+    _field.clear();
+    setState(() => _busy = true);
+    final ok = await widget.lock.armWipe(secret);
+    if (!mounted) return;
+    if (ok) {
+      Navigator.pop(context, true);
+    } else {
+      setState(() {
+        _busy = false;
+        _error = l.wpWrong;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final pin = widget.lock.kind == LockKind.pin;
+    return AlertDialog(
+      icon: Icon(
+        Icons.warning_amber,
+        color: Theme.of(context).colorScheme.error,
+      ),
+      title: Text(l.wpTitle),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(l.wpBody(widget.attempts)),
+            const SizedBox(height: 16),
+            Text(l.wpConfirm),
+            const SizedBox(height: 8),
+            TextField(
+              key: const ValueKey('wipe-secret'),
+              controller: _field,
+              obscureText: true,
+              enabled: !_busy,
+              enableSuggestions: false,
+              autocorrect: false,
+              keyboardType: pin
+                  ? TextInputType.number
+                  : TextInputType.visiblePassword,
+              decoration: InputDecoration(
+                labelText: pin ? l.lkPin : l.lkPassword,
+                errorText: _error,
+                border: const OutlineInputBorder(),
+              ),
+              onSubmitted: (_) => _confirm(),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.pop(context, false),
+          child: Text(l.cancel),
+        ),
+        FilledButton(
+          key: const ValueKey('wipe-confirm'),
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(context).colorScheme.error,
+            foregroundColor: Theme.of(context).colorScheme.onError,
+          ),
+          onPressed: _busy ? null : _confirm,
+          child: Text(_busy ? l.lkChecking : l.wpTurnOn),
+        ),
+      ],
+    );
+  }
+}

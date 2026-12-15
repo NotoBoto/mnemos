@@ -225,6 +225,13 @@ void main() {
     await tap(const ValueKey('fr-yes'));
     expect(find.text(l.frMirrorTitle), findsOneWidget);
     await tap(const ValueKey('fr-later'));
+    expect(find.text(l.frProtectTitle), findsOneWidget);
+    // The system «Назад» goes one step back inside the wizard.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text(l.frMirrorTitle), findsOneWidget);
+    await tap(const ValueKey('fr-later'));
+    await tap(const ValueKey('fr-protect-skip'));
     expect(find.byType(FirstRunScreen), findsNothing);
     for (var i = 0; i < 40 && opener.opened.isEmpty; i++) {
       await tester.runAsync(
