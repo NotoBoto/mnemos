@@ -9,6 +9,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import '../sync/engine.dart' show ChannelMessage;
+import 'account_status.dart';
 import 'channel_backend.dart';
 import 'channel_errors.dart';
 import 'storage_channel.dart';
@@ -22,7 +23,8 @@ final class _Fault {
   int times;
 }
 
-class InMemoryChannelBackend implements ChannelBackend, AccountSessions {
+class InMemoryChannelBackend
+    implements ChannelBackend, AccountSessions, AccountStatusSource {
   InMemoryChannelBackend({Random? random, this.chatId = -1001})
     : rnd = random ?? Random(1);
 
@@ -142,12 +144,88 @@ class InMemoryChannelBackend implements ChannelBackend, AccountSessions {
     pinned: pinned.contains(m.id),
   );
 
+  // ------------------------------------------- account state (SYNC-13-c)
+
+  /// Operations Telegram refuses to a restricted account: every write.
+  static const writeOps = {
+    'sendText',
+    'sendPart',
+    'sendDocument',
+    'replaceDocument',
+    'editCaption',
+    'pin',
+    'delete',
+    'copy',
+    'invite',
+  };
+
+  /// The account restriction in force (null: none). Shared by [reopen].
+  RestrictionKind? restriction;
+
+  /// The account was deleted or the session ended: every request fails.
+  bool accountGone = false;
+  bool sessionEnded = false;
+
+  final StreamController<AccountSignal> _signals = StreamController.broadcast(
+    sync: true,
+  );
+
+  @override
+  Stream<AccountSignal> get accountSignals => _signals.stream;
+
+  /// Telegram restricts the account: writes fail with [AccountRestricted],
+  /// reads go on. With [signal] (a freeze) the client is also told so
+  /// without a request, as TDLib does with `updateFreezeState`.
+  void restrict(
+    RestrictionKind kind, {
+    bool signal = false,
+    String? appealLink,
+  }) {
+    restriction = kind;
+    if (signal) {
+      _signals.add(
+        AccountSignal(
+          kind == RestrictionKind.frozen
+              ? AccountStatus.frozen
+              : AccountStatus.spam,
+          appealLink: appealLink,
+        ),
+      );
+    }
+  }
+
+  /// Telegram lifts the restriction; with [signal], says so on its own
+  /// (a lifted freeze).
+  void lift({bool signal = false}) {
+    restriction = null;
+    if (signal) _signals.add(const AccountSignal(AccountStatus.ok));
+  }
+
+  /// The session is closed or revoked (signalled, like TDLib's
+  /// `authorizationStateLoggingOut`).
+  void endSession() {
+    sessionEnded = true;
+    _signals.add(const AccountSignal(AccountStatus.sessionEnded));
+  }
+
+  /// The account is banned or deleted.
+  void deleteAccount() => accountGone = true;
+
   /// Latency, connection and scripted faults of one request.
   Future<void> _request(String op) async {
     calls[op] = (calls[op] ?? 0) + 1;
     if (_closed) throw const ChannelError(0, 'closed');
     if (latency > Duration.zero) await sleep(latency);
     if (!online) throw const NetworkError('offline');
+    if (accountGone) throw const AccountGone('USER_DEACTIVATED_BAN');
+    if (sessionEnded) throw const SessionEnded('AUTH_KEY_UNREGISTERED');
+    final r = restriction;
+    if (r != null && writeOps.contains(op)) {
+      throw AccountRestricted(
+        r,
+        r == RestrictionKind.spam ? 'USER_RESTRICTED' : 'FROZEN_METHOD_INVALID',
+      );
+    }
     for (final f in _faults) {
       if (f.op == null || f.op == op) {
         if (--f.times <= 0) _faults.remove(f);
@@ -393,6 +471,7 @@ class InMemoryChannelBackend implements ChannelBackend, AccountSessions {
   Future<void> close() async {
     _closed = true;
     await _new.close();
+    await _signals.close();
   }
 
   /// Opens the channel again after [close] (a new client in the same
@@ -400,7 +479,9 @@ class InMemoryChannelBackend implements ChannelBackend, AccountSessions {
   InMemoryChannelBackend reopen() {
     final b = InMemoryChannelBackend(random: rnd, chatId: chatId)
       ..clock = clock
-      ..lastId = lastId;
+      ..lastId = lastId
+      ..restriction = restriction
+      ..accountGone = accountGone;
     b.messages.addAll(messages);
     b.documents.addAll(documents);
     b.pinned.addAll(pinned);

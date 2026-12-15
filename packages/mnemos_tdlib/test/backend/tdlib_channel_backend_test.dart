@@ -140,6 +140,143 @@ void main() {
     expect(backend.tempDir.listSync(), isEmpty);
   });
 
+  group('SYNC-13-c: account problems (MNEMOS_REQUIREMENTS.md 3.9)', () {
+    test('errors: spam restriction, freeze, gone account, ended session; '
+        'checked before FLOOD_WAIT; the message keeps only the code', () {
+      ChannelException of(int code, String m) =>
+          channelErrorOf(TdError(code, m, 'sendMessage'));
+      expect(
+        of(403, 'USER_RESTRICTED'),
+        isA<AccountRestricted>()
+            .having((e) => e.kind, 'kind', RestrictionKind.spam)
+            .having((e) => e.retryable, 'retryable', false),
+      );
+      expect(
+        of(400, 'PEER_FLOOD'),
+        isA<AccountRestricted>().having(
+          (e) => e.kind,
+          'kind',
+          RestrictionKind.spam,
+        ),
+      );
+      for (final m in [
+        'FROZEN_METHOD_INVALID',
+        'FROZEN_PARTICIPANT_MISSING',
+        'Some FROZEN_NEW_THING happened',
+      ]) {
+        expect(
+          of(420, m),
+          isA<AccountRestricted>().having(
+            (e) => e.kind,
+            'kind',
+            RestrictionKind.frozen,
+          ),
+          reason: m,
+        );
+      }
+      expect(of(401, 'USER_DEACTIVATED_BAN'), isA<AccountGone>());
+      expect(of(401, 'USER_DEACTIVATED'), isA<AccountGone>());
+      expect(of(400, 'PHONE_NUMBER_BANNED'), isA<AccountGone>());
+      expect(of(401, 'AUTH_KEY_UNREGISTERED'), isA<SessionEnded>());
+      expect(of(401, 'SESSION_REVOKED'), isA<SessionEnded>());
+      expect(of(401, 'Unauthorized'), isA<SessionEnded>());
+      // Not account problems.
+      expect(of(429, 'FLOOD_WAIT_7'), isA<FloodWait>());
+      expect(of(400, 'MEDIA_EMPTY'), isA<ChannelError>());
+      // Only the code goes into the exception, not the rest of the text.
+      final e = of(403, r'USER_RESTRICTED for C:\Users\alice\a.jpg');
+      expect(e.message, isNot(contains('alice')));
+    });
+
+    test(
+      'a refused send and a refused request become account problems',
+      () async {
+        tg.sendFailures['a.bin'] = {'code': 403, 'message': 'USER_RESTRICTED'};
+        await expectLater(
+          backend.sendDocument('a.bin', bytes(3)),
+          throwsA(isA<AccountRestricted>()),
+        );
+        tg.faults['getChat'] = [
+          {'code': 401, 'message': 'SESSION_REVOKED'},
+        ];
+        await expectLater(backend.topMessageId(), throwsA(isA<SessionEnded>()));
+        expect(backend.tempDir.listSync(), isEmpty);
+      },
+    );
+
+    test('updateFreezeState: frozen with the appeal link, then lifted; one '
+        'reported before the backend opened is not missed', () async {
+      final got = <AccountSignal>[];
+      final sub = backend.accountSignals.listen(got.add);
+      await Future<void>.delayed(Duration.zero);
+      tg.push({
+        '@type': 'updateFreezeState',
+        'is_frozen': true,
+        'freezing_date': 1,
+        'deletion_date': 2,
+        'appeal_link': 'https://t.me/spambot?start=appeal',
+      });
+      await Future<void>.delayed(Duration.zero);
+      tg.push({
+        '@type': 'updateFreezeState',
+        'is_frozen': false,
+        'freezing_date': 0,
+        'deletion_date': 0,
+        'appeal_link': '',
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(got.map((s) => s.status), [
+        AccountStatus.frozen,
+        AccountStatus.ok,
+      ]);
+      expect(got.first.appealLink, 'https://t.me/spambot?start=appeal');
+      expect(got.last.appealLink, isNull);
+      await sub.cancel();
+
+      // Frozen again, before a second backend on the same client exists.
+      tg.push({'@type': 'updateFreezeState', 'is_frozen': true});
+      await Future<void>.delayed(Duration.zero);
+      final second = TdlibChannelBackend(
+        client,
+        chatId: tg.chatId,
+        tempDir: backend.tempDir,
+        ownsClient: false,
+      );
+      final early = await second.accountSignals.first;
+      expect(early.status, AccountStatus.frozen);
+      expect(early.appealLink, isNull);
+      await second.close();
+    });
+
+    test(
+      'a session that logs out is reported; closing the backend is not',
+      () async {
+        final got = <AccountSignal>[];
+        final sub = backend.accountSignals.listen(got.add);
+        await Future<void>.delayed(Duration.zero);
+        tg.push({
+          '@type': 'updateAuthorizationState',
+          'authorization_state': {'@type': 'authorizationStateLoggingOut'},
+        });
+        await Future<void>.delayed(Duration.zero);
+        expect(got.single.status, AccountStatus.sessionEnded);
+        await sub.cancel();
+        expect(
+          TdlibChannelBackend.sessionEndedBy({
+            '@type': 'authorizationStateClosed',
+          }),
+          isFalse,
+        );
+        expect(
+          TdlibChannelBackend.sessionEndedBy({
+            '@type': 'authorizationStateReady',
+          }),
+          isFalse,
+        );
+      },
+    );
+  });
+
   test('missing messages are ChannelNotFound', () async {
     await expectLater(
       backend.documentSize(42),

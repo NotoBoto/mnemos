@@ -499,6 +499,70 @@ void main() {
     expect(slept.first, const Duration(seconds: 10));
   });
 
+  test('requirements 3.9: 2 parallel transfers by default, never more than '
+      '4 whatever the setting; gentle mode: one', () async {
+    expect(const TransferPolicy().parallel, 2);
+    expect(const TransferPolicy(maxParallel: 4).parallel, 4);
+    expect(const TransferPolicy(maxParallel: 10).parallel, 4);
+    expect(const TransferPolicy(maxParallel: 0).parallel, 1);
+    expect(const TransferPolicy(maxParallel: 4, gentle: true).parallel, 1);
+
+    final s = scheduler(policy: const TransferPolicy(maxParallel: 10));
+    var running = 0, peak = 0;
+    final gate = Completer<void>();
+    final fs = [
+      for (var i = 0; i < 8; i++)
+        s.run(TransferPriority.interactive, () async {
+          running++;
+          if (running > peak) peak = running;
+          await gate.future;
+          running--;
+        }),
+    ];
+    await Future<void>.delayed(Duration.zero);
+    expect(peak, 4);
+    // A new setting applies on the fly.
+    s.setPolicy(const TransferPolicy(maxParallel: 1));
+    gate.complete();
+    await Future.wait(fs);
+    expect(peak, 4);
+  });
+
+  test('speed limits from the settings hold for the whole profile', () async {
+    final slept = <Duration>[];
+    final s = scheduler(
+      slept: slept,
+      policy: const TransferPolicy(
+        uploadBytesPerSecond: 125000, // 1 Mbit/s
+        downloadBytesPerSecond: 250000,
+      ),
+    );
+    final start = clockMs;
+    await s.pace(upload: true, bytes: 250000);
+    await s.pace(upload: true, bytes: 125000);
+    expect(clockMs - start, 3000); // 375 000 bytes at 125 000 B/s
+    await s.pace(upload: false, bytes: 500000);
+    expect(slept.last, const Duration(seconds: 2));
+    // No limit: no wait.
+    slept.clear();
+    s.setPolicy(const TransferPolicy());
+    await s.pace(upload: true, bytes: 1 << 30);
+    expect(slept, isEmpty);
+
+    // Through a real upload: 3 parts' worth of bytes take their time.
+    final t = transfers(
+      a,
+      s: scheduler(
+        slept: slept,
+        policy: const TransferPolicy(uploadBytesPerSecond: 100000),
+      ),
+    );
+    files['p'] = MemorySource(file(300000, 9));
+    final before = clockMs;
+    await t.runUpload(t.enqueueUpload(assetKey: 'p', name: 'p'));
+    expect(clockMs - before, greaterThanOrEqualTo(3000));
+  });
+
   test('traffic is counted by network type', () async {
     final s = scheduler()..setNetwork(NetworkType.mobile);
     files['t'] = MemorySource(file(50000, 10));

@@ -218,8 +218,9 @@ final class FileTransfers {
   /// Runs every queued transfer the network allows now (uploads first,
   /// through the scheduler); a backup task held for Wi-Fi stays queued and
   /// is not waited for. Returns how many finished; a task that fails stays
-  /// queued.
-  Future<int> runAll() async {
+  /// queued. Without [uploads] only downloads run (SYNC-13-c: the account
+  /// holds writes).
+  Future<int> runAll({bool uploads = true}) async {
     bool allowedNow(String table, int id) {
       final item = _item(table, id);
       return item != null &&
@@ -227,9 +228,10 @@ final class FileTransfers {
     }
 
     final futures = <Future<bool>>[
-      for (final id in pendingUploads())
-        if (allowedNow('upload_queue', id))
-          _guard(() async => (await runUpload(id)) != null),
+      if (uploads)
+        for (final id in pendingUploads())
+          if (allowedNow('upload_queue', id))
+            _guard(() async => (await runUpload(id)) != null),
       for (final id in pendingDownloads())
         if (allowedNow('download_queue', id)) _guard(() => runDownload(id)),
     ];
@@ -238,6 +240,21 @@ final class FileTransfers {
       if (ok) n++;
     }
     return n;
+  }
+
+  /// SYNC-13-c: runs the first upload the network allows now, alone (the
+  /// probe of a restricted account). Returns whether it finished; a
+  /// refused upload stays queued with the parts it sent.
+  Future<bool> runProbeUpload() async {
+    for (final id in pendingUploads()) {
+      final item = _item('upload_queue', id);
+      if (item == null) continue;
+      if (!scheduler.allowed(TransferPriority.values[item['prio']! as int])) {
+        continue;
+      }
+      return _guard(() async => (await runUpload(id)) != null);
+    }
+    return false;
   }
 
   Future<bool> _guard(Future<bool> Function() f) async {
@@ -480,6 +497,7 @@ final class FileTransfers {
         _save('upload_queue', id, item);
         _traffic(upload: true, bytes: layout.partLength(p));
         onProgress?.call(_info(id, true, item));
+        await scheduler.pace(upload: true, bytes: layout.partLength(p));
       }
       cid = tee != null ? await tee.finish() : cid;
     } finally {
@@ -819,11 +837,13 @@ final class FileTransfers {
           b.add(c);
         }
         await sink.write(pos, b.takeBytes());
-        _traffic(upload: false, bytes: end - pos);
+        final got = end - pos;
+        _traffic(upload: false, bytes: got);
         pos = end;
         item['written'] = pos;
         _save('download_queue', id, item);
         onProgress?.call(_info(id, false, item));
+        await scheduler.pace(upload: false, bytes: got);
       }
       await reader.verifyTail();
       // CRYPTO-5.3-c (review B2): every part against its part_hash before

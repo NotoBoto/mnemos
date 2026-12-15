@@ -27,9 +27,15 @@ final class TransferPolicy {
     this.maintenanceWifiOnly = true,
     this.networkRetries = 5,
     this.retryBase = const Duration(seconds: 2),
+    this.uploadBytesPerSecond = 0,
+    this.downloadBytesPerSecond = 0,
   });
 
-  /// Parallel transfers of the profile (setting).
+  /// The safe ceiling of parallel transfers whatever the setting says
+  /// (MNEMOS_REQUIREMENTS.md 3.9: 2 by default, at most 4).
+  static const maxParallelCeiling = 4;
+
+  /// Parallel transfers of the profile (setting), 1..[maxParallelCeiling].
   final int maxParallel;
 
   /// Gentle mode (stage 1): one transfer and a pause between requests.
@@ -46,7 +52,13 @@ final class TransferPolicy {
   final int networkRetries;
   final Duration retryBase;
 
-  int get parallel => gentle ? 1 : (maxParallel < 1 ? 1 : maxParallel);
+  /// Speed limits of the whole profile (settings «Лимит скорости»), bytes
+  /// per second; 0 = none.
+  final int uploadBytesPerSecond;
+  final int downloadBytesPerSecond;
+
+  int get parallel =>
+      gentle ? 1 : maxParallel.clamp(1, maxParallelCeiling).toInt();
 }
 
 final class _Waiter {
@@ -101,6 +113,39 @@ final class TransferScheduler {
     TransferPriority.backup => !policy.backupWifiOnly || unmetered,
     TransferPriority.maintenance => !policy.maintenanceWifiOnly || unmetered,
   };
+
+  /// New settings on the fly; tasks waiting for a slot may start now.
+  void setPolicy(TransferPolicy p) {
+    policy = p;
+    _pump();
+  }
+
+  /// End of the time the bytes sent (received) so far need at the speed
+  /// limit (ms), shared by every task of the profile.
+  int _upPaceMs = 0;
+  int _downPaceMs = 0;
+
+  /// After [bytes] went out ([upload]) or came in: waits, inside the
+  /// active task, until the average speed of the profile is back under
+  /// the limit (no-op without one). Never faster than the limit; it may
+  /// be slightly slower.
+  Future<void> pace({required bool upload, required int bytes}) async {
+    final rate = upload
+        ? policy.uploadBytesPerSecond
+        : policy.downloadBytesPerSecond;
+    if (rate <= 0 || bytes <= 0) return;
+    final now = nowMs();
+    var from = upload ? _upPaceMs : _downPaceMs;
+    if (from < now) from = now;
+    final until = from + (bytes * 1000 + rate - 1) ~/ rate;
+    if (upload) {
+      _upPaceMs = until;
+    } else {
+      _downPaceMs = until;
+    }
+    final wait = until - now;
+    if (wait > 0) await sleep(Duration(milliseconds: wait));
+  }
 
   int get running => _running;
   int get waiting => _waiting.length;

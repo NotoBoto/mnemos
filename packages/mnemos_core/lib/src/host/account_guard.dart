@@ -1,0 +1,297 @@
+/// Account restrictions of one profile (SYNC-13-c; MNEMOS_REQUIREMENTS.md
+/// 3.9; docs/ARCHITECTURE.md, section 4).
+///
+/// The profile talks to its backend only through [AccountGuard]. While
+/// Telegram restricts the account, writes are refused on the device,
+/// without a request; reads go on. One write is let through as a probe
+/// at most once per [AccountGuard.recheck], and only when the profile
+/// would write anyway: the guard has no timers of its own (INVARIANTS.md
+/// #31, #32).
+library;
+
+import 'dart:async';
+import 'dart:typed_data';
+
+import '../backend/account_status.dart';
+import '../backend/channel_backend.dart';
+import '../backend/channel_errors.dart';
+import '../backend/storage_channel.dart';
+
+/// Default of `restriction_recheck_hours` (requirements, section 9,
+/// category 7).
+const defaultRestrictionRecheck = Duration(hours: 6);
+
+final class AccountGuard implements ChannelBackend {
+  AccountGuard(
+    this.inner, {
+    required this.nowMs,
+    this.recheck = defaultRestrictionRecheck,
+  });
+
+  final ChannelBackend inner;
+  final int Function() nowMs;
+
+  /// How long after the last probe the next one may go (setting
+  /// `restriction_recheck_hours`).
+  Duration recheck;
+
+  /// Called after [status] changed (with the status before), and after a
+  /// probe time was stored ([onSaved]): the profile stores [toMap] locally.
+  void Function(AccountStatus before)? onChanged;
+  void Function()? onSaved;
+
+  AccountStatus _status = AccountStatus.ok;
+  String? _appealLink;
+  int _probeAtMs = 0;
+  bool _probing = false;
+  StreamSubscription<AccountSignal>? _signals;
+
+  AccountStatus get status => _status;
+
+  /// Link of the appeal Telegram gave with a freeze (shown, never logged).
+  String? get appealLink => _appealLink;
+
+  /// When the restriction was seen or last probed (ms), 0 when never.
+  int get probeAtMs => _probeAtMs;
+
+  /// A probe may go now: the account is restricted, nothing is probing
+  /// and [recheck] has passed since the last one.
+  bool get probeDue =>
+      _status.restricted &&
+      !_probing &&
+      nowMs() - _probeAtMs >= recheck.inMilliseconds;
+
+  /// A write may be tried now: the account is fine, or a probe is due.
+  bool get mayWrite => _status == AccountStatus.ok || probeDue;
+
+  /// The error a write refused on the device gets.
+  AccountProblem heldError() => switch (_status) {
+    AccountStatus.gone => const AccountGone('held'),
+    AccountStatus.sessionEnded => const SessionEnded('held'),
+    AccountStatus.frozen => const AccountRestricted(
+      RestrictionKind.frozen,
+      'held',
+      true,
+    ),
+    _ => const AccountRestricted(RestrictionKind.spam, 'held', true),
+  };
+
+  // ============================================================ state
+
+  /// The local record (`sync_state`, SYNC-13-c): never in the channel.
+  Map<String, Object?> toMap() => {
+    's': _status.name,
+    'p': _probeAtMs,
+    'l': ?_appealLink,
+  };
+
+  /// Restores [toMap]. A gone account or an ended session is not kept: a
+  /// profile opened again runs on a new session (SYNC-13-c).
+  void restore(Object? saved) {
+    if (saved is! Map) return;
+    final s = AccountStatus.values
+        .where((v) => v.name == saved['s'])
+        .firstOrNull;
+    if (s == null || !s.restricted) return;
+    _status = s;
+    _probeAtMs = (saved['p'] as int?) ?? 0;
+    _appealLink = saved['l'] as String?;
+  }
+
+  /// Starts following the signals of the backend, if it has them.
+  void listen() {
+    final b = inner;
+    if (b is AccountStatusSource && _signals == null) {
+      _signals = (b as AccountStatusSource).accountSignals.listen(
+        _onSignal,
+        onError: (Object _) {},
+      );
+    }
+  }
+
+  void _onSignal(AccountSignal s) {
+    switch (s.status) {
+      case AccountStatus.ok:
+        // Only a lifted freeze is signalled; a spam restriction is lifted
+        // by a probe.
+        if (_status == AccountStatus.frozen) _set(AccountStatus.ok);
+      case AccountStatus.frozen:
+        if (!_status.dead) _set(AccountStatus.frozen, link: s.appealLink);
+      case final other:
+        _set(other);
+    }
+  }
+
+  void _observe(AccountProblem e) {
+    switch (e) {
+      case AccountRestricted(kind: RestrictionKind.frozen):
+        _set(AccountStatus.frozen, link: _appealLink);
+      case AccountRestricted():
+        // A spam answer while frozen does not lift the freeze.
+        if (_status != AccountStatus.frozen) _set(AccountStatus.spam);
+      case AccountGone():
+        _set(AccountStatus.gone);
+      case SessionEnded():
+        _set(AccountStatus.sessionEnded);
+    }
+  }
+
+  void _set(AccountStatus s, {String? link}) {
+    final before = _status;
+    if (s.restricted && !before.restricted) {
+      // The refused request counts as the first probe.
+      _probeAtMs = nowMs();
+    }
+    final newLink = s == AccountStatus.frozen ? link : null;
+    if (s == before && newLink == _appealLink) return;
+    _status = s;
+    _appealLink = newLink;
+    onChanged?.call(before);
+  }
+
+  // ========================================================== requests
+
+  Future<T> _write<T>(Future<T> Function() call) async {
+    if (_status != AccountStatus.ok) {
+      if (!probeDue) throw heldError();
+      // SYNC-13-c: one probe; its time is stored before the request, so a
+      // crash in the middle does not allow another one sooner.
+      _probing = true;
+      final before = _probeAtMs;
+      _probeAtMs = nowMs();
+      onSaved?.call();
+      try {
+        final r = await call();
+        _set(AccountStatus.ok);
+        return r;
+      } on AccountProblem catch (e) {
+        _observe(e);
+        rethrow;
+      } on FloodWait {
+        _probeAtMs = before; // Telegram did not answer the question
+        onSaved?.call();
+        rethrow;
+      } on NetworkError {
+        _probeAtMs = before;
+        onSaved?.call();
+        rethrow;
+      } finally {
+        _probing = false;
+      }
+    }
+    try {
+      return await call();
+    } on AccountProblem catch (e) {
+      _observe(e);
+      rethrow;
+    }
+  }
+
+  Future<T> _read<T>(Future<T> Function() call) async {
+    if (_status.dead) throw heldError();
+    try {
+      return await call();
+    } on AccountProblem catch (e) {
+      _observe(e);
+      rethrow;
+    }
+  }
+
+  // ------------------------------------------------------------ writes
+
+  @override
+  Future<SentMessage> sendText(String text) =>
+      _write(() => inner.sendText(text));
+
+  @override
+  Future<SentMessage> sendPart(
+    String fileName,
+    int length,
+    Stream<List<int>> bytes, {
+    required Future<String> Function() caption,
+  }) => _write(() => inner.sendPart(fileName, length, bytes, caption: caption));
+
+  @override
+  Future<SentMessage> sendDocumentMessage(
+    String fileName,
+    Uint8List bytes, {
+    String? caption,
+  }) => _write(
+    () => inner.sendDocumentMessage(fileName, bytes, caption: caption),
+  );
+
+  @override
+  Future<int> sendDocument(
+    String fileName,
+    Uint8List bytes, {
+    String? caption,
+  }) => _write(() => inner.sendDocument(fileName, bytes, caption: caption));
+
+  @override
+  Future<void> replaceDocument(
+    int msgId,
+    String fileName,
+    Uint8List bytes, {
+    String? caption,
+  }) => _write(
+    () => inner.replaceDocument(msgId, fileName, bytes, caption: caption),
+  );
+
+  @override
+  Future<void> editCaption(int msgId, String caption) =>
+      _write(() => inner.editCaption(msgId, caption));
+
+  @override
+  Future<void> setPinned(int msgId, {required bool pinned}) =>
+      _write(() => inner.setPinned(msgId, pinned: pinned));
+
+  @override
+  Future<void> deleteMessages(List<int> ids) =>
+      _write(() => inner.deleteMessages(ids));
+
+  @override
+  Future<List<int>> copyMessages(List<int> ids, int toChatId) =>
+      _write(() => inner.copyMessages(ids, toChatId));
+
+  @override
+  Future<String> createInviteLink() => _write(inner.createInviteLink);
+
+  // ------------------------------------------------------------- reads
+
+  @override
+  Future<Uint8List> downloadDocument(int msgId) =>
+      _read(() => inner.downloadDocument(msgId));
+
+  @override
+  Future<List<int>> pinnedMessages() => _read(inner.pinnedMessages);
+
+  @override
+  Future<List<ChannelEntry?>> getMessages(List<int> ids) =>
+      _read(() => inner.getMessages(ids));
+
+  @override
+  Future<List<ChannelEntry>> history({
+    int afterId = 0,
+    int limit = StorageChannel.batch,
+  }) => _read(() => inner.history(afterId: afterId, limit: limit));
+
+  @override
+  Future<int> documentSize(int msgId) => _read(() => inner.documentSize(msgId));
+
+  @override
+  Future<Uint8List> readRange(int msgId, int offset, int length) =>
+      _read(() => inner.readRange(msgId, offset, length));
+
+  @override
+  Future<int> topMessageId() => _read(inner.topMessageId);
+
+  @override
+  Stream<ChannelEntry> get newMessages => inner.newMessages;
+
+  @override
+  Future<void> close() async {
+    await _signals?.cancel();
+    _signals = null;
+    await inner.close();
+  }
+}

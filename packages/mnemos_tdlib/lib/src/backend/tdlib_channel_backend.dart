@@ -17,7 +17,8 @@ import 'td_errors.dart';
 /// are taken from a fresh `getMessage` before every read, with one retry on
 /// `FILE_REFERENCE_EXPIRED`. Parts are written to [tempDir] before sending
 /// and removed afterwards (section 5).
-final class TdlibChannelBackend implements ChannelBackend, AccountSessions {
+final class TdlibChannelBackend
+    implements ChannelBackend, AccountSessions, AccountStatusSource {
   TdlibChannelBackend(
     this.client, {
     required this.chatId,
@@ -76,8 +77,62 @@ final class TdlibChannelBackend implements ChannelBackend, AccountSessions {
     if (await tempDir.exists()) await tempDir.delete(recursive: true);
   }
 
+  final _signals = StreamController<AccountSignal>.broadcast();
+
+  /// SYNC-13-c: account state Telegram reports without a request. A
+  /// listener first gets what the client already knows (a freeze reported
+  /// before, a session that is not logged in), then the changes.
+  @override
+  Stream<AccountSignal> get accountSignals async* {
+    final freeze = client.freezeState;
+    if (freeze != null) {
+      final s = freezeSignalOf(freeze);
+      if (s.status != AccountStatus.ok) yield s;
+    }
+    final auth = client.authorizationState;
+    if (auth != null && sessionEndedBy(auth)) {
+      yield const AccountSignal(AccountStatus.sessionEnded);
+    }
+    yield* _signals.stream;
+  }
+
+  /// `updateFreezeState` as a signal; the appeal link goes to the screen
+  /// only (INVARIANTS.md #25).
+  static AccountSignal freezeSignalOf(TdObject u) =>
+      (u['is_frozen'] ?? false) as bool
+      ? AccountSignal(
+          AccountStatus.frozen,
+          appealLink: switch (u['appeal_link']) {
+            final String l when l.isNotEmpty => l,
+            _ => null,
+          },
+        )
+      : const AccountSignal(AccountStatus.ok);
+
+  /// Authorization states that mean the session is over: logging out
+  /// (revoked or ended elsewhere) or asking for a login again. Closing and
+  /// closed alone are also what [close] does, so they do not count.
+  static bool sessionEndedBy(TdObject state) => switch (state['@type']) {
+    'authorizationStateLoggingOut' ||
+    'authorizationStateWaitPhoneNumber' ||
+    'authorizationStateWaitCode' ||
+    'authorizationStateWaitPassword' ||
+    'authorizationStateWaitOtherDeviceConfirmation' ||
+    'authorizationStateWaitRegistration' ||
+    'authorizationStateWaitEmailAddress' ||
+    'authorizationStateWaitEmailCode' => true,
+    _ => false,
+  };
+
   void _onUpdate(TdObject u) {
     switch (u['@type']) {
+      case 'updateFreezeState':
+        if (!_signals.isClosed) _signals.add(freezeSignalOf(u));
+      case 'updateAuthorizationState':
+        if (sessionEndedBy(u['authorization_state'] as TdObject) &&
+            !_signals.isClosed) {
+          _signals.add(const AccountSignal(AccountStatus.sessionEnded));
+        }
       case 'updateNewMessage':
         final m = u['message'] as TdObject;
         // Own sends in flight arrive here with a temporary id: skip them.
@@ -479,6 +534,7 @@ final class TdlibChannelBackend implements ChannelBackend, AccountSessions {
     }
     _sending.clear();
     await _new.close();
+    await _signals.close();
     if (ownsClient) await client.close();
   }
 
