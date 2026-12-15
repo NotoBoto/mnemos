@@ -1357,4 +1357,374 @@ class MnemosL10nRu extends MnemosL10n {
   String accBannerOfProfile(String profile, String title) {
     return '$profile: $title';
   }
+
+  @override
+  String get frNoTelegram =>
+      'В этой сборке нет ключей Telegram, вход невозможен.';
+
+  @override
+  String get frWelcomeTitle => 'Добро пожаловать в Mnemos';
+
+  @override
+  String get frWelcomeText =>
+      'Mnemos хранит ваши файлы и фото в приватном канале вашего аккаунта Telegram, зашифрованными. Ключ есть только у вас: ни Telegram, ни мы не можем их прочитать.';
+
+  @override
+  String get frStart => 'Начать';
+
+  @override
+  String get frNext => 'Далее';
+
+  @override
+  String get frBack => 'Назад';
+
+  @override
+  String get frCancel => 'Прервать';
+
+  @override
+  String get frCancelTitle => 'Прервать настройку?';
+
+  @override
+  String get frCancelText =>
+      'Mnemos выйдет из аккаунта на этом устройстве, всё начатое будет удалено. Хранилище, уже созданное в Telegram, останется.';
+
+  @override
+  String get frStay => 'Остаться';
+
+  @override
+  String get frPhoneTitle => 'Вход в Telegram';
+
+  @override
+  String get frPhoneText =>
+      'Введите номер телефона аккаунта Telegram в международном формате. Код придёт в Telegram или по SMS.';
+
+  @override
+  String get frPhone => 'Номер телефона';
+
+  @override
+  String get frUseQr => 'Войти по QR-коду';
+
+  @override
+  String get frCodeTitle => 'Код подтверждения';
+
+  @override
+  String get frCodeInTelegram =>
+      'Код отправлен в Telegram на другом вашем устройстве.';
+
+  @override
+  String get frCodeBySms => 'Код отправлен по SMS.';
+
+  @override
+  String get frCodeByCall => 'Код продиктуют в звонке.';
+
+  @override
+  String get frCodeOther => 'Код отправлен.';
+
+  @override
+  String get frCode => 'Код';
+
+  @override
+  String get frResend => 'Отправить код другим способом';
+
+  @override
+  String get frTwoFaTitle => 'Облачный пароль';
+
+  @override
+  String get frTwoFaText =>
+      'У аккаунта включена двухэтапная проверка. Введите облачный пароль Telegram (это не пароль Mnemos).';
+
+  @override
+  String get frTwoFa => 'Облачный пароль';
+
+  @override
+  String frHint(String hint) {
+    return 'Подсказка: $hint';
+  }
+
+  @override
+  String get frQrTitle => 'Вход по QR-коду';
+
+  @override
+  String get frQrText =>
+      'Откройте Telegram на телефоне: Настройки → Устройства → Подключить устройство, и наведите камеру на код.';
+
+  @override
+  String get frQrLabel => 'QR-код для входа в Telegram';
+
+  @override
+  String get frNoAccountTitle => 'Аккаунта нет';
+
+  @override
+  String get frNoAccountText =>
+      'С этим номером нет аккаунта Telegram. Зарегистрируйтесь в официальном приложении Telegram и вернитесь.';
+
+  @override
+  String get frOfficialTitle => 'Нужно официальное приложение';
+
+  @override
+  String get frOfficialText =>
+      'Telegram просит подтвердить почту. Сделайте это в официальном приложении Telegram и начните вход снова.';
+
+  @override
+  String get frCheckFailedTitle => 'Нет связи с Telegram';
+
+  @override
+  String get frRetry => 'Повторить';
+
+  @override
+  String get frRefusedTitle => 'Этот аккаунт нельзя использовать';
+
+  @override
+  String get frRefusedText =>
+      'Эта сборка не работает с этим аккаунтом. Сеанс на устройстве удалён.';
+
+  @override
+  String get frBadPhone => 'Неверный номер.';
+
+  @override
+  String get frBadCode => 'Неверный код.';
+
+  @override
+  String get frCodeExpired => 'Код устарел, запросите новый.';
+
+  @override
+  String frTooMany(int minutes) {
+    return 'Слишком много попыток. Повторите через $minutes мин.';
+  }
+
+  @override
+  String get frPhoneBanned => 'Этот номер заблокирован в Telegram.';
+
+  @override
+  String get frNetwork => 'Нет связи с Telegram. Проверьте сеть и повторите.';
+
+  @override
+  String get frOther => 'Что-то пошло не так. Повторите позже.';
+
+  @override
+  String get frSecurityTitle => 'Безопасность аккаунта';
+
+  @override
+  String frTtlText(int days) {
+    return 'Telegram удалит аккаунт, если в него не заходить $days дн. Вместе с аккаунтом исчезнет и хранилище.';
+  }
+
+  @override
+  String get frTtlLengthen => 'Увеличить срок до максимума';
+
+  @override
+  String get frTwoFaOn =>
+      'Облачный пароль включён: аккаунт защищён от входа по одному коду.';
+
+  @override
+  String get frTwoFaOff =>
+      'Облачный пароль не включён. Советуем включить его в Telegram: Настройки → Конфиденциальность → Облачный пароль.';
+
+  @override
+  String get frStoragesTitle => 'Хранилище';
+
+  @override
+  String get frStoragesNone =>
+      'В аккаунте нет хранилищ Mnemos. Создадим новое.';
+
+  @override
+  String get frStorageFound => 'Хранилище Mnemos';
+
+  @override
+  String get frStorageUnfinished =>
+      'Недостроенное хранилище: создание прервалось';
+
+  @override
+  String get frConnect => 'Подключить';
+
+  @override
+  String get frFinish => 'Достроить';
+
+  @override
+  String get frDelete => 'Удалить';
+
+  @override
+  String get frDeleteTitle => 'Удалить канал?';
+
+  @override
+  String frDeleteText(String title) {
+    return 'Канал «$title» будет удалён из Telegram. В нём нет файлов, только пояснение Mnemos.';
+  }
+
+  @override
+  String get frCreateNew => 'Создать новое хранилище';
+
+  @override
+  String get frCannotCreate =>
+      'Telegram не даёт этому аккаунту создать канал. Создайте пустой приватный канал в официальном приложении Telegram и выберите его ниже.';
+
+  @override
+  String get frRestrictedText =>
+      'Пустые каналы, где вы владелец или администратор:';
+
+  @override
+  String get frChannelUnfit =>
+      'Канал не подходит: выключите автоудаление и запрет пересылки, дайте право публиковать, редактировать и удалять.';
+
+  @override
+  String get frChannelNotEmpty =>
+      'В канале уже есть сообщения. Нужен пустой канал.';
+
+  @override
+  String get frChannelEmpty => 'Подходит';
+
+  @override
+  String get frNotOwner =>
+      'Подходит, но владелец — другой аккаунт: он сможет удалить канал.';
+
+  @override
+  String get frUse => 'Выбрать';
+
+  @override
+  String get frRefresh => 'Обновить список';
+
+  @override
+  String get frPasswordTitle => 'Пароль хранилища';
+
+  @override
+  String frPasswordText(int min) {
+    return 'Пароль шифрует ключи хранилища. Он нужен на каждом новом устройстве. Не короче $min символов; длинная фраза из слов надёжнее сложного короткого пароля.';
+  }
+
+  @override
+  String get frPassword => 'Пароль';
+
+  @override
+  String get frPasswordAgain => 'Пароль ещё раз';
+
+  @override
+  String get frPasswordsDiffer => 'Пароли не совпадают.';
+
+  @override
+  String get frShow => 'Показать';
+
+  @override
+  String get frHide => 'Скрыть';
+
+  @override
+  String get frSuggest => 'Предложить фразу';
+
+  @override
+  String frStrength(String level) {
+    return 'Надёжность: $level';
+  }
+
+  @override
+  String get frStrength0 => 'очень слабый';
+
+  @override
+  String get frStrength1 => 'слабый';
+
+  @override
+  String get frStrength2 => 'средний';
+
+  @override
+  String get frStrength3 => 'хороший';
+
+  @override
+  String get frStrength4 => 'отличный';
+
+  @override
+  String get frKeyTitle => 'Ключ восстановления';
+
+  @override
+  String get frKeyText =>
+      'Если забудете пароль, открыть хранилище можно только этими 24 словами. Запишите их на бумаге или сохраните в надёжном месте. Больше они показаны не будут.';
+
+  @override
+  String get frKeyQrLabel => 'QR-код ключа восстановления';
+
+  @override
+  String get frKeySave => 'Сохранить в файл';
+
+  @override
+  String get frKeyCopy => 'Скопировать';
+
+  @override
+  String get frKeyWritten => 'Я записал ключ';
+
+  @override
+  String get frKeyFileHeader => 'Ключ восстановления Mnemos. Храните в тайне.';
+
+  @override
+  String get frVerifyTitle => 'Проверка ключа';
+
+  @override
+  String get frVerifyText => 'Введите два слова из записанного ключа.';
+
+  @override
+  String frWordNo(int n) {
+    return 'Слово № $n';
+  }
+
+  @override
+  String get frWrongWords => 'Слова не совпадают. Проверьте запись ключа.';
+
+  @override
+  String get frCreate => 'Создать хранилище';
+
+  @override
+  String get frUnlockTitle => 'Подключение к хранилищу';
+
+  @override
+  String get frKeyWords => 'Ключ восстановления';
+
+  @override
+  String get frKeyWordsHint => '24 слова через пробел';
+
+  @override
+  String get frWrongPassword => 'Неверный пароль.';
+
+  @override
+  String get frWrongRecoveryKey => 'Ключ не подходит. Проверьте слова.';
+
+  @override
+  String get frWorking => 'Готовим хранилище…';
+
+  @override
+  String get frBackupTitle => 'Бэкап фото';
+
+  @override
+  String get frBackupText =>
+      'Сохранять фото и видео с этого устройства в хранилище? Настроить папки и сеть можно будет в настройках.';
+
+  @override
+  String get frMirrorTitle => 'Зеркало';
+
+  @override
+  String get frMirrorText =>
+      'Зеркало — вторая копия хранилища на диске или во втором аккаунте Telegram, на случай если аккаунт пропадёт. Настроить зеркало?';
+
+  @override
+  String get frYes => 'Да';
+
+  @override
+  String get frLater => 'Позже';
+
+  @override
+  String get sFirstRunBackup => 'Ответ мастера: бэкап фото';
+
+  @override
+  String get sFirstRunMirror => 'Ответ мастера: зеркало';
+
+  @override
+  String get oFirstRunAsk => 'не спрашивали';
+
+  @override
+  String get oFirstRunYes => 'да';
+
+  @override
+  String get oFirstRunLater => 'позже';
+
+  @override
+  String get frOpenFailed => 'Не удалось открыть хранилище на этом устройстве.';
+
+  @override
+  String get frSessionLost =>
+      'Сеанс Telegram на этом устройстве завершён. Нужно войти снова.';
 }

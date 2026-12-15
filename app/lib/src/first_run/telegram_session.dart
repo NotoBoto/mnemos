@@ -79,6 +79,35 @@ abstract interface class TelegramSessions {
   Future<TelegramSession> start(String dir, Uint8List dbKey);
 }
 
+/// `setTdlibParameters` of a profile's client in [dir]
+/// (docs/ARCHITECTURE.md 10).
+Map<String, Object?> tdlibParameters(
+  TelegramBuild build,
+  String dir,
+  Uint8List dbKey,
+  String appVersion,
+) {
+  final sep = Platform.pathSeparator;
+  return {
+    '@type': 'setTdlibParameters',
+    'use_test_dc': build.testDc,
+    'database_directory': '$dir${sep}db',
+    'files_directory': '$dir${sep}files',
+    // TDLib reads `bytes` fields as base64 in JSON.
+    'database_encryption_key': base64Encode(dbKey),
+    'use_file_database': true,
+    'use_chat_info_database': true,
+    'use_message_database': true,
+    'use_secret_chats': false,
+    'api_id': build.apiId,
+    'api_hash': build.apiHash,
+    'system_language_code': Platform.localeName.split('_').first,
+    'device_model': 'Mnemos',
+    'system_version': Platform.operatingSystem,
+    'application_version': appVersion,
+  };
+}
+
 /// The real one, on [td].
 final class TdlibTelegramSessions implements TelegramSessions {
   TdlibTelegramSessions(this.td, this.build, {this.appVersion = '0.0.1'});
@@ -89,27 +118,9 @@ final class TdlibTelegramSessions implements TelegramSessions {
   @override
   Future<TelegramSession> start(String dir, Uint8List dbKey) async {
     final client = await td.createClient();
-    final sep = Platform.pathSeparator;
     final login = TelegramLogin(
       client,
-      parameters: {
-        '@type': 'setTdlibParameters',
-        'use_test_dc': build.testDc,
-        'database_directory': '$dir${sep}db',
-        'files_directory': '$dir${sep}files',
-        // TDLib reads `bytes` fields as base64 in JSON.
-        'database_encryption_key': base64Encode(dbKey),
-        'use_file_database': true,
-        'use_chat_info_database': true,
-        'use_message_database': true,
-        'use_secret_chats': false,
-        'api_id': build.apiId,
-        'api_hash': build.apiHash,
-        'system_language_code': Platform.localeName.split('_').first,
-        'device_model': 'Mnemos',
-        'system_version': Platform.operatingSystem,
-        'application_version': appVersion,
-      },
+      parameters: tdlibParameters(build, dir, dbKey, appVersion),
       dataDir: dir,
       neverUserIds: build.neverUserIds,
     )..start();

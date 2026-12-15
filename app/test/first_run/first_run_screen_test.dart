@@ -1,0 +1,193 @@
+// The wizard's screens: the router gate, login, the storage, the answers.
+
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mnemos/src/core/core_providers.dart';
+import 'package:mnemos/src/core/profile_keys.dart';
+import 'package:mnemos/src/core/profile_opener.dart';
+import 'package:mnemos/src/core/profiles.dart';
+import 'package:mnemos/src/first_run/first_run_providers.dart';
+import 'package:mnemos/src/first_run/first_run_screen.dart';
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+import 'package:sodium/sodium_sumo.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+import '../support.dart';
+import 'fakes.dart';
+
+late CryptoPrimitives crypto;
+
+/// Opens the new profile on the fake channel, with a memory database.
+final class FakeOpener implements ProfileOpener {
+  FakeOpener(this.channels);
+  final Map<int, InMemoryChannelBackend> channels;
+  late ProfileKeyStore keys;
+  final opened = <String>[];
+  final dbs = <Database>[];
+
+  @override
+  Future<ProfileConfig> config(
+    ProfileRecord r, {
+    AcceptedKeys? loginKeys,
+  }) async {
+    opened.add(r.id);
+    final db = sqlite3.openInMemory();
+    dbs.add(db);
+    return ProfileConfig(
+      id: r.id,
+      db: db,
+      sqlite: sqlite3,
+      backend: channels[r.chatId]!,
+      keys: (await keys.loadMasters(r.id))!,
+      storageId: r.storageId,
+      deviceId: r.deviceId,
+      deviceName: 'test',
+      sources: (_) => null,
+      sinks: (k, {required resumeAt}) async => MemorySink(),
+      batchDelay: Duration.zero,
+      loginKeys: loginKeys,
+    );
+  }
+}
+
+void main() {
+  setUpAll(() async {
+    crypto = CryptoPrimitives(await SodiumSumoInit.init());
+  });
+
+  testWidgets('without Telegram keys in the build there is no wizard', (
+    tester,
+  ) async {
+    await pumpApp(tester);
+    expect(find.byType(FirstRunScreen), findsNothing);
+  });
+
+  testWidgets('no profile: the wizard; login, security, password strength, '
+      'the recovery key with its QR, two words; the profile is listed', (
+    tester,
+  ) async {
+    final support = Directory.systemTemp.createTempSync('mnemos_fr_ui');
+    addTearDown(() => support.deleteSync(recursive: true));
+    final channels = <int, InMemoryChannelBackend>{};
+    final tg = FakeSession(channels);
+    final opener = FakeOpener(channels);
+    final profiles = MemoryProfilesFile();
+    await pumpApp(
+      tester,
+      profiles: profiles,
+      overrides: [
+        telegramSessionsProvider.overrideWithValue(FakeSessions(tg)),
+        supportDirProvider.overrideWithValue(support.path),
+        cryptoProvider.overrideWith((ref) async => crypto),
+        firstRunKeysServiceProvider.overrideWithValue(
+          KeysService(
+            crypto,
+            opsLimit: KeysFormat.minOpsLimit,
+            memLimitKiB: KeysFormat.minMemLimitKiB,
+          ),
+        ),
+        profileOpenerProvider.overrideWith((ref) async {
+          opener.keys = await ref.watch(profileKeysProvider.future);
+          return opener;
+        }),
+      ],
+    );
+    expect(find.byType(FirstRunScreen), findsOneWidget);
+    // The wizard is made with real I/O (keys, the profiles folder).
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 200)),
+    );
+    await tester.pumpAndSettle();
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    expect(find.text(l.frWelcomeTitle), findsOneWidget);
+
+    Future<void> tap(Key k) async {
+      await tester.ensureVisible(find.byKey(k));
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(k));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> type(Key k, String text) async {
+      await tester.enterText(find.byKey(k), text);
+      await tester.pump();
+    }
+
+    await tap(const ValueKey('fr-next'));
+    expect(find.text(l.frPhoneTitle), findsOneWidget);
+    await type(const ValueKey('fr-field'), '+99966');
+    await tap(const ValueKey('fr-next'));
+    expect(find.text(l.frCodeTitle), findsOneWidget);
+    await type(const ValueKey('fr-field'), '22222');
+    await tap(const ValueKey('fr-next'));
+    expect(find.text(l.frSecurityTitle), findsOneWidget);
+    expect(find.text(l.frTwoFaOff), findsOneWidget);
+    await tap(const ValueKey('fr-ttl'));
+    expect(tg.ttl, 730, reason: 'only on the tap (rule 23)');
+    await tap(const ValueKey('fr-next'));
+    expect(find.text(l.frStoragesNone), findsOneWidget);
+    await tap(const ValueKey('fr-create'));
+    expect(find.text(l.frPasswordTitle), findsOneWidget);
+
+    await type(const ValueKey('fr-pw'), 'short');
+    await type(const ValueKey('fr-pw2'), 'short');
+    FilledButton next() =>
+        tester.widget<FilledButton>(find.byKey(const ValueKey('fr-next')));
+    expect(next().onPressed, isNull, reason: 'under 12 characters');
+    await tap(const ValueKey('fr-suggest'));
+    expect(next().onPressed, isNotNull);
+    expect(find.text(l.frStrength(l.frStrength4)), findsOneWidget);
+    await tap(const ValueKey('fr-next'));
+
+    expect(find.text(l.frKeyTitle), findsOneWidget);
+    expect(find.byType(QrView), findsOneWidget);
+    expect(find.byType(Chip), findsNWidgets(24));
+    final words = [
+      for (final c in tester.widgetList<Chip>(find.byType(Chip)))
+        ((c.label as Text).data!).split(' ').last,
+    ];
+    await tap(const ValueKey('fr-next'));
+    expect(find.text(l.frVerifyTitle), findsOneWidget);
+    String wordFor(Key k) {
+      final label = tester
+          .widget<TextField>(find.byKey(k))
+          .decoration!
+          .labelText!;
+      final n = int.parse(RegExp(r'\d+').firstMatch(label)!.group(0)!);
+      return words[n - 1];
+    }
+
+    await type(const ValueKey('fr-w1'), wordFor(const ValueKey('fr-w1')));
+    await type(const ValueKey('fr-w2'), wordFor(const ValueKey('fr-w2')));
+    await tester.tap(find.byKey(const ValueKey('fr-next')));
+    // Real work (keys, the channel, the profile) under a spinner.
+    for (
+      var i = 0;
+      i < 100 && find.text(l.frBackupTitle).evaluate().isEmpty;
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.text(l.frBackupTitle), findsOneWidget);
+    final list = await profiles.read();
+    expect(list.profiles.single.chatId, -200);
+    expect(list.defaultId, list.profiles.single.id);
+    expect(opener.opened, [list.profiles.single.id]);
+    await tap(const ValueKey('fr-yes'));
+    expect(find.text(l.frMirrorTitle), findsOneWidget);
+    await tap(const ValueKey('fr-later'));
+    expect(find.byType(FirstRunScreen), findsNothing);
+    for (final d in opener.dbs) {
+      d.close();
+    }
+  });
+}

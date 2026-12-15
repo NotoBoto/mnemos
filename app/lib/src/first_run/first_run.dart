@@ -67,6 +67,7 @@ final class FirstRun extends ChangeNotifier {
     required this.existing,
     required this.finish,
     this.keysService,
+    this.askBackup = true,
     Random? random,
   }) : _random = random ?? Random.secure();
 
@@ -83,6 +84,9 @@ final class FirstRun extends ChangeNotifier {
 
   /// Tests: fast Argon2id parameters.
   final KeysService? keysService;
+
+  /// Photo backup is asked about on phones only.
+  final bool askBackup;
   final Random _random;
 
   FirstRunStage stage = FirstRunStage.welcome;
@@ -366,8 +370,12 @@ final class FirstRun extends ChangeNotifier {
     _session = null;
     _draft?.recoveryKey.dispose();
     _draft = null;
-    await finish(record, s, newStorage: newStorage);
-    _go(FirstRunStage.backup);
+    try {
+      await finish(record, s, newStorage: newStorage);
+    } finally {
+      s.keys.dispose();
+    }
+    _go(askBackup ? FirstRunStage.backup : FirstRunStage.mirror);
   }
 
   void toMirror() => _go(FirstRunStage.mirror);

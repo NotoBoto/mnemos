@@ -1,0 +1,83 @@
+// A Telegram session for the wizard's tests: login, channels in memory.
+
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mnemos/src/first_run/telegram_session.dart';
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_tdlib/mnemos_tdlib.dart';
+
+class FakeSession implements TelegramSession {
+  FakeSession(this.channels);
+  final Map<int, InMemoryChannelBackend> channels;
+  final _steps = StreamController<LoginStep>.broadcast();
+  @override
+  LoginStep step = const LoginPhone();
+  bool restricted = false;
+  bool closed = false;
+  bool loggedOut = false;
+  int ttl = 180;
+  final deleted = <int>[];
+  List<FoundChannel> found = [];
+
+  void emit(LoginStep s) {
+    step = s;
+    _steps.add(s);
+  }
+
+  @override
+  Stream<LoginStep> get steps => _steps.stream;
+  @override
+  Future<void> submitPhone(String phone) async =>
+      emit(const LoginCode(delivery: CodeDelivery.sms, length: 5));
+  @override
+  Future<void> submitCode(String code) async => emit(const LoginReady(777));
+  @override
+  Future<void> submitPassword(String password) async {}
+  @override
+  Future<void> resendCode() async {}
+  @override
+  Future<void> requestQr() async {}
+  @override
+  Future<void> retry() async {}
+  @override
+  int get userId => 777;
+  @override
+  bool get testDc => true;
+  @override
+  Future<AccountSecurity> security() async =>
+      AccountSecurity(ttlDays: ttl, hasPassword: false);
+  @override
+  Future<int> lengthenTtl() async => ttl = 730;
+  @override
+  Future<List<FoundChannel>> findChannels() async => found;
+  @override
+  Future<void> deleteUnfinished(FoundChannel c) async => deleted.add(c.chatId);
+  @override
+  Future<int> createChannel() async {
+    if (restricted) throw const AccountRestricted(RestrictionKind.spam);
+    channels[-200] = InMemoryChannelBackend(chatId: -200);
+    return -200;
+  }
+
+  @override
+  Future<ChannelBackend> channel(int chatId) async => channels[chatId]!;
+  @override
+  Future<void> close({bool logOut = false}) async {
+    closed = true;
+    loggedOut = logOut;
+  }
+}
+
+class FakeSessions implements TelegramSessions {
+  FakeSessions(this.session);
+  final FakeSession session;
+  String? dir;
+  @override
+  Future<TelegramSession> start(String dir, Uint8List dbKey) async {
+    this.dir = dir;
+    expect(dbKey, hasLength(32));
+    return session;
+  }
+}

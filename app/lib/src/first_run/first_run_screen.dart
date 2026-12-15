@@ -1,0 +1,911 @@
+// The first-run wizard's screens (requirements 8.4; docs/ARCHITECTURE.md,
+// section 10): one step at a time, «Далее» and «Назад», outside the shell.
+
+import 'dart:convert';
+
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_tdlib/mnemos_tdlib.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+
+import '../providers.dart';
+import '../shell/destinations.dart';
+import 'first_run.dart';
+import 'first_run_providers.dart';
+
+class FirstRunScreen extends ConsumerStatefulWidget {
+  const FirstRunScreen({super.key});
+
+  @override
+  ConsumerState<FirstRunScreen> createState() => _FirstRunScreenState();
+}
+
+class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    // Watched: the wizard lives while its screen does.
+    final async = ref.watch(firstRunProvider);
+    final w = async.value;
+    if (w == null) {
+      return Scaffold(
+        body: Center(
+          child: async.hasError
+              ? Text(
+                  ref.read(telegramSessionsProvider) == null
+                      ? l.frNoTelegram
+                      : l.frOther,
+                  textAlign: TextAlign.center,
+                )
+              : const CircularProgressIndicator(),
+        ),
+      );
+    }
+    return ListenableBuilder(
+      listenable: w,
+      builder: (context, _) {
+        if (w.stage == FirstRunStage.done) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!context.mounted) return;
+            final store = ref.read(settingsStoreProvider);
+            context.go(Section.byId(store.value('start_section')).path);
+          });
+        }
+        return _Frame(wizard: w, child: _step(context, w));
+      },
+    );
+  }
+
+  Widget _step(BuildContext context, FirstRun w) => switch (w.stage) {
+    FirstRunStage.welcome => _Welcome(w),
+    FirstRunStage.login => _Login(w),
+    FirstRunStage.security => _Security(w),
+    FirstRunStage.storages => _Storages(w),
+    FirstRunStage.password => _Password(w),
+    FirstRunStage.recoveryKey => _RecoveryKey(w),
+    FirstRunStage.verifyKey => _VerifyKey(w),
+    FirstRunStage.unlock => _Unlock(w),
+    FirstRunStage.working || FirstRunStage.done => const _Working(),
+    FirstRunStage.backup => _Question(
+      w,
+      setting: 'first_run_backup',
+      title: (l) => l.frBackupTitle,
+      text: (l) => l.frBackupText,
+      next: w.toMirror,
+    ),
+    FirstRunStage.mirror => _Question(
+      w,
+      setting: 'first_run_mirror',
+      title: (l) => l.frMirrorTitle,
+      text: (l) => l.frMirrorText,
+      next: w.done,
+    ),
+  };
+}
+
+/// Title bar with «Назад» (leaving the wizard before the storage is ready
+/// logs the new session out), the problem line and the step.
+class _Frame extends StatelessWidget {
+  const _Frame({required this.wizard, required this.child});
+  final FirstRun wizard;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final w = wizard;
+    final canLeave =
+        w.stage != FirstRunStage.welcome &&
+        w.stage.index < FirstRunStage.working.index &&
+        !w.busy;
+    final problem = w.problem;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Mnemos'),
+        automaticallyImplyLeading: false,
+        leading: canLeave
+            ? IconButton(
+                key: const ValueKey('fr-cancel'),
+                tooltip: l.frCancel,
+                icon: const Icon(Icons.close),
+                onPressed: () => _confirmLeave(context, w),
+              )
+            : null,
+      ),
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: ListView(
+              padding: const EdgeInsets.all(24),
+              children: [
+                if (w.busy) const LinearProgressIndicator(),
+                if (problem != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        _problemText(l, problem),
+                        key: const ValueKey('fr-problem'),
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  ),
+                child,
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmLeave(BuildContext context, FirstRun w) async {
+    final l = MnemosL10n.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(l.frCancelTitle),
+        content: Text(l.frCancelText),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: Text(l.frStay),
+          ),
+          FilledButton(
+            key: const ValueKey('fr-cancel-yes'),
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(l.frCancel),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await w.abandon();
+  }
+}
+
+String _problemText(MnemosL10n l, FirstRunProblem p) => switch (p) {
+  FirstRunProblem.cannotCreateChannel => l.frCannotCreate,
+  FirstRunProblem.channelUnfit => l.frChannelUnfit,
+  FirstRunProblem.channelNotEmpty => l.frChannelNotEmpty,
+  FirstRunProblem.wrongPassword => l.frWrongPassword,
+  FirstRunProblem.wrongRecoveryKey => l.frWrongRecoveryKey,
+  FirstRunProblem.wrongWords => l.frWrongWords,
+  FirstRunProblem.network => l.frNetwork,
+  FirstRunProblem.other => l.frOther,
+};
+
+Widget _title(BuildContext context, String text) => Padding(
+  padding: const EdgeInsets.only(bottom: 16),
+  child: Semantics(
+    header: true,
+    child: Text(text, style: Theme.of(context).textTheme.headlineSmall),
+  ),
+);
+
+Widget _next(
+  String label,
+  VoidCallback? onPressed, {
+  Key key = const ValueKey('fr-next'),
+}) => Padding(
+  padding: const EdgeInsets.only(top: 24),
+  child: Align(
+    alignment: AlignmentDirectional.centerEnd,
+    child: FilledButton(key: key, onPressed: onPressed, child: Text(label)),
+  ),
+);
+
+class _Welcome extends StatelessWidget {
+  const _Welcome(this.w);
+  final FirstRun w;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _title(context, l.frWelcomeTitle),
+        Text(l.frWelcomeText),
+        _next(l.frStart, w.busy ? null : w.begin),
+      ],
+    );
+  }
+}
+
+class _Login extends StatefulWidget {
+  const _Login(this.w);
+  final FirstRun w;
+
+  @override
+  State<_Login> createState() => _LoginState();
+}
+
+class _LoginState extends State<_Login> {
+  final _field = TextEditingController();
+  final _focus = FocusNode();
+  LoginStep? _shown;
+  LoginProblem? _problem;
+
+  @override
+  void dispose() {
+    _field.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit(Future<void> Function(String) f) async {
+    final v = _field.text.trim();
+    if (v.isEmpty) return;
+    await _try(() => f(v));
+  }
+
+  /// A refused answer stays on the same step with its reason.
+  Future<void> _try(Future<void> Function() f) async {
+    setState(() => _problem = null);
+    try {
+      await f();
+    } on LoginProblem catch (p) {
+      if (mounted) setState(() => _problem = p);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final s = widget.w.session!;
+    final step = s.step;
+    if (step.runtimeType != _shown.runtimeType) {
+      _shown = step;
+      _field.clear();
+      _problem = null;
+    }
+    final problem = _problem;
+    final children = <Widget>[];
+    Widget field(String label, {bool obscure = false, TextInputType? type}) =>
+        TextField(
+          key: const ValueKey('fr-field'),
+          controller: _field,
+          focusNode: _focus,
+          autofocus: true,
+          obscureText: obscure,
+          keyboardType: type,
+          autofillHints: obscure ? const [AutofillHints.password] : null,
+          decoration: InputDecoration(
+            labelText: label,
+            errorText: problem == null ? null : _loginProblem(l, problem),
+          ),
+          onSubmitted: (_) => _submitFor(step),
+        );
+    switch (step) {
+      case LoginStarting():
+        children.add(const Center(child: CircularProgressIndicator()));
+      case LoginPhone():
+        children
+          ..add(_title(context, l.frPhoneTitle))
+          ..add(Text(l.frPhoneText))
+          ..add(field(l.frPhone, type: TextInputType.phone))
+          ..add(
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton(
+                key: const ValueKey('fr-qr'),
+                onPressed: () => _try(s.requestQr),
+                child: Text(l.frUseQr),
+              ),
+            ),
+          )
+          ..add(_next(l.frNext, () => _submitFor(step)));
+      case LoginCode():
+        children
+          ..add(_title(context, l.frCodeTitle))
+          ..add(Text(_delivery(l, step.delivery)))
+          ..add(field(l.frCode, type: TextInputType.number));
+        if (step.next != null) {
+          children.add(
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton(
+                onPressed: () => _try(s.resendCode),
+                child: Text(l.frResend),
+              ),
+            ),
+          );
+        }
+        children.add(_next(l.frNext, () => _submitFor(step)));
+      case LoginPassword():
+        children
+          ..add(_title(context, l.frTwoFaTitle))
+          ..add(Text(l.frTwoFaText))
+          ..add(field(l.frTwoFa, obscure: true));
+        if (step.hint.isNotEmpty) children.add(Text(l.frHint(step.hint)));
+        children.add(_next(l.frNext, () => _submitFor(step)));
+      case LoginQr():
+        children
+          ..add(_title(context, l.frQrTitle))
+          ..add(Text(l.frQrText))
+          ..add(const SizedBox(height: 16))
+          ..add(
+            Center(
+              child: QrView(data: step.link, semanticLabel: l.frQrLabel),
+            ),
+          );
+      case LoginNeedsRegistration():
+        children
+          ..add(_title(context, l.frNoAccountTitle))
+          ..add(Text(l.frNoAccountText));
+      case LoginNeedsOfficialApp():
+        children
+          ..add(_title(context, l.frOfficialTitle))
+          ..add(Text(l.frOfficialText));
+      case LoginCheckFailed():
+        children
+          ..add(_title(context, l.frCheckFailedTitle))
+          ..add(Text(l.frNetwork))
+          ..add(_next(l.frRetry, () => _try(s.retry)));
+      case LoginRefused():
+        children
+          ..add(_title(context, l.frRefusedTitle))
+          ..add(Text(l.frRefusedText));
+      case LoginReady():
+        children.add(const Center(child: CircularProgressIndicator()));
+      case LoginClosed():
+        children.add(Text(l.frOther));
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    );
+  }
+
+  void _submitFor(LoginStep step) {
+    final s = widget.w.session!;
+    switch (step) {
+      case LoginPhone():
+        _submit(s.submitPhone);
+      case LoginCode():
+        _submit(s.submitCode);
+      case LoginPassword():
+        _submit(s.submitPassword);
+      default:
+    }
+  }
+}
+
+String _delivery(MnemosL10n l, CodeDelivery d) => switch (d) {
+  CodeDelivery.telegram => l.frCodeInTelegram,
+  CodeDelivery.sms => l.frCodeBySms,
+  CodeDelivery.call => l.frCodeByCall,
+  CodeDelivery.other => l.frCodeOther,
+};
+
+String _loginProblem(MnemosL10n l, LoginProblem p) => switch (p.kind) {
+  LoginProblemKind.phoneInvalid => l.frBadPhone,
+  LoginProblemKind.codeInvalid => l.frBadCode,
+  LoginProblemKind.codeExpired => l.frCodeExpired,
+  LoginProblemKind.passwordInvalid => l.frWrongPassword,
+  LoginProblemKind.tooManyAttempts => l.frTooMany(_minutes(p.waitSeconds)),
+  LoginProblemKind.phoneBanned => l.frPhoneBanned,
+  LoginProblemKind.network => l.frNetwork,
+  LoginProblemKind.other => l.frOther,
+};
+
+int _minutes(int seconds) => (seconds + 59) ~/ 60;
+
+class _Security extends StatelessWidget {
+  const _Security(this.w);
+  final FirstRun w;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final s = w.security!;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _title(context, l.frSecurityTitle),
+        Text(l.frTtlText(s.ttlDays)),
+        if (s.ttlDays < 365)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              key: const ValueKey('fr-ttl'),
+              onPressed: w.busy ? null : w.lengthenTtl,
+              child: Text(l.frTtlLengthen),
+            ),
+          ),
+        const SizedBox(height: 16),
+        Text(s.hasPassword ? l.frTwoFaOn : l.frTwoFaOff),
+        _next(l.frNext, w.busy ? null : w.findStorages),
+      ],
+    );
+  }
+}
+
+class _Storages extends StatelessWidget {
+  const _Storages(this.w);
+  final FirstRun w;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final storages = w.channels
+        .where((c) => c.kind != StorageChannelKind.other)
+        .toList();
+    final others = w.channels
+        .where((c) => c.kind == StorageChannelKind.other)
+        .toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _title(context, l.frStoragesTitle),
+        if (storages.isEmpty && !w.restricted) Text(l.frStoragesNone),
+        for (final c in storages)
+          ListTile(
+            key: ValueKey('fr-ch-${c.chatId}'),
+            title: Text(c.title),
+            subtitle: Text(
+              c.kind == StorageChannelKind.storage
+                  ? l.frStorageFound
+                  : l.frStorageUnfinished,
+            ),
+            trailing: Wrap(
+              spacing: 8,
+              children: [
+                if (c.kind == StorageChannelKind.unfinished && c.isOwner)
+                  TextButton(
+                    onPressed: w.busy ? null : () => _delete(context, c),
+                    child: Text(l.frDelete),
+                  ),
+                FilledButton.tonal(
+                  onPressed: w.busy
+                      ? null
+                      : () => c.kind == StorageChannelKind.storage
+                            ? w.connect(c)
+                            : w.useChannel(c),
+                  child: Text(
+                    c.kind == StorageChannelKind.storage
+                        ? l.frConnect
+                        : l.frFinish,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (w.restricted) ...[
+          const SizedBox(height: 16),
+          Text(l.frRestrictedText),
+          for (final c in others)
+            ListTile(
+              key: ValueKey('fr-ch-${c.chatId}'),
+              title: Text(c.title),
+              subtitle: Text(
+                c.check.holdsWrites
+                    ? l.frChannelUnfit
+                    : c.isOwner
+                    ? l.frChannelEmpty
+                    : l.frNotOwner,
+              ),
+              trailing: FilledButton.tonal(
+                onPressed: w.busy || c.check.holdsWrites
+                    ? null
+                    : () => w.useChannel(c),
+                child: Text(l.frUse),
+              ),
+            ),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              onPressed: w.busy ? null : w.findStorages,
+              child: Text(l.frRefresh),
+            ),
+          ),
+        ] else
+          _next(
+            l.frCreateNew,
+            w.busy ? null : w.createNew,
+            key: const ValueKey('fr-create'),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _delete(BuildContext context, FoundChannel c) async {
+    final l = MnemosL10n.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(l.frDeleteTitle),
+        content: Text(l.frDeleteText(c.title)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(l.frStay),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(l.frDelete),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await w.deleteUnfinished(c);
+  }
+}
+
+class _Password extends ConsumerStatefulWidget {
+  const _Password(this.w);
+  final FirstRun w;
+
+  @override
+  ConsumerState<_Password> createState() => _PasswordState();
+}
+
+class _PasswordState extends ConsumerState<_Password> {
+  final _a = TextEditingController();
+  final _b = TextEditingController();
+  bool _show = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _a.addListener(() => setState(() {}));
+    _b.addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _a.dispose();
+    _b.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final text = _a.text;
+    final long = text.runes.length >= minPasswordLength;
+    final same = text == _b.text;
+    final score = text.isEmpty ? 0 : estimatePasswordStrength(text).score;
+    final labels = [
+      l.frStrength0,
+      l.frStrength1,
+      l.frStrength2,
+      l.frStrength3,
+      l.frStrength4,
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _title(context, l.frPasswordTitle),
+        Text(l.frPasswordText(minPasswordLength)),
+        const SizedBox(height: 16),
+        TextField(
+          key: const ValueKey('fr-pw'),
+          controller: _a,
+          obscureText: !_show,
+          autofillHints: const [AutofillHints.newPassword],
+          decoration: InputDecoration(
+            labelText: l.frPassword,
+            suffixIcon: IconButton(
+              tooltip: _show ? l.frHide : l.frShow,
+              icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
+              onPressed: () => setState(() => _show = !_show),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Semantics(
+          label: l.frStrength(labels[score]),
+          child: LinearProgressIndicator(
+            value: text.isEmpty ? 0 : (score + 1) / 5,
+          ),
+        ),
+        Text(l.frStrength(labels[score])),
+        TextField(
+          key: const ValueKey('fr-pw2'),
+          controller: _b,
+          obscureText: !_show,
+          decoration: InputDecoration(
+            labelText: l.frPasswordAgain,
+            errorText: _b.text.isNotEmpty && !same ? l.frPasswordsDiffer : null,
+          ),
+        ),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton(
+            key: const ValueKey('fr-suggest'),
+            onPressed: () async {
+              final crypto = await ref.read(firstRunCryptoProvider.future);
+              final p = generatePassphrase(crypto.random);
+              setState(() {
+                _a.text = p;
+                _b.text = p;
+                _show = true;
+              });
+            },
+            child: Text(l.frSuggest),
+          ),
+        ),
+        _next(
+          l.frNext,
+          long && same
+              ? () {
+                  final bytes = Uint8List.fromList(utf8.encode(_a.text));
+                  _a.clear();
+                  _b.clear();
+                  widget.w.setPassword(bytes);
+                }
+              : null,
+        ),
+      ],
+    );
+  }
+}
+
+class _RecoveryKey extends StatelessWidget {
+  const _RecoveryKey(this.w);
+  final FirstRun w;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final words = w.recoveryWords;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _title(context, l.frKeyTitle),
+        Text(l.frKeyText),
+        const SizedBox(height: 16),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (var i = 0; i < words.length; i++)
+              Chip(label: Text('${i + 1}. ${words[i]}')),
+          ],
+        ),
+        const SizedBox(height: 16),
+        Center(
+          child: QrView(data: w.recoveryText, semanticLabel: l.frKeyQrLabel),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          children: [
+            OutlinedButton.icon(
+              key: const ValueKey('fr-key-save'),
+              icon: const Icon(Icons.save_alt),
+              label: Text(l.frKeySave),
+              onPressed: () => _save(context),
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.copy),
+              label: Text(l.frKeyCopy),
+              onPressed: () =>
+                  Clipboard.setData(ClipboardData(text: w.recoveryText)),
+            ),
+          ],
+        ),
+        _next(l.frKeyWritten, w.toVerify),
+      ],
+    );
+  }
+
+  Future<void> _save(BuildContext context) async {
+    final l = MnemosL10n.of(context);
+    final loc = await getSaveLocation(suggestedName: 'mnemos-recovery-key.txt');
+    if (loc == null) return;
+    final words = w.recoveryWords;
+    final lines = [
+      l.frKeyFileHeader,
+      '',
+      for (var i = 0; i < words.length; i++) '${i + 1}. ${words[i]}',
+      '',
+    ];
+    final data = Uint8List.fromList(utf8.encode(lines.join('\n')));
+    await XFile.fromData(data, mimeType: 'text/plain').saveTo(loc.path);
+  }
+}
+
+class _VerifyKey extends StatefulWidget {
+  const _VerifyKey(this.w);
+  final FirstRun w;
+
+  @override
+  State<_VerifyKey> createState() => _VerifyKeyState();
+}
+
+class _VerifyKeyState extends State<_VerifyKey> {
+  final _a = TextEditingController();
+  final _b = TextEditingController();
+
+  @override
+  void dispose() {
+    _a.dispose();
+    _b.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final w = widget.w;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _title(context, l.frVerifyTitle),
+        Text(l.frVerifyText),
+        TextField(
+          key: const ValueKey('fr-w1'),
+          controller: _a,
+          autocorrect: false,
+          decoration: InputDecoration(
+            labelText: l.frWordNo(w.checkWords[0] + 1),
+          ),
+        ),
+        TextField(
+          key: const ValueKey('fr-w2'),
+          controller: _b,
+          autocorrect: false,
+          decoration: InputDecoration(
+            labelText: l.frWordNo(w.checkWords[1] + 1),
+          ),
+        ),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton(onPressed: w.backToKey, child: Text(l.frBack)),
+        ),
+        _next(
+          l.frCreate,
+          w.busy ? null : () => w.verifyAndCreate(_a.text, _b.text),
+        ),
+      ],
+    );
+  }
+}
+
+class _Unlock extends StatefulWidget {
+  const _Unlock(this.w);
+  final FirstRun w;
+
+  @override
+  State<_Unlock> createState() => _UnlockState();
+}
+
+class _UnlockState extends State<_Unlock> {
+  final _field = TextEditingController();
+  bool _words = false;
+
+  @override
+  void dispose() {
+    _field.dispose();
+    super.dispose();
+  }
+
+  void _go() {
+    final w = widget.w;
+    final t = _field.text;
+    _field.clear();
+    if (_words) {
+      w.unlock(
+        words: t
+            .split(RegExp(r'[\s,.;:0-9]+'))
+            .where((s) => s.isNotEmpty)
+            .toList(),
+      );
+    } else {
+      w.unlock(password: Uint8List.fromList(utf8.encode(t)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _title(context, l.frUnlockTitle),
+        SegmentedButton<bool>(
+          segments: [
+            ButtonSegment(value: false, label: Text(l.frPassword)),
+            ButtonSegment(value: true, label: Text(l.frKeyWords)),
+          ],
+          selected: {_words},
+          onSelectionChanged: (s) => setState(() {
+            _words = s.single;
+            _field.clear();
+          }),
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          key: const ValueKey('fr-unlock'),
+          controller: _field,
+          obscureText: !_words,
+          minLines: _words ? 3 : 1,
+          maxLines: _words ? 6 : 1,
+          autocorrect: false,
+          decoration: InputDecoration(
+            labelText: _words ? l.frKeyWordsHint : l.frPassword,
+          ),
+        ),
+        _next(l.frConnect, widget.w.busy ? null : _go),
+      ],
+    );
+  }
+}
+
+class _Working extends StatelessWidget {
+  const _Working();
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    return Column(
+      children: [
+        const SizedBox(height: 48),
+        const CircularProgressIndicator(),
+        const SizedBox(height: 16),
+        Text(l.frWorking),
+      ],
+    );
+  }
+}
+
+/// «Бэкап фото» and «Зеркало»: the answer is remembered (stages 5 and 7
+/// act on it).
+class _Question extends ConsumerWidget {
+  const _Question(
+    this.w, {
+    required this.setting,
+    required this.title,
+    required this.text,
+    required this.next,
+  });
+  final FirstRun w;
+  final String setting;
+  final String Function(MnemosL10n) title;
+  final String Function(MnemosL10n) text;
+  final VoidCallback next;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = MnemosL10n.of(context);
+    Future<void> answer(String v) async {
+      await ref.read(settingsStoreProvider).set(setting, v);
+      next();
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _title(context, title(l)),
+        Text(text(l)),
+        const SizedBox(height: 24),
+        Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 8,
+          children: [
+            TextButton(
+              key: const ValueKey('fr-later'),
+              onPressed: () => answer('later'),
+              child: Text(l.frLater),
+            ),
+            FilledButton(
+              key: const ValueKey('fr-yes'),
+              onPressed: () => answer('yes'),
+              child: Text(l.frYes),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}

@@ -32,10 +32,12 @@ final class Diagnostics {
 
   bool get tdlibClientOk => tdlibClientError == null;
 
-  static Future<Diagnostics> run() async {
+  /// [td]: the process's TDLib (one per process, it owns the receive
+  /// loop); null when it could not be loaded ([tdError]).
+  static Future<Diagnostics> run(TdJson? td, [Object? tdError]) async {
     final sodium = await SodiumSumoInit.init();
     final crypto = cryptoSelfCheck(sodium);
-    final tdlib = await checkTdlib();
+    final tdlib = await checkTdlib(td, tdError);
     return Diagnostics(
       sodiumVersion: crypto.sodiumVersion,
       cryptoOk: crypto.ok,
@@ -50,11 +52,13 @@ final class Diagnostics {
 /// Loads TDLib, reads its version and checks that a client answers through the
 /// receiver isolate. Sends no TDLib parameters, so nothing touches the network
 /// or the disk.
-Future<({String? version, String? error})> checkTdlib() async {
-  final TdJson td;
+Future<({String? version, String? error})> checkTdlib(
+  TdJson? td, [
+  Object? tdError,
+]) async {
+  if (td == null) return (version: null, error: '$tdError');
   final String version;
   try {
-    td = TdJson.open();
     version = '${td.version()} (${td.commitHash().substring(0, 7)})';
   } on Object catch (e) {
     return (version: null, error: '$e');
@@ -65,7 +69,6 @@ Future<({String? version, String? error})> checkTdlib() async {
         .send({'@type': 'getOption', 'name': 'version'})
         .timeout(const Duration(seconds: 20));
     await client.close().timeout(const Duration(seconds: 20));
-    await td.dispose();
     final ok = answer['value'] == td.version();
     return (version: version, error: ok ? null : '$answer');
   } on Object catch (e) {
