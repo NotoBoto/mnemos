@@ -14,6 +14,10 @@ import layouts from '../../../packages/mnemos_core/test/vectors/layouts.json';
 import corpusAllOps from '../../../test-corpus/journal-v1-rules1-all-ops.json';
 import corpusUnknownOp from '../../../test-corpus/journal-v1-rules1-unknown-op.json';
 import corpusSnapshot from '../../../test-corpus/snapshot-v1-schema1.json';
+import corpusSnapshotNegative from '../../../test-corpus/snapshot-v1-schema1-negative.json';
+import corpusChannelSwitch from '../../../test-corpus/journal-v1-rules1-channel-switch.json';
+import manifest from '../../../packages/mnemos_core/test/vectors/manifest.json';
+import nfkcVectors from '../../../packages/mnemos_core/test/vectors/nfkc.json';
 
 export const V = {
   objects,
@@ -30,11 +34,15 @@ export const V = {
   corpusAllOps,
   corpusUnknownOp,
   corpusSnapshot,
+  corpusSnapshotNegative,
+  corpusChannelSwitch,
+  manifest,
+  nfkc: nfkcVectors,
 };
 
 /**
- * Test data pattern of the vectors (`data_pattern_seed`). Not described in the specs or
- * the vector files; inferred from the vectors (finding V1 in docs/reviews/TS_READER.md).
+ * Test data pattern of the vectors (`data_pattern_seed`): byte i = (seed + 7·i) mod 256
+ * (CRYPTO_SPEC.md 13, vector conventions; remark V1 in docs/reviews/TS_READER.md).
  */
 export function pattern(seed: number, length: number): Uint8Array {
   const out = new Uint8Array(length);

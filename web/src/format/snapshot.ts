@@ -91,8 +91,26 @@ export interface Snapshot {
   stateHash: Uint8Array;
 }
 
+/**
+ * SYNC-6.1-d: only the tables of section 3.1 (plus SQLite's own `sqlite_…`), ordinary
+ * rowid tables, no views or triggers; indexes are allowed. Columns are checked by
+ * readSyncedTables; REAL values are refused by the SQLite reader.
+ */
+export function checkSchemaObjects(file: SqliteFile): void {
+  const synced = new Set(SYNCED_TABLES.map((t) => t.name));
+  for (const o of file.schema) {
+    if (o.name.startsWith('sqlite_')) continue;
+    if (o.type === 'index') continue;
+    if (o.type !== 'table') fail('snap-schema-object', `${o.type} ${o.name}`);
+    if (!synced.has(o.name)) fail('snap-extra-table', o.name);
+    if (o.sql === null || /^\s*CREATE\s+VIRTUAL\b/i.test(o.sql)) fail('snap-virtual-table', o.name);
+    if (file.tables.get(o.name)?.withoutRowid) fail('snap-without-rowid', o.name);
+  }
+}
+
 /** Reads the synced tables, checking that each has exactly the columns of section 3.1. */
 export function readSyncedTables(file: SqliteFile): Map<string, SqlValue[][]> {
+  checkSchemaObjects(file);
   const out = new Map<string, SqlValue[][]>();
   for (const t of SYNCED_TABLES) {
     const tbl = file.tables.get(t.name) ?? fail('snap-missing-table', t.name);
@@ -137,8 +155,9 @@ export function readSnapshot(gz: Uint8Array): Snapshot {
   }
   const sv = meta.get('schema_version');
   if (typeof sv !== 'number' || sv > KNOWN_SCHEMA_VERSION) fail('snap-schema-version'); // SYNC-6.1-b
+  // SYNC-6.1-c (question Q13): the rules_version row is always there.
   const rv = meta.get('rules_version');
-  if (rv !== undefined && (typeof rv !== 'number' || !KNOWN_RULES_VERSIONS.has(rv))) fail('snap-rules-version');
+  if (typeof rv !== 'number' || !KNOWN_RULES_VERSIONS.has(rv)) fail('snap-rules-version');
   const recorded = meta.get('state_hash');
   if (!(recorded instanceof Uint8Array) || recorded.length !== 32) fail('snap-state-hash');
   const h = stateHash(tables);

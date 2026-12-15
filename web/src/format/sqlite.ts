@@ -23,6 +23,8 @@ export class SqliteFile {
   readonly pageCount: number;
   readonly encoding: number;
   readonly tables = new Map<string, SqlTable>();
+  /** Every row of the schema table: tables, indexes, views, triggers. */
+  readonly schema: { type: string; name: string; sql: string | null }[] = [];
 
   constructor(readonly db: Uint8Array) {
     if (db.length < 100) fail('sqlite-truncated');
@@ -38,6 +40,8 @@ export class SqliteFile {
     if (this.encoding !== 1) fail('sqlite-encoding', 'snapshot must be UTF-8');
     for (const row of this.scan(1)) {
       const [type, name, , rootPage, sql] = row.values;
+      if (typeof type !== 'string' || typeof name !== 'string') fail('sqlite-schema');
+      this.schema.push({ type, name, sql: typeof sql === 'string' ? sql : null });
       if (type === 'table' && typeof name === 'string' && typeof sql === 'string' && typeof rootPage === 'number') {
         const { columns, rowidColumn, withoutRowid } = parseCreateTable(sql);
         this.tables.set(name, { name, sql, rootPage, columns, rowidColumn, withoutRowid });

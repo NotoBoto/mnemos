@@ -12,6 +12,8 @@ export const OBJECT_HEADER_LEN = 80;
 export const SEGMENTS_PER_PART = 1984;
 /** Largest object: 2^40 bytes of plaintext including padding (CRYPTO-5.2-a). */
 export const MAX_OBJECT = 2 ** 40;
+/** Most parts of one object: ceil(2^40 / (1984 MiB)) (CRYPTO-5.3-b). */
+export const MAX_PARTS = Math.ceil(MAX_OBJECT / (SEGMENTS_PER_PART * CHUNK));
 
 export const ObjectType = {
   File: 1,
@@ -46,9 +48,12 @@ export function parsePartHeader(part: Uint8Array): PartHeader {
   if (type < 1 || type > 8) fail('obj-type');
   const flags = part[11]!;
   if (flags & 0xfe) fail('obj-flags');
+  // Types 2–8 are always padded (CRYPTO-5.6-e, question Q5: rejected before decryption).
+  if (type !== ObjectType.File && (flags & 1) === 0) fail('obj-not-padded');
   if (readU32(part, 12) !== CHUNK) fail('obj-chunk-size');
   const partIndex = readU32(part, 80);
   const partCount = readU32(part, 84);
+  if (partCount < 1 || partCount > MAX_PARTS) fail('obj-part-count');
   if (partIndex >= partCount) fail('obj-part-index');
   const firstChunkIndex = readU64(part, 88);
   if (firstChunkIndex !== partIndex * SEGMENTS_PER_PART) fail('obj-first-chunk'); // CRYPTO-5.2-a
@@ -135,28 +140,11 @@ export function readObject(parts: Uint8Array[], fk: Uint8Array, opts: ReadObject
     });
   }
   // Layout: every part but the last holds exactly 1984 full segments.
-  let segCount = 0;
   const bodies = parts.map((p) => p.subarray(HEADER_LEN));
   bodies.forEach((b, i) => {
-    const last = i === bodies.length - 1;
-    if (!last) {
-      if (b.length !== SEGMENTS_PER_PART * SEG_CT) fail('obj-layout', 'non-final part size');
-      segCount += SEGMENTS_PER_PART;
-    } else {
-      if (b.length < 16) fail('obj-layout', 'empty final part');
-      const n = Math.ceil(b.length / SEG_CT);
-      const lastLen = b.length - (n - 1) * SEG_CT;
-      if (lastLen < 16) fail('obj-layout', 'segment shorter than its tag');
-      if (n > SEGMENTS_PER_PART) fail('obj-layout', 'too many segments in a part');
-      segCount += n;
-    }
+    if (i < bodies.length - 1 && b.length !== SEGMENTS_PER_PART * SEG_CT) fail('obj-layout', 'non-final part size');
   });
-  const lastBody = bodies[bodies.length - 1]!;
-  const lastSegs = Math.ceil(lastBody.length / SEG_CT);
-  const total = (segCount - 1) * CHUNK + (lastBody.length - (lastSegs - 1) * SEG_CT - 16);
-  if (total > MAX_OBJECT) fail('obj-too-large');
-  // CRYPTO-5.1-a: no empty final segment unless the object is empty.
-  if (segCount > 1 && total === (segCount - 1) * CHUNK) fail('obj-layout', 'empty final segment');
+  const { segCount, total } = checkLayout(parts.length, parts[parts.length - 1]!.length);
   // CRYPTO-5.3-a: key commitment before decryption.
   if (!ctEqual(keyCommit(fk, h0.objectId, h0.noncePrefix), h0.keyCommit)) fail('obj-wrong-key');
   const ck = kdf(fk, CTX.fil);
@@ -178,6 +166,29 @@ export function readObject(parts: Uint8Array[], fk: Uint8Array, opts: ReadObject
   if (h0.padded) data = unpad(out);
   if (opts.size !== undefined && data.length !== opts.size) fail('obj-size-mismatch'); // CRYPTO-5.6-c
   return { header: h0, data, totalLength: total };
+}
+
+/**
+ * The layout a writer makes (CRYPTO-5.1-a, 5.2-a, question Q4): from the part count and
+ * the length of the last part file (header included), the segment count and the
+ * plaintext length T. Earlier parts are full (1984 segments each). Anything a writer
+ * never produces is rejected: a final segment shorter than its tag, an empty final
+ * segment of a non-empty object, a last part with more than 1984 segments.
+ */
+export function checkLayout(partCount: number, lastPartLength: number): { segCount: number; total: number } {
+  if (partCount < 1 || partCount > MAX_PARTS) fail('obj-part-count');
+  const body = lastPartLength - HEADER_LEN;
+  if (body < 16) fail('obj-layout', 'empty final part');
+  const n = Math.ceil(body / SEG_CT);
+  const lastLen = body - (n - 1) * SEG_CT;
+  if (lastLen < 16) fail('obj-layout', 'segment shorter than its tag');
+  if (n > SEGMENTS_PER_PART) fail('obj-layout', 'too many segments in a part');
+  const segCount = (partCount - 1) * SEGMENTS_PER_PART + n;
+  const total = (segCount - 1) * CHUNK + (lastLen - 16);
+  if (total > MAX_OBJECT) fail('obj-too-large');
+  // No empty final segment unless the object is empty.
+  if (segCount > 1 && lastLen === 16) fail('obj-layout', 'empty final segment');
+  return { segCount, total };
 }
 
 /** Removes `data || zeros || data_length(u64)` padding (CRYPTO-5.6-a, 5.6-b). */
