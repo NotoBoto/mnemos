@@ -2423,4 +2423,19 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get frBackToApp => 'Back to the app';
+
+  @override
+  String get frAlreadyHere =>
+      'This account\'s storage is already on this device. You can create another one or go back to the app.';
+
+  @override
+  String get pfBusyTitle => 'Switch the profile?';
+
+  @override
+  String pfBusyText(String name) {
+    return 'Work is going on in “$name”: transfers, sync or re-encryption. It stops and goes on when you come back to this profile.';
+  }
+
+  @override
+  String get pfSwitch => 'Switch';
 }

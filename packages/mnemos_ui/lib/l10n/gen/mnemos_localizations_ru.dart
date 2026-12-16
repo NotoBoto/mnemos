@@ -2431,4 +2431,19 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frBackToApp => 'Вернуться в приложение';
+
+  @override
+  String get frAlreadyHere =>
+      'Хранилище этого аккаунта уже есть на этом устройстве. Можно создать ещё одно или вернуться в приложение.';
+
+  @override
+  String get pfBusyTitle => 'Переключить профиль?';
+
+  @override
+  String pfBusyText(String name) {
+    return 'В профиле «$name» идёт работа: передачи, синхронизация или перешифровка. Она остановится и продолжится, когда вы вернётесь к этому профилю.';
+  }
+
+  @override
+  String get pfSwitch => 'Переключить';
 }

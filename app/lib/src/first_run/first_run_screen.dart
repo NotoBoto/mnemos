@@ -37,6 +37,7 @@ class FirstRunScreen extends ConsumerStatefulWidget {
 /// Out of the wizard to the start section. Closing the wizard removes an
 /// unfinished profile ([FirstRun.abandon] on dispose).
 void _toApp(BuildContext context, WidgetRef ref) {
+  if (!context.mounted) return;
   final store = ref.read(settingsStoreProvider);
   context.go(Section.byId(store.value('start_section')).path);
 }
@@ -102,7 +103,7 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
     FirstRunStage.login => _Login(w),
     FirstRunStage.signedIn => const _SignedIn(),
     FirstRunStage.security => _Security(w),
-    FirstRunStage.storages => _Storages(w),
+    FirstRunStage.storages => _Storages(w, onLeave: () => _toApp(context, ref)),
     FirstRunStage.password => _Password(w),
     FirstRunStage.recoveryKey => SecretScreen(child: _RecoveryKey(w)),
     FirstRunStage.verifyKey => SecretScreen(child: _VerifyKey(w)),
@@ -1180,8 +1181,11 @@ class _Security extends StatelessWidget {
 }
 
 class _Storages extends StatelessWidget {
-  const _Storages(this.w);
+  const _Storages(this.w, {required this.onLeave});
   final FirstRun w;
+
+  /// Back to the app (adding a profile).
+  final VoidCallback onLeave;
 
   @override
   Widget build(BuildContext context) {
@@ -1196,7 +1200,13 @@ class _Storages extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _title(context, l.frStoragesTitle),
-        if (storages.isEmpty && !w.restricted) Text(l.frStoragesNone),
+        if (w.alreadyHere > 0)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(l.frAlreadyHere, key: const ValueKey('fr-already')),
+          )
+        else if (storages.isEmpty && !w.restricted)
+          Text(l.frStoragesNone),
         for (final c in storages)
           ListTile(
             key: ValueKey('fr-ch-${c.chatId}'),
@@ -1262,6 +1272,15 @@ class _Storages extends StatelessWidget {
             l.frCreateNew,
             w.busy ? null : w.createNew,
             key: const ValueKey('fr-create'),
+          ),
+        if (w.adding && w.alreadyHere > 0)
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton(
+              key: const ValueKey('fr-already-back'),
+              onPressed: onLeave,
+              child: Text(l.frBackToApp),
+            ),
           ),
       ],
     );

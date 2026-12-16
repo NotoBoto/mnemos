@@ -4402,6 +4402,30 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Вернуться в приложение'**
   String get frBackToApp;
+
+  /// No description provided for @frAlreadyHere.
+  ///
+  /// In ru, this message translates to:
+  /// **'Хранилище этого аккаунта уже есть на этом устройстве. Можно создать ещё одно или вернуться в приложение.'**
+  String get frAlreadyHere;
+
+  /// No description provided for @pfBusyTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Переключить профиль?'**
+  String get pfBusyTitle;
+
+  /// No description provided for @pfBusyText.
+  ///
+  /// In ru, this message translates to:
+  /// **'В профиле «{name}» идёт работа: передачи, синхронизация или перешифровка. Она остановится и продолжится, когда вы вернётесь к этому профилю.'**
+  String pfBusyText(String name);
+
+  /// No description provided for @pfSwitch.
+  ///
+  /// In ru, this message translates to:
+  /// **'Переключить'**
+  String get pfSwitch;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

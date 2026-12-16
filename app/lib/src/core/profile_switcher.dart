@@ -6,6 +6,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mnemos_core/mnemos_core.dart' show Profile;
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../first_run/first_run_providers.dart';
@@ -41,7 +42,7 @@ class ProfileAvatar extends ConsumerWidget {
           radius: 16,
           backgroundColor: scheme.primaryContainer,
           foregroundColor: scheme.onPrimaryContainer,
-          child: Text(profileLetter(current.name)),
+          child: ExcludeSemantics(child: Text(profileLetter(current.name))),
         ),
       ),
     );
@@ -58,6 +59,48 @@ Future<void> showProfilesSheet(BuildContext context) =>
 
 class ProfilesSheet extends ConsumerWidget {
   const ProfilesSheet({super.key});
+
+  /// Switches to [to]; work going on in [from] is said first: it stops and
+  /// goes on when the user comes back (review of 4d-1).
+  Future<void> _switch(
+    BuildContext context,
+    WidgetRef ref,
+    ProfileRecord to,
+    ProfileRecord? from,
+  ) async {
+    final navigator = Navigator.of(context);
+    if (to.id == from?.id) {
+      navigator.pop();
+      return;
+    }
+    final open = from == null
+        ? null
+        : ref.read(sessionsProvider).value?[from.id]?.profile;
+    if (open != null && profileBusy(open)) {
+      final l = MnemosL10n.of(context);
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: Text(l.pfBusyTitle),
+          content: Text(l.pfBusyText(from!.name)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: Text(l.cancel),
+            ),
+            FilledButton(
+              key: const ValueKey('profile-switch-anyway'),
+              onPressed: () => Navigator.pop(c, true),
+              child: Text(l.pfSwitch),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    if (navigator.mounted) navigator.pop();
+    await ref.read(profilesProvider.notifier).setDefault(to.id);
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -80,17 +123,14 @@ class ProfilesSheet extends ConsumerWidget {
           for (final p in list.profiles)
             ListTile(
               key: ValueKey('profile-${p.id}'),
-              leading: CircleAvatar(child: Text(profileLetter(p.name))),
+              leading: CircleAvatar(
+                child: ExcludeSemantics(child: Text(profileLetter(p.name))),
+              ),
               title: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
               subtitle: p.id == current?.id ? Text(l.pfCurrent) : null,
               selected: p.id == current?.id,
               trailing: p.id == current?.id ? const Icon(Icons.check) : null,
-              onTap: () async {
-                Navigator.pop(context);
-                if (p.id != current?.id) {
-                  await ref.read(profilesProvider.notifier).setDefault(p.id);
-                }
-              },
+              onTap: () => _switch(context, ref, p, current),
             ),
           if (list.profiles.length > 1)
             Padding(
@@ -118,4 +158,12 @@ class ProfilesSheet extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// Work that a switch would stop: something running, or a main key change
+/// not re-encrypted yet.
+bool profileBusy(Profile p) {
+  if (!p.isIdle || p.rotationPending) return true;
+  final s = p.rotationStatus();
+  return s.rotated && !s.reencrypted;
 }

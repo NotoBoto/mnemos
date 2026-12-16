@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/profile_opener.dart';
+import 'package:mnemos/src/core/profile_switcher.dart';
 import 'package:mnemos/src/core/profiles.dart';
 import 'package:mnemos/src/first_run/first_run_providers.dart';
 import 'package:mnemos/src/first_run/telegram_session.dart';
@@ -37,6 +38,7 @@ final class MemoryOpener implements ProfileOpener {
   final channels = <int, InMemoryChannelBackend>{};
   final storages = <int, OpenedStorage>{};
   final dbs = <Database>[];
+  final files = <String, MemorySource>{};
 
   Future<void> make(int chatId) async {
     final ch = InMemoryChannelBackend(chatId: chatId);
@@ -71,7 +73,7 @@ final class MemoryOpener implements ProfileOpener {
       storageId: s.storageId,
       deviceId: r.deviceId,
       deviceName: 'test',
-      sources: (_) => null,
+      sources: (k) => files[k],
       sinks: (k, {required resumeAt}) async => MemorySink(),
       batchDelay: Duration.zero,
       loginKeys: AcceptedKeys(
@@ -200,5 +202,54 @@ void main() {
     expect(await c.read(startupProvider.future), b.id);
     expect(sessions.open.map((o) => o.record.id), [b.id]);
     expect(sessions[a.id], isNull);
+    // Two quick switches, the second while the first is opening: the
+    // last wins, one profile open (review of 4d-1).
+    final notifier = c.read(profilesProvider.notifier);
+    final first = notifier.setDefault(a.id);
+    await Future<void>.delayed(Duration.zero);
+    final second = notifier.setDefault(b.id);
+    final third = notifier.setDefault(a.id);
+    await Future.wait([first, second, third]);
+    expect(await c.read(startupProvider.future), a.id);
+    // Queued runs finish in order.
+    await sessions.exclusive(() async {});
+    expect(sessions.open.map((o) => o.record.id), [a.id]);
+  });
+
+  test('a profile is busy while a main key change is not re-encrypted '
+      'yet: switching asks first', () async {
+    final opener = MemoryOpener();
+    await opener.make(-11);
+    final host = CoreHost(crypto: crypto, sleep: (_) async {});
+    addTearDown(() async {
+      await host.dispose();
+      for (final d in opener.dbs) {
+        d.close();
+      }
+    });
+    final p = await host.openProfile(await opener.config(a));
+    await p.flush();
+    // The last timers of the profile run out.
+    for (var i = 0; i < 50 && !p.isIdle; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(profileBusy(p), isFalse);
+    opener.files['f'] = MemorySource(Uint8List.fromList(List.filled(700, 3)));
+    p.putFile('f', 'f.bin');
+    expect(await p.runTransfers(), 1);
+    final r = await p.rotate(
+      Uint8List.fromList(utf8.encode('another good password')),
+    );
+    r.recoveryKey?.dispose();
+    expect(profileBusy(p), isTrue);
+    while (!p.rotationStatus().reencrypted) {
+      await p.reencrypt(limit: 1);
+    }
+    await p.flush();
+    // The last timers of the profile run out.
+    for (var i = 0; i < 50 && !p.isIdle; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(profileBusy(p), isFalse);
   });
 }

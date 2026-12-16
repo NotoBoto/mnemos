@@ -514,15 +514,33 @@ void main() {
       isOwner: true,
       check: const ChannelCheck(),
     );
-    tg.found = [storage(-400), storage(-401)];
-    final w = wizard(existing: ProfileList([on(-400), on(-401, userId: 5)]));
+    tg.found = [storage(-400), storage(-401), storage(-402), storage(-403)];
+    final elsewhere = ProfileRecord(
+      id: 'p-00000403',
+      name: 'x',
+      chatId: -403,
+      storageId: Uint8List(16),
+      deviceId: Uint8List(16),
+      userId: 777,
+    );
+    final w = wizard(
+      existing: ProfileList([
+        on(-400),
+        on(-401, userId: 5),
+        // An old record without the account: counted as this one.
+        on(-402, userId: 0),
+        // The same chat and account on the real servers: another storage.
+        elsewhere,
+      ]),
+    );
     expect(w.adding, isTrue);
     expect(wizard().adding, isFalse);
     await w.begin();
     await tg.submitPhone('+99966');
     await tg.submitCode('22222');
     await pumpUntil(() => w.stage == FirstRunStage.storages);
-    expect(w.channels.map((c) => c.chatId), [-401]);
+    expect(w.channels.map((c) => c.chatId), [-401, -403]);
+    expect(w.alreadyHere, 2);
     // Only the one on this device: a new storage at once.
     await w.abandon();
     tg = FakeSession(channels)..found = [storage(-400)];
@@ -530,9 +548,19 @@ void main() {
     await w2.begin();
     await tg.submitPhone('+99966');
     await tg.submitCode('22222');
-    await pumpUntil(() => w2.stage == FirstRunStage.password);
+    // Only the one on this device: the list says so, nothing is created
+    // without a word (review of 4d-1).
+    await pumpUntil(() => w2.stage == FirstRunStage.storages);
     expect(w2.channels, isEmpty);
+    expect(w2.alreadyHere, 1);
+    // Leaving mid-way: the new session logs out, its folder and keys go.
+    final id = profileDirId(support);
+    expect(id, isNotNull);
     await w2.abandon();
+    expect(tg.loggedOut, isTrue);
+    expect(profileDirId(support), isNull);
+    await expectLater(keys.tdlibKey(id!), throwsA(isA<ProfileKeyMissing>()));
+    expect(w2.alreadyHere, 0);
   });
 }
 
