@@ -74,6 +74,7 @@ void main(List<String> args) {
   final keys = groups.keys.toList()..sort();
   for (final k in keys) {
     final (n, h) = groups[k]!;
+    if (n == 0) continue; // no executable lines (declarations only)
     final pct = 100 * h / n;
     final low = pct < min;
     failed |= low;

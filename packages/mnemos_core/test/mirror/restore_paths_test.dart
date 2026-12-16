@@ -188,10 +188,17 @@ void main() {
       final (e2, _, _, v2, _) = await restore(DiskMirrorStore(fs));
       expect(v2.contents.emergency, isTrue);
       expect(e2.readOnly, isFalse);
-      expect(
-        e2.sql.select('SELECT name FROM nodes ORDER BY name').toString(),
-        engine.sql.select('SELECT name FROM nodes ORDER BY name').toString(),
-      );
+      // Dates are approximate on this path (12.2-b), so the hash may
+      // differ; the tree and the objects may not.
+      String rows(SyncEngine e, String sql) =>
+          [for (final r in e.sql.select(sql)) r.values.toString()].join('\n');
+      for (final sql in const [
+        'SELECT node_id, parent_id, kind, name, object_id, trashed_at, purged '
+            'FROM nodes ORDER BY node_id',
+        'SELECT object_id, type, size, state FROM objects ORDER BY object_id',
+      ]) {
+        expect(rows(e2, sql), rows(engine, sql));
+      }
     });
 
     test('a block part missing from the mirror stops the restore as an '
@@ -233,8 +240,8 @@ void main() {
 
   test('a second-account mirror restored into the channel of a new account '
       '(12.5 «Восстановить из копии»): parts are streamed from the mirror '
-      'channel and uploaded again; the old account need not be removed '
-      'from it (SYNC-12.6-c applies to the mirror channel only)', () async {
+      'channel and uploaded again; the mirror channel is left as it was '
+      '(SYNC-12.6-b, SYNC-12.6-f)', () async {
     final s = await createStorage(
       crypto: crypto,
       channel: channel,
@@ -451,7 +458,7 @@ void main() {
   test('positions of the old epoch move to the start of the new one: a '
       'collected object keeps zero part ids and state 3, an unreferenced '
       'object and a conflict are dated at the new keys.bin (SYNC-12.6-b, '
-      'SYNC-10-c)', () async {
+      '«Начало эпохи»)', () async {
     final s = await createStorage(
       crypto: crypto,
       channel: channel,
@@ -697,6 +704,14 @@ void main() {
 
       // The list «не перенесено» is empty: the source is still here.
       expect(await a.previewChannelMove(fresh), isEmpty);
+      final report = await previewRelocation(
+        engine: a.engine,
+        channel: fresh,
+        sqlite: sqlite3,
+      );
+      expect(report.files.single.isVersion, isTrue);
+      expect(hexOf(report.files.single.baseObjectId!), hexOf(old));
+      expect(report.files.single.assetKey, 'doc');
       final a2 = await moveA(fresh);
       final moved = events.whereType<ChannelMoved>().single;
       expect(moved.notMoved, isEmpty);
