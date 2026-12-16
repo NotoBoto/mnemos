@@ -34,6 +34,13 @@ class FirstRunScreen extends ConsumerStatefulWidget {
   ConsumerState<FirstRunScreen> createState() => _FirstRunScreenState();
 }
 
+/// Out of the wizard to the start section. Closing the wizard removes an
+/// unfinished profile ([FirstRun.abandon] on dispose).
+void _toApp(BuildContext context, WidgetRef ref) {
+  final store = ref.read(settingsStoreProvider);
+  context.go(Section.byId(store.value('start_section')).path);
+}
+
 class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
   @override
   Widget build(BuildContext context) {
@@ -60,17 +67,35 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
       builder: (context, _) {
         if (w.stage == FirstRunStage.done) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!context.mounted) return;
-            final store = ref.read(settingsStoreProvider);
-            context.go(Section.byId(store.value('start_section')).path);
+            if (context.mounted) _toApp(context, ref);
           });
         }
-        return _Frame(wizard: w, child: _step(context, w));
+        return _Frame(
+          wizard: w,
+          onLeave: () => _toApp(context, ref),
+          child: _step(context, w),
+        );
       },
     );
   }
 
   Widget _step(BuildContext context, FirstRun w) => switch (w.stage) {
+    // Adding a profile (4d): the welcome has a way back to the app.
+    FirstRunStage.welcome when w.adding => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton.icon(
+            key: const ValueKey('fr-back-to-app'),
+            icon: const Icon(Icons.arrow_back),
+            label: Text(MnemosL10n.of(context).frBackToApp),
+            onPressed: () => _toApp(context, ref),
+          ),
+        ),
+        _Welcome(w),
+      ],
+    ),
     FirstRunStage.welcome => _Welcome(w),
     // The recovery key (shown, checked or typed) is always out of
     // captures; the code and passwords are not (requirements 8.5).
@@ -106,9 +131,16 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
 /// Title bar with «Назад» (leaving the wizard before the storage is ready
 /// logs the new session out), the problem line and the step.
 class _Frame extends StatelessWidget {
-  const _Frame({required this.wizard, required this.child});
+  const _Frame({
+    required this.wizard,
+    required this.child,
+    required this.onLeave,
+  });
   final FirstRun wizard;
   final Widget child;
+
+  /// Back to the app (adding a profile).
+  final VoidCallback onLeave;
 
   @override
   Widget build(BuildContext context) {
@@ -127,9 +159,14 @@ class _Frame extends StatelessWidget {
     // the first step it is the system's. A route that cannot pop tells
     // Android 16's predictive back that the app handles it.
     return PopScope(
-      canPop: w.stage == FirstRunStage.welcome,
+      canPop: w.stage == FirstRunStage.welcome && !w.adding,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
+        if (w.stage == FirstRunStage.welcome) {
+          // Adding a profile: «Назад» returns to the app.
+          onLeave();
+          return;
+        }
         if (w.back() == WizardBack.confirmLeave) _confirmLeave(context, w);
       },
       child: _scaffold(context, l, w, canLeave, later, problem),
@@ -222,7 +259,10 @@ class _Frame extends StatelessWidget {
         ],
       ),
     );
-    if (ok == true) await w.abandon();
+    if (ok != true) return;
+    await w.abandon();
+    // Adding a profile: «Прервать» returns to the app.
+    if (w.adding) onLeave();
   }
 
   /// «Закончить позже»: no threat of a logout, the storage exists.

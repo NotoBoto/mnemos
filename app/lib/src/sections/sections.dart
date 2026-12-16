@@ -2,6 +2,8 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
+import '../core/profile_switcher.dart';
+
 import '../shell/destinations.dart';
 
 /// Empty state of a section: icon and one line.
@@ -65,6 +67,7 @@ class PhotosScreen extends StatelessWidget {
       child: Scaffold(
         appBar: AppBar(
           title: Text(l.navPhotos),
+          actions: const [ProfileAvatar()],
           bottom: TabBar(
             isScrollable: true,
             tabAlignment: TabAlignment.start,
@@ -94,7 +97,7 @@ class FilesScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
     return Scaffold(
-      appBar: AppBar(title: Text(l.navFiles)),
+      appBar: AppBar(title: Text(l.navFiles), actions: const [ProfileAvatar()]),
       body: EmptyState(icon: Icons.folder_outlined, text: l.emptyFiles),
     );
   }
@@ -108,7 +111,10 @@ class TransfersScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
     return Scaffold(
-      appBar: AppBar(title: Text(l.navTransfers)),
+      appBar: AppBar(
+        title: Text(l.navTransfers),
+        actions: const [ProfileAvatar()],
+      ),
       body: EmptyState(icon: Icons.swap_vert, text: l.emptyTransfers),
     );
   }
@@ -126,6 +132,7 @@ class SharedScreen extends StatelessWidget {
       child: Scaffold(
         appBar: AppBar(
           title: Text(l.navShared),
+          actions: const [ProfileAvatar()],
           bottom: TabBar(
             tabs: [
               Tab(text: l.sharedByMe),
@@ -159,7 +166,7 @@ class MoreScreen extends StatelessWidget {
       onTap: () => context.go(path),
     );
     return Scaffold(
-      appBar: AppBar(title: Text(l.navMore)),
+      appBar: AppBar(title: Text(l.navMore), actions: const [ProfileAvatar()]),
       body: ListView(
         children: [
           for (final e in [
@@ -189,7 +196,10 @@ class ExtraScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
     return Scaffold(
-      appBar: AppBar(title: Text(extra.label(l))),
+      appBar: AppBar(
+        title: Text(extra.label(l)),
+        actions: const [ProfileAvatar()],
+      ),
       body: EmptyState(icon: extra.icon, text: l.emptyScreen),
     );
   }

@@ -95,8 +95,8 @@ Future<void> openNewProfile(
   if (newStorage) ref.read(newStorageIdsProvider).add(record.id);
   final profiles = ref.read(profilesProvider.notifier);
   await profiles.put(record);
-  final list = await ref.read(profilesProvider.future);
-  if (list.defaultId == null) await profiles.setDefault(record.id);
+  // The first profile, and one added later: it becomes the current one.
+  await profiles.setDefault(record.id);
 }
 
 /// Profiles whose storage this device just created (their settings start
@@ -115,6 +115,11 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
   final record = id == null ? null : list.byId(id);
   if (record == null) return null;
   final sessions = await ref.read(sessionsProvider.future);
+  // Until stage 7 one profile works: the one switched away from closes
+  // with its TDLib client (rule 31; requirements 3.6).
+  for (final o in sessions.open.toList()) {
+    if (o.record.id != record.id) await sessions.closeProfile(o.record.id);
+  }
   if (sessions[record.id] != null) return record.id;
   final pending = ref.read(pendingLoginKeysProvider);
   final fresh = ref.read(newStorageIdsProvider);

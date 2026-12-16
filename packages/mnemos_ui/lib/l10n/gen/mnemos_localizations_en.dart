@@ -2399,4 +2399,28 @@ class MnemosL10nEn extends MnemosL10n {
   @override
   String get secNewKeyConfirm =>
       'The old recovery key stops working. The new one is shown once.';
+
+  @override
+  String get pfTitle => 'Profiles';
+
+  @override
+  String pfAvatar(String name) {
+    return 'Profile “$name”. Profiles';
+  }
+
+  @override
+  String get pfAdd => 'Add a profile';
+
+  @override
+  String get pfAddHint => 'Another Telegram account or another storage';
+
+  @override
+  String get pfCurrent => 'Current';
+
+  @override
+  String get pfOneOpen =>
+      'Only the current profile works for now. The others wait; working in parallel comes later.';
+
+  @override
+  String get frBackToApp => 'Back to the app';
 }

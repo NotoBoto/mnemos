@@ -171,7 +171,29 @@ final class FirstRun extends ChangeNotifier {
   StreamSubscription<LoginStep>? _steps;
   String? _profileId;
   AccountSecurity? security;
-  List<FoundChannel> channels = const [];
+  List<FoundChannel> get channels => _channels;
+  set channels(List<FoundChannel> found) {
+    // A storage this device already has (same account, same channel) is
+    // not offered again: it is a profile already (4d).
+    final s = _session;
+    _channels = [
+      for (final c in found)
+        if (s == null ||
+            !existing.profiles.any(
+              (p) =>
+                  p.chatId == c.chatId &&
+                  p.userId == s.userId &&
+                  p.testDc == s.testDc,
+            ))
+          c,
+    ];
+  }
+
+  List<FoundChannel> _channels = const [];
+
+  /// Profiles exist already: the wizard adds one (4d). Leaving it returns
+  /// to the app; the new profile becomes the current one.
+  bool get adding => existing.profiles.isNotEmpty;
 
   /// The channel the storage goes into or comes from; null: a new channel.
   FoundChannel? target;

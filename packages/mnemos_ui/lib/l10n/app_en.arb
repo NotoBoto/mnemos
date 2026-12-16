@@ -710,5 +710,12 @@
   "secRotationOpen": "Re-encryption progress",
   "secNoRotation": "The main key has not been changed.",
   "secNewKeyConfirmTitle": "Create a new key?",
-  "secNewKeyConfirm": "The old recovery key stops working. The new one is shown once."
+  "secNewKeyConfirm": "The old recovery key stops working. The new one is shown once.",
+  "pfTitle": "Profiles",
+  "pfAvatar": "Profile “{name}”. Profiles",
+  "pfAdd": "Add a profile",
+  "pfAddHint": "Another Telegram account or another storage",
+  "pfCurrent": "Current",
+  "pfOneOpen": "Only the current profile works for now. The others wait; working in parallel comes later.",
+  "frBackToApp": "Back to the app"
 }
