@@ -101,6 +101,27 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
     // The recovery key (shown, checked or typed) is always out of
     // captures; the code and passwords are not (requirements 8.5).
     FirstRunStage.login => _Login(w),
+    // A further storage's own login: the same screen for its own client.
+    FirstRunStage.extraLogin => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _title(
+          context,
+          MnemosL10n.of(context).frExtraLoginTitle(w.extraTarget?.title ?? ''),
+        ),
+        Text(MnemosL10n.of(context).frExtraLoginText),
+        const SizedBox(height: 16),
+        _Login(w, key: ValueKey('fr-extra-${w.extraTarget?.chatId}')),
+        Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: TextButton(
+            key: const ValueKey('fr-later'),
+            onPressed: w.busy ? null : w.later,
+            child: Text(MnemosL10n.of(context).frConnectLater),
+          ),
+        ),
+      ],
+    ),
     FirstRunStage.signedIn => const _SignedIn(),
     FirstRunStage.security => _Security(w),
     FirstRunStage.storages => _Storages(w, onLeave: () => _toApp(context, ref)),
@@ -382,6 +403,7 @@ String _problemText(MnemosL10n l, FirstRunProblem p) => switch (p) {
   FirstRunProblem.wrongPassword => l.frWrongPassword,
   FirstRunProblem.wrongRecoveryKey => l.frWrongRecoveryKey,
   FirstRunProblem.wrongWords => l.frWrongWords,
+  FirstRunProblem.otherAccount => l.frOtherAccount,
   FirstRunProblem.network => l.frNetwork,
   FirstRunProblem.other => l.frOther,
 };
@@ -449,7 +471,7 @@ class _Welcome extends StatelessWidget {
 }
 
 class _Login extends ConsumerStatefulWidget {
-  const _Login(this.w);
+  const _Login(this.w, {super.key});
   final FirstRun w;
 
   @override
@@ -1231,11 +1253,7 @@ class _Storages extends StatelessWidget {
             ListTile(
               key: ValueKey('fr-ch-${c.chatId}'),
               title: Text(c.title),
-              subtitle: Text(
-                c.kind == StorageChannelKind.storage
-                    ? l.frStorageFound
-                    : l.frStorageUnfinished,
-              ),
+              subtitle: Text(l.frStorageUnfinished),
               trailing: Wrap(
                 spacing: 8,
                 children: [
@@ -1281,7 +1299,7 @@ class _Storages extends StatelessWidget {
           ),
         ] else if (found.isNotEmpty) ...[
           _next(
-            l.frConnectChosen(picked),
+            found.length == 1 ? l.frConnect : l.frConnectChosen(picked),
             w.busy || picked == 0 ? null : w.connectChosen,
             key: const ValueKey('fr-connect'),
           ),
@@ -1871,7 +1889,7 @@ class _UnlockState extends State<_Unlock> {
                   ? null
                   : () {
                       _field.clear();
-                      widget.w.later();
+                      unawaited(widget.w.later());
                     },
               child: Text(l.frConnectLater),
             ),
@@ -2057,7 +2075,14 @@ class _Ready extends ConsumerWidget {
         const SizedBox(height: 24),
         const _CoinPlaceholder(size: 104),
         const SizedBox(height: 24),
-        _title(context, w.createdHere ? l.frReadyTitle : l.frConnectedTitle),
+        _title(
+          context,
+          w.createdHere
+              ? l.frReadyTitle
+              : w.connected.length > 1
+              ? l.frConnectedManyTitle
+              : l.frConnectedTitle,
+        ),
         if (!w.createdHere)
           Text(l.frConnectedText)
         else if (w.backupOn == true)

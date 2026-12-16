@@ -4454,7 +4454,7 @@ abstract class MnemosL10n {
   /// No description provided for @frDoneFailed.
   ///
   /// In ru, this message translates to:
-  /// **'«{title}» — не удалось войти для него, подключите позже'**
+  /// **'Вход для «{title}» не удался — подключите позже'**
   String frDoneFailed(String title);
 
   /// No description provided for @frLaterHint.
@@ -4474,6 +4474,30 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Подключить позже'**
   String get frConnectLater;
+
+  /// No description provided for @frExtraLoginTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вход для «{title}»'**
+  String frExtraLoginTitle(String title);
+
+  /// No description provided for @frExtraLoginText.
+  ///
+  /// In ru, this message translates to:
+  /// **'У каждого хранилища свой профиль и свой сеанс Telegram. Войдите в тот же аккаунт ещё раз: в «Устройствах» Telegram появится отдельная строка Mnemos.'**
+  String get frExtraLoginText;
+
+  /// No description provided for @frOtherAccount.
+  ///
+  /// In ru, this message translates to:
+  /// **'Это другой аккаунт Telegram. Хранилище отложено: подключите его позже, войдя в тот же аккаунт.'**
+  String get frOtherAccount;
+
+  /// No description provided for @frConnectedManyTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Хранилища подключены'**
+  String get frConnectedManyTitle;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

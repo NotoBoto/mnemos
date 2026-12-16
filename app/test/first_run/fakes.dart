@@ -197,11 +197,15 @@ class FakeSessions implements TelegramSessions {
     }
   }
 
+  /// Holds the start of a further client until completed.
+  Completer<void>? extraGate;
+
   @override
   Future<TelegramSession> start(String dir, Uint8List dbKey) async {
     starts++;
     expect(dbKey, hasLength(32));
     if (session.step is LoginReady && !session.closed) {
+      await extraGate?.future;
       final e = FakeSession(session.channels)
         ..qrToken = 'extra${extras.length}';
       extras.add(e);

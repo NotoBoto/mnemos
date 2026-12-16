@@ -831,8 +831,8 @@ void main() {
   });
 
   testWidgets('4d-2: several storages: all checked, a password for each '
-      'with «N из M» and «Подключить позже»; the final screen shows the one '
-      'put off with a clock', (tester) async {
+      'with «N из M»; the next one\'s own login with «Подключить позже»; '
+      'the final screen shows the one put off with a clock', (tester) async {
     final (:tg, :opener, :profiles) = await startWizard(tester);
     final l = await MnemosL10n.delegate.load(const Locale('ru'));
     await tester.runAsync(() async {
@@ -903,22 +903,33 @@ void main() {
     await tapIt(find.byKey(const ValueKey('fr-ch--402')));
     await tapIt(find.byKey(const ValueKey('fr-connect')));
     expect(find.text(l.frUnlockWhich('Личное', 1, 2)), findsOneWidget);
-    await tapIt(find.byKey(const ValueKey('fr-later')));
-    expect(find.text(l.frUnlockWhich('Работа', 2, 2)), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('fr-unlock')),
+      'password of -401!',
+    );
+    // «Работаю…» spins: no settling until the storage is open.
+    await tester.tap(find.byKey(const ValueKey('fr-next')));
+    await waitFor(find.text(l.frUnlockWhich('Работа', 2, 2)));
+    await tester.pumpAndSettle();
+    expect((await profiles.read()).profiles.single.name, 'Личное');
     await tester.enterText(
       find.byKey(const ValueKey('fr-unlock')),
       'password of -402!',
     );
-    // «Работаю…» spins: no settling until the storage is open.
     await tester.tap(find.byKey(const ValueKey('fr-next')));
+    // Its own login, on the login screen (QR or number).
+    await waitFor(find.text(l.frExtraLoginTitle('Работа')));
+    await tester.pumpAndSettle();
+    expect(find.text(l.frExtraLoginText), findsOneWidget);
+    expect(find.byKey(const ValueKey('fr-method-phone')), findsOneWidget);
+    await tapIt(find.byKey(const ValueKey('fr-later')));
     await waitFor(find.text(l.frSecurityTitle));
     await tester.pumpAndSettle();
-    expect((await profiles.read()).profiles.single.name, 'Работа');
     await tapIt(find.byKey(const ValueKey('fr-finish-later')));
     await tapIt(find.byKey(const ValueKey('fr-later-yes')));
     await waitFor(find.byKey(const ValueKey('fr-ready')));
-    expect(find.text(l.frDoneStorage('Работа')), findsOneWidget);
-    expect(find.text(l.frDoneLater(l.frDoneStorage('Личное'))), findsOneWidget);
+    expect(find.text(l.frDoneStorage('Личное')), findsOneWidget);
+    expect(find.text(l.frDoneLater(l.frDoneStorage('Работа'))), findsOneWidget);
     expect(find.byKey(const ValueKey('fr-later-hint')), findsOneWidget);
   });
 

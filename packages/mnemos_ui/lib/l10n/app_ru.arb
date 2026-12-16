@@ -1128,7 +1128,7 @@
       }
     }
   },
-  "frDoneFailed": "«{title}» — не удалось войти для него, подключите позже",
+  "frDoneFailed": "Вход для «{title}» не удался — подключите позже",
   "@frDoneFailed": {
     "placeholders": {
       "title": {
@@ -1145,5 +1145,16 @@
       }
     }
   },
-  "frConnectLater": "Подключить позже"
+  "frConnectLater": "Подключить позже",
+  "frExtraLoginTitle": "Вход для «{title}»",
+  "@frExtraLoginTitle": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frExtraLoginText": "У каждого хранилища свой профиль и свой сеанс Telegram. Войдите в тот же аккаунт ещё раз: в «Устройствах» Telegram появится отдельная строка Mnemos.",
+  "frOtherAccount": "Это другой аккаунт Telegram. Хранилище отложено: подключите его позже, войдя в тот же аккаунт.",
+  "frConnectedManyTitle": "Хранилища подключены"
 }

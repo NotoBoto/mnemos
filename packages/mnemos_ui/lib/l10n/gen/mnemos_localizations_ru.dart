@@ -2476,7 +2476,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String frDoneFailed(String title) {
-    return '«$title» — не удалось войти для него, подключите позже';
+    return 'Вход для «$title» не удался — подключите позже';
   }
 
   @override
@@ -2490,4 +2490,20 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frConnectLater => 'Подключить позже';
+
+  @override
+  String frExtraLoginTitle(String title) {
+    return 'Вход для «$title»';
+  }
+
+  @override
+  String get frExtraLoginText =>
+      'У каждого хранилища свой профиль и свой сеанс Telegram. Войдите в тот же аккаунт ещё раз: в «Устройствах» Telegram появится отдельная строка Mnemos.';
+
+  @override
+  String get frOtherAccount =>
+      'Это другой аккаунт Telegram. Хранилище отложено: подключите его позже, войдя в тот же аккаунт.';
+
+  @override
+  String get frConnectedManyTitle => 'Хранилища подключены';
 }

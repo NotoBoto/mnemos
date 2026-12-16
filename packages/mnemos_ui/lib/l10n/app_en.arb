@@ -726,8 +726,12 @@
   "frChooseHint": "All found storages are checked. Each becomes a profile of its own; the password is asked for each in turn.",
   "frUnlockWhich": "“{title}” — {place} of {total}",
   "frDoneStorage": "“{title}”",
-  "frDoneFailed": "“{title}” — could not log in for it, connect it later",
+  "frDoneFailed": "Could not log in for “{title}”; connect it later",
   "frLaterHint": "Storages put off are connected later: profile avatar → “Add a profile”.",
   "frConnectingOne": "Connecting “{title}”…",
-  "frConnectLater": "Connect later"
+  "frConnectLater": "Connect later",
+  "frExtraLoginTitle": "Log in for “{title}”",
+  "frExtraLoginText": "Each storage has a profile and a Telegram session of its own. Log in to the same account once more: Telegram's Devices list gets one more Mnemos entry.",
+  "frOtherAccount": "That is another Telegram account. The storage is put off: connect it later with the same account.",
+  "frConnectedManyTitle": "Storages connected"
 }

@@ -40,6 +40,9 @@ final class MemoryOpener implements ProfileOpener {
   final dbs = <Database>[];
   final files = <String, MemorySource>{};
 
+  /// The `loginKeys` each profile was opened with.
+  final seen = <String, AcceptedKeys?>{};
+
   Future<void> make(int chatId) async {
     final ch = InMemoryChannelBackend(chatId: chatId);
     channels[chatId] = ch;
@@ -62,6 +65,7 @@ final class MemoryOpener implements ProfileOpener {
     AcceptedKeys? loginKeys,
   }) async {
     final s = storages[r.chatId]!;
+    seen[r.id] = loginKeys;
     final db = sqlite3.openInMemory();
     dbs.add(db);
     return ProfileConfig(
@@ -214,6 +218,62 @@ void main() {
     // Queued runs finish in order.
     await sessions.exclusive(() async {});
     expect(sessions.open.map((o) => o.record.id), [a.id]);
+  });
+
+  test('4d-2: a storage connected along with another keeps the keys it '
+      'logged in with in its record until its first opening', () async {
+    final opener = MemoryOpener();
+    await opener.make(-11);
+    await opener.make(-12);
+    final st = opener.storages[-12]!;
+    final login = AcceptedKeys(
+      hash: st.keysHash,
+      keyVersion: st.keys.currentVersion,
+    );
+    final withKeys = ProfileRecord(
+      id: b.id,
+      name: b.name,
+      chatId: b.chatId,
+      storageId: b.storageId,
+      deviceId: b.deviceId,
+      loginKeys: login,
+    );
+    // Through profiles.json and back.
+    final again = ProfileRecord.fromJson(
+      jsonDecode(jsonEncode(withKeys.toJson())),
+    )!;
+    expect(again.loginKeys!.hash, login.hash);
+    expect(again.loginKeys!.keyVersion, login.keyVersion);
+    final file = MemoryProfilesFile(ProfileList([a, again], defaultId: a.id));
+    final c = ProviderContainer(
+      overrides: [
+        settingsStoreProvider.overrideWithValue(await newStore()),
+        profilesFileProvider.overrideWithValue(file),
+        cryptoProvider.overrideWith((ref) async => crypto),
+        telegramBuildProvider.overrideWithValue(
+          const TelegramBuild(apiId: 1, apiHash: 'test', testDc: true),
+        ),
+        profileOpenerProvider.overrideWith((ref) async => opener),
+      ],
+    );
+    addTearDown(() async {
+      final s = await c.read(sessionsProvider.future);
+      await s.closeAll();
+      c.dispose();
+      for (final d in opener.dbs) {
+        d.close();
+      }
+    });
+    final sub = c.listen(startupProvider, (_, _) {});
+    addTearDown(sub.close);
+    await c.read(startupProvider.future);
+    expect(opener.seen[a.id], isNull);
+    await c.read(profilesProvider.notifier).setDefault(b.id);
+    expect(await c.read(startupProvider.future), b.id);
+    expect(opener.seen[b.id]!.hash, login.hash);
+    final sessions = await c.read(sessionsProvider.future);
+    await sessions.exclusive(() async {});
+    expect((await file.read()).byId(b.id)!.loginKeys, isNull);
   });
 
   test('a profile is busy while a main key change is not re-encrypted '

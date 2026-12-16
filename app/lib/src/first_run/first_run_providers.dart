@@ -95,12 +95,31 @@ Future<void> openNewProfile(
   required bool newStorage,
   bool makeCurrent = true,
 }) async {
-  ref.read(pendingLoginKeysProvider)[record.id] = AcceptedKeys(
+  final login = AcceptedKeys(
     hash: storage.keysHash,
     keyVersion: storage.keys.currentVersion,
   );
   if (newStorage) ref.read(newStorageIdsProvider).add(record.id);
   final profiles = ref.read(profilesProvider.notifier);
+  if (!makeCurrent) {
+    // Opened on a switch, maybe after a restart: the keys it logged in
+    // with go into its record until then (CRYPTO-4.3-f; review of 4d-2).
+    await profiles.put(
+      ProfileRecord(
+        id: record.id,
+        name: record.name,
+        chatId: record.chatId,
+        storageId: record.storageId,
+        deviceId: record.deviceId,
+        userId: record.userId,
+        testDc: record.testDc,
+        strict: record.strict,
+        loginKeys: login,
+      ),
+    );
+    return;
+  }
+  ref.read(pendingLoginKeysProvider)[record.id] = login;
   await profiles.put(record);
   // One added later becomes the current one too (the first one already
   // is); further storages of the same run are only listed (4d-2).
@@ -141,12 +160,19 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
     if (sessions[record.id] != null) return record.id;
     await sessions.openProfile(
       record,
-      await opener.config(record, loginKeys: pending[record.id]),
+      await opener.config(
+        record,
+        loginKeys: pending[record.id] ?? record.loginKeys,
+      ),
       isDefault: true,
       newStorage: fresh.contains(record.id),
     );
     pending.remove(record.id);
     fresh.remove(record.id);
+    // Opened once: the accepted keys are the profile's own now.
+    if (record.loginKeys != null) {
+      await profiles.put(record.copyWith(dropLoginKeys: true));
+    }
     return record.id;
   });
 });

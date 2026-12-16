@@ -2466,7 +2466,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String frDoneFailed(String title) {
-    return '“$title” — could not log in for it, connect it later';
+    return 'Could not log in for “$title”; connect it later';
   }
 
   @override
@@ -2480,4 +2480,20 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get frConnectLater => 'Connect later';
+
+  @override
+  String frExtraLoginTitle(String title) {
+    return 'Log in for “$title”';
+  }
+
+  @override
+  String get frExtraLoginText =>
+      'Each storage has a profile and a Telegram session of its own. Log in to the same account once more: Telegram\'s Devices list gets one more Mnemos entry.';
+
+  @override
+  String get frOtherAccount =>
+      'That is another Telegram account. The storage is put off: connect it later with the same account.';
+
+  @override
+  String get frConnectedManyTitle => 'Storages connected';
 }
