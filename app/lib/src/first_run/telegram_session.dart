@@ -191,6 +191,7 @@ final class _TdlibSession implements TelegramSession {
       await b.close();
     }
     if (logOut && !client.isClosed) {
+      login.loggingOutHere();
       try {
         // Without a network the logout may never answer: limited, and the
         // client is closed anyway (the wipe needs its files free).

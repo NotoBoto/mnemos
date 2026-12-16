@@ -37,18 +37,45 @@ class FakeSession implements TelegramSession {
   @override
   Future<void> submitPhone(String phone) async {
     phoneCalls++;
-    if (step is! LoginPhone) {
+    lastPhone = phone;
+    // TDLib takes a number again on the code step and after «no account».
+    if (step is! LoginPhone &&
+        step is! LoginCode &&
+        step is! LoginNeedsRegistration) {
       throw const LoginProblem(LoginProblemKind.other, code: '400');
     }
+    final p = phoneProblem;
+    phoneProblem = null;
+    if (p != null) throw p;
     await phoneGate?.future;
-    emit(LoginCode(delivery: CodeDelivery.sms, length: 5, phone: phone));
+    emit(
+      LoginCode(
+        delivery: CodeDelivery.sms,
+        length: 5,
+        phone: phone,
+        next: codeNext,
+        timeoutSeconds: codeTimeout,
+      ),
+    );
   }
+
+  String? lastPhone;
+
+  /// The next [submitPhone] is refused so.
+  LoginProblem? phoneProblem;
+
+  /// The code step: the other way and its timeout.
+  CodeDelivery? codeNext;
+  int codeTimeout = 0;
+  int codeCalls = 0;
+  int resends = 0;
 
   /// The next [submitCode] is refused so.
   LoginProblem? codeProblem;
 
   @override
   Future<void> submitCode(String code) async {
+    codeCalls++;
     final p = codeProblem;
     codeProblem = null;
     if (p != null) throw p;
@@ -58,9 +85,9 @@ class FakeSession implements TelegramSession {
   @override
   Future<void> submitPassword(String password) async {}
   @override
-  Future<void> resendCode() async {}
+  Future<void> resendCode() async => resends++;
   @override
-  Future<void> requestQr() async {}
+  Future<void> requestQr() async => emit(const LoginQr('tg://login?token=x'));
   @override
   Future<void> retry() async {}
   @override

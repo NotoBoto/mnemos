@@ -1396,9 +1396,6 @@ class MnemosL10nEn extends MnemosL10n {
   String get frPhone => 'Phone number';
 
   @override
-  String get frUseQr => 'Log in with a QR code';
-
-  @override
   String get frCodeTitle => 'Confirmation code';
 
   @override
@@ -1439,10 +1436,6 @@ class MnemosL10nEn extends MnemosL10n {
   String get frQrTitle => 'Log in with a QR code';
 
   @override
-  String get frQrText =>
-      'Open Telegram on your phone: Settings → Devices → Link Desktop Device, and point the camera at the code.';
-
-  @override
   String get frQrLabel => 'QR code to log in to Telegram';
 
   @override
@@ -1480,11 +1473,6 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get frCodeExpired => 'The code expired; ask for a new one.';
-
-  @override
-  String frTooMany(int minutes) {
-    return 'Too many attempts. Try again in $minutes min.';
-  }
 
   @override
   String get frPhoneBanned => 'This number is banned in Telegram.';
@@ -1884,11 +1872,6 @@ class MnemosL10nEn extends MnemosL10n {
   }
 
   @override
-  String frCodeSentTo(String phone) {
-    return 'Number: $phone. If it is wrong, close the login («✕») and start again.';
-  }
-
-  @override
   String get lkResetDone =>
       'The lock is off: the forgotten PIN or password is gone. Set a new one to keep Mnemos closed.';
 
@@ -2073,4 +2056,153 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get frPhaseStorageOnly => 'Storage';
+
+  @override
+  String get frLoginHow => 'How to log in?';
+
+  @override
+  String get frMethodPhone => 'With the phone number';
+
+  @override
+  String get frMethodPhoneText => 'The code comes in Telegram or by SMS.';
+
+  @override
+  String get frMethodQr => 'QR code from another device';
+
+  @override
+  String get frMethodQrText =>
+      'Telegram is open on a computer, a tablet or another phone.';
+
+  @override
+  String get frPhoneHint =>
+      'The number with the country code, for example +44 7700 900000.';
+
+  @override
+  String get frChange => 'Change';
+
+  @override
+  String frCodeNumber(String phone) {
+    return 'Number: $phone';
+  }
+
+  @override
+  String get frCodeWarn =>
+      'Telegram will say the code must not be shared with anyone. That is right: type it only into an app you installed yourself.';
+
+  @override
+  String get frSendSms => 'Send by SMS';
+
+  @override
+  String get frCallMe => 'Call me';
+
+  @override
+  String frSendSmsIn(String time) {
+    return 'Send by SMS in $time';
+  }
+
+  @override
+  String frCallMeIn(String time) {
+    return 'Call in $time';
+  }
+
+  @override
+  String frResendIn(String time) {
+    return 'Send another way in $time';
+  }
+
+  @override
+  String get frWaitTitle => 'Too many attempts.';
+
+  @override
+  String get frWaitText =>
+      'Telegram does not take attempts for this number for a while. Trying before the pause ends only makes it longer, so Mnemos waits.';
+
+  @override
+  String frWaitCodeAt(String time) {
+    return 'You can enter the code at $time';
+  }
+
+  @override
+  String frWaitAt(String time) {
+    return 'You can try again at $time';
+  }
+
+  @override
+  String frWaitLeft(String left) {
+    return 'in $left · you can close the app and come back';
+  }
+
+  @override
+  String get frTwoFaProtocol =>
+      'The password is checked by Telegram\'s protocol and is never sent in the clear.';
+
+  @override
+  String get frTwoFaForgot => 'Forgot the password?';
+
+  @override
+  String get frForgotTitle => 'Forgot the cloud password?';
+
+  @override
+  String get frForgotEmail =>
+      'The cloud password is reset in the official Telegram app: «Forgot password?» on its cloud password screen. The reset code goes to the recovery e-mail of the account.';
+
+  @override
+  String get frForgotNoEmail =>
+      'The cloud password can be reset only in the official Telegram app: «Forgot password?» on its cloud password screen.';
+
+  @override
+  String get frForgotRisk =>
+      'Without a recovery e-mail the account is out of reach for several days after the reset.';
+
+  @override
+  String get frUnderstood => 'Got it';
+
+  @override
+  String get frQrScanned =>
+      'The code was scanned; Telegram confirmed the device.';
+
+  @override
+  String get frQrFrom => 'On another device where Telegram is open:';
+
+  @override
+  String get frQrStep1 => 'Open Telegram on the other device.';
+
+  @override
+  String get frQrStep2 => 'Open «Settings → Devices».';
+
+  @override
+  String get frQrStep3 =>
+      'Tap «Link Desktop Device» and point the camera at the code.';
+
+  @override
+  String get frQrRefresh =>
+      'The code changes about every 30 seconds. You confirm in your Telegram.';
+
+  @override
+  String get frOfficialNote =>
+      'This happens at the first login from a new device. Mnemos never asks for the e-mail code.';
+
+  @override
+  String get frStartOver => 'Start over';
+
+  @override
+  String get frOpenTelegram => 'Open Telegram';
+
+  @override
+  String get frBannedNote =>
+      'A ban can be appealed only in Telegram. Fix the number if it is wrong.';
+
+  @override
+  String get frNoAccountNote =>
+      'Mnemos does not create Telegram accounts; it only logs in to existing ones.';
+
+  @override
+  String get frOtherNumber => 'Another number';
+
+  @override
+  String get frEndedTitle => 'The session was ended in Telegram';
+
+  @override
+  String get frEndedText =>
+      'This device\'s login was ended in Telegram, for example in «Settings → Devices». No storage was made; start the login again.';
 }

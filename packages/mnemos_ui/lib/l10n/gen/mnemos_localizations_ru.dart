@@ -1403,9 +1403,6 @@ class MnemosL10nRu extends MnemosL10n {
   String get frPhone => 'Номер телефона';
 
   @override
-  String get frUseQr => 'Войти по QR-коду';
-
-  @override
   String get frCodeTitle => 'Код подтверждения';
 
   @override
@@ -1446,10 +1443,6 @@ class MnemosL10nRu extends MnemosL10n {
   String get frQrTitle => 'Вход по QR-коду';
 
   @override
-  String get frQrText =>
-      'Откройте Telegram на телефоне: Настройки → Устройства → Подключить устройство, и наведите камеру на код.';
-
-  @override
   String get frQrLabel => 'QR-код для входа в Telegram';
 
   @override
@@ -1487,11 +1480,6 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frCodeExpired => 'Код устарел, запросите новый.';
-
-  @override
-  String frTooMany(int minutes) {
-    return 'Слишком много попыток. Повторите через $minutes мин.';
-  }
 
   @override
   String get frPhoneBanned => 'Этот номер заблокирован в Telegram.';
@@ -1892,11 +1880,6 @@ class MnemosL10nRu extends MnemosL10n {
   }
 
   @override
-  String frCodeSentTo(String phone) {
-    return 'Номер: $phone. Если он неверный, закройте вход («✕») и начните заново.';
-  }
-
-  @override
   String get lkResetDone =>
       'Замок снят: забытый PIN или пароль удалён. Задайте новый, чтобы Mnemos снова был закрыт.';
 
@@ -2082,4 +2065,153 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frPhaseStorageOnly => 'Хранилище';
+
+  @override
+  String get frLoginHow => 'Как войти?';
+
+  @override
+  String get frMethodPhone => 'По номеру телефона';
+
+  @override
+  String get frMethodPhoneText => 'Код придёт в Telegram или по SMS.';
+
+  @override
+  String get frMethodQr => 'QR-код с другого устройства';
+
+  @override
+  String get frMethodQrText =>
+      'Telegram открыт на компьютере, планшете или втором телефоне.';
+
+  @override
+  String get frPhoneHint =>
+      'Номер — с кодом страны, например +7 900 000-00-00.';
+
+  @override
+  String get frChange => 'Изменить';
+
+  @override
+  String frCodeNumber(String phone) {
+    return 'Номер: $phone';
+  }
+
+  @override
+  String get frCodeWarn =>
+      'Telegram напишет, что код никому нельзя сообщать. Это правильно: вводите его только в приложение, которое установили сами.';
+
+  @override
+  String get frSendSms => 'Отправить по SMS';
+
+  @override
+  String get frCallMe => 'Позвонить';
+
+  @override
+  String frSendSmsIn(String time) {
+    return 'Отправить по SMS можно через $time';
+  }
+
+  @override
+  String frCallMeIn(String time) {
+    return 'Позвонить можно через $time';
+  }
+
+  @override
+  String frResendIn(String time) {
+    return 'Отправить другим способом можно через $time';
+  }
+
+  @override
+  String get frWaitTitle => 'Слишком много попыток.';
+
+  @override
+  String get frWaitText =>
+      'Telegram временно не принимает попытки для этого номера. Попытки до конца паузы только продлевают её, поэтому Mnemos ждёт.';
+
+  @override
+  String frWaitCodeAt(String time) {
+    return 'Ввести код можно будет в $time';
+  }
+
+  @override
+  String frWaitAt(String time) {
+    return 'Попробовать снова можно будет в $time';
+  }
+
+  @override
+  String frWaitLeft(String left) {
+    return 'через $left · можно закрыть приложение и вернуться';
+  }
+
+  @override
+  String get frTwoFaProtocol =>
+      'Пароль проверяется по протоколу Telegram и не передаётся в открытом виде.';
+
+  @override
+  String get frTwoFaForgot => 'Забыли пароль?';
+
+  @override
+  String get frForgotTitle => 'Забыли облачный пароль?';
+
+  @override
+  String get frForgotEmail =>
+      'Сбросить облачный пароль можно в официальном приложении Telegram: «Забыли пароль?» на экране облачного пароля. Код сброса придёт на почту восстановления, указанную в аккаунте.';
+
+  @override
+  String get frForgotNoEmail =>
+      'Сбросить облачный пароль можно только в официальном приложении Telegram: «Забыли пароль?» на экране облачного пароля.';
+
+  @override
+  String get frForgotRisk =>
+      'Если почты восстановления нет, аккаунт после сброса будет недоступен несколько дней.';
+
+  @override
+  String get frUnderstood => 'Понятно';
+
+  @override
+  String get frQrScanned =>
+      'Код отсканирован, устройство подтверждено в Telegram.';
+
+  @override
+  String get frQrFrom => 'С другого устройства, где Telegram уже открыт:';
+
+  @override
+  String get frQrStep1 => 'Откройте Telegram на другом устройстве.';
+
+  @override
+  String get frQrStep2 => 'Откройте «Настройки → Устройства».';
+
+  @override
+  String get frQrStep3 =>
+      'Нажмите «Подключить устройство» и наведите камеру на код.';
+
+  @override
+  String get frQrRefresh =>
+      'Код обновляется примерно раз в 30 секунд. Подтверждение — в вашем Telegram.';
+
+  @override
+  String get frOfficialNote =>
+      'Так бывает при первом входе с нового устройства. Почтовый код Mnemos у вас не спрашивает.';
+
+  @override
+  String get frStartOver => 'Начать заново';
+
+  @override
+  String get frOpenTelegram => 'Открыть Telegram';
+
+  @override
+  String get frBannedNote =>
+      'Обжаловать блокировку можно только в Telegram. Исправьте номер, если ошиблись.';
+
+  @override
+  String get frNoAccountNote =>
+      'Mnemos не создаёт аккаунты Telegram, только входит в существующие.';
+
+  @override
+  String get frOtherNumber => 'Другой номер';
+
+  @override
+  String get frEndedTitle => 'Сеанс завершён в Telegram';
+
+  @override
+  String get frEndedText =>
+      'Вход этого устройства завершён в Telegram — например, в «Настройки → Устройства». Хранилище не создано; начните вход заново.';
 }
