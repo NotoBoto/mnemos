@@ -309,9 +309,7 @@ Future<RelocationReport> relocate({
         NotMovedFile(
           nodeId: node,
           objectId: e.value.id('object_id'),
-          baseObjectId: current.isEmpty
-              ? null
-              : current.first['object_id'] as Uint8List?,
+          baseObjectId: current.first['object_id'] as Uint8List?,
           modifiedAt: st.modifiedAt,
           after: st.after(node, withMetadata: false),
         ),
