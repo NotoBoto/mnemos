@@ -408,6 +408,18 @@ void main() {
     expect(vault.values, isEmpty);
   });
 
+  test(
+    'B1: a mark with no wipe to finish it is never reported as wiped',
+    () async {
+      vault.values[AppLock.wipingName] = Uint8List.fromList([1]);
+      final a = make();
+      await expectLater(a.load(), throwsStateError);
+      expect(a.locked, isTrue);
+      expect(a.wiped, isFalse);
+      expect(vault.values.containsKey(AppLock.wipingName), isTrue);
+    },
+  );
+
   test('B1: the pause a try earns is stored before the check', () async {
     final a = make();
     await a.load();
@@ -599,6 +611,40 @@ void main() {
       bio.hold!.complete();
       expect(await pending, isA<Unlocked>());
       expect(lock.bioPending, isFalse);
+    });
+
+    test('a finger that answers after a PIN check or a wipe began does not '
+        'open (review of PR 65)', () async {
+      final bio = FakeBio();
+      final hung = Completer<void>();
+      final lock = make(wipeOn: true, wipe: () => hung.future, bio: bio);
+      await lock.load();
+      await lock.setSecret(LockKind.pin, _b('246810'));
+      await lock.enableBio(_b('246810'), texts);
+      expect(await lock.armWipe(_b('246810'), 5), isTrue);
+      lock.lock();
+      for (var i = 0; i < 4; i++) {
+        clock.now += const Duration(hours: 2);
+        await lock.unlock(_b('111111'));
+      }
+      clock.now += const Duration(hours: 2);
+      bio.hold = Completer();
+      final byBio = lock.unlockByBio(texts);
+      await pumpEventQueue();
+      // The last wrong PIN starts the wipe while the prompt is up.
+      unawaited(lock.unlock(_b('111111')));
+      await pumpEventQueue();
+      expect(lock.wipePending, isTrue);
+      bio.hold!.complete();
+      await expectLater(byBio, throwsA(isA<BioFailure>()));
+      expect(lock.locked, isTrue);
+      expect(lock.checking, isTrue, reason: 'the wipe still holds it');
+      // «Забыли PIN?» meanwhile does not start a second wipe.
+      expect(
+        await lock.unlockByStoragePassword(() async => true),
+        isA<WrongSecret>(),
+      );
+      expect(lock.locked, isTrue);
     });
 
     test('turning biometrics on again replaces the old key and data', () async {

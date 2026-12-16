@@ -388,6 +388,12 @@ final class AppLock extends ChangeNotifier {
       secret.fillRange(0, secret.length, 0);
       return const Unlocked();
     }
+    // A PIN check or a wipe began while the prompt was up: never open
+    // alongside it (review of PR 65).
+    if (_checking || _wipePending) {
+      secret.fillRange(0, secret.length, 0);
+      throw const BioFailure(BioFailureKind.unavailable);
+    }
     _checking = true;
     notifyListeners();
     try {
@@ -479,6 +485,7 @@ final class AppLock extends ChangeNotifier {
   Future<UnlockResult> unlockByStoragePassword(
     Future<bool> Function() check,
   ) async {
+    if (_checking) return WrongSecret(_failures);
     if (_wipePending) return _finishWipe();
     if (_kind == null || !_locked) return const Unlocked();
     return _counted(check, () async {
@@ -643,7 +650,9 @@ final class AppLock extends ChangeNotifier {
       }
       _bioEnabled = false;
       await _forgetBioKey();
-      if (w != null) await w();
+      // A mark with nothing to wipe by is never reported as wiped.
+      if (w == null) throw StateError('no wipe');
+      await w();
       for (final n in _names) {
         await vault.delete(n);
       }

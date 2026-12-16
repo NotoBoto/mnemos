@@ -261,6 +261,26 @@ void main() {
     );
   });
 
+  test('V2: a store that can neither be listed nor delete: not reported as '
+      'wiped (review of PR 65)', () async {
+    put('$support${sep}profiles${sep}p-0000000a${sep}x.db');
+    final inner = MemoryKeyVault();
+    await inner.write(
+      '${ProfileKeyStore.prefix('p-0000000a')}db',
+      Uint8List(32),
+    );
+    await expectLater(
+      LocalDataWiper(
+        supportDir: support,
+        profiles: MemoryProfilesFile(),
+        keys: ProfileKeyStore(_StuckUnlistableVault(inner), crypto),
+        closeAll: () async {},
+        logOut: (_, _) async {},
+      ).wipe(),
+      throwsA(isA<WipeIncomplete>()),
+    );
+  });
+
   test('profiles root that is a link: nothing is deleted through it', () {
     final elsewhere = Directory('${root.path}${sep}elsewhere')..createSync();
     put('${elsewhere.path}${sep}p-0000000a${sep}keep.db');
@@ -340,4 +360,20 @@ final class _StuckVault implements KeyVault {
   Future<void> deletePrefix(String prefix) => throw StateError('locked');
   @override
   Future<List<String>> names() => inner.names();
+}
+
+/// Neither lists nor deletes.
+final class _StuckUnlistableVault implements KeyVault {
+  _StuckUnlistableVault(this.inner);
+  final MemoryKeyVault inner;
+  @override
+  Future<Uint8List?> read(String name) => inner.read(name);
+  @override
+  Future<void> write(String name, Uint8List value) => inner.write(name, value);
+  @override
+  Future<void> delete(String name) => throw StateError('locked');
+  @override
+  Future<void> deletePrefix(String prefix) => throw StateError('locked');
+  @override
+  Future<List<String>> names() => throw StateError('readAll');
 }

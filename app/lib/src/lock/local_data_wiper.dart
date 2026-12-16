@@ -146,7 +146,18 @@ final class LocalDataWiper {
           .where((n) => n.startsWith(_keyPrefix))
           .toList();
     } on Object {
-      // Not listable: the known names were deleted one by one above.
+      // Not listable: each known name is read back one by one.
+      var count = 0;
+      for (final id in ids) {
+        for (final n in await _knownNames(id)) {
+          try {
+            if (await keys.vault.read(n) != null) count++;
+          } on Object {
+            count++;
+          }
+        }
+      }
+      if (count > 0) throw WipeIncomplete('$count keys left');
       return;
     }
     if (left.isNotEmpty) throw WipeIncomplete('${left.length} keys left');
