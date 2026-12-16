@@ -82,6 +82,9 @@ flutter:
   assets:
     # «Мнемосина» easter egg (requirements 9); the text is never edited.
     - assets/easter_egg/mnemosyne.txt
+    # The identity (assets/brand: sources not bundled; tools/brand_assets.py).
+    - assets/brand/img/
+    - assets/brand/licenses/CormorantSC-OFL.txt
 
   # To add assets to your application, add an assets section, like this:
   # assets:

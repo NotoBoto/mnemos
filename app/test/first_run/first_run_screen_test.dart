@@ -169,6 +169,88 @@ void main() {
     expect(find.byType(FirstRunScreen), findsNothing);
   });
 
+  testWidgets('the identity on a phone: the splash on the welcome', (
+    tester,
+  ) async {
+    await startWizard(tester);
+    String asset(Finder f) =>
+        ((tester.widget<Image>(
+                  find.descendant(of: f, matching: find.byType(Image)).first,
+                )).image
+                as AssetImage)
+            .assetName;
+    expect(find.byKey(const ValueKey('fr-hero')), findsNothing);
+    expect(asset(find.byKey(const ValueKey('fr-coin'))), contains('/splash'));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the identity on a PC: the splash in the panel beside, then '
+      'the coin with «MNEMOS» and the phases', (tester) async {
+    await startWizard(tester, size: desktop, platform: UiPlatform.windows);
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    String asset(Finder f) =>
+        ((tester.widget<Image>(
+                  find.descendant(of: f, matching: find.byType(Image)).first,
+                )).image
+                as AssetImage)
+            .assetName;
+    final hero = find.byKey(const ValueKey('fr-hero'));
+    expect(hero, findsOneWidget);
+    // One splash: in the panel, not again above the text.
+    expect(find.byKey(const ValueKey('fr-coin')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: hero,
+        matching: find.byKey(const ValueKey('fr-coin')),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      tester.getTopLeft(hero).dx,
+      lessThan(tester.getTopLeft(find.text(l.frWelcomeTitle)).dx),
+    );
+    // The QR comes next on a PC: it keeps refreshing, nothing settles.
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('fr-next')));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    for (var i = 0; i < 50 && !asset(hero).contains('/lockup'); i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(asset(hero), contains('/lockup'));
+    final phase = tester.widget<Text>(
+      find.descendant(of: hero, matching: find.text(l.frPhaseLogin)),
+    );
+    expect(
+      phase.style?.color,
+      Theme.of(tester.element(hero)).colorScheme.primary,
+    );
+    expect(
+      find.descendant(of: hero, matching: find.text('✓ ${l.frPhaseIntro}')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the PC panel on a short window: scaled down, no overflow', (
+    tester,
+  ) async {
+    await startWizard(
+      tester,
+      size: const Size(1280, 300),
+      platform: UiPlatform.windows,
+    );
+    expect(find.byKey(const ValueKey('fr-hero')), findsOneWidget);
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('fr-next')));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('no profile: the wizard in four phases; login, «Вход '
       'выполнен», password strength, the recovery key with its QR, two '
       'words, account security; the profile is listed; the final screen', (
