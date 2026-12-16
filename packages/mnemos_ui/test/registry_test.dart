@@ -130,4 +130,14 @@ void main() {
     expect(en.lostFolderName, 'Lost and found');
     expect(en.conflictCopyOf('a.txt'), contains('a.txt'));
   });
+
+  test('lock defaults from the designer review (requirements 8.5)', () {
+    SettingDef def(String k) => settingsRegistry.firstWhere((d) => d.key == k);
+    expect(def('auto_lock_minutes').defaultValue, 1);
+    final idle = def('idle_lock_minutes');
+    expect(idle.defaultValue, 10);
+    expect(idle.options, [5, 10, 15]);
+    expect(idle.platforms, {PlatformMark.desktop});
+    expect(def('secure_screen').defaultValue, false);
+  });
 }

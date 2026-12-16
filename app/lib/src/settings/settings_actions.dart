@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../lock/app_lock_screen.dart';
+import '../lock/outside_app.dart';
 
 /// Custom editors, actions and screens of settings ([SettingDef.editor]).
 void openSettingEditor(
@@ -110,11 +111,13 @@ class ExportSettingsDialog extends StatelessWidget {
         if (_canSaveFile)
           TextButton(
             onPressed: () async {
-              final where = await getSaveLocation(
-                suggestedName: 'mnemos-settings.json',
-                acceptedTypeGroups: const [
-                  XTypeGroup(label: 'JSON', extensions: ['json']),
-                ],
+              final where = await OutsideApp.run(
+                () => getSaveLocation(
+                  suggestedName: 'mnemos-settings.json',
+                  acceptedTypeGroups: const [
+                    XTypeGroup(label: 'JSON', extensions: ['json']),
+                  ],
+                ),
               );
               if (where == null) return;
               var saved = true;
@@ -166,10 +169,12 @@ class _ImportSettingsDialogState extends State<ImportSettingsDialog> {
   }
 
   Future<void> _open() async {
-    final f = await openFile(
-      acceptedTypeGroups: const [
-        XTypeGroup(label: 'JSON', extensions: ['json']),
-      ],
+    final f = await OutsideApp.run(
+      () => openFile(
+        acceptedTypeGroups: const [
+          XTypeGroup(label: 'JSON', extensions: ['json']),
+        ],
+      ),
     );
     if (f == null) return;
     try {

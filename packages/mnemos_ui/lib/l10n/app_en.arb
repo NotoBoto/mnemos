@@ -236,8 +236,8 @@
   "dWipeAfterFailures": "On a PC it does not protect against someone who copied the app folder beforehand. Data in Telegram is not affected",
   "sWipeAttempts": "Number of attempts",
   "sHideNamesWhenLocked": "Hide file names in notifications while locked",
-  "sSecureScreen": "Block screenshots",
-  "dSecureScreen": "And hide the content in recent apps",
+  "sSecureScreen": "Block screenshots everywhere",
+  "dSecureScreen": "Recovery key and lock screens are always blocked. This blocks every screen",
   "sHiddenFolder": "Hidden folder",
   "sPadSizes": "File size padding",
   "dPadSizes": "Hides exact file sizes from Telegram at the cost of extra traffic",
@@ -585,5 +585,7 @@
   "lkBioUsePin": "Use PIN",
   "lkBioLockout": "Too many tries: the system has turned the sensor off for a while. Enter the PIN or password.",
   "lkBioInvalidated": "Biometrics is off: the fingerprints or faces in the system changed. Enter the PIN or password and turn it on again in the settings.",
-  "lkBioFailed": "Biometrics did not work now. Enter the PIN or password."
+  "lkBioFailed": "Biometrics did not work now. Enter the PIN or password.",
+  "sIdleLock": "Lock when idle",
+  "dIdleLock": "After this many minutes without mouse or keyboard"
 }

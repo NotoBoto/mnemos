@@ -1514,13 +1514,13 @@ abstract class MnemosL10n {
   /// No description provided for @sSecureScreen.
   ///
   /// In ru, this message translates to:
-  /// **'Запрет скриншотов'**
+  /// **'Запретить снимки экрана везде'**
   String get sSecureScreen;
 
   /// No description provided for @dSecureScreen.
   ///
   /// In ru, this message translates to:
-  /// **'И скрытие содержимого в «Недавних»'**
+  /// **'Экраны ключа восстановления и замка закрыты всегда. Эта настройка закрывает все экраны'**
   String get dSecureScreen;
 
   /// No description provided for @sHiddenFolder.
@@ -3610,6 +3610,18 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Биометрия сейчас не сработала. Введите PIN или пароль.'**
   String get lkBioFailed;
+
+  /// No description provided for @sIdleLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Блокировать при бездействии'**
+  String get sIdleLock;
+
+  /// No description provided for @dIdleLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Без мыши и клавиатуры столько минут'**
+  String get dIdleLock;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

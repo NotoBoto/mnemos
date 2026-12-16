@@ -791,10 +791,11 @@ class MnemosL10nRu extends MnemosL10n {
       'Скрывать имена файлов в уведомлениях, пока заблокировано';
 
   @override
-  String get sSecureScreen => 'Запрет скриншотов';
+  String get sSecureScreen => 'Запретить снимки экрана везде';
 
   @override
-  String get dSecureScreen => 'И скрытие содержимого в «Недавних»';
+  String get dSecureScreen =>
+      'Экраны ключа восстановления и замка закрыты всегда. Эта настройка закрывает все экраны';
 
   @override
   String get sHiddenFolder => 'Скрытая папка';
@@ -1946,4 +1947,10 @@ class MnemosL10nRu extends MnemosL10n {
   @override
   String get lkBioFailed =>
       'Биометрия сейчас не сработала. Введите PIN или пароль.';
+
+  @override
+  String get sIdleLock => 'Блокировать при бездействии';
+
+  @override
+  String get dIdleLock => 'Без мыши и клавиатуры столько минут';
 }

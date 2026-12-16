@@ -1,7 +1,9 @@
 // The lock over the app: the lock screen hides it, Ctrl+L locks, the
 // settings screen sets a PIN, wiping is turned on only with the PIN.
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +17,7 @@ import 'package:mnemos/src/lock/app_lock.dart';
 import 'package:mnemos/src/lock/biometric.dart';
 import 'package:mnemos/src/lock/lock_providers.dart';
 import 'package:mnemos/src/lock/lock_screen.dart';
+import 'package:mnemos/src/lock/outside_app.dart';
 import 'package:mnemos/src/shell/shell.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
@@ -118,7 +121,7 @@ void main() {
       await settle(tester);
     }
     final banner = tester.widget<SeverityBanner>(
-      find.byKey(const ValueKey('lock-wait')),
+      find.byKey(const ValueKey('lock-notice')),
     );
     expect(banner.severity, Severity.waiting);
     final field = tester.widget<TextField>(
@@ -126,6 +129,73 @@ void main() {
     );
     expect(field.decoration?.errorText, isNull);
     expect(field.enabled, isFalse);
+  });
+
+  Future<void> unlock(WidgetTester tester) async {
+    await tester.enterText(find.byKey(const ValueKey('lock-field')), '246810');
+    await tester.tap(find.byKey(const ValueKey('lock-unlock')));
+    await settle(tester);
+    expect(find.byType(AppShell), findsOneWidget);
+  }
+
+  void away(WidgetTester tester) => tester.binding
+    ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+    ..handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+
+  void back(WidgetTester tester) => tester.binding
+    ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+    ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+  testWidgets('auto-lock: 1 minute by default; a file picker of Mnemos is '
+      'not leaving the app (requirements 8.5)', (tester) async {
+    final (:vault, :store) = await pump(tester, pin: '246810');
+    expect(store.value('auto_lock_minutes'), 1);
+    await unlock(tester);
+    await store.set('auto_lock_minutes', 0);
+    final picker = Completer<void>();
+    final task = OutsideApp.run(() => picker.future);
+    away(tester);
+    back(tester);
+    picker.complete();
+    await task;
+    await settle(tester);
+    expect(lockOf(tester).locked, isFalse, reason: 'the picker is ours');
+    away(tester);
+    back(tester);
+    await settle(tester);
+    expect(lockOf(tester).locked, isTrue, reason: 'really leaving');
+  });
+
+  testWidgets('PC: locks after 10 idle minutes by default; the mouse '
+      'resets the count (requirements 8.5)', (tester) async {
+    final (:vault, :store) = await pump(tester, pin: '246810');
+    expect(store.value('idle_lock_minutes'), 10);
+    await unlock(tester);
+    await tester.pump(const Duration(minutes: 9));
+    final g = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await g.addPointer(location: const Offset(10, 10));
+    await g.moveTo(const Offset(40, 40));
+    await tester.pump(const Duration(minutes: 9));
+    expect(lockOf(tester).locked, isFalse);
+    await tester.pump(const Duration(minutes: 2));
+    expect(lockOf(tester).locked, isTrue);
+    await g.removePointer();
+  });
+
+  testWidgets('wrong PIN: one notice, no error under the field', (
+    tester,
+  ) async {
+    await pump(tester, pin: '246810');
+    await tester.enterText(find.byKey(const ValueKey('lock-field')), '111111');
+    await tester.tap(find.byKey(const ValueKey('lock-unlock')));
+    await settle(tester);
+    expect(find.byType(SeverityBanner), findsOneWidget);
+    final banner = tester.widget<SeverityBanner>(find.byType(SeverityBanner));
+    expect(banner.severity, Severity.error);
+    final field = tester.widget<TextField>(
+      find.byKey(const ValueKey('lock-field')),
+    );
+    expect(field.decoration?.errorText, isNull);
   });
 
   testWidgets('a set lock: the app starts hidden behind the lock screen; a '

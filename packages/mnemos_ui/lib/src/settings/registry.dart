@@ -913,9 +913,22 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     category: _C.security,
     kind: _K.choice,
     title: (l) => l.sAutoLock,
-    defaultValue: 5,
+    // Designer's review 16.12.2026 (requirements 8.5).
+    defaultValue: 1,
     options: const [0, 1, 5, 15, 60],
     optionLabel: _autoLock,
+  ),
+  SettingDef(
+    key: 'idle_lock_minutes',
+    ready: true,
+    category: _C.security,
+    kind: _K.choice,
+    title: (l) => l.sIdleLock,
+    description: (l) => l.dIdleLock,
+    defaultValue: 10,
+    options: const [5, 10, 15],
+    optionLabel: (l, v) => l.nMinutes(v as int),
+    platforms: const {_P.desktop},
   ),
   SettingDef(
     key: 'lock_on_screen_off',

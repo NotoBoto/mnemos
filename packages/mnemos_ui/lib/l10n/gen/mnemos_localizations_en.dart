@@ -782,10 +782,11 @@ class MnemosL10nEn extends MnemosL10n {
       'Hide file names in notifications while locked';
 
   @override
-  String get sSecureScreen => 'Block screenshots';
+  String get sSecureScreen => 'Block screenshots everywhere';
 
   @override
-  String get dSecureScreen => 'And hide the content in recent apps';
+  String get dSecureScreen =>
+      'Recovery key and lock screens are always blocked. This blocks every screen';
 
   @override
   String get sHiddenFolder => 'Hidden folder';
@@ -1938,4 +1939,10 @@ class MnemosL10nEn extends MnemosL10n {
   @override
   String get lkBioFailed =>
       'Biometrics did not work now. Enter the PIN or password.';
+
+  @override
+  String get sIdleLock => 'Lock when idle';
+
+  @override
+  String get dIdleLock => 'After this many minutes without mouse or keyboard';
 }
