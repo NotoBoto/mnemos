@@ -1,0 +1,864 @@
+// Paths of the mirror and of the move to a new channel that the scenarios
+// of mirror_test.dart leave out (INDEX_SYNC_SPEC.md 12): journal blocks in
+// a mirror, a second-account mirror restored into a channel of a new
+// account, garbage collection inside a mirror channel, the read-only
+// mirror view, and what another device re-sends or re-uploads when it
+// moves (SYNC-12.6-e): a new version, an upload cut off before the move,
+// a record the new epoch saw but the device never confirmed.
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:sqlite3/sqlite3.dart';
+import 'package:test/test.dart';
+
+import '../support/crypto_env.dart';
+
+void main() {
+  setUpAll(initCrypto);
+
+  late InMemoryChannelBackend channel;
+  late CoreHost host;
+  late int nowMs;
+  late Map<String, LocalSource> files;
+  late Map<String, MemorySink> sinks;
+  final dbs = <Database>[];
+  final events = <HostEvent>[];
+  StreamSubscription<HostEvent>? sub;
+  final password = pw('correct horse battery');
+
+  setUp(() {
+    channel = InMemoryChannelBackend(random: null);
+    nowMs = channel.clock * 1000;
+    host = CoreHost(crypto: crypto, nowMs: () => nowMs, sleep: (_) async {});
+    files = {};
+    sinks = {};
+    events.clear();
+    sub = host.events.listen(events.add);
+  });
+
+  tearDown(() async {
+    await sub?.cancel();
+    await host.dispose();
+    for (final d in dbs) {
+      d.close();
+    }
+    dbs.clear();
+  });
+
+  Database newDb() {
+    final db = sqlite3.openInMemory();
+    dbs.add(db);
+    return db;
+  }
+
+  Future<OpenedStorage> join([InMemoryChannelBackend? on]) => openStorage(
+    crypto: crypto,
+    channel: on ?? channel,
+    password: password,
+    keysService: fastKeys(),
+  );
+
+  Future<Profile> open(
+    String id,
+    OpenedStorage s, {
+    InMemoryChannelBackend? on,
+    Database? db,
+    Uint8List? deviceId,
+    int? channelRef,
+    AcceptedKeys? loginKeys,
+  }) => host.openProfile(
+    ProfileConfig(
+      id: id,
+      db: db ?? newDb(),
+      sqlite: sqlite3,
+      backend: on ?? channel,
+      keys: s.keys,
+      storageId: s.storageId,
+      deviceId: deviceId ?? crypto.randomBytes(16),
+      deviceName: id,
+      sources: (k) => files[k],
+      sinks: (k, {required resumeAt}) async =>
+          sinks.putIfAbsent(k, MemorySink.new),
+      batchDelay: Duration.zero,
+      channelRef: channelRef,
+      loginKeys: loginKeys,
+    ),
+  );
+
+  Future<void> upload(
+    Profile p,
+    String key,
+    String path,
+    Uint8List data,
+  ) async {
+    files[key] = MemorySource(data);
+    p.putFile(key, path);
+    expect(await p.runTransfers(), 1);
+  }
+
+  Future<Uint8List> fetch(Profile p, String path) async {
+    final key = 'out:${p.id}:$path';
+    sinks.remove(key);
+    p.download(path, key);
+    await p.runTransfers();
+    return Uint8List.fromList(sinks[key]!.bytes);
+  }
+
+  /// Opens the storage from [store] and replays the mirror into a new
+  /// engine, as the restore screen does.
+  Future<(SyncEngine, Database, Uint8List, MirrorView, Uint8List)> restore(
+    MirrorStore store,
+  ) async {
+    final (st, keysBin) = await openMirrorStorage(
+      crypto: crypto,
+      store: store,
+      password: password,
+      keysService: fastKeys(),
+    );
+    final view = MirrorView(
+      store,
+      await readMirror(crypto: crypto, keys: st.keys, store: store),
+    );
+    final db = newDb();
+    final dev = crypto.randomBytes(16);
+    final engine = SyncEngine(
+      db: db,
+      crypto: crypto,
+      keys: st.keys,
+      storageId: st.storageId,
+      deviceId: dev,
+      blockLoader: mirrorBlockLoader(crypto, view),
+    );
+    await restoreFromMirror(engine: engine, view: view, sqlite: sqlite3);
+    return (engine, db, dev, view, keysBin);
+  }
+
+  /// Names that do not compress: a burst of them cannot fit one text
+  /// message and goes as a journal block (4.1, 4.4).
+  String noise() => hexOf(crypto.randomBytes(24));
+
+  int blockRecords(SyncEngine e) =>
+      e.sql.one('SELECT count(*) AS n FROM journal_blocks')!['n']! as int;
+
+  // ======================================================= journal blocks
+
+  group('journal blocks in a mirror (SYNC-12.1-a, SYNC-4.4-a)', () {
+    test('a block written after the last snapshot is copied with its parts; '
+        'the restore reads it by (object, part) and reaches the same '
+        'state', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        password: password,
+        keysService: fastKeys(),
+      );
+      final a = await open('A', s);
+      await upload(a, 'f', 'Фото/до.jpg', patternBytes(5000, 1));
+      await a.snapshotNow();
+      for (var i = 0; i < 150; i++) {
+        a.mkdirs('Пачка/${noise()}');
+      }
+      await a.flush();
+      expect(blockRecords(a.engine), greaterThan(0), reason: 'a block');
+      final mid = await a.setMirror(kind: MirrorKinds.disk, enabled: true);
+      final fs = MemoryMirrorFileSystem();
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      final again = await a.runMirror(
+        mid,
+        DiskMirrorStore(fs, source: channel),
+      );
+      expect(again.caughtUp, isTrue);
+
+      final (engine, _, _, view, _) = await restore(DiskMirrorStore(fs));
+      expect(view.contents.emergency, isFalse);
+      expect(engine.readOnly, isFalse);
+      expect(engine.stateHash(), a.engine.stateHash());
+      expect(
+        engine.sql.select(
+          'SELECT 1 FROM nodes WHERE parent_id IS NOT '
+          'NULL AND kind = 1',
+        ),
+        hasLength(greaterThanOrEqualTo(150)),
+      );
+
+      // The emergency path (SYNC-12.2-b): no map, the block is still found
+      // by its object and part number.
+      fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
+      final (e2, _, _, v2, _) = await restore(DiskMirrorStore(fs));
+      expect(v2.contents.emergency, isTrue);
+      expect(e2.readOnly, isFalse);
+      expect(
+        e2.sql.select('SELECT name FROM nodes ORDER BY name').toString(),
+        engine.sql.select('SELECT name FROM nodes ORDER BY name').toString(),
+      );
+    });
+
+    test('a block part missing from the mirror stops the restore as an '
+        'unavailable block, not as a crash (SYNC-4.4-b)', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        password: password,
+        keysService: fastKeys(),
+      );
+      final a = await open('A', s);
+      await a.snapshotNow();
+      for (var i = 0; i < 150; i++) {
+        a.mkdirs(noise());
+      }
+      await a.flush();
+      final mid = await a.setMirror(kind: MirrorKinds.disk, enabled: true);
+      final fs = MemoryMirrorFileSystem();
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      final partMsg =
+          a.engine.sql.one('SELECT part_msg FROM journal_blocks')!['part_msg']!
+              as int;
+      final block = parsePartFileName(channel.byId(partMsg)!.fileName)!.$1;
+      expect(fs.files.remove('objects/$block/0.mnm'), isNotNull);
+      await expectLater(
+        restore(DiskMirrorStore(fs)),
+        throwsA(
+          isA<MirrorRestoreFailed>().having(
+            (e) => e.reason,
+            'reason',
+            startsWith(StopReason.blockUnavailable.name),
+          ),
+        ),
+      );
+    });
+  });
+
+  // ================================================ second-account mirror
+
+  test('a second-account mirror restored into the channel of a new account '
+      '(12.5 «Восстановить из копии»): parts are streamed from the mirror '
+      'channel and uploaded again; the old account need not be removed '
+      'from it (SYNC-12.6-c applies to the mirror channel only)', () async {
+    final s = await createStorage(
+      crypto: crypto,
+      channel: channel,
+      password: password,
+      keysService: fastKeys(),
+    );
+    final a = await open('A', s);
+    final content = {
+      'Фото/большое.jpg': patternBytes(1024 * 1024 + 9, 4),
+      'Фото/малое.jpg': patternBytes(1200, 5),
+    };
+    var i = 0;
+    for (final e in content.entries) {
+      await upload(a, 'k${i++}', e.key, e.value);
+    }
+    await a.snapshotNow();
+    final mirror = InMemoryChannelBackend(random: null, chatId: -1003);
+    channel.peers[mirror.chatId] = mirror;
+    final mid = await a.setMirror(
+      kind: MirrorKinds.account,
+      enabled: true,
+      target: cborEncode({'chat': mirror.chatId}),
+    );
+    ChannelMirrorStore copying() => ChannelMirrorStore(
+      mirror: mirror,
+      source: channel,
+      mirrorChatId: mirror.chatId,
+    );
+    await a.runMirror(mid, copying());
+    await a.runMirror(mid, copying());
+
+    final (engine, db, dev, view, keysBin) = await restore(
+      ChannelMirrorStore(mirror: mirror),
+    );
+    expect(engine.stateHash(), a.engine.stateHash());
+    final fresh = InMemoryChannelBackend(random: null, chatId: -1004);
+    final mirrorBefore = mirror.messages.length;
+    final r = await ChannelSwitch(
+      engine: engine,
+      view: view,
+      sqlite: sqlite3,
+      newChannel: fresh,
+      newChannelRef: 4,
+      keysBin: keysBin,
+      fromMirrorChannel: false,
+      nowMs: () => nowMs,
+    ).run();
+    expect(r.epoch, 1);
+    expect(r.outsideMirror, 0);
+    expect(r.uploadedParts, content.length);
+    expect(mirror.messages.length, mirrorBefore, reason: 'mirror untouched');
+    expect(mirror.calls['readRange'] ?? 0, greaterThan(0), reason: 'streamed');
+
+    final rp = await open(
+      'R',
+      await join(fresh),
+      on: fresh,
+      db: db,
+      deviceId: dev,
+      channelRef: 4,
+    );
+    await rp.flush();
+    for (final e in content.entries) {
+      expect(await fetch(rp, e.key), e.value, reason: e.key);
+    }
+  });
+
+  test('a mirror channel removes copies of collected parts by message id; '
+      'copies it may not delete stay and are retried by the next run '
+      '(SYNC-12.1-b, check 20 of stage 1)', () async {
+    final s = await createStorage(
+      crypto: crypto,
+      channel: channel,
+      password: password,
+      keysService: fastKeys(),
+    );
+    final a = await open('A', s);
+    await upload(a, 'x', 'Старое/x.bin', patternBytes(5000, 1));
+    await upload(a, 'y', 'Новое/y.bin', patternBytes(6000, 2));
+    final mirror = InMemoryChannelBackend(random: null, chatId: -1003);
+    channel.peers[mirror.chatId] = mirror;
+    final mid = await a.setMirror(
+      kind: MirrorKinds.account,
+      enabled: true,
+      target: cborEncode({'chat': mirror.chatId}),
+    );
+    ChannelMirrorStore store() => ChannelMirrorStore(
+      mirror: mirror,
+      source: channel,
+      mirrorChatId: mirror.chatId,
+    );
+    await a.runMirror(mid, store());
+    final gone = a.stat('Старое/x.bin')!.objectId!;
+    final kept = a.stat('Новое/y.bin')!.objectId!;
+    Iterable<int> copiesOf(Uint8List object) => [
+      for (final m in mirror.messages)
+        if (parsePartFileName(m.fileName)?.$1 == hexOf(object)) m.id,
+    ];
+    final goneCopies = copiesOf(gone).toList();
+    expect(goneCopies, isNotEmpty);
+
+    a.trash('Старое/x.bin');
+    await a.flush();
+    a.purge('Старое/x.bin');
+    await a.flush();
+    channel.clock += 31 * 24 * 3600;
+    nowMs = channel.clock * 1000;
+    channel.post(null);
+    await a.runMaintenance(unmeteredOrPc: true);
+    expect(await a.runMaintenance(unmeteredOrPc: true), contains('object.gc'));
+
+    // The main account may not delete in the mirror: the copies stay.
+    mirror.injectFailure(
+      const ChannelError(403, 'MESSAGE_DELETE_FORBIDDEN'),
+      op: 'delete',
+    );
+    final denied = await a.runMirror(mid, store());
+    expect(denied.caughtUp, isTrue);
+    expect(denied.removeFailed, goneCopies.length);
+    expect(copiesOf(gone), goneCopies);
+
+    final run = await a.runMirror(mid, store());
+    expect(run.removeFailed, 0);
+    expect(run.removed, goneCopies.length);
+    expect(copiesOf(gone), isEmpty);
+    expect(mirror.deleted, containsAll(goneCopies));
+    expect(copiesOf(kept), isNotEmpty);
+  });
+
+  // ============================================================ the view
+
+  test('the mirror view is read-only and serves only what the mirror holds; '
+      'the storage opens with exactly one secret (12.5)', () async {
+    final s = await createStorage(
+      crypto: crypto,
+      channel: channel,
+      password: password,
+      keysService: fastKeys(),
+    );
+    final a = await open('A', s);
+    final mid = await a.setMirror(kind: MirrorKinds.disk, enabled: true);
+    final fs = MemoryMirrorFileSystem();
+    await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+    final store = DiskMirrorStore(fs);
+
+    await expectLater(
+      openMirrorStorage(crypto: crypto, store: store),
+      throwsArgumentError,
+    );
+    await expectLater(
+      openMirrorStorage(
+        crypto: crypto,
+        store: store,
+        password: password,
+        recoveryKey: s.recoveryKey,
+      ),
+      throwsArgumentError,
+    );
+    await expectLater(
+      openMirrorStorage(
+        crypto: crypto,
+        store: DiskMirrorStore(MemoryMirrorFileSystem()),
+        password: password,
+        keysService: fastKeys(),
+      ),
+      throwsStateError,
+    );
+
+    final (st, _) = await openMirrorStorage(
+      crypto: crypto,
+      store: store,
+      password: password,
+      keysService: fastKeys(),
+    );
+    final contents = await readMirror(
+      crypto: crypto,
+      keys: st.keys,
+      store: store,
+    );
+    // Batches of another mirror are not this mirror's map.
+    final other = await readMirror(
+      crypto: crypto,
+      keys: st.keys,
+      store: store,
+      mirrorId: crypto.randomBytes(16),
+    );
+    expect(other.emergency, isTrue);
+    expect(contents.emergency, isFalse);
+
+    final view = MirrorView(store, contents);
+    final first = (await view.history()).first;
+    final got = await view.getMessages([first.id, first.id + 1000000]);
+    expect(got.first?.id, first.id);
+    expect(got.last, isNull);
+    expect(await view.pinnedMessages(), isEmpty);
+    expect(() => view.downloadDocument(first.id + 1000000), throwsStateError);
+    await expectLater(
+      view.partBytes(hexOf(crypto.randomBytes(16)), 0),
+      throwsA(isA<ChannelNotFound>()),
+    );
+    for (final write in <Future<void> Function()>[
+      () => view.sendDocument('x', Uint8List(1)),
+      () => view.editCaption(first.id, 'x'),
+      () => view.setPinned(first.id, pinned: true),
+      () => view.deleteMessages([first.id]),
+    ]) {
+      expect(write, throwsUnsupportedError);
+    }
+    expect(fs.files.length, greaterThan(0));
+  });
+
+  // ======================================================= the new epoch
+
+  test('positions of the old epoch move to the start of the new one: a '
+      'collected object keeps zero part ids and state 3, an unreferenced '
+      'object and a conflict are dated at the new keys.bin (SYNC-12.6-b, '
+      'SYNC-10-c)', () async {
+    final s = await createStorage(
+      crypto: crypto,
+      channel: channel,
+      password: password,
+      keysService: fastKeys(),
+    );
+    final a = await open('A', s);
+    final b = await open('B', await join());
+    await upload(a, 'gc', 'gc.bin', patternBytes(3000, 1));
+    await upload(a, 'unref', 'unref.bin', patternBytes(3100, 2));
+    await upload(a, 'w1', 'edit.bin', patternBytes(3200, 3));
+    await b.flush();
+    // B edits the version it knows while A writes a newer one: a conflict.
+    files['wB'] = MemorySource(patternBytes(3300, 4));
+    b.putFile('wB', 'edit.bin');
+    await upload(a, 'wA', 'edit.bin', patternBytes(3400, 5));
+    expect(await b.runTransfers(), 1);
+    await a.sync();
+    expect(a.engine.sql.select('SELECT 1 FROM conflicts'), isNotEmpty);
+
+    final gc = a.stat('gc.bin')!.objectId!;
+    a.trash('gc.bin');
+    await a.flush();
+    a.purge('gc.bin');
+    await a.flush();
+    channel.clock += 31 * 24 * 3600;
+    nowMs = channel.clock * 1000;
+    channel.post(null);
+    await a.runMaintenance(unmeteredOrPc: true);
+    await b.runMaintenance(unmeteredOrPc: true);
+    expect(await a.runMaintenance(unmeteredOrPc: true), contains('object.gc'));
+    final unref = a.stat('unref.bin')!.objectId!;
+    a.trash('unref.bin');
+    await a.flush();
+    a.purge('unref.bin');
+    await a.flush();
+
+    final mid = await a.setMirror(kind: MirrorKinds.disk, enabled: true);
+    final fs = MemoryMirrorFileSystem();
+    await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+    await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+    final (engine, _, _, view, keysBin) = await restore(DiskMirrorStore(fs));
+    Map<String, Object?> obj(Uint8List id) => engine.sql.one(
+      'SELECT state, part_msg_ids, unref_since_msg FROM objects '
+      'WHERE object_id = ?',
+      [id],
+    )!;
+    expect(obj(gc)['state'], 3);
+    expect(obj(unref)['unref_since_msg'], isNotNull);
+
+    final fresh = InMemoryChannelBackend(random: null, chatId: -1002);
+    final r = await ChannelSwitch(
+      engine: engine,
+      view: view,
+      sqlite: sqlite3,
+      newChannel: fresh,
+      newChannelRef: 2,
+      keysBin: keysBin,
+      fromMirrorChannel: false,
+      nowMs: () => nowMs,
+    ).run();
+    expect(r.outsideMirror, 0, reason: 'a collected object is not missing');
+    final epochStart = fresh.messages
+        .firstWhere((m) => m.fileName == keysFileName)
+        .id;
+    expect(obj(gc)['state'], 3);
+    final gcIds = (cborDecode(obj(gc)['part_msg_ids']! as Uint8List)! as List)
+        .cast<int>();
+    expect(gcIds, isNotEmpty);
+    expect(gcIds.every((id) => id == 0), isTrue);
+    expect(obj(unref)['unref_since_msg'], epochStart);
+    final conflicts = engine.sql.select('SELECT detected_at FROM conflicts');
+    expect(conflicts, isNotEmpty);
+    for (final c in conflicts) {
+      expect(c['detected_at'], epochStart);
+    }
+  });
+
+  test('the switch publishes only the keys.bin the restored state announces '
+      '(CRYPTO-4.4-a): an older copy is refused before anything is '
+      'written', () async {
+    final s = await createStorage(
+      crypto: crypto,
+      channel: channel,
+      password: password,
+      keysService: fastKeys(),
+    );
+    final first = Uint8List.fromList(
+      channel.documents[channel.messages
+          .firstWhere((m) => m.fileName == keysFileName)
+          .id]!,
+    );
+    final a = await open(
+      'A',
+      s,
+      loginKeys: AcceptedKeys(
+        hash: s.keysHash,
+        keyVersion: s.keys.currentVersion,
+      ),
+    );
+    final newPassword = pw('another horse battery');
+    expect(
+      await a.changePassword(newPassword, keysService: fastKeys()),
+      KeysUpdateResult.done,
+    );
+    final mid = await a.setMirror(kind: MirrorKinds.disk, enabled: true);
+    final fs = MemoryMirrorFileSystem();
+    await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+    await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+    final store = DiskMirrorStore(fs);
+    final (st, keysBin) = await openMirrorStorage(
+      crypto: crypto,
+      store: store,
+      password: pw('another horse battery'),
+      keysService: fastKeys(),
+    );
+    expect(hexOf(keysBin), isNot(hexOf(first)));
+    final view = MirrorView(
+      store,
+      await readMirror(crypto: crypto, keys: st.keys, store: store),
+    );
+    final engine = SyncEngine(
+      db: newDb(),
+      crypto: crypto,
+      keys: st.keys,
+      storageId: st.storageId,
+      deviceId: crypto.randomBytes(16),
+      blockLoader: mirrorBlockLoader(crypto, view),
+    );
+    await restoreFromMirror(engine: engine, view: view, sqlite: sqlite3);
+    final fresh = InMemoryChannelBackend(random: null, chatId: -1002);
+    ChannelSwitch sw(Uint8List keys) => ChannelSwitch(
+      engine: engine,
+      view: view,
+      sqlite: sqlite3,
+      newChannel: fresh,
+      newChannelRef: 2,
+      keysBin: keys,
+      fromMirrorChannel: false,
+      nowMs: () => nowMs,
+    );
+    await expectLater(
+      sw(first).run(),
+      throwsA(
+        isA<MirrorRestoreFailed>().having(
+          (e) => '$e',
+          'text',
+          contains('not the announced one'),
+        ),
+      ),
+    );
+    expect(fresh.messages, isEmpty);
+    expect(engine.channelEpoch, 0);
+    expect((await sw(keysBin).run()).epoch, 1);
+    expect(hexOf(fresh.documents[fresh.messages.first.id]!), hexOf(keysBin));
+  });
+
+  // ================================================= moving other devices
+
+  group('another device moves to the new channel (SYNC-12.6-e)', () {
+    late OpenedStorage s;
+    late Database dbA;
+    late Uint8List devA;
+    late Profile a;
+
+    /// A with a file, a snapshot and a disk mirror that caught up.
+    Future<(Uint8List, MemoryMirrorFileSystem)> before() async {
+      s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        password: password,
+        keysService: fastKeys(),
+      );
+      dbA = newDb();
+      devA = crypto.randomBytes(16);
+      a = await open('A', await join(), db: dbA, deviceId: devA, channelRef: 1);
+      await upload(a, 'doc', 'Документы/отчёт.txt', patternBytes(3000, 1));
+      await a.snapshotNow();
+      final mid = await a.setMirror(kind: MirrorKinds.disk, enabled: true);
+      final fs = MemoryMirrorFileSystem();
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      return (mid, fs);
+    }
+
+    /// The restore from [fs] and the switch to a fresh channel; returns
+    /// the restoring device as a profile there.
+    Future<(InMemoryChannelBackend, Profile)> switchTo(
+      MemoryMirrorFileSystem fs,
+    ) async {
+      final (engine, db, dev, view, keysBin) = await restore(
+        DiskMirrorStore(fs),
+      );
+      final fresh = InMemoryChannelBackend(random: null, chatId: -1002);
+      await ChannelSwitch(
+        engine: engine,
+        view: view,
+        sqlite: sqlite3,
+        newChannel: fresh,
+        newChannelRef: 2,
+        keysBin: keysBin,
+        fromMirrorChannel: false,
+        nowMs: () => nowMs,
+      ).run();
+      final rp = await open(
+        'R',
+        await join(fresh),
+        on: fresh,
+        db: db,
+        deviceId: dev,
+        channelRef: 2,
+      );
+      await rp.flush();
+      return (fresh, rp);
+    }
+
+    Future<Profile> moveA(InMemoryChannelBackend fresh) async {
+      final keys = await join();
+      await host.closeProfile('A');
+      events.clear();
+      final a2 = await open(
+        'A',
+        keys,
+        on: fresh,
+        db: dbA,
+        deviceId: devA,
+        channelRef: 2,
+      );
+      await a2.flush();
+      await pumpEventQueue();
+      return a2;
+    }
+
+    test('a new version the old channel took after the mirror is uploaded '
+        'again as a version over the object S\' holds', () async {
+      final (_, fs) = await before();
+      final old = a.stat('Документы/отчёт.txt')!.objectId!;
+      final v2 = patternBytes(4100, 9);
+      await upload(a, 'doc', 'Документы/отчёт.txt', v2);
+      expect(a.stat('Документы/отчёт.txt')!.objectId, isNot(old));
+      final (fresh, rp) = await switchTo(fs);
+      expect(rp.stat('Документы/отчёт.txt')!.objectId, old);
+
+      // The list «не перенесено» is empty: the source is still here.
+      expect(await a.previewChannelMove(fresh), isEmpty);
+      final a2 = await moveA(fresh);
+      final moved = events.whereType<ChannelMoved>().single;
+      expect(moved.notMoved, isEmpty);
+      expect(await a2.runTransfers(), 1);
+      await rp.sync();
+      final now = rp.stat('Документы/отчёт.txt')!;
+      expect(now.objectId, isNot(old));
+      expect(await fetch(rp, 'Документы/отчёт.txt'), v2);
+      expect(rp.engine.stateHash(), a2.engine.stateHash());
+      // The version replaced S'\'s object, not a lost one: no conflict.
+      expect(rp.engine.sql.select('SELECT 1 FROM conflicts'), isEmpty);
+    });
+
+    test('an upload cut off before the move starts over in the new channel '
+        'under a new object; nothing of the old attempt is used', () async {
+      final (_, fs) = await before();
+      final data = patternBytes(7000, 3);
+      files['cut'] = MemorySource(data);
+      channel.injectFailure(
+        const NetworkError('connection lost'),
+        op: 'sendPart',
+        times: 1000,
+      );
+      a.putFile('cut', 'Фото/обрыв.jpg');
+      await a.runTransfers();
+      final item =
+          cborDecode(
+                a.engine.sql.one('SELECT item FROM upload_queue')!['item']!
+                    as Uint8List,
+              )!
+              as Map;
+      final cutOid = item['oid'] as Uint8List?;
+      expect(cutOid, isNotNull, reason: 'the attempt had started');
+
+      final (fresh, rp) = await switchTo(fs);
+      final a2 = await moveA(fresh);
+      expect(await a2.runTransfers(), 1);
+      await rp.sync();
+      final f = rp.stat('Фото/обрыв.jpg')!;
+      expect(hexOf(f.objectId!), isNot(hexOf(cutOid!)));
+      expect(await fetch(rp, 'Фото/обрыв.jpg'), data);
+      expect(
+        fresh.messages.where(
+          (m) => parsePartFileName(m.fileName)?.$1 == hexOf(cutOid),
+        ),
+        isEmpty,
+      );
+    });
+
+    test(
+      'a record the new epoch saw but this device never confirmed is not '
+      'sent again; an operation queued after it is, with no seq gap',
+      () async {
+        s = await createStorage(
+          crypto: crypto,
+          channel: channel,
+          password: password,
+          keysService: fastKeys(),
+        );
+        dbA = newDb();
+        devA = crypto.randomBytes(16);
+        final keys = await join();
+        a = await open(
+          'A',
+          await join(),
+          db: dbA,
+          deviceId: devA,
+          channelRef: 1,
+        );
+        await a.flush();
+        await host.closeProfile('A');
+        channel = channel.reopen(); // closing a profile closes its client
+
+        // A is killed right after Telegram accepted its record: the record is
+        // in the channel, the device never read it back (pending, state
+        // "sent"). The same steps as Profile._pushOneNow, without the pull.
+        SyncEngine engineA() => SyncEngine(
+          db: dbA,
+          crypto: crypto,
+          keys: keys.keys,
+          storageId: s.storageId,
+          deviceId: devA,
+        );
+        void queue(SyncEngine e, String folder) => e.enqueue([
+          KnownOp('node.create', {
+            'node_id': crypto.randomBytes(16),
+            'parent_id': null,
+            'kind': 1,
+            'name': folder,
+            'modified_at': 0,
+          }),
+        ], nowMs: nowMs);
+        Future<void> sendWithoutConfirming(String folder) async {
+          final e = engineA();
+          queue(e, folder);
+          final out = e.nextOutgoing(caughtUp: true, nowMs: nowMs)!;
+          final sent = await channel.sendText(out.text!);
+          e.onSendSucceeded(out.seq, sent.id);
+          e.dispose();
+        }
+
+        await sendWithoutConfirming('увидено новой эпохой');
+        // B applies it and its mirror copies it before the switch.
+        final b = await open('B', await join());
+        await b.flush();
+        final mid = await b.setMirror(kind: MirrorKinds.disk, enabled: true);
+        final fs = MemoryMirrorFileSystem();
+        await b.runMirror(mid, DiskMirrorStore(fs, source: channel));
+        await b.runMirror(mid, DiskMirrorStore(fs, source: channel));
+        // Queued after that, never sent: one record in flight (SYNC-4.1-c).
+        final later = engineA();
+        queue(later, 'после зеркала');
+        expect(later.nextOutgoing(caughtUp: true, nowMs: nowMs), isNull);
+        later.dispose();
+
+        final (fresh, rp) = await switchTo(fs);
+        expect(rp.stat('увидено новой эпохой'), isNotNull);
+        expect(rp.stat('после зеркала'), isNull);
+        final e = engineA();
+        expect(e.pendingOps(), hasLength(2), reason: 'both unconfirmed');
+        final report = await previewRelocation(
+          engine: e,
+          channel: fresh,
+          sqlite: sqlite3,
+        );
+        e.dispose();
+        expect(report.resentOps, 1, reason: 'only the operation never sent');
+        expect(report.files, isEmpty);
+
+        final a2 = await open(
+          'A',
+          await join(),
+          on: fresh,
+          db: dbA,
+          deviceId: devA,
+          channelRef: 2,
+        );
+        await a2.flush();
+        await rp.sync();
+        expect(
+          rp.list('').where((n) => n.name == 'увидено новой эпохой'),
+          hasLength(1),
+        );
+        expect(rp.stat('после зеркала'), isNotNull);
+        expect(rp.engine.sql.select('SELECT 1 FROM seq_gaps'), isEmpty);
+        expect(a2.engine.pendingOps(), isEmpty);
+        expect(a2.engine.stateHash(), rp.engine.stateHash());
+      },
+    );
+
+    test('a channel without a newer epoch is not a new home: the preview '
+        'refuses it and nothing changes', () async {
+      await before();
+      final hash = a.engine.stateHash();
+      await expectLater(
+        a.previewChannelMove(channel),
+        throwsA(
+          isA<NoNewerEpoch>().having((e) => '$e', 'text', 'NoNewerEpoch'),
+        ),
+      );
+      expect(a.engine.stateHash(), hash);
+      expect(a.engine.channelEpoch, 0);
+    });
+  });
+}
