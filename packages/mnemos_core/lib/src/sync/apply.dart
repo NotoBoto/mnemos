@@ -1066,12 +1066,13 @@ final class RulesV1 implements Rules {
     return true;
   }
 
-  /// SYNC-5.3-s: a manifest change applies only under the current revision
-  /// claimed by its author; marks that revision published.
+  /// SYNC-5.3-s: a manifest change applies only under the current, still
+  /// open revision claimed by its author; the first one closes it.
   bool _shareClaimed(KnownOp op, ApplyContext c) {
     _sql.exec(
       'UPDATE shares SET published_revision = revision WHERE share_id = ? '
-      'AND revoked_at IS NULL AND revision = ? AND revision_owner = ?',
+      'AND revoked_at IS NULL AND revision = ? AND revision_owner = ? '
+      'AND published_revision < revision',
       [op.id('share_id'), op.integer('revision'), c.dev],
     );
     return _sql.changes > 0;

@@ -936,6 +936,58 @@ void main() {
       expect(a.hash, b.hash);
     });
 
+    test('the first change closes the revision; a bare share.set applies; '
+        'a takeover of an unfinished revision', () async {
+      final m1 = net.id(), m2 = net.id();
+      await a.run([
+        claim(1),
+        op('share.set', {'share_id': s, 'revision': 1, 'manifest_object': m1}),
+        op('share.publish', {
+          'share_id': s,
+          'revision': 1,
+          'manifest_object': m2,
+          'share_msg_ids': [1],
+        }),
+      ]);
+      await b.pull();
+      var r = row(b);
+      expect(r['manifest_object'], m1, reason: 'bare set replaces manifest');
+      expect(r['note'], 'Привет', reason: 'no fields touched');
+      expect(r['updated_at'], isNull, reason: 'publish after close is empty');
+      expect(r['published_revision'], 1);
+      // a claims 2 and does not finish; b takes over with 3; a's late
+      // result of 2 is empty, b's result of 3 applies.
+      await a.run([claim(2)]);
+      await b.pull();
+      r = row(b);
+      expect(r['published_revision'] as int, lessThan(r['revision'] as int));
+      await b.run([claim(3)]);
+      await a.pull();
+      final late = net.id(), mine = net.id();
+      await a.run([
+        op('share.publish', {
+          'share_id': s,
+          'revision': 2,
+          'manifest_object': late,
+          'share_msg_ids': [2],
+        }),
+      ]);
+      await b.run([
+        op('share.publish', {
+          'share_id': s,
+          'revision': 3,
+          'manifest_object': mine,
+          'share_msg_ids': [3],
+        }),
+      ]);
+      await a.pull();
+      r = row(a);
+      expect(r['manifest_object'], mine);
+      expect(r['revision_owner'], b.deviceId);
+      expect(r['published_revision'], 3);
+      expect(a.hash, b.hash);
+    });
+
     test('after revoke every change is empty; create again is empty', () async {
       await a.run([
         op('share.revoke', {'share_id': s}),
