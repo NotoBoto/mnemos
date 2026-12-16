@@ -211,8 +211,9 @@ final class AccountSecurity {
   /// A cloud password (2FA) is set.
   final bool hasPassword;
 
-  /// Worth offering a longer TTL.
-  bool get shortTtl => ttlDays < fallbackAccountTtlDays;
+  /// Worth offering a longer TTL: under the longest Telegram allows
+  /// (requirements, 6: «предлагаем выставить максимум»).
+  bool get shortTtl => ttlDays < maxAccountTtlDays;
 
   static Future<AccountSecurity> read(TdClient client) async {
     try {

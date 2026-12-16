@@ -376,10 +376,15 @@ final class FirstRun extends ChangeNotifier {
     }
   }
 
+  /// The longest TTL was asked for: if Telegram kept less (365 when it
+  /// refuses 730), the offer is not shown again.
+  bool ttlLengthened = false;
+
   /// Sets the longest account TTL (only on the user's tap, rule 23).
   Future<void> lengthenTtl() async {
     await _run(() async {
       final days = await _session!.lengthenTtl();
+      ttlLengthened = true;
       security = AccountSecurity(
         ttlDays: days,
         hasPassword: security?.hasPassword ?? false,
@@ -814,6 +819,7 @@ final class FirstRun extends ChangeNotifier {
     target = null;
     channels = const [];
     security = null;
+    ttlLengthened = false;
     checkWords = const [];
     loginMethod = null;
     changingPhone = false;

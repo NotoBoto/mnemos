@@ -205,6 +205,15 @@ void main() {
       final s = await AccountSecurity.read(client);
       expect(s.ttlDays, 180);
       expect(s.shortTtl, isTrue);
+      // 365 is not the longest: 730 is still offered.
+      expect(
+        const AccountSecurity(ttlDays: 365, hasPassword: true).shortTtl,
+        isTrue,
+      );
+      expect(
+        const AccountSecurity(ttlDays: 730, hasPassword: true).shortTtl,
+        isFalse,
+      );
       expect(s.hasPassword, isFalse);
     });
 
