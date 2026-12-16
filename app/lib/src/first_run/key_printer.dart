@@ -48,8 +48,10 @@ final keyPrinterProvider = Provider<KeyPrinter?>(
       : null,
 );
 
-/// The page: header, title, the 24 numbered words and the key's QR code as
-/// inline SVG. Plain HTML: no script, no links, nothing to load.
+/// The page: header, title, the 24 words numbered in rows of three
+/// (1 2 3 / 4 5 6 …, requirements 8.4: as on the screen, and a paste of it
+/// reads back in order) and the key's QR code as inline SVG. Plain HTML: no
+/// script, no links, nothing to load.
 Uint8List recoveryKeyPage({
   required String title,
   required String header,
@@ -58,14 +60,21 @@ Uint8List recoveryKeyPage({
   final b = StringBuffer()
     ..write('<!DOCTYPE html><html><head><meta charset="utf-8">')
     ..write('<style>body{font-family:sans-serif;margin:24px}')
-    ..write('ol{columns:3;font-size:16px;line-height:1.8}')
+    ..write('table{border-collapse:collapse;font-size:16px;margin:16px 0}')
+    ..write('td{padding:6px 24px 6px 0}td.n{color:#555;padding-right:6px;')
+    ..write('text-align:right}')
     ..write('svg{width:220px;height:220px}</style></head><body>')
-    ..write('<h1>${_escape(title)}</h1><p>${_escape(header)}</p><ol>');
-  for (final w in words) {
-    b.write('<li>${_escape(w)}</li>');
+    ..write('<h1>${_escape(title)}</h1><p>${_escape(header)}</p><table>');
+  for (var r = 0; r * 3 < words.length; r++) {
+    b.write('<tr>');
+    for (var c = 0; c < 3 && r * 3 + c < words.length; c++) {
+      final i = r * 3 + c;
+      b.write('<td class="n">${i + 1}.</td><td>${_escape(words[i])}</td>');
+    }
+    b.write('</tr>');
   }
   b
-    ..write('</ol>')
+    ..write('</table>')
     ..write(qrSvg(words.join(' ')))
     ..write('</body></html>');
   return Uint8List.fromList(utf8.encode(b.toString()));

@@ -6,6 +6,7 @@
 #include <wtsapi32.h>
 
 #include <optional>
+#include <string>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -48,6 +49,20 @@ bool FlutterWindow::OnCreate() {
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) {
+        if (call.method_name() == "copySecret") {
+          const auto* text = std::get_if<std::string>(call.arguments());
+          result->Success(flutter::EncodableValue(
+              text != nullptr && CopySecret(*text)));
+          return;
+        }
+        if (call.method_name() == "clearClipboard") {
+          if (OpenClipboard(GetHandle())) {
+            EmptyClipboard();
+            CloseClipboard();
+          }
+          result->Success();
+          return;
+        }
         if (call.method_name() != "setSecure") {
           result->NotImplemented();
           return;
@@ -84,6 +99,58 @@ bool FlutterWindow::OnCreate() {
   flutter_controller_->ForceRedraw();
 
   return true;
+}
+
+namespace {
+
+// A clipboard format with a DWORD value (the clipboard history and the
+// cloud clipboard read these, docs: «Clipboard formats»).
+void SetDwordFormat(const wchar_t* name, DWORD value) {
+  UINT format = RegisterClipboardFormatW(name);
+  if (format == 0) return;
+  HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+  if (mem == nullptr) return;
+  void* p = GlobalLock(mem);
+  if (p == nullptr) {
+    GlobalFree(mem);
+    return;
+  }
+  *static_cast<DWORD*>(p) = value;
+  GlobalUnlock(mem);
+  if (SetClipboardData(format, mem) == nullptr) GlobalFree(mem);
+}
+
+}  // namespace
+
+// The recovery key (requirements 8.4): as text, kept out of the clipboard
+// history (Win+V), the cloud clipboard and clipboard monitors.
+bool FlutterWindow::CopySecret(const std::string& utf8) {
+  int n = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(),
+                              static_cast<int>(utf8.size()), nullptr, 0);
+  if (n == 0 && !utf8.empty()) return false;
+  HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (n + 1) * sizeof(wchar_t));
+  if (mem == nullptr) return false;
+  auto* w = static_cast<wchar_t*>(GlobalLock(mem));
+  if (w == nullptr) {
+    GlobalFree(mem);
+    return false;
+  }
+  MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()),
+                      w, n);
+  w[n] = L'\0';
+  GlobalUnlock(mem);
+  if (!OpenClipboard(GetHandle())) {
+    GlobalFree(mem);
+    return false;
+  }
+  EmptyClipboard();
+  bool ok = SetClipboardData(CF_UNICODETEXT, mem) != nullptr;
+  if (!ok) GlobalFree(mem);
+  SetDwordFormat(L"ExcludeClipboardContentFromMonitorProcessing", 0);
+  SetDwordFormat(L"CanIncludeInClipboardHistory", 0);
+  SetDwordFormat(L"CanUploadToCloudClipboard", 0);
+  CloseClipboard();
+  return ok;
 }
 
 void FlutterWindow::OnDestroy() {

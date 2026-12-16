@@ -490,7 +490,7 @@
   "frStrength3": "good",
   "frStrength4": "strong",
   "frKeyTitle": "Recovery key",
-  "frKeyText": "If you forget the password, only these 24 words open the storage. Write them on paper or keep them somewhere safe. They are not shown again.",
+  "frKeyText": "If you forget the password, only these 24 words open the storage. Write them on paper or keep them somewhere safe. Once the storage is made, the key is not shown again.",
   "frKeyQrLabel": "QR code of the recovery key",
   "frKeySave": "Save to a file",
   "frKeyCopy": "Copy",
@@ -658,5 +658,10 @@
   "frNoAccountNote": "Mnemos does not create Telegram accounts; it only logs in to existing ones.",
   "frOtherNumber": "Another number",
   "frEndedTitle": "The session was ended in Telegram",
-  "frEndedText": "This device's login was ended in Telegram, for example in «Settings → Devices». No storage was made; start the login again."
+  "frEndedText": "This device's login was ended in Telegram, for example in «Settings → Devices». No storage was made; start the login again.",
+  "frKeyCopied": "Key copied. The clipboard is cleared in 5 minutes.",
+  "frWordsCount": "24 words are needed; {count} typed.",
+  "frWordUnknown": "Word {n} «{word}» is not in the key's word list.",
+  "frWordLooksLike": "Looks like {word}",
+  "frWordsChecksum": "Every word is in the list, but the key does not add up. Check the order and that no word is missing or swapped for a similar one."
 }
