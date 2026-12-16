@@ -750,5 +750,20 @@
   "pfUnlockNetwork": "Could not open: Telegram must be reachable. Check the network and try again. This try was not counted.",
   "pfUnlocking": "Opening the profile",
   "pfStrictRotating": "Wait until the main key change is decided first.",
-  "secRotateStrict": "The main key cannot be changed in strict mode: the new key would be kept on the device until the change is decided. Turn strict mode off in App lock, change the key, then turn it on again."
+  "secRotateStrict": "The main key cannot be changed in strict mode: the new key would be kept on the device until the change is decided. Turn strict mode off in App lock, change the key, then turn it on again.",
+  "pfLock": "Profile lock",
+  "pfLockOffText": "Off. The profile opens with the app.",
+  "pfLockOnPin": "On: the profile PIN",
+  "pfLockOnPassword": "On: the profile password",
+  "pfLockStrict": "In strict mode the profile is opened by the storage password anyway.",
+  "pfLockChoose": "How to lock the profile «{name}»?",
+  "pfLockText": "Asked when switching to the profile, at start and after the app is locked. The keys stay on the device, background backup goes on.",
+  "pfLockSetPassword": "Set a profile password",
+  "pfLockPinField": "Profile PIN",
+  "pfLockPasswordField": "Profile password",
+  "pfLockScreenText": "The profile has its own lock. Enter its PIN or password.",
+  "pfLockForgotText": "Enter this profile's storage password: the profile lock is removed, a new one can be set in App lock.",
+  "pfLockUseOwn": "Enter the profile PIN or password",
+  "pfLockOffTitle": "Turn the profile lock off?",
+  "pfLockOff": "Turn off"
 }

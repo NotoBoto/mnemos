@@ -19,6 +19,7 @@ import '../security/key_changes.dart';
 import 'app_lock.dart';
 import 'lock_providers.dart';
 import 'lock_screen.dart' show pauseText;
+import 'profile_lock_ui.dart';
 import 'secret_screen.dart';
 
 /// A strict profile is locked: its storage password opens it. Wrong tries
@@ -206,6 +207,7 @@ class StrictModeSection extends ConsumerWidget {
               ? null
               : (on) => _change(context, ref, r, changes, on: on),
         ),
+        ProfileLockTile(profile: r),
         if (r.strict && changes != null)
           ListTile(
             key: const ValueKey('pf-lock-now'),

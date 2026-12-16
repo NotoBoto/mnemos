@@ -17,6 +17,7 @@ import 'package:mnemos/src/first_run/first_run_providers.dart';
 import 'package:mnemos/src/first_run/telegram_session.dart';
 import 'package:mnemos/src/lock/app_lock.dart';
 import 'package:mnemos/src/lock/lock_providers.dart';
+import 'package:mnemos/src/lock/profile_lock.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:sodium/sodium_sumo.dart';
@@ -186,6 +187,7 @@ void main() {
     String? pin,
     MemoryKeyVault? vault,
     bool seedKeys = false,
+    String? profilePin,
   }) async {
     final store = vault ?? MemoryKeyVault();
     final keys = ProfileKeyStore(store, crypto);
@@ -203,6 +205,13 @@ void main() {
         );
         await lock.load();
         await lock.setSecret(LockKind.pin, pw(pin));
+      }
+      if (profilePin != null) {
+        await ProfileLocks(
+          vault: store,
+          hasher: FakeHasher(),
+          random: crypto.randomBytes,
+        ).set(record().id, LockKind.pin, pw(profilePin));
       }
     });
     final r = record(strict: strict);
@@ -447,6 +456,130 @@ void main() {
     c.read(routerProvider).go('/more/settings/rotate-key');
     await settle(tester);
     expect(find.byKey(const ValueKey('sec-rotate-strict')), findsOneWidget);
+    await closeAll();
+  });
+
+  // The profile lock by its own PIN (notes question 11, 17.12.2026).
+
+  Future<void> pin(WidgetTester tester, String text) async {
+    await tester.enterText(
+      find.byKey(const ValueKey('profile-pin-field')),
+      text,
+    );
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('profile-pin-open')));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await settle(tester);
+  }
+
+  testWidgets('a profile with its own PIN: asked at start, open behind it '
+      '(the work goes on); a wrong one counts; the app lock closes it '
+      'again', (tester) async {
+    final (:file, :opener, :vault, :c) = await start(
+      tester,
+      strict: false,
+      pin: '123456',
+      profilePin: '246813',
+    );
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    final lock = c.read(appLockProvider).value!;
+    await tester.runAsync(() => lock.unlock(pw('123456')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('profile-pin')), findsOneWidget);
+    expect(
+      c.read(sessionsProvider).value![record().id],
+      isNotNull,
+      reason: 'a gate only: the profile is open, its backup works',
+    );
+    await pin(tester, '111111');
+    expect(find.text(l.lkWrong(1)), findsOneWidget);
+    expect(lock.failures, 1, reason: 'counted with the app lock');
+    await pin(tester, '246813');
+    expect(find.byKey(const ValueKey('profile-pin')), findsNothing);
+    expect(lock.failures, 0);
+    lock.lock();
+    await settle(tester);
+    await tester.runAsync(() => lock.unlock(pw('123456')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('profile-pin')), findsOneWidget);
+    await closeAll();
+  });
+
+  testWidgets('forgotten: the storage password removes the profile lock', (
+    tester,
+  ) async {
+    final (:file, :opener, :vault, :c) = await start(
+      tester,
+      strict: false,
+      profilePin: '246813',
+    );
+    await tester.tap(find.byKey(const ValueKey('profile-pin-forgot')));
+    await tester.pumpAndSettle();
+    await pin(tester, 'correct horse battery');
+    expect(find.byKey(const ValueKey('profile-pin')), findsNothing);
+    final locks = c.read(profileLocksProvider).value!;
+    expect(locks.kindOf(record().id), isNull);
+    expect(
+      await tester.runAsync(
+        () => vault.read(ProfileLocks.hashName(record().id)),
+      ),
+      isNull,
+    );
+    await closeAll();
+  });
+
+  testWidgets('set in «Замок приложения», asked after a switch back; off '
+      'with the current PIN', (tester) async {
+    final (:file, :opener, :vault, :c) = await start(tester, strict: false);
+    c.read(routerProvider).go('/more/settings/app-lock');
+    await settle(tester);
+    final tile = find.byKey(const ValueKey('pf-lock'));
+    await tester.scrollUntilVisible(
+      tile,
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    tester.widget<ListTile>(tile).onTap!();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('pf-lock-pin')));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(fields.evaluate().length - 2), '246813');
+    await tester.enterText(fields.last, '246813');
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('ns-ok')));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await settle(tester);
+    final locks = c.read(profileLocksProvider).value!;
+    expect(locks.kindOf(record().id), LockKind.pin);
+    expect(locks.locked(record().id), isFalse, reason: 'just set: open');
+    // A switch closes it (the same profile again stands for a switch).
+    locks.lockAll();
+    await settle(tester);
+    expect(find.byKey(const ValueKey('profile-pin')), findsOneWidget);
+    await pin(tester, '246813');
+    c.read(routerProvider).go('/more/settings/app-lock');
+    await settle(tester);
+    await tester.scrollUntilVisible(
+      tile,
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    tester.widget<ListTile>(tile).onTap!();
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('pf-lock-current')),
+      '246813',
+    );
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('pf-lock-current-ok')));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await settle(tester);
+    expect(locks.kindOf(record().id), isNull);
     await closeAll();
   });
 }

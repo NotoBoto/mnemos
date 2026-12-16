@@ -2569,4 +2569,56 @@ class MnemosL10nRu extends MnemosL10n {
   @override
   String get secRotateStrict =>
       'В строгом режиме главный ключ не сменить: новый ключ хранился бы на устройстве, пока смена не решится. Выключите строгий режим в «Замке приложения», смените ключ и включите снова.';
+
+  @override
+  String get pfLock => 'Замок профиля';
+
+  @override
+  String get pfLockOffText =>
+      'Выключен. Профиль открывается вместе с приложением.';
+
+  @override
+  String get pfLockOnPin => 'Включён: PIN-код профиля';
+
+  @override
+  String get pfLockOnPassword => 'Включён: пароль профиля';
+
+  @override
+  String get pfLockStrict =>
+      'В строгом режиме профиль и так открывается паролем хранилища.';
+
+  @override
+  String pfLockChoose(String name) {
+    return 'Чем закрыть профиль «$name»?';
+  }
+
+  @override
+  String get pfLockText =>
+      'Спрашивается при переключении на профиль, при запуске и после блокировки приложения. Ключи остаются на устройстве, фоновый бэкап работает.';
+
+  @override
+  String get pfLockSetPassword => 'Задать пароль профиля';
+
+  @override
+  String get pfLockPinField => 'PIN-код профиля';
+
+  @override
+  String get pfLockPasswordField => 'Пароль профиля';
+
+  @override
+  String get pfLockScreenText =>
+      'Профиль закрыт своим замком. Введите его PIN-код или пароль.';
+
+  @override
+  String get pfLockForgotText =>
+      'Введите пароль хранилища этого профиля: замок профиля снимется, новый можно задать в «Замке приложения».';
+
+  @override
+  String get pfLockUseOwn => 'Ввести PIN-код или пароль профиля';
+
+  @override
+  String get pfLockOffTitle => 'Выключить замок профиля?';
+
+  @override
+  String get pfLockOff => 'Выключить';
 }

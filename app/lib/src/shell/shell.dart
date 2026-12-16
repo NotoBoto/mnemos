@@ -7,6 +7,8 @@ import '../account/account_state.dart';
 import '../core/core_providers.dart';
 import '../core/profile_opener.dart';
 import '../first_run/first_run_providers.dart';
+import '../lock/profile_lock.dart';
+import '../lock/profile_lock_ui.dart';
 import '../lock/strict_mode_ui.dart';
 import '../providers.dart';
 import '../transfer_settings.dart';
@@ -78,7 +80,6 @@ class AccountBannerArea extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final notices = ref.watch(accountNoticesProvider);
     final startup = ref.watch(startupProvider);
     // A strict profile: its password first (requirements 8.5).
     if (startup.error case final ProfileLocked locked) {
@@ -87,6 +88,33 @@ class AccountBannerArea extends ConsumerWidget {
         profile: locked.profile,
       );
     }
+    // A profile with its own lock: its PIN or password first (8.5).
+    final locks = ref.watch(profileLocksProvider).value;
+    final id = startup.value;
+    final record = id == null
+        ? null
+        : ref.watch(profilesProvider).value?.byId(id);
+    if (locks != null && record != null) {
+      return ListenableBuilder(
+        listenable: locks,
+        builder: (context, _) => locks.locked(record.id)
+            ? ProfilePinScreen(
+                key: ValueKey('pin-${record.id}'),
+                profile: record,
+                locks: locks,
+              )
+            : _content(context, ref, startup),
+      );
+    }
+    return _content(context, ref, startup);
+  }
+
+  Widget _content(
+    BuildContext context,
+    WidgetRef ref,
+    AsyncValue<String?> startup,
+  ) {
+    final notices = ref.watch(accountNoticesProvider);
     if (startup.hasError && !startup.isLoading) {
       final l = MnemosL10n.of(context);
       final lost = startup.error is SessionLost;
