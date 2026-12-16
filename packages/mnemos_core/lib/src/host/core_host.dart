@@ -1432,6 +1432,7 @@ final class Profile {
         replaceNodeId: f.isVersion ? f.nodeId : null,
         baseObjectId: f.baseObjectId,
         mtimeMs: f.modifiedAt,
+        then: f.after,
       );
     }
     engine.sql.setLocal('moved_report', {

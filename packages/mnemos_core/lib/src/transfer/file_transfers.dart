@@ -110,6 +110,7 @@ final class FileTransfers {
     String mime = 'application/octet-stream',
     String? path,
     TransferPriority priority = TransferPriority.interactive,
+    List<KnownOp> then = const [],
   }) {
     final item = <String, Object?>{
       'asset': assetKey,
@@ -123,6 +124,8 @@ final class FileTransfers {
       'path': path ?? name,
       'prio': priority.index,
       'parts': <Object?>[],
+      // SYNC-12.6-g: queued with the node operation, in the same record.
+      if (then.isNotEmpty) 'then': [for (final o in then) o.toCbor()],
     };
     engine.sql.exec('INSERT INTO upload_queue(item) VALUES (?)', [
       cborEncode(item),
@@ -399,8 +402,12 @@ final class FileTransfers {
   ) {
     // One transaction: a crash in between must not queue the operations
     // twice (a second node.version would make a false conflict).
+    final then = [
+      for (final o in (item['then'] as List?) ?? const [])
+        Op.fromCbor(o) as KnownOp,
+    ];
     engine.transaction(() {
-      engine.enqueue(ops, nowMs: nowMs());
+      engine.enqueue([...ops, ...then], nowMs: nowMs());
       engine.sql.exec('DELETE FROM upload_queue WHERE id = ?', [id]);
       // Local source of the node: «Освободить место», re-upload of a lost
       // object and the dedup re-check (SYNC-4.3-b, 7.3-b).
