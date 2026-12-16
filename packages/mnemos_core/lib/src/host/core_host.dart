@@ -1521,6 +1521,7 @@ final class Profile {
             channel: _Paced(backend, scheduler),
             sqlite: config.sqlite,
             channelRef: ref,
+            nowSeconds: _nowSeconds,
             inTransaction: _queueMovedFiles,
           );
         } on NoNewerEpoch {
@@ -2027,6 +2028,7 @@ final class Profile {
       engine: engine,
       channel: _Paced(newBackend, scheduler),
       sqlite: config.sqlite,
+      nowSeconds: _nowSeconds,
     );
     return [
       for (final f in report.files)
