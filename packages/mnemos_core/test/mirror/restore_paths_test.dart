@@ -1398,6 +1398,71 @@ void main() {
       expect(report.files, isEmpty);
     });
 
+    test('an edit made before this device learnt of the purge went to '
+        '«Потерянные»; its device moves it there under the same node id '
+        '(SYNC-12.6-i)', () async {
+      final (_, fs) = await before();
+      final dbB = newDb();
+      final devB = crypto.randomBytes(16);
+      final b = await open(
+        'B',
+        await join(),
+        db: dbB,
+        deviceId: devB,
+        channelRef: 1,
+      );
+      await b.flush();
+      final original = b.stat('Документы/отчёт.txt')!.nodeId;
+      // B starts a new version of the file; meanwhile A purges it. B's
+      // record comes after the purge: apply puts the edit in «Потерянные»
+      // (5.2-t), locally and in the channel.
+      final v = patternBytes(6300, 18);
+      files['bver'] = MemorySource(v);
+      b.putFile('bver', 'Документы/отчёт.txt');
+      a.trash('Документы/отчёт.txt');
+      await a.flush();
+      a.purge('Документы/отчёт.txt');
+      await a.flush();
+      expect(await b.runTransfers(), 1);
+      await b.sync();
+      final lostPath = '$lostFolderName/отчёт.txt';
+      final lost = b.stat(lostPath)!;
+      expect(b.stat('Документы/отчёт.txt', includeTrashed: true), isNull);
+      expect(
+        hexOf(lost.nodeId),
+        hexOf(derivedNodeId(crypto, 'lost', original, lost.objectId!)),
+        reason: 'apply made it by SYNC-5.2-n',
+      );
+      final (fresh, rp) = await switchTo(fs);
+
+      final report = await previewRelocation(
+        engine: b.engine,
+        channel: fresh,
+        sqlite: sqlite3,
+      );
+      final f = report.files.single;
+      expect(hexOf(f.nodeId), hexOf(lost.nodeId));
+      expect(f.isVersion, isFalse);
+      expect(f.name, 'отчёт.txt');
+      expect(hexOf(f.parentId!), hexOf(lostFolderId));
+      expect(f.assetKey, 'bver');
+
+      final a2 = await moveA(fresh);
+      expect(await a2.runTransfers(), 0);
+      channel = channel.reopen(); // A's close closed the shared client
+      final b2 = await moveB(fresh, dbB, devB);
+      expect(events.whereType<ChannelMoved>().single.notMoved, isEmpty);
+      expect(await b2.runTransfers(), 1);
+      await rp.sync();
+      expect(rp.stat('Документы/отчёт.txt', includeTrashed: true), isNull);
+      expect(hexOf(rp.stat(lostPath)!.nodeId), hexOf(lost.nodeId));
+      expect(await fetch(rp, lostPath), v);
+      await a2.sync();
+      await b2.sync();
+      expect(a2.engine.stateHash(), rp.engine.stateHash());
+      expect(b2.engine.stateHash(), rp.engine.stateHash());
+    });
+
     test('a channel without a newer epoch is not a new home: the preview '
         'refuses it and nothing changes', () async {
       await before();

@@ -220,12 +220,63 @@ Future<RelocationReport> relocate({
     // local state; own operations on them are not re-sent.
     final created = <String, KnownOp>{}; // node hex -> dropped node.create
     final versions = <String, KnownOp>{}; // node hex -> last dropped version
+    final allVersions = <KnownOp>[];
     for (final o in ops) {
       if (_epochBound.contains(o.type) || !refersDropped(o)) continue;
       if (o.type == 'node.create' && o.integer('kind') == 2) {
         created[hexOf(o.id('node_id'))] = o;
       } else if (o.type == 'node.version') {
         versions[hexOf(o.id('node_id'))] = o;
+        allVersions.add(o);
+      }
+    }
+    // SYNC-12.6-i: a node apply made in «Потерянные» for an edit of a
+    // tombstone (5.2-t), one per dropped version: lost node hex -> version.
+    final lost = <String, KnownOp>{
+      for (final v in allVersions)
+        hexOf(
+          derivedNodeId(
+            engine.crypto,
+            'lost',
+            v.id('node_id'),
+            v.id('object_id'),
+          ),
+        ): v,
+    };
+    final (finalStates, versionCids) = engine.optimistic(
+      (q) => (
+        {
+          for (final hex in {...created.keys, ...versions.keys, ...lost.keys})
+            hex: _FinalState.read(q, hexDecode(hex)),
+        },
+        {
+          for (final v in allVersions)
+            hexOf(v.id('object_id')): _cidOf(q, v.id('object_id')),
+        },
+      ),
+      nowSeconds: 0,
+    );
+    // A copy (SYNC-12.6-h) takes the source of its original node.
+    final assetCid = <String, Uint8List?>{}; // node hex -> cid to prefer
+    final assetSource = <String, Uint8List>{}; // node hex -> node of source
+    for (final e in lost.entries) {
+      final st = finalStates[e.key];
+      if (st == null || st.purged || created.containsKey(e.key)) continue;
+      // A moved node of this move, created where apply put it: same id.
+      final object = e.value.id('object_id');
+      created[e.key] = KnownOp('node.create', {
+        'node_id': hexDecode(e.key),
+        'parent_id': st.parentId,
+        'kind': 2,
+        'name': st.name,
+        'object_id': object,
+        'modified_at': st.modifiedAt,
+      });
+      // Its source is that of the original node, unless a later own
+      // version of the lost node itself registered one of its own.
+      if (!versions.containsKey(e.key)) {
+        assetSource[e.key] = e.value.id('node_id');
+        assetCid[e.key] = versionCids[hexOf(object)];
       }
     }
     final keep = <KnownOp>[];
@@ -237,22 +288,6 @@ Future<RelocationReport> relocate({
       if (kept != null) keep.add(kept);
     }
 
-    final (finalStates, versionCids) = engine.optimistic(
-      (q) => (
-        {
-          for (final hex in {...created.keys, ...versions.keys})
-            hex: _FinalState.read(q, hexDecode(hex)),
-        },
-        {
-          for (final v in versions.values)
-            hexOf(v.id('object_id')): _cidOf(q, v.id('object_id')),
-        },
-      ),
-      nowSeconds: 0,
-    );
-    // A copy (SYNC-12.6-h) takes the source of its original node.
-    final assetCid = <String, Uint8List?>{}; // node hex -> cid to prefer
-    final assetSource = <String, Uint8List>{}; // node hex -> node of source
     final files = <NotMovedFile>[];
     for (final e in created.entries) {
       final st = finalStates[e.key];
