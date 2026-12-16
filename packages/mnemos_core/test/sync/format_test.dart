@@ -47,7 +47,7 @@ void main() {
 
   group('operations (SYNC-4.4-a)', () {
     test('every v1 type has a schema and round-trips through CBOR', () {
-      expect(opSchemas.keys, hasLength(42));
+      expect(opSchemas.keys, hasLength(45));
       final samples = <KnownOp>[
         KnownOp('node.create', {
           'node_id': id(),
@@ -78,6 +78,30 @@ void main() {
           'split': [
             {'object_id': id(3), 'new_node_id': id(4)},
           ],
+        }),
+        // SYNC-5.3-s: share changes; expiry in signed seconds, null clears.
+        KnownOp('share.set', {
+          'share_id': id(),
+          'expires_at': null,
+          'note': null,
+          'owner': 'Аня',
+          'allow_save': true,
+        }),
+        KnownOp('share.set', {'share_id': id(), 'expires_at': -86400}),
+        KnownOp('share.rekey', {
+          'share_id': id(),
+          'mfk': key(),
+          'password': true,
+          'link_key': 'p.x',
+          'manifest_object': id(2),
+          'manifest_msg_id': 9,
+          'share_msg_ids': [3, 9],
+        }),
+        KnownOp('share.publish', {
+          'share_id': id(),
+          'revision': 1,
+          'manifest_object': id(2),
+          'share_msg_ids': <int>[],
         }),
       ];
       for (final o in samples) {
@@ -131,6 +155,30 @@ void main() {
           'share_msg_ids': <Object?>[],
           'node_ids': <Object?>[],
         },
+        {
+          't': 'share.create',
+          'share_id': id(),
+          'kind': 'file',
+          'live': false,
+          'mfk': key(),
+          'password': false,
+          'share_msg_ids': <Object?>[],
+          'node_ids': <Object?>[],
+          'allow_save': false,
+        }, // no title (SYNC-5.3-s)
+        // Expiry beyond ±8 640 000 000 000 s (SYNC-5.3-s).
+        {'t': 'share.set', 'share_id': id(), 'expires_at': 8640000000001},
+        {'t': 'share.set', 'share_id': id(), 'title': null}, // not nullable
+        {
+          't': 'share.rekey',
+          'share_id': id(),
+          'mfk': key(),
+          'password': false,
+          'manifest_object': id(),
+          'manifest_msg_id': 0,
+          'share_msg_ids': <Object?>[],
+        }, // the manifest message is ≥ 1
+        {'t': 'share.publish', 'share_id': id(), 'revision': 1}, // no result
         {'t': 'conflict.resolve', 'node_id': id()}, // neither keep nor split
         {
           't': 'object.add',

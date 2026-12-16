@@ -11,7 +11,7 @@ library;
 import 'dart:typed_data';
 
 import '../crypto/bytes.dart' show bytesEqual;
-import '../format/cbor.dart' show cborMaxInt, maxUserDateMs;
+import '../format/cbor.dart' show cborMaxInt, maxUserDateMs, maxUserDateSeconds;
 
 /// Field kinds of the schema.
 enum FieldKind {
@@ -115,6 +115,16 @@ Field _date(String n, {bool opt = false, bool nul = false}) => Field(
   nullable: nul,
   min: -maxUserDateMs,
   max: maxUserDateMs,
+);
+
+/// Share expiry in signed Unix seconds (SYNC-5.3-s, SHARING_SPEC.md 7).
+Field _seconds(String n, {bool opt = false, bool nul = false}) => Field(
+  n,
+  FieldKind.any,
+  optional: opt,
+  nullable: nul,
+  min: -maxUserDateSeconds,
+  max: maxUserDateSeconds,
 );
 
 /// Latitude/longitude in degrees × 10^7 are signed (section 3.1 note).
@@ -276,10 +286,39 @@ final Map<String, List<Field>> opSchemas = {
     _text('invite_hash', opt: true),
     Field('share_msg_ids', FieldKind.uintList),
     Field('node_ids', FieldKind.idList),
-    _uint('expires_at', opt: true),
+    _seconds('expires_at', opt: true),
+    _text('title'),
+    _text('note', opt: true),
+    _text('owner', opt: true),
+    _bool('allow_save'),
   ],
   'share.revoke': [_id('share_id')],
   'share.update': [_id('share_id'), _uint('revision', min: 1)],
+  // Share changes reach every owner device (SYNC-5.3-s, SHARE-6-g).
+  'share.set': [
+    _id('share_id'),
+    _seconds('expires_at', opt: true, nul: true),
+    _text('title', opt: true),
+    _text('note', opt: true, nul: true),
+    _text('owner', opt: true, nul: true),
+    _bool('allow_save', opt: true),
+  ],
+  'share.rekey': [
+    _id('share_id'),
+    _key('mfk'),
+    _bool('password'),
+    _text('link_key', opt: true),
+    _text('invite_hash', opt: true),
+    _id('manifest_object'),
+    _uint('manifest_msg_id', min: 1),
+    Field('share_msg_ids', FieldKind.uintList),
+  ],
+  'share.publish': [
+    _id('share_id'),
+    _uint('revision', min: 1),
+    _id('manifest_object'),
+    Field('share_msg_ids', FieldKind.uintList),
+  ],
   'setting.set': [
     _text('scope', oneOf: {'app', 'profile'}),
     _text('key'),

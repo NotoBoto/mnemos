@@ -514,7 +514,7 @@ Future<Map<String, Object?>> _manifest(SodiumSumo sodium) async {
       title: 'Отпуск 2026',
       created: 1765700000000,
       updated: 1765700500000,
-      expires: 1768300000000,
+      expires: 1768300000, // Unix seconds (SHARING_SPEC.md 4.1)
       live: true,
       owner: 'Анна',
       note: 'Фото с моря',

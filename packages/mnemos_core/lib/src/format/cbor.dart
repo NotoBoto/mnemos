@@ -27,6 +27,12 @@ const int cborMaxInt = 9007199254740991;
 /// JavaScript and `DateTime` in Dart (CRYPTO-7-e, SYNC-4.4-t).
 const int maxUserDateMs = 8640000000000000;
 
+/// Share expiry (`expires` of a manifest, `shares.expires_at`) is in Unix
+/// seconds, signed, within ±[maxUserDateSeconds]: the same range as
+/// [maxUserDateMs] (SHARING_SPEC.md 4.1, INDEX_SYNC_SPEC.md 4.4; decided by
+/// the user 16.12.2026, before the format freeze).
+const int maxUserDateSeconds = maxUserDateMs ~/ 1000;
+
 /// A local file date brought into ±[maxUserDateMs] before it is written
 /// (a writer never writes a date out of range).
 int clampUserDateMs(int ms) => ms < -maxUserDateMs

@@ -231,7 +231,7 @@ void _queueRandomOps(_Sim s, int i) {
     } else {
       final target = s.pick(nodes);
       final id = target['node_id']! as Uint8List;
-      switch (s.r.nextInt(12)) {
+      switch (s.r.nextInt(13)) {
         case 0 || 1:
           ops.add(op('node.rename', {'node_id': id, 'name': _name(s)}));
         case 2 || 3:
@@ -300,6 +300,8 @@ void _queueRandomOps(_Sim s, int i) {
               'upto_msg': sql.metaInt('applied_upto_msg', 0),
             }),
           });
+        case 12 when s.chance(0.5):
+          ops.add(_shareOp(s, sql, id));
         default:
           final album = s.net.id();
           ops
@@ -323,6 +325,61 @@ void _queueRandomOps(_Sim s, int i) {
     }
   }
   if (ops.isNotEmpty) d.enqueue(ops);
+}
+
+/// Share operations (SYNC-5.3-s) on a few fixed shares, so devices race on
+/// the same one: create, field edits, rekey, revision claims and results,
+/// revoke.
+KnownOp _shareOp(_Sim s, Sql sql, Uint8List node) {
+  final sid = Uint8List(16)
+    ..[0] = 0x5a
+    ..[1] = s.r.nextInt(3);
+  final row = sql.one('SELECT revision FROM shares WHERE share_id = ?', [sid]);
+  List<int> msgs() => List.generate(s.r.nextInt(4), (k) => 1 + k);
+  if (row == null || s.chance(0.1)) {
+    return op('share.create', {
+      'share_id': sid,
+      'kind': 'folder',
+      'live': s.chance(0.7),
+      'mfk': s.net.bytes(32),
+      'password': s.chance(0.3),
+      'share_msg_ids': msgs(),
+      'node_ids': [node],
+      if (s.chance(0.5)) 'expires_at': s.net.clock + s.r.nextInt(100000),
+      'title': _name(s),
+      'allow_save': s.chance(0.5),
+    });
+  }
+  final revision = row['revision']! as int;
+  return switch (s.r.nextInt(6)) {
+    0 => op('share.set', {
+      'share_id': sid,
+      if (s.chance(0.5)) 'note': s.chance(0.3) ? null : _name(s),
+      if (s.chance(0.5))
+        'expires_at': s.chance(0.3)
+            ? null
+            : s.net.clock - 50000 + s.r.nextInt(100000),
+      if (s.chance(0.3)) 'allow_save': s.chance(0.5),
+      if (s.chance(0.3)) 'title': _name(s),
+    }),
+    1 => op('share.rekey', {
+      'share_id': sid,
+      'mfk': s.net.bytes(32),
+      'password': s.chance(0.5),
+      if (s.chance(0.5)) 'link_key': 'k.${s.r.nextInt(99)}',
+      'manifest_object': s.net.id(),
+      'manifest_msg_id': 1 + s.r.nextInt(500),
+      'share_msg_ids': msgs(),
+    }),
+    2 || 3 => op('share.update', {'share_id': sid, 'revision': revision + 1}),
+    4 when revision > 0 => op('share.publish', {
+      'share_id': sid,
+      'revision': revision,
+      'manifest_object': s.net.id(),
+      'share_msg_ids': msgs(),
+    }),
+    _ => op('share.revoke', {'share_id': sid}),
+  };
 }
 
 /// Names that collide on purpose (case, Unicode forms, suffixes).

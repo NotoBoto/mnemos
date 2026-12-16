@@ -1139,6 +1139,11 @@ Future<void> _manifest(_Add add, CryptoPrimitives c, Uint8List mfk) async {
   });
   mut('mf-created-beyond', (m, e) => m['created'] = maxUserDateMs + 1);
   mut('mf-expires-null', (m, e) => m['expires'] = null, note: 'never null');
+  mut(
+    'mf-expires-beyond',
+    (m, e) => m['expires'] = maxUserDateSeconds + 1,
+    note: 'expiry is in Unix seconds within ±8.64e12 (16.12.2026)',
+  );
   mut('mf-no-live', (m, e) => m.remove('live'));
   mut('mf-allow-save-int', (m, e) => m['allow_save'] = 1);
   mut('mf-thumbs-and-packs', (m, e) => m['thumb_packs'] = <Object?>[]);
