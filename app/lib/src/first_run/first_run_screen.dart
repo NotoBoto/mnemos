@@ -4,6 +4,7 @@
 import 'dart:convert';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -293,6 +294,7 @@ class _LoginState extends State<_Login> {
     try {
       await f();
     } on LoginProblem catch (p) {
+      _debugLog('${asked.runtimeType} refused: ${p.code} (${p.kind.name})');
       if (mounted && identical(s.step, asked)) setState(() => _problem = p);
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -306,6 +308,9 @@ class _LoginState extends State<_Login> {
     final step = s.step;
     if (step.runtimeType != _shown.runtimeType) {
       _shown = step;
+      if (step is LoginCode) {
+        _debugLog('code: ${step.delivery.name}, next: ${step.next?.name}');
+      }
       _field.clear();
       _problem = null;
     }
@@ -427,6 +432,13 @@ class _LoginState extends State<_Login> {
       default:
     }
   }
+}
+
+/// Login answers in a debug build's console, for live runs: the Telegram
+/// error code and how the code went, never the number or the code itself.
+/// The diagnostic log of the app is not connected yet.
+void _debugLog(String line) {
+  if (kDebugMode) debugPrint('mnemos.login $line');
 }
 
 String _delivery(MnemosL10n l, CodeDelivery d) => switch (d) {
