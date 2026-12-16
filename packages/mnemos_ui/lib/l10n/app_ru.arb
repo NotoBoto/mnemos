@@ -1096,5 +1096,65 @@
       }
     }
   },
-  "pfSwitch": "Переключить"
+  "pfSwitch": "Переключить",
+  "frConnectChosen": "{count, plural, one{Подключить {count} хранилище} few{Подключить {count} хранилища} many{Подключить {count} хранилищ} other{Подключить {count} хранилища}}",
+  "@frConnectChosen": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "frChooseHint": "Отмечены все найденные хранилища. Каждое станет отдельным профилем; пароль спросим для каждого по очереди.",
+  "frUnlockWhich": "«{title}» — {place} из {total}",
+  "@frUnlockWhich": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      },
+      "place": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "frDoneStorage": "«{title}»",
+  "@frDoneStorage": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frDoneFailed": "Вход для «{title}» не удался — подключите позже",
+  "@frDoneFailed": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frLaterHint": "Отложенные хранилища подключаются позже: аватар профиля → «Добавить профиль».",
+  "frConnectingOne": "Подключаю «{title}»…",
+  "@frConnectingOne": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frConnectLater": "Подключить позже",
+  "frExtraLoginTitle": "Вход для «{title}»",
+  "@frExtraLoginTitle": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frExtraLoginText": "У каждого хранилища свой профиль и свой сеанс Telegram. Войдите в тот же аккаунт ещё раз: в «Устройствах» Telegram появится отдельная строка Mnemos.",
+  "frOtherAccount": "Это другой аккаунт Telegram. Хранилище отложено: подключите его позже, войдя в тот же аккаунт.",
+  "frConnectedManyTitle": "Хранилища подключены"
 }

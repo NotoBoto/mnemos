@@ -4426,6 +4426,78 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Переключить'**
   String get pfSwitch;
+
+  /// No description provided for @frConnectChosen.
+  ///
+  /// In ru, this message translates to:
+  /// **'{count, plural, one{Подключить {count} хранилище} few{Подключить {count} хранилища} many{Подключить {count} хранилищ} other{Подключить {count} хранилища}}'**
+  String frConnectChosen(int count);
+
+  /// No description provided for @frChooseHint.
+  ///
+  /// In ru, this message translates to:
+  /// **'Отмечены все найденные хранилища. Каждое станет отдельным профилем; пароль спросим для каждого по очереди.'**
+  String get frChooseHint;
+
+  /// No description provided for @frUnlockWhich.
+  ///
+  /// In ru, this message translates to:
+  /// **'«{title}» — {place} из {total}'**
+  String frUnlockWhich(String title, int place, int total);
+
+  /// No description provided for @frDoneStorage.
+  ///
+  /// In ru, this message translates to:
+  /// **'«{title}»'**
+  String frDoneStorage(String title);
+
+  /// No description provided for @frDoneFailed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вход для «{title}» не удался — подключите позже'**
+  String frDoneFailed(String title);
+
+  /// No description provided for @frLaterHint.
+  ///
+  /// In ru, this message translates to:
+  /// **'Отложенные хранилища подключаются позже: аватар профиля → «Добавить профиль».'**
+  String get frLaterHint;
+
+  /// No description provided for @frConnectingOne.
+  ///
+  /// In ru, this message translates to:
+  /// **'Подключаю «{title}»…'**
+  String frConnectingOne(String title);
+
+  /// No description provided for @frConnectLater.
+  ///
+  /// In ru, this message translates to:
+  /// **'Подключить позже'**
+  String get frConnectLater;
+
+  /// No description provided for @frExtraLoginTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вход для «{title}»'**
+  String frExtraLoginTitle(String title);
+
+  /// No description provided for @frExtraLoginText.
+  ///
+  /// In ru, this message translates to:
+  /// **'У каждого хранилища свой профиль и свой сеанс Telegram. Войдите в тот же аккаунт ещё раз: в «Устройствах» Telegram появится отдельная строка Mnemos.'**
+  String get frExtraLoginText;
+
+  /// No description provided for @frOtherAccount.
+  ///
+  /// In ru, this message translates to:
+  /// **'Это другой аккаунт Telegram. Хранилище отложено: подключите его позже, войдя в тот же аккаунт.'**
+  String get frOtherAccount;
+
+  /// No description provided for @frConnectedManyTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Хранилища подключены'**
+  String get frConnectedManyTitle;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

@@ -37,12 +37,17 @@ void main() {
   late FakeSession tg;
   late Map<int, InMemoryChannelBackend> channels;
   final finished = <(ProfileRecord, bool)>[];
+  final current = <String>[];
 
   FirstRun wizard({
     bool desktop = false,
     ProfileList existing = const ProfileList([]),
+    FakeSessions? sessions,
+    bool autoConfirm = false,
+    Future<void> Function(ProfileRecord r)? onFinish,
   }) => FirstRun(
-    telegram: FakeSessions(tg),
+    autoConfirmExtraLogin: autoConfirm,
+    telegram: sessions ?? FakeSessions(tg),
     desktop: desktop,
     keys: keys,
     crypto: crypto,
@@ -50,10 +55,12 @@ void main() {
     existing: existing,
     keysService: fastKeys(),
     signedInPause: Duration.zero,
-    finish: (r, s, {required newStorage}) async {
+    finish: (r, s, {required newStorage, makeCurrent = true}) async {
       // The keys are in the system store before the profile is listed.
       expect(await keys.loadMasters(r.id), isNotNull);
+      await onFinish?.call(r);
       finished.add((r, newStorage));
+      if (makeCurrent) current.add(r.id);
     },
   );
 
@@ -64,6 +71,7 @@ void main() {
     channels = {};
     tg = FakeSession(channels);
     finished.clear();
+    current.clear();
   });
   tearDown(() => support.delete(recursive: true));
 
@@ -380,7 +388,7 @@ void main() {
         existing: const ProfileList([]),
         keysService: fastKeys(),
         signedInPause: Duration.zero,
-        finish: (r, s, {required newStorage}) async {},
+        finish: (r, s, {required newStorage, makeCurrent = true}) async {},
       );
       await w.begin();
       tg.emit(const LoginEnded());
@@ -495,6 +503,322 @@ void main() {
       );
     },
   );
+
+  group('4d-2: several storages at once', () {
+    /// Storages -401 «A», -402 «B», -403 «C» in the account, each with the
+    /// password «password of X!».
+    Future<FirstRun> atList(
+      FakeSessions sessions, {
+      bool autoConfirm = true,
+      Future<void> Function(ProfileRecord r)? onFinish,
+    }) async {
+      for (final (id, t) in [(-401, 'A'), (-402, 'B'), (-403, 'C')]) {
+        final ch = channels[id] = InMemoryChannelBackend(chatId: id);
+        final made = await createStorage(
+          crypto: crypto,
+          channel: ch,
+          password: pw('password of $t!'),
+          keysService: fastKeys(),
+        );
+        made.recoveryKey?.dispose();
+        made.keys.dispose();
+      }
+      tg.found = [
+        for (final (id, t) in [(-401, 'A'), (-402, 'B'), (-403, 'C')])
+          FoundChannel(
+            chatId: id,
+            title: t,
+            kind: StorageChannelKind.storage,
+            isOwner: true,
+            check: ChannelCheck.fine,
+          ),
+      ];
+      final w = wizard(
+        sessions: sessions,
+        autoConfirm: autoConfirm,
+        onFinish: onFinish,
+      );
+      await w.begin();
+      await tg.submitPhone('+99966');
+      await tg.submitCode('22222');
+      await pumpUntil(() => w.stage == FirstRunStage.storages);
+      return w;
+    }
+
+    test('(flag on) all are checked; a password for each in turn, '
+        '«Подключить позже» puts one off; each its own profile and TDLib '
+        'client, logged in by a QR the wizard confirms', () async {
+      final sessions = FakeSessions(tg);
+      final w = await atList(sessions);
+      expect(w.chosen, {-401, -402, -403});
+      w.connectChosen();
+      expect((w.stage, w.target!.chatId), (FirstRunStage.unlock, -401));
+      expect((w.queuePlace, w.queueTotal), (1, 3));
+      await w.unlock(password: pw('password of A!'));
+      // The first is written at once and becomes the current profile.
+      expect(finished.single.$1.name, 'A');
+      expect(current, [finished.single.$1.id]);
+      expect((w.stage, w.target!.chatId), (FirstRunStage.unlock, -402));
+      expect(w.queuePlace, 2);
+      // Written already: Back does not undo it; «позже» is the way.
+      expect(w.back(), WizardBack.ignored);
+      await w.unlock(password: pw('password of A!'));
+      expect(w.problem, FirstRunProblem.wrongPassword);
+      await w.later();
+      expect((w.stage, w.target!.chatId), (FirstRunStage.unlock, -403));
+      await w.unlock(password: pw('password of C!'));
+      expect(w.stage, FirstRunStage.security);
+      expect(finished, hasLength(2));
+      final c = finished.last.$1;
+      expect((c.name, c.chatId, c.userId, c.testDc), ('C', -403, 777, true));
+      expect(current, hasLength(1), reason: 'only the first is current');
+      expect(c.id, isNot(finished.first.$1.id));
+      expect(await keys.loadMasters(c.id), isNotNull);
+      // Its own client: its own folder, logged in by the confirmed QR and
+      // closed (not logged out) for the profile to open later.
+      expect(sessions.extras, hasLength(1));
+      expect(tg.confirmed, ['tg://login?token=extra0']);
+      final extra = sessions.extras.single;
+      expect((extra.closed, extra.loggedOut), (true, false));
+      final sep = Platform.pathSeparator;
+      expect(
+        sessions.extraDirs.single,
+        endsWith('profiles$sep${c.id}${sep}tdlib'),
+      );
+      expect(
+        File(
+          '${support.path}${sep}profiles$sep${c.id}$sep'
+          '${FirstRun.unfinishedMarker}',
+        ).existsSync(),
+        isFalse,
+      );
+      expect(w.connected.map((c) => c.title), ['A', 'C']);
+      expect(w.deferred.map((c) => c.title), ['B']);
+      expect(w.failed, isEmpty);
+      await w.finishLater();
+      await w.abandon();
+    });
+
+    test('(flag on) a further login that fails (Telegram asks for the cloud '
+        'password, or refuses the link) leaves nothing: the storage waits '
+        'for later', () async {
+      final sessions = FakeSessions(tg);
+      final w = await atList(sessions);
+      w.toggle(w.channels.first);
+      expect(w.chosen, {-402, -403});
+      w.connectChosen();
+      expect(w.queueTotal, 2);
+      await w.unlock(password: pw('password of B!'));
+      sessions.extraEnds = const LoginPassword();
+      await w.unlock(password: pw('password of C!'));
+      expect(w.stage, FirstRunStage.security);
+      expect(w.failed.map((c) => c.title), ['C']);
+      expect(finished, hasLength(1));
+      final extra = sessions.extras.single;
+      expect(extra.closed, isTrue);
+      // Only the written profile's folder is left.
+      final dirs = Directory('${support.path}${Platform.pathSeparator}profiles')
+          .listSync()
+          .map((e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last);
+      expect(dirs, [finished.single.$1.id]);
+      await w.abandon();
+    });
+
+    test('(flag on) the link refused: put off too', () async {
+      final sessions = FakeSessions(tg);
+      final w = await atList(sessions);
+      w.connectChosen();
+      await w.unlock(password: pw('password of A!'));
+      tg.confirmProblem = const NetworkError('offline');
+      await w.unlock(password: pw('password of B!'));
+      expect(w.failed.map((c) => c.title), ['B']);
+      expect(sessions.extras.single.closed, isTrue);
+      expect(w.target!.title, 'C');
+      await w.abandon();
+    });
+
+    test('by default a further storage logs in by itself: the login '
+        'screen for its own client; nothing is confirmed for it', () async {
+      final sessions = FakeSessions(tg);
+      final w = await atList(sessions, autoConfirm: false);
+      w.toggle(w.channels.last);
+      w.connectChosen();
+      await w.unlock(password: pw('password of A!'));
+      await w.unlock(password: pw('password of B!'));
+      expect(w.stage, FirstRunStage.extraLogin);
+      expect(w.extraTarget!.title, 'B');
+      final extra = sessions.extras.single;
+      expect(w.session, same(extra), reason: 'the login screen drives it');
+      expect(w.place.phase, WizardPhase.login);
+      // The phone card, then Back: the cards again, still this login.
+      w.chooseLogin(LoginMethod.phone);
+      expect(w.back(), WizardBack.stepped);
+      expect(w.stage, FirstRunStage.extraLogin);
+      await extra.submitPhone('+99966');
+      await extra.submitCode('22222');
+      await pumpUntil(() => w.stage == FirstRunStage.security);
+      expect(tg.confirmed, isEmpty, reason: 'no login confirmed in code');
+      expect(finished.map((f) => f.$1.name), ['A', 'B']);
+      expect(current, [finished.first.$1.id]);
+      expect((extra.closed, extra.loggedOut), (true, false));
+      expect(w.connected.map((c) => c.title), ['A', 'B']);
+      await w.abandon();
+    });
+
+    test('by default: another account is refused and logged out; '
+        '«Подключить позже» drops the started client', () async {
+      final sessions = FakeSessions(tg);
+      final w = await atList(sessions, autoConfirm: false);
+      w.connectChosen();
+      await w.unlock(password: pw('password of A!'));
+      await w.unlock(password: pw('password of B!'));
+      final other = sessions.extras.single;
+      other.emit(const LoginReady(555));
+      await pumpUntil(() => w.stage == FirstRunStage.unlock);
+      expect(w.problem, FirstRunProblem.otherAccount);
+      expect((other.closed, other.loggedOut), (true, true));
+      expect(w.failed.map((c) => c.title), ['B']);
+      await w.unlock(password: pw('password of C!'));
+      expect(w.stage, FirstRunStage.extraLogin);
+      await w.later();
+      expect(sessions.extras.last.closed, isTrue);
+      expect(w.stage, FirstRunStage.security);
+      expect(w.deferred.map((c) => c.title), ['C']);
+      expect(finished, hasLength(1));
+      final dirs = Directory('${support.path}${Platform.pathSeparator}profiles')
+          .listSync()
+          .map((e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last);
+      expect(dirs, [finished.single.$1.id]);
+      await w.abandon();
+    });
+
+    test('abandoned during a further login: its client logs out of nothing '
+        'and its folder goes; the written profile stays', () async {
+      final sessions = FakeSessions(tg);
+      final w = await atList(sessions, autoConfirm: false);
+      w.connectChosen();
+      await w.unlock(password: pw('password of A!'));
+      await w.unlock(password: pw('password of B!'));
+      expect(w.stage, FirstRunStage.extraLogin);
+      await w.abandon();
+      expect(sessions.extras.single.closed, isTrue);
+      final dirs = Directory('${support.path}${Platform.pathSeparator}profiles')
+          .listSync()
+          .map((e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last);
+      expect(dirs, [finished.single.$1.id]);
+    });
+
+    List<String> profileDirs() =>
+        Directory('${support.path}${Platform.pathSeparator}profiles')
+            .listSync()
+            .map((e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last)
+            .toList();
+
+    test('a failure after the further login (the list not written) logs '
+        'its client out and removes its folder and keys', () async {
+      final sessions = FakeSessions(tg);
+      final w = await atList(
+        sessions,
+        autoConfirm: false,
+        onFinish: (r) async {
+          if (r.name == 'B') throw const FileSystemException('disk full');
+        },
+      );
+      w.connectChosen();
+      await w.unlock(password: pw('password of A!'));
+      await w.unlock(password: pw('password of B!'));
+      final extra = sessions.extras.single;
+      final id = sessions.extraDirs.single.split(Platform.pathSeparator)
+        ..removeLast();
+      await extra.submitPhone('+99966');
+      await extra.submitCode('22222');
+      await pumpUntil(() => w.stage == FirstRunStage.unlock);
+      expect(w.failed.map((c) => c.title), ['B']);
+      expect((extra.closed, extra.loggedOut), (true, true));
+      expect(profileDirs(), [finished.first.$1.id]);
+      await expectLater(
+        keys.tdlibKey(id.last),
+        throwsA(isA<ProfileKeyMissing>()),
+      );
+      await w.abandon();
+    });
+
+    test('left while a further client starts: it is logged out and '
+        'removed, never listed', () async {
+      final sessions = FakeSessions(tg)..extraGate = Completer<void>();
+      final w = await atList(sessions);
+      w.connectChosen();
+      await w.unlock(password: pw('password of A!'));
+      final adding = w.unlock(password: pw('password of B!'));
+      await pumpUntil(() => sessions.starts == 2);
+      final leaving = w.abandon();
+      sessions.extraGate!.complete();
+      await Future.wait([adding, leaving]);
+      expect(sessions.extras.single.loggedOut, isTrue);
+      expect(finished, hasLength(1));
+      expect(profileDirs(), [finished.single.$1.id]);
+      expect(tg.confirmed, isEmpty);
+    });
+
+    test('left while a further profile is being listed: it is finished '
+        'whole, not taken apart under the list', () async {
+      final sessions = FakeSessions(tg);
+      final gate = Completer<void>();
+      final w = await atList(
+        sessions,
+        onFinish: (r) async {
+          if (r.name == 'B') await gate.future;
+        },
+      );
+      w.connectChosen();
+      await w.unlock(password: pw('password of A!'));
+      final adding = w.unlock(password: pw('password of B!'));
+      await pumpUntil(() => tg.confirmed.isNotEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final leaving = w.abandon();
+      gate.complete();
+      await Future.wait([adding, leaving]);
+      expect(finished.map((f) => f.$1.name), ['A', 'B']);
+      final b = finished.last.$1;
+      expect(await keys.loadMasters(b.id), isNotNull);
+      expect(profileDirs()..sort(), ([finished.first.$1.id, b.id]..sort()));
+      expect(sessions.extras.single.loggedOut, isFalse);
+    });
+
+    test('the wizard\'s session ended after the first storage: the rest '
+        'wait for later', () async {
+      final w = await atList(FakeSessions(tg));
+      w.connectChosen();
+      await w.unlock(password: pw('password of A!'));
+      expect(w.stage, FirstRunStage.unlock);
+      tg.emit(const LoginEnded());
+      await pumpUntil(() => w.stage == FirstRunStage.security);
+      expect(w.deferred.map((c) => c.title), ['B', 'C']);
+      await w.abandon();
+    });
+
+    test('everything put off: the list again; Back before any is written '
+        'returns to it as well', () async {
+      final w = await atList(FakeSessions(tg));
+      w.connectChosen();
+      expect(w.back(), WizardBack.stepped);
+      expect(w.stage, FirstRunStage.storages);
+      w.connectChosen();
+      await w.later();
+      await w.later();
+      await w.later();
+      expect(w.stage, FirstRunStage.storages);
+      expect(finished, isEmpty);
+      expect(w.deferred, isEmpty);
+      // Nothing checked: nothing to connect.
+      for (final c in w.channels) {
+        w.toggle(c);
+      }
+      w.connectChosen();
+      expect(w.stage, FirstRunStage.storages);
+      await w.abandon();
+    });
+  });
 
   test('4d: adding a profile: storages already on this device (same '
       'account) are not offered again; another account\'s are', () async {

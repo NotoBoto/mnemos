@@ -32,6 +32,10 @@ enum FirstRunStage {
   unlock,
   working,
 
+  /// A further storage's own login (4d-2): the login screen again, for its
+  /// own TDLib client.
+  extraLogin,
+
   /// «Безопасность аккаунта»: the first step of «Настройка»; the storage
   /// exists already, the profile is written when it is left.
   security,
@@ -82,6 +86,9 @@ enum FirstRunProblem {
   wrongPassword,
   wrongRecoveryKey,
   wrongWords,
+
+  /// A further storage's login was another Telegram account.
+  otherAccount,
   network,
   other,
 }
@@ -89,11 +96,14 @@ enum FirstRunProblem {
 /// Minimum password length (requirements 8.4, no rules on its make-up).
 const minPasswordLength = 12;
 
-/// Writes the finished profile and opens it.
+/// Writes the finished profile and opens it. [makeCurrent]: the first
+/// storage of the wizard becomes the current profile; the others found
+/// with it are only listed (4d-2).
 typedef ProfileFinisher = Future<void> Function(
   ProfileRecord record,
   OpenedStorage storage, {
   required bool newStorage,
+  bool makeCurrent,
 });
 
 /// How to log in (8.4): the cards of the first login screen.
@@ -111,6 +121,7 @@ final class FirstRun extends ChangeNotifier {
     this.askBackup = true,
     this.desktop = false,
     this.signedInPause = const Duration(milliseconds: 1200),
+    this.autoConfirmExtraLogin = false,
     Random? random,
   }) : _random = random ?? Random.secure();
 
@@ -180,7 +191,59 @@ final class FirstRun extends ChangeNotifier {
         if (!_onDevice(c)) c,
     ];
     alreadyHere = found.length - _channels.length;
+    // All found storages are checked (requirements 8.4, 4d-2).
+    chosen = {
+      for (final c in _channels)
+        if (c.kind == StorageChannelKind.storage) c.chatId,
+    };
   }
+
+  /// The storages checked on the list: all by default. Each becomes a
+  /// profile of its own with its own TDLib client (STAGE_03, 4d).
+  Set<int> chosen = {};
+
+  void toggle(FoundChannel c) {
+    if (!chosen.remove(c.chatId)) chosen.add(c.chatId);
+    notifyListeners();
+  }
+
+  /// The checked storages still to unlock; [target] is the first.
+  List<FoundChannel> _queue = [];
+
+  /// How many were checked, for «N из M» over the password.
+  int queueTotal = 0;
+
+  /// The place of [target] among the checked ones (1-based).
+  int get queuePlace => queueTotal - _queue.length + 1;
+
+  /// Storages connected, put off («Подключить позже») and those whose own
+  /// Telegram login failed (put off too), for the final screen.
+  final connected = <FoundChannel>[];
+  final deferred = <FoundChannel>[];
+  final failed = <FoundChannel>[];
+
+  /// The wizard is being left: a further storage's work stops at its next
+  /// step and removes what it made (review of 4d-2).
+  bool _leaving = false;
+
+  /// A further storage's work in flight; [abandon] waits for it.
+  Future<void>? _extraWork;
+
+  void _checkLeft() {
+    if (_leaving) throw StateError('the wizard was left');
+  }
+
+  Future<T> _tracked<T>(Future<T> f) {
+    _extraWork = f.then((_) {}, onError: (_) {});
+    return f;
+  }
+
+  /// The login of a further storage's own TDLib client, while it runs.
+  TelegramSession? _extra;
+  String? _extraId;
+
+  /// Profile ids made by this wizard (a new id is never one of them).
+  final _madeIds = <String>{};
 
   List<FoundChannel> _channels = const [];
 
@@ -243,6 +306,7 @@ final class FirstRun extends ChangeNotifier {
     return switch (stage) {
       FirstRunStage.welcome => (phase: WizardPhase.intro, step: 0, of: 0),
       FirstRunStage.login ||
+      FirstRunStage.extraLogin ||
       FirstRunStage.signedIn => (phase: WizardPhase.login, step: 0, of: 0),
       // The list comes before the choice: no step number yet (review).
       FirstRunStage.storages => (phase: WizardPhase.storage, step: 0, of: 0),
@@ -280,8 +344,12 @@ final class FirstRun extends ChangeNotifier {
   /// says it stays in Telegram (designer's package check).
   bool get leavesChannel => _createdChat != null;
 
-  LoginStep? get loginStep => _session?.step;
-  TelegramSession? get session => _session;
+  LoginStep? get loginStep => session?.step;
+
+  /// The session the login screen works with: a further storage's own
+  /// client while it logs in.
+  TelegramSession? get session =>
+      stage == FirstRunStage.extraLogin ? _extra : _session;
 
   /// The recovery key's words, shown once.
   List<String> get recoveryWords => _draft!.recoveryKey.toWords();
@@ -343,11 +411,7 @@ final class FirstRun extends ChangeNotifier {
   /// Welcome → login: a new profile id, its folder and TDLib key.
   Future<void> begin() async {
     await _run(() async {
-      final id = existing.newId(
-        (n) => Uint8List.fromList([
-          for (var i = 0; i < n; i++) _random.nextInt(256),
-        ]),
-      );
+      final id = _newId();
       _profileId = id;
       final sep = Platform.pathSeparator;
       final dir = '${_dir(id)}${sep}tdlib';
@@ -365,6 +429,17 @@ final class FirstRun extends ChangeNotifier {
         if (step is! LoginPhone) changingPhone = false;
         // Ended in Telegram before the profile exists: the login screen
         // says so and starts over (8.4).
+        // Ended after a storage was written: the rest wait for later, the
+        // wizard's session cannot open them (review of 4d-2).
+        if (step is LoginEnded &&
+            _written &&
+            stage == FirstRunStage.unlock &&
+            !busy) {
+          deferred.addAll(_queue);
+          _queue = [];
+          _go(FirstRunStage.security);
+          return;
+        }
         if (step is LoginEnded && !_written) {
           _ended = true;
           // A running request ends first ([_run]).
@@ -377,6 +452,19 @@ final class FirstRun extends ChangeNotifier {
       });
       _go(FirstRunStage.login);
     });
+  }
+
+  String _newId() {
+    String id;
+    do {
+      id = existing.newId(
+        (n) => Uint8List.fromList([
+          for (var i = 0; i < n; i++) _random.nextInt(256),
+        ]),
+      );
+    } while (_madeIds.contains(id));
+    _madeIds.add(id);
+    return id;
   }
 
   /// «Вход выполнен» for a moment, then the storages of the account: none
@@ -464,10 +552,68 @@ final class FirstRun extends ChangeNotifier {
   }
 
   /// An existing storage: the password or the recovery key next.
-  void connect(FoundChannel c) {
-    target = c;
+  void connect(FoundChannel c) => _unlockAll([c]);
+
+  /// «Подключить»: every checked storage, one password screen after
+  /// another (4d-2).
+  void connectChosen() {
+    _unlockAll([
+      for (final c in channels)
+        if (c.kind == StorageChannelKind.storage && chosen.contains(c.chatId))
+          c,
+    ]);
+  }
+
+  void _unlockAll(List<FoundChannel> list) {
+    if (list.isEmpty || busy) return;
+    _queue = List.of(list);
+    queueTotal = list.length;
+    connected.clear();
+    deferred.clear();
+    failed.clear();
     createdHere = false;
+    target = _queue.first;
     _go(FirstRunStage.unlock);
+  }
+
+  /// The next checked storage, or «Безопасность аккаунта» when all are
+  /// done; nothing connected at all: the list again.
+  void _nextStorage() {
+    if (_queue.isNotEmpty) {
+      target = _queue.first;
+      _go(FirstRunStage.unlock);
+    } else if (_written) {
+      _go(FirstRunStage.security);
+    } else {
+      deferred.clear();
+      queueTotal = 0;
+      target = null;
+      _go(FirstRunStage.storages);
+    }
+  }
+
+  /// «Подключить позже»: this storage waits; the final screen says so and
+  /// «Добавить профиль» connects it later.
+  Future<void> later() async {
+    if (busy) return;
+    if (stage == FirstRunStage.extraLogin) {
+      final t = _extraTarget;
+      _extraOpened?.keys.dispose();
+      _extraOpened = null;
+      _extraTarget = null;
+      busy = true;
+      notifyListeners();
+      await _dropExtra();
+      busy = false;
+      if (t != null) deferred.add(t);
+      return _nextStorage();
+    }
+    if (stage != FirstRunStage.unlock) return;
+    final t = target;
+    if (t == null) return;
+    _queue.remove(t);
+    deferred.add(t);
+    _nextStorage();
   }
 
   /// Deletes an unfinished channel of this account (rule 38) and searches
@@ -584,7 +730,8 @@ final class FirstRun extends ChangeNotifier {
   /// The storage is there: the profile is written at once (keys, then
   /// `profiles.json`; a killed app opens it at the next start), the
   /// wizard's session stays open for «Безопасность аккаунта» (review).
-  Future<void> _hold(OpenedStorage s, int chatId) async {
+  Future<void> _hold(OpenedStorage s, int chatId, {String? name}) async {
+    _openedName = name;
     _opened = s;
     _openedChat = chatId;
     // The recovery key is not needed any more (review).
@@ -597,12 +744,20 @@ final class FirstRun extends ChangeNotifier {
       }
     }
     final ok = await _persist();
+    // More storages checked: their passwords next (4d-2). A failed write is
+    // retried when «Безопасность аккаунта» is left; the rest wait.
+    if (ok && _queue.isNotEmpty) return _nextStorage();
+    deferred.addAll(_queue);
+    _queue = [];
     _go(FirstRunStage.security);
     if (!ok) {
       problem = FirstRunProblem.other;
       notifyListeners();
     }
   }
+
+  /// The name of the storage being written (its channel's title).
+  String? _openedName;
 
   /// The profile is in `profiles.json`: the storage is this device's.
   bool get profileWritten => _written;
@@ -684,7 +839,278 @@ final class FirstRun extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    await _hold(opened, t.chatId);
+    _queue.remove(t);
+    if (!_written) {
+      connected.add(t);
+      return _hold(opened, t.chatId, name: t.title);
+    }
+    // A further storage: a profile of its own with its own client.
+    if (!autoConfirmExtraLogin) {
+      return _tracked(_beginExtraLogin(opened, t));
+    }
+    busy = true;
+    notifyListeners();
+    final ok = await _tracked(_addExtraAuto(opened, t));
+    if (_leaving) return;
+    busy = false;
+    (ok ? connected : failed).add(t);
+    _nextStorage();
+  }
+
+  /// A further storage's own client: a new profile id, its folder (marked
+  /// unfinished) and TDLib key, the client started. Null: it failed and
+  /// nothing is left.
+  Future<TelegramSession?> _startExtra() async {
+    final id = _newId();
+    _extraId = id;
+    final sep = Platform.pathSeparator;
+    try {
+      final dir = '${_dir(id)}${sep}tdlib';
+      await Directory(dir).create(recursive: true);
+      await File('${_dir(id)}$sep$unfinishedMarker').writeAsString('');
+      final key = await keys.tdlibKey(id, create: true);
+      try {
+        _extra = await telegram.start(dir, key);
+      } finally {
+        key.fillRange(0, key.length, 0);
+      }
+      _checkLeft();
+      return _extra;
+    } on Object {
+      await _dropExtra();
+      return null;
+    }
+  }
+
+  /// The further storage's client is logged in: it is closed (the profile
+  /// opens its own client in this folder when switched to), then keys and
+  /// the record are written like the first's, without making it current.
+  Future<void> _writeExtra(
+    TelegramSession extra,
+    OpenedStorage s,
+    FoundChannel t,
+  ) async {
+    final id = _extraId!;
+    final sep = Platform.pathSeparator;
+    await _extraSteps?.cancel();
+    _extraSteps = null;
+    // The client stays open until the profile is listed: a failure before
+    // logs it out ([_dropExtra]), no session is left without data (review
+    // of 4d-2).
+    _checkLeft();
+    await keys.saveMasters(id, s.keys, strict: false);
+    await keys.databaseKey(id, create: true);
+    _checkLeft();
+    await finish(
+      ProfileRecord(
+        id: id,
+        name: t.title,
+        chatId: t.chatId,
+        storageId: s.storageId,
+        deviceId: crypto.randomBytes(16),
+        userId: _userId ?? 0,
+        testDc: _session?.testDc ?? extra.testDc,
+      ),
+      s,
+      newStorage: false,
+      makeCurrent: false,
+    );
+    _extraId = null;
+    _extra = null;
+    try {
+      await extra.close();
+    } on Object {
+      // Listed: the profile opens the folder itself later.
+    }
+    try {
+      await File('${_dir(id)}$sep$unfinishedMarker').delete();
+    } on FileSystemException {
+      // Gone already.
+    }
+  }
+
+  /// By default (notes, question 10) a further storage logs in by itself:
+  /// the login screen again, for this storage's own client (a QR code or
+  /// the number), with «Подключить позже».
+  Future<void> _beginExtraLogin(OpenedStorage s, FoundChannel t) async {
+    _go(FirstRunStage.working);
+    final extra = await _startExtra();
+    if (extra == null || _leaving) {
+      s.keys.dispose();
+      if (_leaving) return;
+      failed.add(t);
+      return _nextStorage();
+    }
+    _extraOpened = s;
+    _extraTarget = t;
+    loginMethod = null;
+    changingPhone = false;
+    _extraSteps = extra.steps.listen((step) {
+      if (step is! LoginPhone) changingPhone = false;
+      if (step is LoginReady) {
+        unawaited(_tracked(_extraLoggedIn(extra, step)));
+        return;
+      }
+      notifyListeners();
+    });
+    _go(FirstRunStage.extraLogin);
+  }
+
+  /// The storage being logged in for ([FirstRunStage.extraLogin]).
+  FoundChannel? get extraTarget => _extraTarget;
+  FoundChannel? _extraTarget;
+  OpenedStorage? _extraOpened;
+  StreamSubscription<LoginStep>? _extraSteps;
+
+  /// The further login is done. Another account: refused, nothing kept.
+  Future<void> _extraLoggedIn(TelegramSession extra, LoginReady r) async {
+    if (_extra != extra) return;
+    final s = _extraOpened!;
+    final t = _extraTarget!;
+    _extraOpened = null;
+    _extraTarget = null;
+    busy = true;
+    _go(FirstRunStage.working);
+    var ok = false;
+    try {
+      if (r.userId == _userId) {
+        await _writeExtra(extra, s, t);
+        ok = true;
+      } else {
+        problem = FirstRunProblem.otherAccount;
+      }
+    } on Object {
+      // Put off below.
+    } finally {
+      s.keys.dispose();
+    }
+    if (!ok) await _dropExtra();
+    busy = false;
+    if (_leaving) return;
+    final p = problem;
+    (ok ? connected : failed).add(t);
+    _nextStorage();
+    if (p != null) {
+      problem = p;
+      notifyListeners();
+    }
+  }
+
+  /// The further storage's login starts again («Начать заново»).
+  Future<void> _restartExtra() async {
+    final s = _extraOpened;
+    final t = _extraTarget;
+    if (s == null || t == null) return;
+    _extraOpened = null;
+    _extraTarget = null;
+    await _dropExtra();
+    await _beginExtraLogin(s, t);
+  }
+
+  /// Off by default: a further storage's client logged in by a QR link
+  /// the wizard's session confirms by itself (no second login). Confirming
+  /// a login in code is what phishing does with sessions: on only after
+  /// the user's decision (notes, question 10).
+  final bool autoConfirmExtraLogin;
+
+  /// [autoConfirmExtraLogin]: the client is logged in by a QR link the
+  /// wizard's session confirms. Any failure removes what was made: the
+  /// storage is put off and connected later with «Добавить профиль».
+  Future<bool> _addExtraAuto(OpenedStorage s, FoundChannel t) async {
+    final session = _session;
+    try {
+      if (session == null) return false;
+      final extra = await _startExtra();
+      if (extra == null) return false;
+      await _loginExtra(session, extra);
+      await _writeExtra(extra, s, t);
+      return true;
+    } on Object {
+      await _dropExtra();
+      return false;
+    } finally {
+      s.keys.dispose();
+    }
+  }
+
+  /// Removes a further storage's unfinished login: its session logs out,
+  /// its folder and keys go.
+  Future<void> _dropExtra() async {
+    final extra = _extra;
+    final id = _extraId;
+    _extra = null;
+    _extraId = null;
+    await _extraSteps?.cancel();
+    _extraSteps = null;
+    if (extra != null) {
+      try {
+        // Always logged out: a half-done login (a confirmed QR waiting for
+        // the cloud password) must not stay in the account (review).
+        await extra.close(logOut: true);
+      } on Object {
+        // Closing anyway.
+      }
+    }
+    if (id != null) {
+      try {
+        await keys.deleteAll(id);
+        final d = Directory(_dir(id));
+        if (d.existsSync()) await d.delete(recursive: true);
+      } on Object {
+        // An orphan left: cleanupOrphans removes it (it is marked).
+      }
+    }
+  }
+
+  /// How long a further automatic login may take in all.
+  static const extraLoginStep = Duration(seconds: 60);
+
+  /// [extra] asks for a QR login, [session] (logged in already) confirms
+  /// the link: the same account, no code. Anything else throws.
+  Future<void> _loginExtra(
+    TelegramSession session,
+    TelegramSession extra,
+  ) async {
+    // One limit for the whole login; an end on the way fails at once
+    // (review of 4d-2).
+    final deadline = DateTime.now().add(extraLoginStep);
+    bool ended(LoginStep s) =>
+        s is LoginClosed ||
+        s is LoginRefused ||
+        s is LoginEnded ||
+        s is LoginPassword ||
+        s is LoginNeedsOfficialApp ||
+        s is LoginCheckFailed;
+    Future<LoginStep> until(bool Function(LoginStep) ok) async {
+      final got = Completer<LoginStep>();
+      void see(LoginStep s) {
+        if (got.isCompleted) return;
+        if (ok(s)) {
+          got.complete(s);
+        } else if (ended(s)) {
+          got.completeError(StateError('the further login ended in $s'));
+        }
+      }
+
+      final sub = extra.steps.listen(see);
+      try {
+        see(extra.step);
+        return await got.future.timeout(deadline.difference(DateTime.now()));
+      } finally {
+        await sub.cancel();
+      }
+    }
+
+    await until((s) => s is LoginPhone);
+    await extra.requestQr();
+    final qr = await until((s) => s is LoginQr) as LoginQr;
+    await session.confirmQr(qr.link);
+    final done = await until(
+      (s) => s is! LoginQr && s is! LoginPhone && s is! LoginStarting,
+    );
+    if (done is! LoginReady || done.userId != _userId) {
+      throw StateError('the further login ended in $done');
+    }
   }
 
   /// ARCHITECTURE.md 10: keys to the system store first, `profiles.json`
@@ -703,7 +1129,7 @@ final class FirstRun extends ChangeNotifier {
       await keys.databaseKey(id, create: true);
       final record = ProfileRecord(
         id: id,
-        name: 'Mnemos',
+        name: _openedName ?? 'Mnemos',
         chatId: _openedChat!,
         storageId: s.storageId,
         deviceId: crypto.randomBytes(16),
@@ -785,8 +1211,26 @@ final class FirstRun extends ChangeNotifier {
       case FirstRunStage.signedIn:
       case FirstRunStage.storages:
         return WizardBack.confirmLeave;
-      case FirstRunStage.password:
+      case FirstRunStage.extraLogin:
+        if (changingPhone) {
+          changePhone(on: false);
+          return WizardBack.stepped;
+        }
+        if (loginMethod != null && loginStep is LoginPhone) {
+          chooseLogin(null);
+          return WizardBack.stepped;
+        }
+        // Back from the further login: this storage waits.
+        unawaited(later());
       case FirstRunStage.unlock:
+        // A storage of this run is written already: the others are put off
+        // with «Подключить позже», not by going back (4d-2).
+        if (_written) return WizardBack.ignored;
+        _queue = [];
+        queueTotal = 0;
+        deferred.clear();
+        _go(FirstRunStage.storages);
+      case FirstRunStage.password:
         // Nothing found: the password was the first step after the login.
         if (_listSkipped) return WizardBack.confirmLeave;
         _go(FirstRunStage.storages);
@@ -818,6 +1262,7 @@ final class FirstRun extends ChangeNotifier {
     // Closing TDLib takes seconds: a second tap is not a second session
     // (review of D4).
     if (_restarting) return;
+    if (stage == FirstRunStage.extraLogin) return _restartExtra();
     _restarting = true;
     busy = true;
     notifyListeners();
@@ -837,6 +1282,17 @@ final class FirstRun extends ChangeNotifier {
   Future<void> abandon() async {
     // A written profile is the user's storage: never logged out or removed
     // here; only the wizard's session is closed.
+    _leaving = true;
+    try {
+      await _extraWork;
+    } finally {
+      _extraWork = null;
+    }
+    _extraOpened?.keys.dispose();
+    _extraOpened = null;
+    _extraTarget = null;
+    await _dropExtra();
+    _leaving = false;
     if (_written) {
       await _closeSession();
       return;
@@ -860,6 +1316,13 @@ final class FirstRun extends ChangeNotifier {
     _ttlLengthened = false;
     checkWords = const [];
     alreadyHere = 0;
+    chosen = {};
+    _queue = [];
+    queueTotal = 0;
+    connected.clear();
+    deferred.clear();
+    failed.clear();
+    _openedName = null;
     _userId = null;
     loginMethod = null;
     changingPhone = false;
@@ -877,6 +1340,9 @@ final class FirstRun extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     unawaited(_steps?.cancel());
+    unawaited(_extraSteps?.cancel());
+    _extraOpened?.keys.dispose();
+    _extraOpened = null;
     _opened?.keys.dispose();
     _opened = null;
     _dropDraft();

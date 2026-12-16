@@ -2438,4 +2438,62 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get pfSwitch => 'Switch';
+
+  @override
+  String frConnectChosen(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Connect $count storages',
+      one: 'Connect $count storage',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get frChooseHint =>
+      'All found storages are checked. Each becomes a profile of its own; the password is asked for each in turn.';
+
+  @override
+  String frUnlockWhich(String title, int place, int total) {
+    return '“$title” — $place of $total';
+  }
+
+  @override
+  String frDoneStorage(String title) {
+    return '“$title”';
+  }
+
+  @override
+  String frDoneFailed(String title) {
+    return 'Could not log in for “$title”; connect it later';
+  }
+
+  @override
+  String get frLaterHint =>
+      'Storages put off are connected later: profile avatar → “Add a profile”.';
+
+  @override
+  String frConnectingOne(String title) {
+    return 'Connecting “$title”…';
+  }
+
+  @override
+  String get frConnectLater => 'Connect later';
+
+  @override
+  String frExtraLoginTitle(String title) {
+    return 'Log in for “$title”';
+  }
+
+  @override
+  String get frExtraLoginText =>
+      'Each storage has a profile and a Telegram session of its own. Log in to the same account once more: Telegram\'s Devices list gets one more Mnemos entry.';
+
+  @override
+  String get frOtherAccount =>
+      'That is another Telegram account. The storage is put off: connect it later with the same account.';
+
+  @override
+  String get frConnectedManyTitle => 'Storages connected';
 }

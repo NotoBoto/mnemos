@@ -87,7 +87,29 @@ class FakeSession implements TelegramSession {
   @override
   Future<void> resendCode() async => resends++;
   @override
-  Future<void> requestQr() async => emit(const LoginQr('tg://login?token=x'));
+  Future<void> requestQr() async => emit(LoginQr('tg://login?token=$qrToken'));
+
+  /// The token of this session's QR link.
+  String qrToken = 'x';
+
+  /// Links confirmed by this session ([confirmQr]).
+  final confirmed = <String>[];
+
+  /// Called by [confirmQr] (the sessions wire it to the other client).
+  void Function(String link)? onConfirm;
+
+  /// The next [confirmQr] is refused so.
+  Object? confirmProblem;
+
+  @override
+  Future<void> confirmQr(String link) async {
+    final p = confirmProblem;
+    confirmProblem = null;
+    if (p != null) throw p;
+    confirmed.add(link);
+    onConfirm?.call(link);
+  }
+
   @override
   Future<void> retry() async {}
   @override
@@ -147,16 +169,50 @@ class FakeSession implements TelegramSession {
 }
 
 class FakeSessions implements TelegramSessions {
-  FakeSessions(this.session);
+  FakeSessions(this.session) {
+    session.onConfirm = _confirm;
+  }
   final FakeSession session;
   String? dir;
   int starts = 0;
 
+  /// Clients started after the first while it is logged in: one more
+  /// storage's own client each (4d-2), logged in when [session] confirms
+  /// its QR link.
+  final extras = <FakeSession>[];
+
+  /// The next further client's login ends so instead of [LoginReady].
+  LoginStep? extraEnds;
+
+  /// Folders of the further clients.
+  final extraDirs = <String>[];
+
+  void _confirm(String link) {
+    for (final e in extras) {
+      if (link.endsWith('=${e.qrToken}')) {
+        final end = extraEnds;
+        extraEnds = null;
+        e.emit(end ?? const LoginReady(777));
+      }
+    }
+  }
+
+  /// Holds the start of a further client until completed.
+  Completer<void>? extraGate;
+
   @override
   Future<TelegramSession> start(String dir, Uint8List dbKey) async {
     starts++;
-    this.dir = dir;
     expect(dbKey, hasLength(32));
+    if (session.step is LoginReady && !session.closed) {
+      await extraGate?.future;
+      final e = FakeSession(session.channels)
+        ..qrToken = 'extra${extras.length}';
+      extras.add(e);
+      extraDirs.add(dir);
+      return e;
+    }
+    this.dir = dir;
     return session;
   }
 }

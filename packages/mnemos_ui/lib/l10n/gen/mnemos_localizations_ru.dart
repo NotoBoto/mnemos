@@ -2446,4 +2446,64 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get pfSwitch => 'Переключить';
+
+  @override
+  String frConnectChosen(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Подключить $count хранилища',
+      many: 'Подключить $count хранилищ',
+      few: 'Подключить $count хранилища',
+      one: 'Подключить $count хранилище',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get frChooseHint =>
+      'Отмечены все найденные хранилища. Каждое станет отдельным профилем; пароль спросим для каждого по очереди.';
+
+  @override
+  String frUnlockWhich(String title, int place, int total) {
+    return '«$title» — $place из $total';
+  }
+
+  @override
+  String frDoneStorage(String title) {
+    return '«$title»';
+  }
+
+  @override
+  String frDoneFailed(String title) {
+    return 'Вход для «$title» не удался — подключите позже';
+  }
+
+  @override
+  String get frLaterHint =>
+      'Отложенные хранилища подключаются позже: аватар профиля → «Добавить профиль».';
+
+  @override
+  String frConnectingOne(String title) {
+    return 'Подключаю «$title»…';
+  }
+
+  @override
+  String get frConnectLater => 'Подключить позже';
+
+  @override
+  String frExtraLoginTitle(String title) {
+    return 'Вход для «$title»';
+  }
+
+  @override
+  String get frExtraLoginText =>
+      'У каждого хранилища свой профиль и свой сеанс Telegram. Войдите в тот же аккаунт ещё раз: в «Устройствах» Telegram появится отдельная строка Mnemos.';
+
+  @override
+  String get frOtherAccount =>
+      'Это другой аккаунт Telegram. Хранилище отложено: подключите его позже, войдя в тот же аккаунт.';
+
+  @override
+  String get frConnectedManyTitle => 'Хранилища подключены';
 }

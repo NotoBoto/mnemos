@@ -7,7 +7,8 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:mnemos_core/mnemos_core.dart' show hexDecode, hexOf;
+import 'package:mnemos_core/mnemos_core.dart'
+    show AcceptedKeys, hexDecode, hexOf;
 import 'package:flutter/foundation.dart';
 
 /// One profile: a Telegram account, its storage channel and this device's
@@ -23,7 +24,14 @@ final class ProfileRecord {
     this.userId = 0,
     this.testDc = false,
     this.strict = false,
+    this.loginKeys,
   });
+
+  /// The `keys.bin` the wizard opened the storage with, until the profile
+  /// is opened the first time (CRYPTO-4.3-f): a storage connected along
+  /// with another (4d-2) may first open after a restart. Not secret: a
+  /// hash and a version.
+  final AcceptedKeys? loginKeys;
 
   /// Local folder name (`p-` and 8 random hex digits), never shown to
   /// Telegram and never reused: leftovers of a removed or lost profile
@@ -48,17 +56,22 @@ final class ProfileRecord {
   /// (CRYPTO_SPEC.md 10; requirements 8.5).
   final bool strict;
 
-  ProfileRecord copyWith({String? name, bool? strict, Uint8List? deviceId}) =>
-      ProfileRecord(
-        id: id,
-        name: name ?? this.name,
-        chatId: chatId,
-        storageId: storageId,
-        deviceId: deviceId ?? this.deviceId,
-        userId: userId,
-        testDc: testDc,
-        strict: strict ?? this.strict,
-      );
+  ProfileRecord copyWith({
+    String? name,
+    bool? strict,
+    Uint8List? deviceId,
+    bool dropLoginKeys = false,
+  }) => ProfileRecord(
+    id: id,
+    name: name ?? this.name,
+    chatId: chatId,
+    storageId: storageId,
+    deviceId: deviceId ?? this.deviceId,
+    userId: userId,
+    testDc: testDc,
+    strict: strict ?? this.strict,
+    loginKeys: dropLoginKeys ? null : loginKeys,
+  );
 
   Map<String, Object?> toJson() => {
     'id': id,
@@ -69,6 +82,8 @@ final class ProfileRecord {
     'user_id': userId,
     'test_dc': testDc,
     'strict': strict,
+    if (loginKeys case final k?)
+      'login_keys': {'hash': hexOf(k.hash), 'version': k.keyVersion},
   };
 
   static ProfileRecord? fromJson(Object? j) {
@@ -83,6 +98,13 @@ final class ProfileRecord {
         userId: (j['user_id'] as int?) ?? 0,
         testDc: j['test_dc'] == true,
         strict: j['strict'] == true,
+        loginKeys: switch (j['login_keys']) {
+          {'hash': final String h, 'version': final int v} => AcceptedKeys(
+            hash: hexDecode(h),
+            keyVersion: v,
+          ),
+          _ => null,
+        },
       );
     } on Object {
       return null;
