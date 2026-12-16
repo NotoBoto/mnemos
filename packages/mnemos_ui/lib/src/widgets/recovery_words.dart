@@ -1,6 +1,6 @@
 // The 24 words of the recovery key (requirements 8.4): three columns,
 // numbered in rows (1 2 3 / 4 5 6 …), as they are printed.
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class RecoveryWordsGrid extends StatelessWidget {
   const RecoveryWordsGrid({super.key, required this.words});
@@ -49,18 +49,22 @@ class RecoveryWordsGrid extends StatelessWidget {
         ),
       ),
     );
-    return Table(
-      children: [
-        for (var r = 0; r * columns < words.length; r++)
-          TableRow(
-            children: [
-              for (var c = 0; c < columns; c++)
-                r * columns + c < words.length
-                    ? cell(r * columns + c)
-                    : const SizedBox.shrink(),
-            ],
-          ),
-      ],
+    // One block for a screen reader: the words in their order.
+    return Semantics(
+      container: true,
+      child: Table(
+        children: [
+          for (var r = 0; r * columns < words.length; r++)
+            TableRow(
+              children: [
+                for (var c = 0; c < columns; c++)
+                  r * columns + c < words.length
+                      ? cell(r * columns + c)
+                      : const SizedBox.shrink(),
+              ],
+            ),
+        ],
+      ),
     );
   }
 }

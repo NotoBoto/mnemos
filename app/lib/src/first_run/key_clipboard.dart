@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 /// The system clipboard, with a «secret» copy where the platform has one.
@@ -57,6 +58,11 @@ final class ChannelSecretClipboard implements SecretClipboard {
 /// One copied key at a time. Only its hash stays in memory, never the key;
 /// if the app is closed before the 5 minutes, the clipboard is not cleared
 /// (requirements 8.4, a known limit).
+///
+/// Android 10+ does not let an app in the background read the clipboard:
+/// when the time is up while the user is in another app, nothing can be
+/// checked, and the clipboard is checked and cleared when Mnemos comes back
+/// ([checkNow] on resume; review of D5).
 final class KeyClipboard {
   KeyClipboard(this.clipboard, {this.clearAfter = const Duration(minutes: 5)});
 
@@ -64,23 +70,53 @@ final class KeyClipboard {
   final Duration clearAfter;
   Timer? _timer;
   List<int>? _hash;
+  List<int> Function(List<int>)? _hasher;
+
+  /// The time is up, but the clipboard could not be read yet.
+  bool _due = false;
 
   /// [hash]: a hash of the key's bytes (BLAKE2b of the wizard's crypto).
   Future<void> copy(String key, List<int> Function(List<int>) hash) async {
-    await clipboard.copySecret(key);
-    _hash = hash(utf8.encode(key));
+    // An old timer must not clear the new copy (review of D5).
     _timer?.cancel();
-    _timer = Timer(clearAfter, () => unawaited(_clearIfOurs(hash)));
+    _timer = null;
+    _due = false;
+    _hash = hash(utf8.encode(key));
+    _hasher = hash;
+    await clipboard.copySecret(key);
+    _timer = Timer(clearAfter, () {
+      _timer = null;
+      _due = true;
+      unawaited(checkNow(timeUp: true));
+    });
   }
 
-  Future<void> _clearIfOurs(List<int> Function(List<int>) hash) async {
+  /// Clears the clipboard if the time is up and it still holds the key.
+  /// [timeUp]: called by the timer, maybe while the app is in the
+  /// background, where an empty answer means «not allowed to read».
+  Future<void> checkNow({bool timeUp = false}) async {
     final mine = _hash;
+    final hash = _hasher;
+    if (!_due || mine == null || hash == null) return;
+    try {
+      final now = await clipboard.read();
+      if (now == null || now.isEmpty) {
+        // In the background: try again when the app comes back.
+        if (!timeUp) _forget();
+        return;
+      }
+      if (_same(hash(utf8.encode(now)), mine)) await clipboard.clear();
+      _forget();
+    } on Object {
+      // The clipboard is busy (another app holds it on Windows): the next
+      // resume tries again.
+    }
+  }
+
+  void _forget() {
     _hash = null;
-    _timer = null;
-    if (mine == null) return;
-    final now = await clipboard.read();
-    if (now == null || now.isEmpty) return;
-    if (_same(hash(utf8.encode(now)), mine)) await clipboard.clear();
+    _hasher = null;
+    _due = false;
   }
 
   static bool _same(List<int> a, List<int> b) {
@@ -96,9 +132,13 @@ final class KeyClipboard {
 }
 
 /// Lives with the app, not with the wizard's screen: the 5 minutes go on
-/// after the key step is left.
+/// after the key step is left; a pending check runs when the app resumes.
 final keyClipboardProvider = Provider<KeyClipboard>((ref) {
   final c = KeyClipboard(const ChannelSecretClipboard());
-  ref.onDispose(c.dispose);
+  final life = AppLifecycleListener(onResume: () => unawaited(c.checkNow()));
+  ref.onDispose(() {
+    life.dispose();
+    c.dispose();
+  });
   return c;
 });

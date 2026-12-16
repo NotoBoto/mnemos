@@ -505,7 +505,7 @@
   "frKeyWords": "Recovery key",
   "frKeyWordsHint": "24 words separated by spaces",
   "frWrongPassword": "Wrong password.",
-  "frWrongRecoveryKey": "The key does not fit. Check the words.",
+  "frWrongRecoveryKey": "The words make a valid key, but for another storage.",
   "frWorking": "Preparing the storage…",
   "frBackupTitle": "Photo backup",
   "frBackupText": "Back up photos and videos from this device to the storage? Folders and network can be set in the settings.",

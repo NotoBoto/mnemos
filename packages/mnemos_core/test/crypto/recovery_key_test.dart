@@ -120,6 +120,10 @@ void main() {
         ['abandon', 'ability', 'able', 'about'],
       );
       expect(normalizeRecoveryWords(' \n 12.\t'), isEmpty);
+      // The Russian layout: look-alike letters become Latin; another
+      // letter keeps the word whole («not in the list»).
+      expect(normalizeRecoveryWords('аbаndon оrbit'), ['abandon', 'orbit']);
+      expect(normalizeRecoveryWords('abжndon orbit'), ['abжndon', 'orbit']);
     });
 
     test('«Похоже на …» only for the one nearest word, 1–2 edits away', () {

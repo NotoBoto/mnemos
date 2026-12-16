@@ -1663,7 +1663,8 @@ class MnemosL10nEn extends MnemosL10n {
   String get frWrongPassword => 'Wrong password.';
 
   @override
-  String get frWrongRecoveryKey => 'The key does not fit. Check the words.';
+  String get frWrongRecoveryKey =>
+      'The words make a valid key, but for another storage.';
 
   @override
   String get frWorking => 'Preparing the storage…';

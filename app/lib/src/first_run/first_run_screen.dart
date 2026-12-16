@@ -1564,6 +1564,21 @@ class _UnlockState extends State<_Unlock> {
   RecoveryWordsProblem? _wordsProblem;
 
   @override
+  void initState() {
+    super.initState();
+    // Any change, a picked suggestion too, ends the old error (review of
+    // D5).
+    _field.addListener(() {
+      if (_wordsProblem != null && _field.text != _checked) {
+        setState(() => _wordsProblem = null);
+      }
+    });
+  }
+
+  /// The text [_wordsProblem] is about.
+  String? _checked;
+
+  @override
   void dispose() {
     _field.dispose();
     super.dispose();
@@ -1573,6 +1588,7 @@ class _UnlockState extends State<_Unlock> {
     final w = widget.w;
     final t = _field.text;
     if (_words) {
+      _checked = t;
       // A paste from the printed list: numbers, dots and line breaks go.
       final words = normalizeRecoveryWords(t);
       final p = checkRecoveryWords(w.crypto, words);
@@ -1634,9 +1650,6 @@ class _UnlockState extends State<_Unlock> {
           decoration: InputDecoration(
             labelText: _words ? l.frKeyWordsHint : l.frPassword,
           ),
-          onChanged: (_) {
-            if (_wordsProblem != null) setState(() => _wordsProblem = null);
-          },
         ),
         if (_words) _WordSuggestions(controller: _field, last: true),
         if (p != null)

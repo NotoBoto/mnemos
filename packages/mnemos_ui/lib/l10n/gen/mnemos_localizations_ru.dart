@@ -1670,7 +1670,8 @@ class MnemosL10nRu extends MnemosL10n {
   String get frWrongPassword => 'Неверный пароль.';
 
   @override
-  String get frWrongRecoveryKey => 'Ключ не подходит. Проверьте слова.';
+  String get frWrongRecoveryKey =>
+      'Слова ключа верные, но это ключ другого хранилища.';
 
   @override
   String get frWorking => 'Готовим хранилище…';

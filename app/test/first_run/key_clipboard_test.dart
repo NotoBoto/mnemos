@@ -3,6 +3,10 @@ import 'package:mnemos/src/first_run/key_clipboard.dart';
 
 final class _Clip implements SecretClipboard {
   String? text;
+
+  /// Android 10+ in the background: the clipboard reads as nothing.
+  bool background = false;
+  bool busy = false;
   int secret = 0;
   int cleared = 0;
   @override
@@ -12,7 +16,11 @@ final class _Clip implements SecretClipboard {
   }
 
   @override
-  Future<String?> read() async => text;
+  Future<String?> read() async {
+    if (busy) throw StateError('busy');
+    return background ? null : text;
+  }
+
   @override
   Future<void> clear() async {
     cleared++;
@@ -66,5 +74,41 @@ void main() {
 
   test('the default is 5 minutes', () {
     expect(KeyClipboard(_Clip()).clearAfter, const Duration(minutes: 5));
+  });
+
+  test('review of D5: Android in the background cannot read; the key is '
+      'cleared when the app comes back', () async {
+    final clip = _Clip();
+    final k = KeyClipboard(clip, clearAfter: _after);
+    await k.copy('abandon ability', _hash);
+    clip.background = true;
+    await _wait(160);
+    expect(clip.cleared, 0);
+    expect(clip.text, 'abandon ability');
+    clip.background = false;
+    await k.checkNow();
+    expect(clip.cleared, 1);
+    expect(clip.text, isNull);
+  });
+
+  test('a busy clipboard is no crash; the next check clears', () async {
+    final clip = _Clip()..busy = true;
+    final k = KeyClipboard(clip, clearAfter: _after);
+    await k.copy('one', _hash);
+    await _wait(160);
+    expect(clip.cleared, 0);
+    clip.busy = false;
+    await k.checkNow();
+    expect(clip.cleared, 1);
+  });
+
+  test('nothing is checked before the time is up', () async {
+    final clip = _Clip();
+    final k = KeyClipboard(clip, clearAfter: _after);
+    await k.copy('one', _hash);
+    await k.checkNow();
+    expect(clip.cleared, 0);
+    await _wait(160);
+    expect(clip.cleared, 1);
   });
 }

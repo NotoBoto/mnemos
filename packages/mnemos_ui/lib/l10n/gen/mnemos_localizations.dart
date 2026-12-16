@@ -3128,7 +3128,7 @@ abstract class MnemosL10n {
   /// No description provided for @frWrongRecoveryKey.
   ///
   /// In ru, this message translates to:
-  /// **'Ключ не подходит. Проверьте слова.'**
+  /// **'Слова ключа верные, но это ключ другого хранилища.'**
   String get frWrongRecoveryKey;
 
   /// No description provided for @frWorking.
