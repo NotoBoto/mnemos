@@ -300,6 +300,7 @@ final Map<String, List<Field>> opSchemas = {
     _uint('revision', min: 1),
     _id('manifest_object'),
     _seconds('expires_at', opt: true, nul: true),
+    _text('title', opt: true),
     _text('note', opt: true, nul: true),
     _text('owner', opt: true, nul: true),
     _bool('allow_save', opt: true),

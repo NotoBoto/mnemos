@@ -94,6 +94,7 @@ void main() {
           'revision': 2,
           'manifest_object': id(2),
           'expires_at': -86400,
+          'title': 'Отпуск', // renaming (SHARE-6-b)
         }),
         KnownOp('share.rekey', {
           'share_id': id(),
@@ -187,8 +188,8 @@ void main() {
           'share_id': id(),
           'revision': 1,
           'manifest_object': id(),
-          'title': 'x',
-        }, // no renaming (SHARE-6-b): unknown field
+          'title': null,
+        }, // title is not nullable (SHARE-6-b)
         {
           't': 'share.set',
           'share_id': id(),

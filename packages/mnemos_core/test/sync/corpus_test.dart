@@ -564,6 +564,7 @@ Future<SimNet> _allOpsScenario() async {
         'revision': 1,
         'manifest_object': net.id(),
         'expires_at': null,
+        'title': 'Лето 2026',
         'note': null,
         'allow_save': false,
       }),

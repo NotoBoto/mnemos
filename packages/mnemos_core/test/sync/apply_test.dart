@@ -749,6 +749,7 @@ void main() {
             'revision': 1,
             'manifest_object': mb,
             'note': 'B',
+            'title': 'B',
             'expires_at': null,
           }),
         ]);
@@ -764,7 +765,11 @@ void main() {
         expect(r['manifest_object'], ma, reason: 'same message, new manifest');
         expect(r['manifest_msg_id'], 10);
         expect(r['published_revision'], 1);
-        expect(r['title'], 'Отпуск');
+        expect(
+          r['title'],
+          'Отпуск',
+          reason: 'b lost the race: its title is not applied',
+        );
         // b claims the next revision and retries: null clears, signed seconds.
         await b.run([
           claim(2),
@@ -774,10 +779,12 @@ void main() {
             'manifest_object': mb,
             'expires_at': null,
             'owner': 'Аня',
+            'title': 'Отпуск 2026',
           }),
         ]);
         await a.pull();
         r = row(a);
+        expect(r['title'], 'Отпуск 2026', reason: 'renaming (SHARE-6-b)');
         expect(r['expires_at'], isNull, reason: 'null: no expiry');
         expect(r['owner'], 'Аня');
         expect(r['note'], 'A', reason: 'not in this edit');
@@ -791,6 +798,7 @@ void main() {
           }),
         ]);
         await b.pull();
+        expect(row(b)['title'], 'Отпуск 2026', reason: 'not in this edit');
         expect(row(b)['expires_at'], -60, reason: 'signed seconds');
         expect(row(b)['published_revision'], 3);
         expect(a.hash, b.hash);
