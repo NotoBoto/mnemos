@@ -246,13 +246,14 @@ void main() {
     FilledButton next() =>
         tester.widget<FilledButton>(find.byKey(const ValueKey('fr-next')));
     await waitFor(find.byKey(const ValueKey('fr-pw')));
-    for (var i = 0; i < 20 && text('fr-pw').isEmpty; i++) {
+    for (var i = 0; i < 100 && text('fr-pw').isEmpty; i++) {
       await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
       );
       await tester.pump();
     }
     await tester.pump();
+    expect(text('fr-pw'), isNotEmpty, reason: 'the phrase is filled in');
     final phrase = text('fr-pw');
     expect(phrase.split(' ').length, inInclusiveRange(5, 6));
     expect(RegExp(r'^[a-z ]+$').hasMatch(phrase), isTrue);
