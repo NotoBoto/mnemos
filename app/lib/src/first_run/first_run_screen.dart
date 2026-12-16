@@ -15,6 +15,7 @@ import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_tdlib/mnemos_tdlib.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
+import '../brand/brand.dart';
 import '../lock/secret_screen.dart';
 import '../providers.dart';
 import '../shell/destinations.dart';
@@ -229,25 +230,29 @@ class _Frame extends StatelessWidget {
                 const SizedBox(width: 8),
               ],
             ),
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 560),
-            child: ListView(
-              padding: const EdgeInsets.all(24),
-              children: [
-                if (w.busy) const LinearProgressIndicator(),
-                if (problem != null)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    child: SeverityBanner(
-                      key: const ValueKey('fr-problem'),
-                      severity: Severity.error,
-                      text: _problemText(l, problem),
+      body: _WizardHero.around(
+        context,
+        w,
+        SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: ListView(
+                padding: const EdgeInsets.all(24),
+                children: [
+                  if (w.busy) const LinearProgressIndicator(),
+                  if (problem != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: SeverityBanner(
+                        key: const ValueKey('fr-problem'),
+                        severity: Severity.error,
+                        text: _problemText(l, problem),
+                      ),
                     ),
-                  ),
-                child,
-              ],
+                  child,
+                ],
+              ),
             ),
           ),
         ),
@@ -312,6 +317,94 @@ class _Frame extends StatelessWidget {
   }
 }
 
+/// The panel left of the wizard on a wide window (the designer's PC
+/// wizard): the splash on the welcome, then the coin with «MNEMOS» and the
+/// four phases, the current one marked.
+class _WizardHero extends StatelessWidget {
+  const _WizardHero(this.w);
+  final FirstRun w;
+
+  /// From this window width on (a PC window, a tablet across).
+  static const minWidth = 960.0;
+
+  static bool shown(BuildContext context) =>
+      MediaQuery.sizeOf(context).width >= minWidth;
+
+  static Widget around(BuildContext context, FirstRun w, Widget body) {
+    if (!shown(context)) return body;
+    final width = (MediaQuery.sizeOf(context).width * .34).clamp(320.0, 440.0);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(width: width, child: _WizardHero(w)),
+        Expanded(child: body),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final theme = Theme.of(context);
+    final s = theme.colorScheme;
+    final Widget content;
+    if (w.stage == FirstRunStage.welcome) {
+      content = const BrandImage(
+        BrandArt.splash,
+        key: ValueKey('fr-coin'),
+        width: 300,
+      );
+    } else {
+      final now = w.place.phase.index;
+      String name(WizardPhase p) => switch (p) {
+        WizardPhase.intro => l.frPhaseIntro,
+        WizardPhase.login => l.frPhaseLogin,
+        WizardPhase.storage => l.frPhaseStorageOnly,
+        WizardPhase.setup => l.frPhaseSetup,
+      };
+      content = Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 48),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const BrandImage(BrandArt.lockup, width: 200),
+            const SizedBox(height: 24),
+            // The phase bar above says the same to the screen reader.
+            ExcludeSemantics(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final p in WizardPhase.values)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Text(
+                        p.index < now ? '✓ ${name(p)}' : name(p),
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: p.index == now
+                              ? s.primary
+                              : p.index < now
+                              ? s.onSurfaceVariant
+                              : s.outline,
+                          fontWeight: p.index == now ? FontWeight.w600 : null,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    return ColoredBox(
+      key: const ValueKey('fr-hero'),
+      color: s.surfaceContainerLow,
+      child: Center(child: content),
+    );
+  }
+}
+
 /// Four segments filled inside, and the phase with its step under them.
 class _PhaseBar extends StatelessWidget {
   const _PhaseBar({required this.place});
@@ -372,30 +465,6 @@ class _PhaseBar extends StatelessWidget {
   }
 }
 
-/// The place of the coin until the identity is in the app (the user has
-/// not allowed it yet): a plain circle.
-class _CoinPlaceholder extends StatelessWidget {
-  const _CoinPlaceholder({this.size = 96});
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = Theme.of(context).colorScheme;
-    return Center(
-      child: Container(
-        key: const ValueKey('fr-coin'),
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: s.primaryContainer,
-          border: Border.all(color: s.primary, width: 2),
-        ),
-      ),
-    );
-  }
-}
-
 String _problemText(MnemosL10n l, FirstRunProblem p) => switch (p) {
   FirstRunProblem.cannotCreateChannel => l.frCannotCreate,
   FirstRunProblem.channelUnfit => l.frChannelUnfit,
@@ -439,7 +508,15 @@ class _Welcome extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SizedBox(height: 24),
-        const _CoinPlaceholder(size: 120),
+        // On the PC the panel beside shows it (designer's PC wizard).
+        if (!_WizardHero.shown(context))
+          const Center(
+            child: BrandImage(
+              BrandArt.splash,
+              key: ValueKey('fr-coin'),
+              width: 210,
+            ),
+          ),
         const SizedBox(height: 32),
         _title(context, l.frWelcomeTitle),
         Text(l.frWelcomeText),
@@ -2080,7 +2157,13 @@ class _Ready extends ConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SizedBox(height: 24),
-        const _CoinPlaceholder(size: 104),
+        const Center(
+          child: BrandImage(
+            BrandArt.coin,
+            key: ValueKey('fr-coin'),
+            width: 104,
+          ),
+        ),
         const SizedBox(height: 24),
         _title(
           context,

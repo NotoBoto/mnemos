@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
+import '../brand/brand.dart';
 import '../diagnostics.dart';
 import '../providers.dart';
 import '../version.dart';
@@ -85,6 +86,10 @@ class _AboutScreenState extends ConsumerState<AboutScreen> {
               context: context,
               applicationName: 'Mnemos',
               applicationVersion: appVersion,
+              applicationIcon: const Padding(
+                padding: EdgeInsets.all(8),
+                child: BrandImage(BrandArt.coin, width: 64),
+              ),
             ),
           ),
           ExpansionTile(

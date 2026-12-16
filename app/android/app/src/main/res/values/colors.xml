@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#1E1B24</color>
+    <!-- The system splash: cream in the light theme, #1E1B24 in the dark. -->
+    <color name="launch_background">#FBF7EE</color>
+</resources>

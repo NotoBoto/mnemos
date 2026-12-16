@@ -1,0 +1,80 @@
+// The identity in the app: every image in each theme and density, the
+// font licence on the licences page.
+
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart' show LicenseRegistry;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mnemos/src/brand/brand.dart';
+
+void main() {
+  test('every image is there in both themes and three densities, at its '
+      'size (the PNG are made by tools/brand_assets.py)', () {
+    for (final art in BrandArt.values) {
+      for (final b in Brightness.values) {
+        final path = art.asset(b);
+        for (final (scale, file) in [
+          (1, path),
+          (2, path.replaceFirst('img/', 'img/2.0x/')),
+          (3, path.replaceFirst('img/', 'img/3.0x/')),
+        ]) {
+          final bytes = File(file).readAsBytesSync();
+          // The PNG header: width and height, big-endian, at 16 and 20.
+          final d = ByteData.sublistView(bytes);
+          expect(d.getUint32(16), art.width * scale, reason: file);
+          // Rounded by the renderer.
+          expect(d.getUint32(20), closeTo(art.height * scale, 1), reason: file);
+        }
+      }
+    }
+  });
+
+  test('the bundled images are listed in pubspec.yaml, the sources are '
+      'not (they would only make the app bigger)', () {
+    final pubspec = File('pubspec.yaml').readAsStringSync();
+    expect(pubspec, contains('- assets/brand/img/\n'));
+    expect(pubspec, contains('- $brandFontLicense\n'));
+    expect(pubspec, isNot(contains('assets/brand/svg')));
+    expect(pubspec, isNot(contains('assets/brand/android')));
+  });
+
+  testWidgets('the licence of Cormorant SC is on the licences page', (
+    tester,
+  ) async {
+    registerBrandLicenses();
+    registerBrandLicenses(); // once
+    final found = await tester.runAsync(() async {
+      final all = await LicenseRegistry.licenses.toList();
+      return all
+          .where((e) => e.packages.contains('Cormorant SC (Mnemos logo)'))
+          .toList();
+    });
+    expect(found, hasLength(1));
+    final text = found!.single.paragraphs.map((p) => p.text).join('\n');
+    expect(text, contains('SIL Open Font License'));
+    expect(text, contains('Cormorant Project Authors'));
+  });
+
+  testWidgets('the theme picks the variant: the rim on light', (tester) async {
+    for (final b in Brightness.values) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(brightness: b),
+          home: const Center(child: BrandImage(BrandArt.coin, width: 60)),
+        ),
+      );
+      await tester.pumpAndSettle(); // the theme animates to [b]
+      final image = tester.widget<Image>(find.byType(Image));
+      expect(
+        (image.image as AssetImage).assetName,
+        b == Brightness.light
+            ? 'assets/brand/img/coin_light.png'
+            : 'assets/brand/img/coin.png',
+      );
+      expect(tester.getSize(find.byType(Image)), const Size(60, 60));
+      expect(image.excludeFromSemantics, isTrue);
+    }
+  });
+}
