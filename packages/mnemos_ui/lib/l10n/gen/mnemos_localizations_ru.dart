@@ -2446,4 +2446,48 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get pfSwitch => 'Переключить';
+
+  @override
+  String frConnectChosen(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Подключить $count хранилища',
+      many: 'Подключить $count хранилищ',
+      few: 'Подключить $count хранилища',
+      one: 'Подключить $count хранилище',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get frChooseHint =>
+      'Отмечены все найденные хранилища. Каждое станет отдельным профилем; пароль спросим для каждого по очереди.';
+
+  @override
+  String frUnlockWhich(String title, int place, int total) {
+    return '«$title» — $place из $total';
+  }
+
+  @override
+  String frDoneStorage(String title) {
+    return '«$title»';
+  }
+
+  @override
+  String frDoneFailed(String title) {
+    return '«$title» — не удалось войти для него, подключите позже';
+  }
+
+  @override
+  String get frLaterHint =>
+      'Отложенные хранилища подключаются позже: аватар профиля → «Добавить профиль».';
+
+  @override
+  String frConnectingOne(String title) {
+    return 'Подключаю «$title»…';
+  }
+
+  @override
+  String get frConnectLater => 'Подключить позже';
 }

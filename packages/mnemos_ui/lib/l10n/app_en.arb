@@ -721,5 +721,13 @@
   "frAlreadyHere": "This account's storage is already on this device. You can create another one or go back to the app.",
   "pfBusyTitle": "Switch the profile?",
   "pfBusyText": "Work is going on in “{name}”: transfers, sync or re-encryption. It stops and goes on when you come back to this profile.",
-  "pfSwitch": "Switch"
+  "pfSwitch": "Switch",
+  "frConnectChosen": "{count, plural, one{Connect {count} storage} other{Connect {count} storages}}",
+  "frChooseHint": "All found storages are checked. Each becomes a profile of its own; the password is asked for each in turn.",
+  "frUnlockWhich": "“{title}” — {place} of {total}",
+  "frDoneStorage": "“{title}”",
+  "frDoneFailed": "“{title}” — could not log in for it, connect it later",
+  "frLaterHint": "Storages put off are connected later: profile avatar → “Add a profile”.",
+  "frConnectingOne": "Connecting “{title}”…",
+  "frConnectLater": "Connect later"
 }

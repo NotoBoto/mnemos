@@ -4426,6 +4426,54 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Переключить'**
   String get pfSwitch;
+
+  /// No description provided for @frConnectChosen.
+  ///
+  /// In ru, this message translates to:
+  /// **'{count, plural, one{Подключить {count} хранилище} few{Подключить {count} хранилища} many{Подключить {count} хранилищ} other{Подключить {count} хранилища}}'**
+  String frConnectChosen(int count);
+
+  /// No description provided for @frChooseHint.
+  ///
+  /// In ru, this message translates to:
+  /// **'Отмечены все найденные хранилища. Каждое станет отдельным профилем; пароль спросим для каждого по очереди.'**
+  String get frChooseHint;
+
+  /// No description provided for @frUnlockWhich.
+  ///
+  /// In ru, this message translates to:
+  /// **'«{title}» — {place} из {total}'**
+  String frUnlockWhich(String title, int place, int total);
+
+  /// No description provided for @frDoneStorage.
+  ///
+  /// In ru, this message translates to:
+  /// **'«{title}»'**
+  String frDoneStorage(String title);
+
+  /// No description provided for @frDoneFailed.
+  ///
+  /// In ru, this message translates to:
+  /// **'«{title}» — не удалось войти для него, подключите позже'**
+  String frDoneFailed(String title);
+
+  /// No description provided for @frLaterHint.
+  ///
+  /// In ru, this message translates to:
+  /// **'Отложенные хранилища подключаются позже: аватар профиля → «Добавить профиль».'**
+  String get frLaterHint;
+
+  /// No description provided for @frConnectingOne.
+  ///
+  /// In ru, this message translates to:
+  /// **'Подключаю «{title}»…'**
+  String frConnectingOne(String title);
+
+  /// No description provided for @frConnectLater.
+  ///
+  /// In ru, this message translates to:
+  /// **'Подключить позже'**
+  String get frConnectLater;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

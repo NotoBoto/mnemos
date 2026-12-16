@@ -1096,5 +1096,54 @@
       }
     }
   },
-  "pfSwitch": "Переключить"
+  "pfSwitch": "Переключить",
+  "frConnectChosen": "{count, plural, one{Подключить {count} хранилище} few{Подключить {count} хранилища} many{Подключить {count} хранилищ} other{Подключить {count} хранилища}}",
+  "@frConnectChosen": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "frChooseHint": "Отмечены все найденные хранилища. Каждое станет отдельным профилем; пароль спросим для каждого по очереди.",
+  "frUnlockWhich": "«{title}» — {place} из {total}",
+  "@frUnlockWhich": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      },
+      "place": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "frDoneStorage": "«{title}»",
+  "@frDoneStorage": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frDoneFailed": "«{title}» — не удалось войти для него, подключите позже",
+  "@frDoneFailed": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frLaterHint": "Отложенные хранилища подключаются позже: аватар профиля → «Добавить профиль».",
+  "frConnectingOne": "Подключаю «{title}»…",
+  "@frConnectingOne": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frConnectLater": "Подключить позже"
 }

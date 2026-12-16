@@ -108,7 +108,7 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
     FirstRunStage.recoveryKey => SecretScreen(child: _RecoveryKey(w)),
     FirstRunStage.verifyKey => SecretScreen(child: _VerifyKey(w)),
     FirstRunStage.unlock => SecretScreen(child: _Unlock(w)),
-    FirstRunStage.working || FirstRunStage.done => const _Working(),
+    FirstRunStage.working || FirstRunStage.done => _Working(w),
     FirstRunStage.protect => _Protect(w),
     FirstRunStage.backup => _Question(
       w,
@@ -1193,6 +1193,10 @@ class _Storages extends StatelessWidget {
     final storages = w.channels
         .where((c) => c.kind != StorageChannelKind.other)
         .toList();
+    final found = storages
+        .where((c) => c.kind == StorageChannelKind.storage)
+        .toList();
+    final picked = found.where((c) => w.chosen.contains(c.chatId)).length;
     final others = w.channels
         .where((c) => c.kind == StorageChannelKind.other)
         .toList();
@@ -1207,38 +1211,46 @@ class _Storages extends StatelessWidget {
           )
         else if (storages.isEmpty && !w.restricted)
           Text(l.frStoragesNone),
-        for (final c in storages)
-          ListTile(
-            key: ValueKey('fr-ch-${c.chatId}'),
-            title: Text(c.title),
-            subtitle: Text(
-              c.kind == StorageChannelKind.storage
-                  ? l.frStorageFound
-                  : l.frStorageUnfinished,
-            ),
-            trailing: Wrap(
-              spacing: 8,
-              children: [
-                if (c.kind == StorageChannelKind.unfinished && c.isOwner)
-                  TextButton(
-                    onPressed: w.busy ? null : () => _delete(context, c),
-                    child: Text(l.frDelete),
-                  ),
-                FilledButton.tonal(
-                  onPressed: w.busy
-                      ? null
-                      : () => c.kind == StorageChannelKind.storage
-                            ? w.connect(c)
-                            : w.useChannel(c),
-                  child: Text(
-                    c.kind == StorageChannelKind.storage
-                        ? l.frConnect
-                        : l.frFinish,
-                  ),
-                ),
-              ],
-            ),
+        if (found.length > 1)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(l.frChooseHint),
           ),
+        // Found storages: checked, all by default; each becomes a profile
+        // of its own (4d-2).
+        for (final c in found)
+          CheckboxListTile(
+            key: ValueKey('fr-ch-${c.chatId}'),
+            value: w.chosen.contains(c.chatId),
+            onChanged: w.busy ? null : (_) => w.toggle(c),
+            title: Text(c.title),
+            subtitle: Text(l.frStorageFound),
+          ),
+        for (final c in storages)
+          if (c.kind != StorageChannelKind.storage)
+            ListTile(
+              key: ValueKey('fr-ch-${c.chatId}'),
+              title: Text(c.title),
+              subtitle: Text(
+                c.kind == StorageChannelKind.storage
+                    ? l.frStorageFound
+                    : l.frStorageUnfinished,
+              ),
+              trailing: Wrap(
+                spacing: 8,
+                children: [
+                  if (c.kind == StorageChannelKind.unfinished && c.isOwner)
+                    TextButton(
+                      onPressed: w.busy ? null : () => _delete(context, c),
+                      child: Text(l.frDelete),
+                    ),
+                  FilledButton.tonal(
+                    onPressed: w.busy ? null : () => w.useChannel(c),
+                    child: Text(l.frFinish),
+                  ),
+                ],
+              ),
+            ),
         if (w.restricted) ...[
           const SizedBox(height: 16),
           Text(l.frRestrictedText),
@@ -1265,6 +1277,20 @@ class _Storages extends StatelessWidget {
             child: TextButton(
               onPressed: w.busy ? null : w.findStorages,
               child: Text(l.frRefresh),
+            ),
+          ),
+        ] else if (found.isNotEmpty) ...[
+          _next(
+            l.frConnectChosen(picked),
+            w.busy || picked == 0 ? null : w.connectChosen,
+            key: const ValueKey('fr-connect'),
+          ),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton(
+              key: const ValueKey('fr-create'),
+              onPressed: w.busy ? null : w.createNew,
+              child: Text(l.frCreateNew),
             ),
           ),
         ] else
@@ -1770,6 +1796,18 @@ class _UnlockState extends State<_Unlock> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _title(context, l.frUnlockTitle),
+        if (widget.w.target case final t? when widget.w.queueTotal > 1)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(
+              l.frUnlockWhich(
+                t.title,
+                widget.w.queuePlace,
+                widget.w.queueTotal,
+              ),
+              key: const ValueKey('fr-unlock-which'),
+            ),
+          ),
         SegmentedButton<bool>(
           segments: [
             ButtonSegment(value: false, label: Text(l.frPassword)),
@@ -1823,23 +1861,44 @@ class _UnlockState extends State<_Unlock> {
             ),
           ),
         _next(l.frConnect, widget.w.busy ? null : _go),
+        // Each of several storages can wait (requirements 8.4, 4d-2).
+        if (widget.w.queueTotal > 1)
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton(
+              key: const ValueKey('fr-later'),
+              onPressed: widget.w.busy
+                  ? null
+                  : () {
+                      _field.clear();
+                      widget.w.later();
+                    },
+              child: Text(l.frConnectLater),
+            ),
+          ),
       ],
     );
   }
 }
 
 class _Working extends StatelessWidget {
-  const _Working();
+  const _Working(this.w);
+  final FirstRun w;
 
   @override
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
+    final t = w.target;
     return Column(
       children: [
         const SizedBox(height: 48),
         const CircularProgressIndicator(),
         const SizedBox(height: 16),
-        Text(l.frWorking),
+        Text(
+          t != null && w.queueTotal > 1
+              ? l.frConnectingOne(t.title)
+              : l.frWorking,
+        ),
       ],
     );
   }
@@ -2005,6 +2064,25 @@ class _Ready extends ConsumerWidget {
           Text(l.frReadyBackup),
         const SizedBox(height: 8),
         if (w.createdHere) row(l.frDoneKeys, done: true),
+        // Several storages (4d-2): each connected one, each put off with
+        // a clock, like the mirror.
+        if (w.connected.length + w.deferred.length + w.failed.length > 1) ...[
+          for (final c in w.connected)
+            row(l.frDoneStorage(c.title), done: true),
+          for (final c in w.deferred)
+            row(l.frDoneStorage(c.title), done: false),
+          for (final c in w.failed)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.schedule, color: s.onSurfaceVariant),
+              title: Text(l.frDoneFailed(c.title)),
+            ),
+          if (w.deferred.isNotEmpty || w.failed.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(l.frLaterHint, key: const ValueKey('fr-later-hint')),
+            ),
+        ],
         row(l.frDoneLock, done: lockOn),
         if (w.askBackup) row(l.frDoneBackup, done: w.backupOn == true),
         row(l.frDoneMirror, done: w.mirrorOn == true),

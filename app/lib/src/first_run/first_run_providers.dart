@@ -65,8 +65,14 @@ final firstRunProvider = FutureProvider.autoDispose<FirstRun>((ref) async {
     keysService: ref.watch(firstRunKeysServiceProvider),
     askBackup: !ref.read(platformProvider).isDesktop,
     desktop: ref.read(platformProvider).isDesktop,
-    finish: (record, storage, {required newStorage}) =>
-        openNewProfile(ref, record, storage, newStorage: newStorage),
+    finish: (record, storage, {required newStorage, makeCurrent = true}) =>
+        openNewProfile(
+          ref,
+          record,
+          storage,
+          newStorage: newStorage,
+          makeCurrent: makeCurrent,
+        ),
   );
   // An unfinished profile is removed; a written one only loses the
   // wizard's session (FirstRun.abandon).
@@ -87,6 +93,7 @@ Future<void> openNewProfile(
   ProfileRecord record,
   OpenedStorage storage, {
   required bool newStorage,
+  bool makeCurrent = true,
 }) async {
   ref.read(pendingLoginKeysProvider)[record.id] = AcceptedKeys(
     hash: storage.keysHash,
@@ -95,7 +102,9 @@ Future<void> openNewProfile(
   if (newStorage) ref.read(newStorageIdsProvider).add(record.id);
   final profiles = ref.read(profilesProvider.notifier);
   await profiles.put(record);
-  // One added later becomes the current one too (the first one already is).
+  // One added later becomes the current one too (the first one already
+  // is); further storages of the same run are only listed (4d-2).
+  if (!makeCurrent) return;
   final list = await ref.read(profilesProvider.future);
   if (list.defaultId != record.id) await profiles.setDefault(record.id);
 }

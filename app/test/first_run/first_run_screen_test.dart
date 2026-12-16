@@ -760,15 +760,17 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 100));
     }
-    await tapIt(
-      find
-          .descendant(
-            of: find.byKey(const ValueKey('fr-ch--400')),
-            matching: find.byType(FilledButton),
-          )
-          .last,
+    // Checked already: one storage, one button.
+    expect(
+      tester
+          .widget<CheckboxListTile>(find.byKey(const ValueKey('fr-ch--400')))
+          .value,
+      isTrue,
     );
+    await tapIt(find.byKey(const ValueKey('fr-connect')));
     expect(find.text(l.frUnlockTitle), findsOneWidget);
+    // One storage: nothing to put off.
+    expect(find.byKey(const ValueKey('fr-later')), findsNothing);
     await tester.tap(find.text(l.frKeyWords).first);
     await tester.pumpAndSettle();
     final field = find.byKey(const ValueKey('fr-unlock'));
@@ -826,6 +828,98 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('fr-suggest-abandon')));
     await tester.pump();
     expect(tester.widget<TextField>(field).controller!.text, 'abandon ');
+  });
+
+  testWidgets('4d-2: several storages: all checked, a password for each '
+      'with «N из M» and «Подключить позже»; the final screen shows the one '
+      'put off with a clock', (tester) async {
+    final (:tg, :opener, :profiles) = await startWizard(tester);
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    await tester.runAsync(() async {
+      for (final id in [-401, -402]) {
+        final ch = tg.channels[id] = InMemoryChannelBackend(chatId: id);
+        final made = await createStorage(
+          crypto: crypto,
+          channel: ch,
+          password: Uint8List.fromList(utf8.encode('password of $id!')),
+          keysService: KeysService(
+            crypto,
+            opsLimit: KeysFormat.minOpsLimit,
+            memLimitKiB: KeysFormat.minMemLimitKiB,
+          ),
+        );
+        made.recoveryKey?.dispose();
+        made.keys.dispose();
+      }
+    });
+    tg.found = [
+      for (final (id, t) in [(-401, 'Личное'), (-402, 'Работа')])
+        FoundChannel(
+          chatId: id,
+          title: t,
+          kind: StorageChannelKind.storage,
+          isOwner: true,
+          check: const ChannelCheck(),
+        ),
+    ];
+    Future<void> tapIt(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(f);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> waitFor(Finder f) async {
+      for (var i = 0; i < 100 && f.evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(f, findsOneWidget);
+    }
+
+    await tapIt(find.byKey(const ValueKey('fr-next')));
+    await tapIt(find.byKey(const ValueKey('fr-method-phone')));
+    await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
+    await tester.pump();
+    await tapIt(find.byKey(const ValueKey('fr-next')));
+    await tester.runAsync(() async {
+      await tester.enterText(find.byKey(const ValueKey('fr-field')), '22222');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await waitFor(find.byKey(const ValueKey('fr-connect')));
+    bool checked(int id) => tester
+        .widget<CheckboxListTile>(find.byKey(ValueKey('fr-ch-$id')))
+        .value!;
+    expect((checked(-401), checked(-402)), (true, true));
+    expect(find.text(l.frConnectChosen(2)), findsOneWidget);
+    expect(find.text(l.frChooseHint), findsOneWidget);
+    await tapIt(find.byKey(const ValueKey('fr-ch--402')));
+    expect(find.text(l.frConnectChosen(1)), findsOneWidget);
+    await tapIt(find.byKey(const ValueKey('fr-ch--402')));
+    await tapIt(find.byKey(const ValueKey('fr-connect')));
+    expect(find.text(l.frUnlockWhich('Личное', 1, 2)), findsOneWidget);
+    await tapIt(find.byKey(const ValueKey('fr-later')));
+    expect(find.text(l.frUnlockWhich('Работа', 2, 2)), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('fr-unlock')),
+      'password of -402!',
+    );
+    // «Работаю…» spins: no settling until the storage is open.
+    await tester.tap(find.byKey(const ValueKey('fr-next')));
+    await waitFor(find.text(l.frSecurityTitle));
+    await tester.pumpAndSettle();
+    expect((await profiles.read()).profiles.single.name, 'Работа');
+    await tapIt(find.byKey(const ValueKey('fr-finish-later')));
+    await tapIt(find.byKey(const ValueKey('fr-later-yes')));
+    await waitFor(find.byKey(const ValueKey('fr-ready')));
+    expect(find.text(l.frDoneStorage('Работа')), findsOneWidget);
+    expect(find.text(l.frDoneLater(l.frDoneStorage('Личное'))), findsOneWidget);
+    expect(find.byKey(const ValueKey('fr-later-hint')), findsOneWidget);
   });
 
   testWidgets('while the wizard is open, settings and «О программе» lead '

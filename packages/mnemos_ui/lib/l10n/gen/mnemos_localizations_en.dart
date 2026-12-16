@@ -2438,4 +2438,46 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get pfSwitch => 'Switch';
+
+  @override
+  String frConnectChosen(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Connect $count storages',
+      one: 'Connect $count storage',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get frChooseHint =>
+      'All found storages are checked. Each becomes a profile of its own; the password is asked for each in turn.';
+
+  @override
+  String frUnlockWhich(String title, int place, int total) {
+    return '“$title” — $place of $total';
+  }
+
+  @override
+  String frDoneStorage(String title) {
+    return '“$title”';
+  }
+
+  @override
+  String frDoneFailed(String title) {
+    return '“$title” — could not log in for it, connect it later';
+  }
+
+  @override
+  String get frLaterHint =>
+      'Storages put off are connected later: profile avatar → “Add a profile”.';
+
+  @override
+  String frConnectingOne(String title) {
+    return 'Connecting “$title”…';
+  }
+
+  @override
+  String get frConnectLater => 'Connect later';
 }
