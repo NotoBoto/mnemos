@@ -4601,6 +4601,102 @@ abstract class MnemosL10n {
   /// **'В строгом режиме главный ключ не сменить: новый ключ хранился бы на устройстве, пока смена не решится. Выключите строгий режим в «Замке приложения», смените ключ и включите снова.'**
   String get secRotateStrict;
 
+  /// No description provided for @pfLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Замок профиля'**
+  String get pfLock;
+
+  /// No description provided for @pfLockOffText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выключен. Профиль открывается вместе с приложением.'**
+  String get pfLockOffText;
+
+  /// No description provided for @pfLockOnPin.
+  ///
+  /// In ru, this message translates to:
+  /// **'Включён: PIN-код профиля'**
+  String get pfLockOnPin;
+
+  /// No description provided for @pfLockOnPassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Включён: пароль профиля'**
+  String get pfLockOnPassword;
+
+  /// No description provided for @pfLockStrict.
+  ///
+  /// In ru, this message translates to:
+  /// **'В строгом режиме профиль и так открывается паролем хранилища.'**
+  String get pfLockStrict;
+
+  /// No description provided for @pfLockChoose.
+  ///
+  /// In ru, this message translates to:
+  /// **'Чем закрыть профиль «{name}»?'**
+  String pfLockChoose(String name);
+
+  /// No description provided for @pfLockText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Спрашивается при переключении на профиль, при запуске и после блокировки приложения. Ключи остаются на устройстве, фоновый бэкап работает. Неверные попытки считаются вместе с замком приложения.'**
+  String get pfLockText;
+
+  /// No description provided for @pfLockSetPassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Задать пароль профиля'**
+  String get pfLockSetPassword;
+
+  /// No description provided for @pfLockPinField.
+  ///
+  /// In ru, this message translates to:
+  /// **'PIN-код профиля'**
+  String get pfLockPinField;
+
+  /// No description provided for @pfLockPasswordField.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль профиля'**
+  String get pfLockPasswordField;
+
+  /// No description provided for @pfLockScreenText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Профиль закрыт своим замком. Введите его PIN-код или пароль.'**
+  String get pfLockScreenText;
+
+  /// No description provided for @pfLockForgotText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Введите пароль хранилища этого профиля: замок профиля снимется, новый можно задать в «Замке приложения».'**
+  String get pfLockForgotText;
+
+  /// No description provided for @pfLockUseOwn.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ввести PIN-код или пароль профиля'**
+  String get pfLockUseOwn;
+
+  /// No description provided for @pfLockOffTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выключить замок профиля?'**
+  String get pfLockOffTitle;
+
+  /// No description provided for @pfLockOff.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выключить'**
+  String get pfLockOff;
+
+  /// No description provided for @pfLockFailed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не получилось сохранить замок профиля. Повторите.'**
+  String get pfLockFailed;
+
   /// No description provided for @frSuggestedHint.
   ///
   /// In ru, this message translates to:
