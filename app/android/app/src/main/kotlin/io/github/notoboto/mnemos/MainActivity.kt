@@ -1,10 +1,13 @@
 package io.github.notoboto.mnemos
 
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
+import android.os.PersistableBundle
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -57,6 +60,25 @@ class MainActivity : FlutterFragmentActivity() {
                         setRecentsScreenshotEnabled(call.arguments != true)
                     }
                     result.success(null)
+                } else if (call.method == "copySecret") {
+                    // The recovery key (requirements 8.4): marked sensitive
+                    // on Android 13+, so the system shows no preview of it.
+                    val clip = ClipData.newPlainText("", call.arguments as String)
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        clip.description.extras = PersistableBundle().apply {
+                            putBoolean("android.content.extra.IS_SENSITIVE", true)
+                        }
+                    }
+                    clipboard().setPrimaryClip(clip)
+                    result.success(true)
+                } else if (call.method == "clearClipboard") {
+                    val cb = clipboard()
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        cb.clearPrimaryClip()
+                    } else {
+                        cb.setPrimaryClip(ClipData.newPlainText("", ""))
+                    }
+                    result.success(null)
                 } else {
                     result.notImplemented()
                 }
@@ -65,6 +87,9 @@ class MainActivity : FlutterFragmentActivity() {
         // run time; it is a protected system broadcast.
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
     }
+
+    private fun clipboard() =
+        getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         try {

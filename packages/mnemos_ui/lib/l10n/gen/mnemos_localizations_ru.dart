@@ -1623,7 +1623,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frKeyText =>
-      'Если забудете пароль, открыть хранилище можно только этими 24 словами. Запишите их на бумаге или сохраните в надёжном месте. Больше они показаны не будут.';
+      'Если забудете пароль, открыть хранилище можно только этими 24 словами. Запишите их на бумаге или сохраните в надёжном месте. После создания хранилища ключ больше не покажется.';
 
   @override
   String get frKeyQrLabel => 'QR-код ключа восстановления';
@@ -2214,4 +2214,26 @@ class MnemosL10nRu extends MnemosL10n {
   @override
   String get frEndedText =>
       'Вход этого устройства завершён в Telegram — например, в «Настройки → Устройства». Хранилище не создано; начните вход заново.';
+
+  @override
+  String get frKeyCopied => 'Ключ скопирован. Буфер очистится через 5 минут.';
+
+  @override
+  String frWordsCount(int count) {
+    return 'Нужно 24 слова, а введено $count.';
+  }
+
+  @override
+  String frWordUnknown(int n, String word) {
+    return 'Слово № $n «$word» не из словаря ключа.';
+  }
+
+  @override
+  String frWordLooksLike(String word) {
+    return 'Похоже на $word';
+  }
+
+  @override
+  String get frWordsChecksum =>
+      'Все слова из словаря, но ключ не сходится. Проверьте порядок слов и что ни одно не пропущено и не заменено похожим.';
 }

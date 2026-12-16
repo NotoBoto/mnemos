@@ -1615,7 +1615,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get frKeyText =>
-      'If you forget the password, only these 24 words open the storage. Write them on paper or keep them somewhere safe. They are not shown again.';
+      'If you forget the password, only these 24 words open the storage. Write them on paper or keep them somewhere safe. Once the storage is made, the key is not shown again.';
 
   @override
   String get frKeyQrLabel => 'QR code of the recovery key';
@@ -2205,4 +2205,27 @@ class MnemosL10nEn extends MnemosL10n {
   @override
   String get frEndedText =>
       'This device\'s login was ended in Telegram, for example in «Settings → Devices». No storage was made; start the login again.';
+
+  @override
+  String get frKeyCopied =>
+      'Key copied. The clipboard is cleared in 5 minutes.';
+
+  @override
+  String frWordsCount(int count) {
+    return '24 words are needed; $count typed.';
+  }
+
+  @override
+  String frWordUnknown(int n, String word) {
+    return 'Word $n «$word» is not in the key\'s word list.';
+  }
+
+  @override
+  String frWordLooksLike(String word) {
+    return 'Looks like $word';
+  }
+
+  @override
+  String get frWordsChecksum =>
+      'Every word is in the list, but the key does not add up. Check the order and that no word is missing or swapped for a similar one.';
 }
