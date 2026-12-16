@@ -46,9 +46,15 @@ final class ProfileLocks extends ChangeNotifier {
   Future<LockKind?> load(String id) async {
     if (_kinds.containsKey(id)) return _kinds[id];
     final k = await vault.read(kindName(id));
-    final kind = k == null || k.isEmpty || k[0] >= LockKind.values.length
+    var kind = k == null || k.isEmpty || k[0] >= LockKind.values.length
         ? null
         : LockKind.values[k[0]];
+    // The kind lost but a hash there: still locked, as the app lock
+    // (fail closed; stage 3 review). The password field takes any text;
+    // the profile's storage password removes a forgotten lock.
+    if (kind == null && await vault.read(hashName(id)) != null) {
+      kind = LockKind.password;
+    }
     _kinds[id] = kind;
     return kind;
   }
