@@ -1059,6 +1059,36 @@ void main() {
       expect(use(-602).onPressed, isNull);
     });
 
+    testWidgets('account TTL: 365 days is not the longest, 730 is offered; '
+        'when Telegram keeps 365 the offer is not shown again', (tester) async {
+      final (:tg, :opener, :profiles) = await startWizard(tester);
+      tg
+        ..ttl = 365
+        ..lengthenTo = 365;
+      await login(tester);
+      final words = await toKey(tester);
+      await tapIt(tester, find.byKey(const ValueKey('fr-next')));
+      for (final k in const ['fr-w1', 'fr-w2']) {
+        final label = tester
+            .widget<TextField>(find.byKey(ValueKey(k)))
+            .decoration!
+            .labelText!;
+        await tester.enterText(
+          find.byKey(ValueKey(k)),
+          words[int.parse(RegExp(r'\d+').firstMatch(label)![0]!) - 1],
+        );
+      }
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('fr-next')));
+      await waitFor(tester, find.text(l.frSecurityTitle));
+      expect(find.text(l.frTtlText(365)), findsOneWidget);
+      expect(find.byKey(const ValueKey('fr-ttl')), findsOneWidget);
+      await tapIt(tester, find.byKey(const ValueKey('fr-ttl')));
+      expect(tg.ttl, 365);
+      expect(find.text(l.frTtlText(365)), findsOneWidget);
+      expect(find.byKey(const ValueKey('fr-ttl')), findsNothing);
+    });
+
     testWidgets('PC: «Сохранить в файл» writes the numbered words where the '
         'user chose; a failed write says so', (tester) async {
       final dir = Directory.systemTemp.createTempSync('mnemos_key_save');
