@@ -3332,7 +3332,7 @@ abstract class MnemosL10n {
   /// No description provided for @lkForgotText.
   ///
   /// In ru, this message translates to:
-  /// **'Введите пароль хранилища профиля «{name}». Замок выключится, и его можно будет задать заново в настройках.'**
+  /// **'Введите пароль хранилища профиля «{name}». Забытый PIN или пароль будет удалён, и вы сразу сможете задать новый.'**
   String lkForgotText(String name);
 
   /// No description provided for @lkStoragePassword.
@@ -3520,6 +3520,18 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Номер: {phone}. Если он неверный, закройте вход («✕») и начните заново.'**
   String frCodeSentTo(String phone);
+
+  /// No description provided for @lkResetDone.
+  ///
+  /// In ru, this message translates to:
+  /// **'Замок снят: забытый PIN или пароль удалён. Задайте новый, чтобы Mnemos снова был закрыт.'**
+  String get lkResetDone;
+
+  /// No description provided for @lkResetLater.
+  ///
+  /// In ru, this message translates to:
+  /// **'Позже, в настройках'**
+  String get lkResetLater;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

@@ -209,6 +209,17 @@ final class AppLock extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Set after «Забыли PIN?» took the lock off, until the user has set a
+  /// new PIN or password or said «Позже» ([resetSeen]): the app is not left
+  /// without a lock silently (live run 16.12.2026).
+  bool get reset => _reset;
+  bool _reset = false;
+
+  void resetSeen() {
+    _reset = false;
+    notifyListeners();
+  }
+
   /// Time left before the next try may be made.
   Duration get remainingPause {
     final c = _pauseClock;
@@ -312,6 +323,15 @@ final class AppLock extends ChangeNotifier {
       }
       if (!ok) return await _wrong();
       await _resetFailures();
+      // The forgotten PIN goes with the lock; a new one is offered.
+      for (final n in _names) {
+        await vault.delete(n);
+      }
+      _armedLimit = null;
+      _kind = null;
+      _pause = Duration.zero;
+      _pauseClock = null;
+      _reset = true;
       _locked = false;
       return const Unlocked();
     } finally {

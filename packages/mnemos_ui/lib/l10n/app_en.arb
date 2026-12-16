@@ -539,7 +539,7 @@
   "lkWiped": "After the wrong tries, the data on this device were wiped. The data in Telegram are intact: log in again with the storage password.",
   "lkForgot": "Forgot the PIN or password?",
   "lkForgotTitle": "Reset with the storage password",
-  "lkForgotText": "Enter the storage password of the profile «{name}». The lock turns off; set it again in the settings.",
+  "lkForgotText": "Enter the storage password of the profile «{name}». The forgotten PIN or password is removed, and you can set a new one at once.",
   "lkStoragePassword": "Storage password",
   "lkForgotWrong": "The storage password is wrong.",
   "lkForgotUnavailable": "The profile is not open yet: it needs a connection to Telegram. Try again a bit later.",
@@ -570,5 +570,7 @@
   "frProtectText": "A PIN or app password keeps Mnemos closed to anyone who picks up your unlocked phone or PC. Background backup keeps working. You can also do it later in the settings.",
   "frProtectSkip": "Skip",
   "lkSeconds": "{count} s",
-  "frCodeSentTo": "Number: {phone}. If it is wrong, close the login («✕») and start again."
+  "frCodeSentTo": "Number: {phone}. If it is wrong, close the login («✕») and start again.",
+  "lkResetDone": "The lock is off: the forgotten PIN or password is gone. Set a new one to keep Mnemos closed.",
+  "lkResetLater": "Later, in the settings"
 }

@@ -1788,7 +1788,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String lkForgotText(String name) {
-    return 'Введите пароль хранилища профиля «$name». Замок выключится, и его можно будет задать заново в настройках.';
+    return 'Введите пароль хранилища профиля «$name». Забытый PIN или пароль будет удалён, и вы сразу сможете задать новый.';
   }
 
   @override
@@ -1894,4 +1894,11 @@ class MnemosL10nRu extends MnemosL10n {
   String frCodeSentTo(String phone) {
     return 'Номер: $phone. Если он неверный, закройте вход («✕») и начните заново.';
   }
+
+  @override
+  String get lkResetDone =>
+      'Замок снят: забытый PIN или пароль удалён. Задайте новый, чтобы Mnemos снова был закрыт.';
+
+  @override
+  String get lkResetLater => 'Позже, в настройках';
 }

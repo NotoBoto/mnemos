@@ -12,12 +12,15 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 import '../core/core_providers.dart';
 import '../providers.dart';
 import 'app_lock.dart';
+import 'app_lock_screen.dart';
 import 'lock_providers.dart';
+import 'secret_screen.dart';
 
 /// Android: the screen went off (MainActivity's receiver).
 const screenChannel = MethodChannel('io.github.notoboto.mnemos/screen');
 
-/// Android: FLAG_SECURE (no screenshots, a blank app switcher picture).
+/// Android: FLAG_SECURE (no screenshots, a blank app switcher picture);
+/// Windows: the window left out of captures (setSecure only).
 const windowChannel = MethodChannel('io.github.notoboto.mnemos/window');
 
 /// The system «Назад» while locked: it must not reach the hidden app's
@@ -57,7 +60,6 @@ class LockGate extends ConsumerStatefulWidget {
 class _LockGateState extends ConsumerState<LockGate> {
   late final AppLifecycleListener _life;
   AppLock? _lock;
-  Object? _secure;
   Object? _recentsHidden;
 
   /// The app is leaving the screen while the lock is on: a plain cover is
@@ -73,6 +75,14 @@ class _LockGateState extends ConsumerState<LockGate> {
   @override
   void initState() {
     super.initState();
+    final platform = ref.read(platformProvider);
+    if (platform == UiPlatform.android || platform == UiPlatform.windows) {
+      SecureWindow.instance.sink = (on) => unawaited(
+        windowChannel
+            .invokeMethod<void>('setSecure', on)
+            .catchError((Object _) {}),
+      );
+    }
     _life = AppLifecycleListener(
       onInactive: () => _cover(true),
       onResume: () => _cover(false),
@@ -118,21 +128,11 @@ class _LockGateState extends ConsumerState<LockGate> {
   void dispose() {
     _life.dispose();
     screenChannel.setMethodCallHandler(null);
+    SecureWindow.instance.sink = null;
     if (LockBackGuard.instance.lock == _lock) {
       LockBackGuard.instance.lock = null;
     }
     super.dispose();
-  }
-
-  void _applySecure(bool on) {
-    if (_secure == on) return;
-    _secure = on;
-    if (ref.read(platformProvider) != UiPlatform.android) return;
-    unawaited(
-      windowChannel
-          .invokeMethod<void>('setSecure', on)
-          .catchError((Object _) {}),
-    );
   }
 
   @override
@@ -142,7 +142,11 @@ class _LockGateState extends ConsumerState<LockGate> {
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) {
-        _applySecure(store.value('secure_screen') == true);
+        // «Защита экрана» is a phone setting; screens with secrets are
+        // protected on every platform (secret_screen.dart).
+        SecureWindow.instance.setting =
+            ref.read(platformProvider) == UiPlatform.android &&
+            store.value('secure_screen') == true;
         return switch (async) {
           AsyncData(value: final lock) => _gate(store, lock),
           AsyncError() => _LockFailed(
@@ -180,7 +184,7 @@ class _LockGateState extends ConsumerState<LockGate> {
   }
 
   Widget _stack(AppLock lock) {
-    final cover = lock.locked || lock.wiped;
+    final cover = lock.locked || lock.wiped || lock.reset;
     return Stack(
       children: [
         Offstage(
@@ -215,11 +219,73 @@ class _LockGateState extends ConsumerState<LockGate> {
               onGenerateRoute: (_) => MaterialPageRoute<void>(
                 builder: (_) => lock.wiped
                     ? _WipedNotice(lock: lock)
-                    : LockScreen(lock: lock),
+                    : lock.reset
+                    ? _ResetNotice(lock: lock)
+                    : SecretScreen(child: LockScreen(lock: lock)),
               ),
             ),
           ),
       ],
+    );
+  }
+}
+
+/// After «Забыли PIN?»: the lock is off; a new PIN or password now, or
+/// later in the settings.
+class _ResetNotice extends StatelessWidget {
+  const _ResetNotice({required this.lock});
+  final AppLock lock;
+
+  Future<void> _set(BuildContext context, LockKind kind) async {
+    if (await setLockSecret(context, lock, kind)) lock.resetSeen();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    return Scaffold(
+      key: const ValueKey('lock-reset'),
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Icon(
+                    Icons.lock_open,
+                    size: 48,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  const SizedBox(height: 16),
+                  Text(l.lkResetDone, textAlign: TextAlign.center),
+                  const SizedBox(height: 24),
+                  FilledButton(
+                    key: const ValueKey('lock-reset-pin'),
+                    onPressed: () => _set(context, LockKind.pin),
+                    child: Text(l.alSetPin),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton(
+                    key: const ValueKey('lock-reset-password'),
+                    onPressed: () => _set(context, LockKind.password),
+                    child: Text(l.alSetPassword),
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton(
+                    key: const ValueKey('lock-reset-later'),
+                    onPressed: lock.resetSeen,
+                    child: Text(l.lkResetLater),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -442,11 +508,10 @@ class _LockScreenState extends ConsumerState<LockScreen> {
   }
 
   Future<void> _forgot(BuildContext context) async {
-    final ok = await showDialog<bool>(
+    await showDialog<bool>(
       context: context,
-      builder: (_) => _ForgotDialog(lock: lock),
+      builder: (_) => SecretScreen(child: _ForgotDialog(lock: lock)),
     );
-    if (ok == true && !lock.locked && lock.enabled) await lock.remove();
     if (mounted) setState(_startTick);
   }
 

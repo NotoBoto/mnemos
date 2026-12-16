@@ -12,6 +12,7 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 import '../providers.dart';
 import 'app_lock.dart';
 import 'lock_providers.dart';
+import 'secret_screen.dart';
 
 class AppLockScreen extends ConsumerWidget {
   const AppLockScreen({super.key});
@@ -111,7 +112,7 @@ Future<bool> setLockSecret(
 ) async {
   final secret = await showDialog<Uint8List>(
     context: context,
-    builder: (_) => NewSecretDialog(kind: kind),
+    builder: (_) => SecretScreen(child: NewSecretDialog(kind: kind)),
   );
   if (secret == null) return false;
   await lock.setSecret(kind, secret);
@@ -242,9 +243,11 @@ Future<void> editWipeSetting(BuildContext context) async {
   if (!context.mounted) return;
   final ok = await showDialog<bool>(
     context: context,
-    builder: (_) => _WipeConfirmDialog(
-      lock: lock,
-      attempts: store.value('wipe_attempts')! as int,
+    builder: (_) => SecretScreen(
+      child: _WipeConfirmDialog(
+        lock: lock,
+        attempts: store.value('wipe_attempts')! as int,
+      ),
     ),
   );
   if (ok != true) await store.set('wipe_after_failures', false);

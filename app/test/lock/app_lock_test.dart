@@ -278,6 +278,13 @@ void main() {
     );
     expect(lock.locked, isFalse);
     expect(lock.failures, 0);
+    expect(lock.enabled, isFalse, reason: 'the forgotten PIN is gone');
+    expect(lock.reset, isTrue, reason: 'a new PIN is offered');
+    final again = make();
+    await again.load();
+    expect(again.enabled, isFalse, reason: 'gone from the vault too');
+    lock.resetSeen();
+    expect(lock.reset, isFalse);
   });
 
   test(

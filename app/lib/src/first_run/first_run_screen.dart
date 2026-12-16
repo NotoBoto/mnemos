@@ -13,6 +13,7 @@ import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_tdlib/mnemos_tdlib.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
+import '../lock/secret_screen.dart';
 import '../providers.dart';
 import '../shell/destinations.dart';
 import '../lock/app_lock.dart' show LockKind;
@@ -67,13 +68,14 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
 
   Widget _step(BuildContext context, FirstRun w) => switch (w.stage) {
     FirstRunStage.welcome => _Welcome(w),
-    FirstRunStage.login => _Login(w),
+    // Screens with secrets: always out of captures (requirements 8.5).
+    FirstRunStage.login => SecretScreen(child: _Login(w)),
     FirstRunStage.security => _Security(w),
     FirstRunStage.storages => _Storages(w),
-    FirstRunStage.password => _Password(w),
-    FirstRunStage.recoveryKey => _RecoveryKey(w),
-    FirstRunStage.verifyKey => _VerifyKey(w),
-    FirstRunStage.unlock => _Unlock(w),
+    FirstRunStage.password => SecretScreen(child: _Password(w)),
+    FirstRunStage.recoveryKey => SecretScreen(child: _RecoveryKey(w)),
+    FirstRunStage.verifyKey => SecretScreen(child: _VerifyKey(w)),
+    FirstRunStage.unlock => SecretScreen(child: _Unlock(w)),
     FirstRunStage.working || FirstRunStage.done => const _Working(),
     FirstRunStage.backup => _Question(
       w,

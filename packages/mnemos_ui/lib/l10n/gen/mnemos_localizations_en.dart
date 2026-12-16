@@ -1781,7 +1781,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String lkForgotText(String name) {
-    return 'Enter the storage password of the profile «$name». The lock turns off; set it again in the settings.';
+    return 'Enter the storage password of the profile «$name». The forgotten PIN or password is removed, and you can set a new one at once.';
   }
 
   @override
@@ -1886,4 +1886,11 @@ class MnemosL10nEn extends MnemosL10n {
   String frCodeSentTo(String phone) {
     return 'Number: $phone. If it is wrong, close the login («✕») and start again.';
   }
+
+  @override
+  String get lkResetDone =>
+      'The lock is off: the forgotten PIN or password is gone. Set a new one to keep Mnemos closed.';
+
+  @override
+  String get lkResetLater => 'Later, in the settings';
 }

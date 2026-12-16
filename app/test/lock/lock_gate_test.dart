@@ -13,6 +13,7 @@ import 'package:mnemos/src/core/key_vault.dart';
 import 'package:mnemos/src/core/profiles.dart';
 import 'package:mnemos/src/lock/app_lock.dart';
 import 'package:mnemos/src/lock/lock_providers.dart';
+import 'package:mnemos/src/lock/lock_screen.dart';
 import 'package:mnemos/src/shell/shell.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
@@ -199,6 +200,66 @@ void main() {
     await settle(tester);
     expect(env.store.value('wipe_after_failures'), isFalse);
     expect(lockOf(tester).wipeArmed, isFalse);
+  });
+
+  testWidgets('screens with secrets keep the window out of captures, '
+      'whatever «Защита экрана» says; it is let go when they close', (
+    tester,
+  ) async {
+    final told = <bool>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      windowChannel,
+      (call) async {
+        if (call.method == 'setSecure') told.add(call.arguments as bool);
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        windowChannel,
+        null,
+      ),
+    );
+    await pump(tester, pin: '246810');
+    expect(find.byKey(const ValueKey('lock-screen')), findsOneWidget);
+    expect(told.last, isTrue, reason: 'the lock screen takes the PIN');
+    await tester.enterText(find.byKey(const ValueKey('lock-field')), '246810');
+    await tester.tap(find.byKey(const ValueKey('lock-unlock')));
+    await settle(tester);
+    expect(find.byType(AppShell), findsOneWidget);
+    expect(told.last, isFalse);
+  });
+
+  testWidgets('«Забыли PIN?» took the lock off: a new PIN is offered at once; '
+      '«Позже» opens the app without a lock', (tester) async {
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    await pump(tester, pin: '246810');
+    final lock = lockOf(tester);
+    await tester.runAsync(() => lock.unlockByStoragePassword(() async => true));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('lock-reset')), findsOneWidget);
+    expect(find.text(l.lkResetDone), findsOneWidget);
+    expect(find.byType(AppShell), findsNothing, reason: 'not yet');
+
+    await tester.tap(find.byKey(const ValueKey('lock-reset-pin')));
+    await settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('ns-a')), '135792');
+    await tester.enterText(find.byKey(const ValueKey('ns-b')), '135792');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('ns-ok')));
+    await settle(tester);
+    expect(lock.enabled, isTrue, reason: 'the new PIN');
+    expect(lock.reset, isFalse);
+    expect(find.byType(AppShell), findsOneWidget);
+
+    lock.lock();
+    await settle(tester);
+    await tester.runAsync(() => lock.unlockByStoragePassword(() async => true));
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('lock-reset-later')));
+    await settle(tester);
+    expect(lock.enabled, isFalse);
+    expect(find.byType(AppShell), findsOneWidget);
   });
 
   testWidgets('while locked: the system Back does not reach the hidden '
