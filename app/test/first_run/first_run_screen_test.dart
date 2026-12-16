@@ -487,6 +487,16 @@ void main() {
       final tg = await toLogin(tester);
       await tapKey(tester, 'fr-method-phone');
       expect(find.text(l.frCountryNone), findsOneWidget);
+      // A button for a screen reader (review).
+      expect(
+        find.ancestor(
+          of: find.byKey(const ValueKey('fr-country')),
+          matching: find.byWidgetPredicate(
+            (w) => w is Semantics && (w.properties.button ?? false),
+          ),
+        ),
+        findsWidgets,
+      );
       String field() => tester
           .widget<TextField>(find.byKey(const ValueKey('fr-field')))
           .controller!

@@ -34,6 +34,15 @@ void main() {
     expect(isos('49'), ['DE']);
     expect(isos(''), hasLength(countries.length));
     expect(isos('zzzz'), isEmpty);
+    expect(isos('+'), hasLength(countries.length));
+    expect(isos('(7)').take(1), ['RU']);
+    expect(isos('+7-').take(1), ['RU']);
+    expect(isos('aland', 'en'), contains('AX'));
+    // «о-в Мэн» sorts under «М», «Åland» under «A».
+    final ruNames = [for (final c in searchCountries('', 'ru')) c.nameRu];
+    expect(ruNames.indexOf('о-в Мэн'), lessThan(ruNames.indexOf('Нигер')));
+    final en = [for (final c in searchCountries('', 'en')) c.nameEn];
+    expect(en.indexOf('Åland Islands'), lessThan(en.indexOf('Belgium')));
     // Sorted by the name in the language asked.
     final ru = searchCountries('', 'ru');
     expect(ru.first.nameRu.compareTo(ru.last.nameRu), lessThan(0));
@@ -59,5 +68,12 @@ void main() {
     expect(withCountryCode('+380441234', de), '+49 441234');
     expect(withCountryCode('900 123', de), '+49 900 123');
     expect(withCountryCode('+', de), '+49 ');
+    expect(withCountryCode('+7(900)1', de), '+49 (900)1');
+    // An unknown code keeps its digits (review).
+    expect(withCountryCode('+99966 1234', de), '+49 99966 1234');
+    // The Russian trunk «8».
+    final ru = countries.firstWhere((c) => c.iso == 'RU');
+    expect(withCountryCode('8 900 123', ru), '+7 900 123');
+    expect(withCountryCode('8 495 123', de), '+49 8 495 123');
   });
 }

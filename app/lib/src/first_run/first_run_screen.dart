@@ -425,6 +425,7 @@ class _LoginState extends ConsumerState<_Login> {
   /// The country picked in the list; a shared code (+7) keeps it while the
   /// number still starts with that code.
   Country? _country;
+  final _countryFocus = FocusNode();
 
   Future<void> _pickCountry() async {
     final c = await showModalBottomSheet<Country>(
@@ -469,6 +470,7 @@ class _LoginState extends ConsumerState<_Login> {
   @override
   void dispose() {
     _tick?.cancel();
+    _countryFocus.dispose();
     _field.dispose();
     _focus.dispose();
     super.dispose();
@@ -570,17 +572,26 @@ class _LoginState extends ConsumerState<_Login> {
     final l = MnemosL10n.of(context);
     final lang = Localizations.localeOf(context).languageCode;
     final c = countryOfNumber(_field.text, preferred: _country);
-    return InkWell(
-      key: const ValueKey('fr-country'),
-      onTap: _busy ? null : _pickCountry,
-      child: InputDecorator(
-        decoration: InputDecoration(
-          labelText: l.frCountry,
-          suffixIcon: const Icon(Icons.arrow_drop_down),
-        ),
-        child: Text(
-          c == null ? l.frCountryNone : '${c.name(lang)}   +${c.code}',
-          overflow: TextOverflow.ellipsis,
+    return Semantics(
+      button: true,
+      child: InkWell(
+        key: const ValueKey('fr-country'),
+        focusNode: _countryFocus,
+        onTap: _busy ? null : _pickCountry,
+        child: ListenableBuilder(
+          listenable: _countryFocus,
+          builder: (context, _) => InputDecorator(
+            isFocused: _countryFocus.hasFocus,
+            decoration: InputDecoration(
+              enabled: !_busy,
+              labelText: l.frCountry,
+              suffixIcon: const Icon(Icons.arrow_drop_down),
+            ),
+            child: Text(
+              c == null ? l.frCountryNone : '${c.name(lang)}   +${c.code}',
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
         ),
       ),
     );
@@ -1933,40 +1944,44 @@ class _CountrySheetState extends State<_CountrySheet> {
     final l = MnemosL10n.of(context);
     final lang = Localizations.localeOf(context).languageCode;
     final found = searchCountries(_query, lang);
-    return SizedBox(
-      height: MediaQuery.sizeOf(context).height * 0.8,
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: TextField(
-              key: const ValueKey('fr-country-search'),
-              autofocus: true,
-              autocorrect: false,
-              decoration: InputDecoration(
-                labelText: l.frCountrySearch,
-                prefixIcon: const Icon(Icons.search),
+    // The keyboard of the search must not hide the list (review).
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.8,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: TextField(
+                key: const ValueKey('fr-country-search'),
+                autofocus: true,
+                autocorrect: false,
+                decoration: InputDecoration(
+                  labelText: l.frCountrySearch,
+                  prefixIcon: const Icon(Icons.search),
+                ),
+                onChanged: (v) => setState(() => _query = v),
               ),
-              onChanged: (v) => setState(() => _query = v),
             ),
-          ),
-          Expanded(
-            child: found.isEmpty
-                ? Center(child: Text(l.frCountryEmpty))
-                : ListView.builder(
-                    itemCount: found.length,
-                    itemBuilder: (context, i) {
-                      final c = found[i];
-                      return ListTile(
-                        key: ValueKey('fr-country-${c.iso}'),
-                        title: Text(c.name(lang)),
-                        trailing: Text('+${c.code}'),
-                        onTap: () => Navigator.pop(context, c),
-                      );
-                    },
-                  ),
-          ),
-        ],
+            Expanded(
+              child: found.isEmpty
+                  ? Center(child: Text(l.frCountryEmpty))
+                  : ListView.builder(
+                      itemCount: found.length,
+                      itemBuilder: (context, i) {
+                        final c = found[i];
+                        return ListTile(
+                          key: ValueKey('fr-country-${c.iso}'),
+                          title: Text(c.name(lang)),
+                          trailing: Text('+${c.code}'),
+                          onTap: () => Navigator.pop(context, c),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }

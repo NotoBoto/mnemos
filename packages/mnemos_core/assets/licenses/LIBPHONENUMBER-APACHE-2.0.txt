@@ -1,3 +1,8 @@
+libphonenumber metadata (resources/PhoneNumberMetadata.xml, v8.13.52)
+Copyright (C) 2009 The Libphonenumber Authors
+Mnemos ships only region codes and calling codes derived from it
+(packages/mnemos_core/lib/src/text/countries.g.dart).
+
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/

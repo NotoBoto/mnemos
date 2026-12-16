@@ -42,12 +42,25 @@ final class Country {
 /// All countries, in the generated order (by region code).
 const List<Country> countries = _countries;
 
-String _key(String s) => s.toLowerCase().replaceAll('ё', 'е');
+String _key(String s) => s
+    .toLowerCase()
+    .replaceAll('ё', 'е')
+    .replaceAllMapped(RegExp('[àáâãäå]'), (_) => 'a')
+    .replaceAllMapped(RegExp('[çč]'), (_) => 'c')
+    .replaceAllMapped(RegExp('[èéêë]'), (_) => 'e')
+    .replaceAllMapped(RegExp('[ìíîï]'), (_) => 'i')
+    .replaceAllMapped(RegExp('[òóôõö]'), (_) => 'o')
+    .replaceAllMapped(RegExp('[ùúûü]'), (_) => 'u');
+
+/// The sort key: «о-в Мэн» and «о-ва Кука» sort by the island's name.
+String _sortKey(String s) => _key(s).replaceFirst(RegExp(r'^о-ва? '), '');
 
 /// Countries sorted by their name in [languageCode].
 List<Country> countriesByName(String languageCode) => [...countries]
   ..sort(
-    (a, b) => _key(a.name(languageCode)).compareTo(_key(b.name(languageCode))),
+    (a, b) =>
+        _sortKey(a.name(languageCode))
+            .compareTo(_sortKey(b.name(languageCode))),
   );
 
 /// Countries whose name in either language, another name, region code or
@@ -57,7 +70,8 @@ List<Country> searchCountries(String query, String languageCode) {
   final all = countriesByName(languageCode);
   final q = _key(query.trim());
   if (q.isEmpty) return all;
-  final digits = q.replaceAll(RegExp(r'[\s+]'), '');
+  final digits = q.replaceAll(RegExp(r'[\s+\-()]'), '');
+  if (digits.isEmpty) return all; // «+» alone
   if (RegExp(r'^\d+$').hasMatch(digits)) {
     return [
       for (final c in all)
@@ -104,7 +118,9 @@ Country? countryOfNumber(String number, {Country? preferred}) {
 }
 
 /// [number] with its calling code replaced by [country]'s (`+7 ` for a
-/// field that is empty or has no code).
+/// field that is empty or has no code). The digits of an unknown code
+/// stay (they may be the number); a Russian or Kazakh trunk «8» before a
+/// number typed without «+» goes.
 String withCountryCode(String number, Country country) {
   final old = countryOfNumber(number);
   var rest = number.trimLeft();
@@ -118,7 +134,9 @@ String withCountryCode(String number, Country country) {
     }
     rest = rest.substring(i);
   } else if (rest.startsWith('+')) {
-    rest = '';
+    rest = rest.substring(1);
+  } else if (country.code == '7' && RegExp(r'^8[\s(-]*9').hasMatch(rest)) {
+    rest = rest.substring(1);
   }
   rest = rest.trimLeft();
   return '+${country.code} $rest';
