@@ -4600,6 +4600,12 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'В строгом режиме главный ключ не сменить: новый ключ хранился бы на устройстве, пока смена не решится. Выключите строгий режим в «Замке приложения», смените ключ и включите снова.'**
   String get secRotateStrict;
+
+  /// No description provided for @frSuggestedHint.
+  ///
+  /// In ru, this message translates to:
+  /// **'Мы предложили фразу. Запишите её или введите свой пароль.'**
+  String get frSuggestedHint;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

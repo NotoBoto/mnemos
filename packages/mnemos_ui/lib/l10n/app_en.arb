@@ -750,5 +750,6 @@
   "pfUnlockNetwork": "Could not open: Telegram must be reachable. Check the network and try again. This try was not counted.",
   "pfUnlocking": "Opening the profile",
   "pfStrictRotating": "Wait until the main key change is decided first.",
-  "secRotateStrict": "The main key cannot be changed in strict mode: the new key would be kept on the device until the change is decided. Turn strict mode off in App lock, change the key, then turn it on again."
+  "secRotateStrict": "The main key cannot be changed in strict mode: the new key would be kept on the device until the change is decided. Turn strict mode off in App lock, change the key, then turn it on again.",
+  "frSuggestedHint": "We suggested a phrase. Write it down or type your own password."
 }
