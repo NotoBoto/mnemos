@@ -1,5 +1,6 @@
 // A biometric key for tests: «encrypts» by XOR with a key it keeps, like
 // the Keystore key that only a finger opens.
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:mnemos/src/lock/biometric.dart';
@@ -13,6 +14,9 @@ final class FakeBio implements BiometricBackend {
   /// The key; null after [forget] or a new fingerprint.
   Uint8List? key;
   int prompts = 0;
+
+  /// While set, a prompt waits on it (a prompt the system never answers).
+  Completer<void>? hold;
   int forgotten = 0;
 
   @override
@@ -45,6 +49,7 @@ final class FakeBio implements BiometricBackend {
   Future<Uint8List> open(Uint8List iv, Uint8List ct, BioTexts texts) async {
     final k = key;
     if (k == null) throw const BioFailure(BioFailureKind.invalidated);
+    await hold?.future;
     final f = _answer();
     if (f != null) throw f;
     return _xor(ct, k);

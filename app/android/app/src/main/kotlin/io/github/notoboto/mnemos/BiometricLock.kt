@@ -9,6 +9,7 @@ import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.security.KeyStore
@@ -26,7 +27,8 @@ import javax.crypto.spec.GCMParameterSpec
  * Methods: status → "ready" | "none" (no class 3 biometrics enrolled) |
  * "unsupported" (no hardware); enroll(secret, title, cancel) → {iv, ct};
  * open(iv, ct, title, cancel) → secret; forget().
- * Errors: "cancel", "lockout", "invalidated", "unavailable", "failed".
+ * Errors: "cancel", "lockout", "invalidated", "unavailable", "notnow"
+ * (the activity is not in front; nothing was shown), "failed".
  */
 class BiometricLock(private val activity: FragmentActivity) :
     MethodChannel.MethodCallHandler {
@@ -53,10 +55,12 @@ class BiometricLock(private val activity: FragmentActivity) :
         }
     }
 
-    // Android 8.x shows its own fingerprint dialog that needs an AppCompat
-    // theme (and the appcompat library); biometrics starts at Android 9.
+    // Before Android 10 the library may show its own fingerprint dialog
+    // for a CryptoObject (Android 8.x always, some Android 9 phones), which
+    // needs an AppCompat theme; MainActivity has none. Biometrics starts at
+    // Android 10.
     private fun status(): String =
-        if (Build.VERSION.SDK_INT < 28) "unsupported"
+        if (Build.VERSION.SDK_INT < 29) "unsupported"
         else when (BiometricManager.from(activity).canAuthenticate(BIOMETRIC_STRONG)) {
             BiometricManager.BIOMETRIC_SUCCESS -> "ready"
             BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> "none"
@@ -97,6 +101,13 @@ class BiometricLock(private val activity: FragmentActivity) :
 
     private fun enroll(call: MethodCall, result: MethodChannel.Result) {
         val secret = call.argument<ByteArray>("secret")
+        // Before the key is replaced: a second call must not delete the
+        // key of a prompt that is up (review).
+        if (busy) {
+            secret?.fill(0)
+            result.error("failed", "busy", null)
+            return
+        }
         if (secret == null || status() != "ready") {
             result.error("unavailable", null, null)
             return
@@ -107,13 +118,12 @@ class BiometricLock(private val activity: FragmentActivity) :
             cipher.init(Cipher.ENCRYPT_MODE, newKey())
         } catch (e: Exception) {
             forget()
+            secret.fill(0)
             result.error("failed", e.javaClass.simpleName, null)
             return
         }
-        prompt(call, cipher, result) { c ->
-            val ct = c.doFinal(secret)
-            secret.fill(0)
-            mapOf("iv" to c.iv, "ct" to ct)
+        prompt(call, cipher, result, wipe = { secret.fill(0) }) { c ->
+            mapOf("iv" to c.iv, "ct" to c.doFinal(secret))
         }
     }
 
@@ -150,10 +160,22 @@ class BiometricLock(private val activity: FragmentActivity) :
         call: MethodCall,
         cipher: Cipher,
         result: MethodChannel.Result,
+        wipe: () -> Unit = {},
         use: (Cipher) -> Any,
     ) {
         if (busy) {
+            wipe()
             result.error("failed", "busy", null)
+            return
+        }
+        // A prompt asked while the activity is not in front (the screen
+        // just went off) is dropped by the library with no callback; answer
+        // at once so that nothing waits for it (review).
+        if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+            activity.supportFragmentManager.isStateSaved
+        ) {
+            wipe()
+            result.error("notnow", null, null)
             return
         }
         busy = true
@@ -162,6 +184,7 @@ class BiometricLock(private val activity: FragmentActivity) :
             if (answered) return
             answered = true
             busy = false
+            wipe()
             f()
         }
         val callback = object : BiometricPrompt.AuthenticationCallback() {
@@ -173,7 +196,11 @@ class BiometricLock(private val activity: FragmentActivity) :
                 }
                 try {
                     val out = use(c)
-                    answer { result.success(out) }
+                    answer {
+                        // The codec copies the bytes at once.
+                        result.success(out)
+                        if (out is ByteArray) out.fill(0)
+                    }
                 } catch (e: Exception) {
                     answer { result.error("failed", e.javaClass.simpleName, null) }
                 }

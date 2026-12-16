@@ -197,6 +197,10 @@ final class AppLock extends ChangeNotifier {
   bool get bioEnabled => _bioEnabled && _kind != null;
   bool _bioEnabled = false;
 
+  /// A biometric prompt is shown.
+  bool get bioPending => _bioPending;
+  bool _bioPending = false;
+
   /// Wiping after wrong tries was confirmed (see [wipeName]).
   bool get wipeArmed => _armedLimit != null;
 
@@ -287,21 +291,27 @@ final class AppLock extends ChangeNotifier {
       return false;
     }
     if (!await _matches(secret)) return false;
+    // A new key replaces the old one: the old sealed secret would not open.
+    if (_bioEnabled) await disableBio();
     final bioSecret = random(32);
     final salt = random(16);
+    final forHash = Uint8List.fromList(bioSecret);
+    final forKey = Uint8List.fromList(bioSecret);
+    Uint8List? hash;
     try {
-      final hash = await hasher.hash(Uint8List.fromList(bioSecret), salt);
-      final sealed = await b.enroll(Uint8List.fromList(bioSecret), texts);
+      hash = await hasher.hash(forHash, salt);
+      final sealed = await b.enroll(forKey, texts);
       await vault.write(bioIvName, sealed.iv);
       await vault.write(bioCtName, sealed.ct);
       await vault.write(bioSaltName, salt);
       await vault.write(bioHashName, hash);
-      hash.fillRange(0, hash.length, 0);
       _bioEnabled = true;
       notifyListeners();
       return true;
     } finally {
-      bioSecret.fillRange(0, bioSecret.length, 0);
+      for (final b in [bioSecret, forHash, forKey, ?hash]) {
+        b.fillRange(0, b.length, 0);
+      }
     }
   }
 
@@ -321,7 +331,7 @@ final class AppLock extends ChangeNotifier {
   Future<UnlockResult> unlockByBio(BioTexts texts) async {
     final b = bio;
     if (!_locked) return const Unlocked();
-    if (b == null || !bioEnabled || _checking) {
+    if (b == null || !bioEnabled || _checking || _bioPending) {
       throw const BioFailure(BioFailureKind.unavailable);
     }
     final iv = await vault.read(bioIvName);
@@ -332,18 +342,35 @@ final class AppLock extends ChangeNotifier {
       await disableBio();
       throw const BioFailure(BioFailureKind.invalidated);
     }
+    // While the prompt is up the PIN path stays open: a prompt the system
+    // never answers must not block it (review). Only the hash check below
+    // counts as «checking».
+    final Uint8List secret;
+    _bioPending = true;
+    notifyListeners();
+    try {
+      secret = await b.open(iv, ct, texts);
+    } on BioFailure catch (e) {
+      if (e.kind == BioFailureKind.invalidated) await disableBio();
+      rethrow;
+    } finally {
+      _bioPending = false;
+      notifyListeners();
+    }
+    if (!_locked) {
+      // The PIN opened it meanwhile.
+      secret.fillRange(0, secret.length, 0);
+      return const Unlocked();
+    }
     _checking = true;
     notifyListeners();
     try {
-      final Uint8List secret;
+      final Uint8List got;
       try {
-        secret = await b.open(iv, ct, texts);
-      } on BioFailure catch (e) {
-        if (e.kind == BioFailureKind.invalidated) await disableBio();
-        rethrow;
+        got = await hasher.hash(secret, salt);
+      } finally {
+        secret.fillRange(0, secret.length, 0);
       }
-      final got = await hasher.hash(secret, salt);
-      secret.fillRange(0, secret.length, 0);
       final ok = _equal(got, stored);
       got.fillRange(0, got.length, 0);
       if (!ok) {

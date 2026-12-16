@@ -13,7 +13,7 @@ enum BioStatus {
   /// The device can, but no fingerprint or face is enrolled.
   none,
 
-  /// No strong biometrics on this device (or Android before 9).
+  /// No strong biometrics on this device (or Android before 10).
   unsupported,
 }
 
@@ -30,6 +30,9 @@ enum BioFailureKind {
 
   /// The sensor cannot be used now.
   unavailable,
+
+  /// The app was not in front: no prompt was shown (ask again on resume).
+  notNow,
 
   failed,
 }
@@ -73,6 +76,7 @@ final class ChannelBiometric implements BiometricBackend {
         'lockout' => BioFailureKind.lockout,
         'invalidated' => BioFailureKind.invalidated,
         'unavailable' => BioFailureKind.unavailable,
+        'notnow' => BioFailureKind.notNow,
         _ => BioFailureKind.failed,
       });
 

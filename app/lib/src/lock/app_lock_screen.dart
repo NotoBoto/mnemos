@@ -129,7 +129,10 @@ Widget _bioTile(
     title: Text(l.alBio),
     subtitle: Text(why ?? l.alBioText),
     value: lock.bioEnabled,
-    onChanged: why != null || status == null
+    // Off is always allowed, even when the device lost its biometrics.
+    onChanged: lock.bioEnabled
+        ? (_) => lock.disableBio()
+        : why != null || status == null
         ? null
         : (on) async {
             if (!on) return lock.disableBio();
@@ -188,10 +191,12 @@ class _BioConfirmDialogState extends State<_BioConfirmDialog> {
     } on BioFailure catch (e) {
       if (!mounted) return;
       Navigator.pop(context, switch (e.kind) {
-        BioFailureKind.cancel => null,
+        BioFailureKind.cancel || BioFailureKind.notNow => null,
         BioFailureKind.lockout => l.lkBioLockout,
         _ => l.lkBioFailed,
       });
+    } on Object {
+      if (mounted) Navigator.pop(context, l.lkBioFailed);
     }
   }
 

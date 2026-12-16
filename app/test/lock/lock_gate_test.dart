@@ -296,6 +296,49 @@ void main() {
     expect(find.byType(AppShell), findsOneWidget);
   });
 
+  testWidgets('a lock while the app is away: the prompt waits for the '
+      'return; «not now» from the system asks again on the next return', (
+    tester,
+  ) async {
+    final bio = FakeBio();
+    await pump(tester, pin: '246810', bio: bio, bioOn: true);
+    await settle(tester);
+    expect(find.byType(AppShell), findsOneWidget);
+    final lock = lockOf(tester);
+    final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    lock.lock();
+    await settle(tester);
+    expect(bio.prompts, 1, reason: 'no prompt while away');
+    bio.next = BioFailureKind.notNow;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await settle(tester);
+    expect(bio.prompts, 2);
+    expect(lock.locked, isTrue);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await settle(tester);
+    expect(bio.prompts, 3);
+    expect(lock.locked, isFalse);
+  });
+
+  testWidgets('biometrics on but the device lost it: the switch still turns '
+      'it off', (tester) async {
+    final bio = FakeBio();
+    await pump(tester, pin: '246810', bio: bio, bioOn: true);
+    await settle(tester);
+    bio.state = BioStatus.none;
+    router(tester).go('/more/settings/app-lock');
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('al-bio')));
+    await settle(tester);
+    expect(lockOf(tester).bioEnabled, isFalse);
+  });
+
   testWidgets('a new fingerprint in the system: the lock screen says '
       'biometrics is off and asks the PIN', (tester) async {
     final l = await MnemosL10n.delegate.load(const Locale('ru'));

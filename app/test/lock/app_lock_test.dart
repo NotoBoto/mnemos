@@ -437,6 +437,40 @@ void main() {
       expect(await lock.unlock(_b('246810')), isA<Unlocked>());
     });
 
+    test('a prompt the system never answers does not block the PIN '
+        '(review)', () async {
+      final bio = FakeBio();
+      final lock = make(bio: bio);
+      await lock.load();
+      await lock.setSecret(LockKind.pin, _b('246810'));
+      await lock.enableBio(_b('246810'), texts);
+      lock.lock();
+      bio.hold = Completer();
+      final pending = lock.unlockByBio(texts);
+      await Future<void>.delayed(Duration.zero);
+      expect(lock.bioPending, isTrue);
+      expect(lock.checking, isFalse);
+      expect(await lock.unlock(_b('246810')), isA<Unlocked>());
+      bio.hold!.complete();
+      expect(await pending, isA<Unlocked>());
+      expect(lock.bioPending, isFalse);
+    });
+
+    test('turning biometrics on again replaces the old key and data', () async {
+      final bio = FakeBio();
+      final lock = make(bio: bio);
+      await lock.load();
+      await lock.setSecret(LockKind.pin, _b('246810'));
+      await lock.enableBio(_b('246810'), texts);
+      bio.next = BioFailureKind.cancel;
+      await expectLater(
+        lock.enableBio(_b('246810'), texts),
+        throwsA(isA<BioFailure>()),
+      );
+      expect(lock.bioEnabled, isFalse);
+      expect(vault.values.keys, isNot(contains(AppLock.bioCtName)));
+    });
+
     test('a key that opens to another secret does not unlock', () async {
       final bio = FakeBio();
       final lock = make(bio: bio);

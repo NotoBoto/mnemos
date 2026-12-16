@@ -362,6 +362,10 @@ class _LockScreenState extends ConsumerState<LockScreen> {
   final _focus = FocusNode();
   String? _error;
   Timer? _tick;
+  AppLifecycleListener? _life;
+
+  /// The one automatic prompt was shown.
+  bool _autoDone = false;
 
   AppLock get lock => widget.lock;
 
@@ -369,26 +373,39 @@ class _LockScreenState extends ConsumerState<LockScreen> {
   void initState() {
     super.initState();
     _startTick();
-    // One automatic prompt when the lock screen comes; after «Отмена» or
-    // an error the PIN is asked, and the prompt only comes back by the
-    // button (no prompt in a loop).
-    if (lock.bioEnabled) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _bio();
-      });
-    }
+    // One automatic prompt per lock screen, when the app is in front (the
+    // lock often comes as the screen goes off: the prompt then waits for
+    // the return). After «Отмена» or an error the PIN is asked, and the
+    // prompt only comes back by the button (no prompt in a loop).
+    _life = AppLifecycleListener(onResume: _auto);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _auto());
+  }
+
+  void _auto() {
+    if (!mounted || _autoDone || !lock.bioEnabled || !lock.locked) return;
+    // Null: not reported yet (the native side refuses with «not now»
+    // anyway if the app is not in front).
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state != null && state != AppLifecycleState.resumed) return;
+    _autoDone = true;
+    _bio();
   }
 
   Future<void> _bio() async {
     final l = MnemosL10n.of(context);
-    if (!lock.bioEnabled || lock.checking) return;
+    if (!lock.bioEnabled || lock.checking || lock.bioPending) return;
     try {
       await lock.unlockByBio((title: l.lkBioPrompt, cancel: l.lkBioUsePin));
     } on BioFailure catch (e) {
       if (!mounted) return;
+      // Nothing was shown: the next return to the app asks again.
+      if (e.kind == BioFailureKind.notNow) {
+        _autoDone = false;
+        return;
+      }
       setState(() {
         _error = switch (e.kind) {
-          BioFailureKind.cancel => _error,
+          BioFailureKind.cancel || BioFailureKind.notNow => _error,
           BioFailureKind.lockout => l.lkBioLockout,
           BioFailureKind.invalidated => l.lkBioInvalidated,
           BioFailureKind.unavailable || BioFailureKind.failed => l.lkBioFailed,
@@ -402,6 +419,7 @@ class _LockScreenState extends ConsumerState<LockScreen> {
 
   @override
   void dispose() {
+    _life?.dispose();
     _tick?.cancel();
     _field.clear();
     _field.dispose();
@@ -526,7 +544,7 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                     const SizedBox(height: 8),
                     OutlinedButton.icon(
                       key: const ValueKey('lock-bio'),
-                      onPressed: lock.checking ? null : _bio,
+                      onPressed: lock.checking || lock.bioPending ? null : _bio,
                       icon: const Icon(Icons.fingerprint),
                       label: Text(l.lkBio),
                     ),
