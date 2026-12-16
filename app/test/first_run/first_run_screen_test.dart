@@ -14,6 +14,7 @@ import 'package:mnemos/src/core/profile_keys.dart';
 import 'package:mnemos/src/core/profile_opener.dart';
 import 'package:mnemos/src/core/profiles.dart';
 import 'package:mnemos/src/first_run/first_run_providers.dart';
+import 'package:mnemos/src/first_run/key_clipboard.dart';
 import 'package:mnemos/src/first_run/key_printer.dart';
 import 'package:mnemos/src/first_run/first_run_screen.dart';
 import 'package:mnemos/src/first_run/telegram_session.dart';
@@ -22,6 +23,7 @@ import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_tdlib/mnemos_tdlib.dart'
     show
         CodeDelivery,
+        FoundChannel,
         LoginEnded,
         LoginNeedsRegistration,
         LoginPassword,
@@ -79,6 +81,19 @@ typedef Wizard = ({
 /// Pages sent to print, as text.
 final printed = <String>[];
 
+/// The clipboard of the tests: what was copied as a secret.
+final class _Clip implements SecretClipboard {
+  final secret = <String>[];
+  @override
+  Future<void> copySecret(String text) async => secret.add(text);
+  @override
+  Future<String?> read() async => secret.isEmpty ? null : secret.last;
+  @override
+  Future<void> clear() async => secret.clear();
+}
+
+final clip = _Clip();
+
 class _FakePrinter implements KeyPrinter {
   @override
   Future<bool> print(Uint8List page) async {
@@ -105,6 +120,7 @@ Future<Wizard> startWizard(WidgetTester tester) async {
       telegramSessionsProvider.overrideWithValue(FakeSessions(tg)),
       supportDirProvider.overrideWithValue(support.path),
       keyPrinterProvider.overrideWithValue(_FakePrinter()),
+      keyClipboardProvider.overrideWithValue(KeyClipboard(clip)),
       cryptoProvider.overrideWith((ref) async => crypto),
       firstRunKeysServiceProvider.overrideWithValue(
         KeysService(
@@ -224,16 +240,23 @@ void main() {
     expect(find.text(l.frKeyTitle), findsOneWidget);
     expect(SecureWindow.instance.held, isTrue);
     expect(find.byType(QrView), findsOneWidget);
-    expect(find.byType(Chip), findsNWidgets(24));
-    final words = [
-      for (final c in tester.widgetList<Chip>(find.byType(Chip)))
-        ((c.label as Text).data!).split(' ').last,
-    ];
+    final words = tester
+        .widget<RecoveryWordsGrid>(find.byType(RecoveryWordsGrid))
+        .words;
+    expect(words, hasLength(24));
+    expect(find.text(words[23]), findsOneWidget);
+    // «Скопировать»: as a secret, with the 5-minute line (8.4).
+    clip.secret.clear();
+    await tap(const ValueKey('fr-key-copy'));
+    expect(clip.secret, [words.join(' ')]);
+    expect(find.text(l.frKeyCopied), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
     printed.clear();
     await tap(const ValueKey('fr-key-print'));
     expect(printed, hasLength(1), reason: 'the phone prints the key');
     for (final w in words) {
-      expect(printed.single, contains('<li>$w</li>'));
+      expect(printed.single, contains('<td>$w</td>'));
     }
     expect(find.byKey(const ValueKey('fr-key-save')), findsNothing);
     await tap(const ValueKey('fr-next'));
@@ -247,7 +270,27 @@ void main() {
       return words[n - 1];
     }
 
-    await type(const ValueKey('fr-w1'), wordFor(const ValueKey('fr-w1')));
+    // The fields keep the words out of the keyboard's dictionary.
+    final f1 = tester.widget<TextField>(find.byKey(const ValueKey('fr-w1')));
+    expect(
+      (f1.autocorrect, f1.enableSuggestions, f1.keyboardType),
+      (false, false, TextInputType.visiblePassword),
+    );
+    // Autocomplete: four letters name the word; a tap puts it in.
+    final first = wordFor(const ValueKey('fr-w1'));
+    if (first.length > 4) {
+      await type(const ValueKey('fr-w1'), first.substring(0, 4));
+      await tap(ValueKey('fr-suggest-$first'));
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('fr-w1')))
+            .controller!
+            .text,
+        first,
+      );
+    } else {
+      await type(const ValueKey('fr-w1'), first);
+    }
     await type(const ValueKey('fr-w2'), wordFor(const ValueKey('fr-w2')));
     await tester.tap(find.byKey(const ValueKey('fr-next')));
     // Real work (keys, the channel) under a spinner, then «Настройка».
@@ -563,6 +606,119 @@ void main() {
       expect(tg.loggedOut, isFalse, reason: 'nothing to log out');
       expect(find.text(l.frLoginHow), findsOneWidget);
     });
+  });
+
+  testWidgets('8.4: typing the key to connect: a paste from the printed '
+      'list is read, a wrong count, a word not in the list with «Похоже '
+      'на», a checksum; nothing is tried until the words add up', (
+    tester,
+  ) async {
+    final (:tg, :opener, :profiles) = await startWizard(tester);
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    tg.found = [
+      const FoundChannel(
+        chatId: -400,
+        title: 'Mnemos',
+        kind: StorageChannelKind.storage,
+        isOwner: true,
+        check: ChannelCheck(),
+      ),
+    ];
+    Future<void> tapIt(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(f);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pumpAndSettle();
+    }
+
+    await tapIt(find.byKey(const ValueKey('fr-next')));
+    await tapIt(find.byKey(const ValueKey('fr-method-phone')));
+    await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
+    await tester.pump();
+    await tapIt(find.byKey(const ValueKey('fr-next')));
+    await tester.runAsync(() async {
+      await tester.enterText(find.byKey(const ValueKey('fr-field')), '22222');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    for (
+      var i = 0;
+      i < 100 && find.byKey(const ValueKey('fr-ch--400')).evaluate().isEmpty;
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tapIt(
+      find
+          .descendant(
+            of: find.byKey(const ValueKey('fr-ch--400')),
+            matching: find.byType(FilledButton),
+          )
+          .last,
+    );
+    expect(find.text(l.frUnlockTitle), findsOneWidget);
+    await tester.tap(find.text(l.frKeyWords).first);
+    await tester.pumpAndSettle();
+    final field = find.byKey(const ValueKey('fr-unlock'));
+    expect(
+      tester.widget<TextField>(field).keyboardType,
+      TextInputType.visiblePassword,
+    );
+    Future<void> connectWith(String text) async {
+      await tester.enterText(field, text);
+      await tester.pump();
+      await tapIt(find.byKey(const ValueKey('fr-next')));
+    }
+
+    String problem() => tester
+        .widget<SeverityBanner>(find.byKey(const ValueKey('fr-words-problem')))
+        .text;
+
+    final rk = RecoveryKey.generate(crypto);
+    addTearDown(rk.dispose);
+    final words = rk.toWords();
+    await connectWith(words.sublist(1).join(' '));
+    expect(problem(), l.frWordsCount(23));
+    final typo = [...words]..[6] = 'abandn';
+    // As pasted from the printed page: numbers and line breaks.
+    await connectWith(
+      [for (var i = 0; i < 24; i++) '${i + 1}. ${typo[i]}'].join('\n'),
+    );
+    expect(problem(), l.frWordUnknown(7, 'abandn'));
+    await tester.tap(find.byKey(const ValueKey('fr-word-fix')));
+    await tester.pump();
+    expect(
+      normalizeRecoveryWords(
+        tester.widget<TextField>(field).controller!.text,
+      )[6],
+      'abandon',
+    );
+    // All words in the list, but out of order.
+    final swapped = [...words];
+    for (var i = 1; i < 24; i++) {
+      if (words[i] == words[0]) continue;
+      swapped
+        ..[0] = words[i]
+        ..[i] = words[0];
+      if (checkRecoveryWords(crypto, swapped) is RecoveryChecksum) break;
+      swapped
+        ..[0] = words[0]
+        ..[i] = words[i];
+    }
+    await connectWith(swapped.join(' '));
+    expect(problem(), l.frWordsChecksum);
+    // Autocomplete of the last word typed.
+    await tester.enterText(field, 'abando');
+    await tester.pump();
+    expect(find.byKey(const ValueKey('fr-suggest-abandon')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('fr-suggest-abandon')));
+    await tester.pump();
+    expect(tester.widget<TextField>(field).controller!.text, 'abandon ');
   });
 
   testWidgets('while the wizard is open, settings and «О программе» lead '

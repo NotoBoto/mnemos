@@ -3038,7 +3038,7 @@ abstract class MnemosL10n {
   /// No description provided for @frKeyText.
   ///
   /// In ru, this message translates to:
-  /// **'Если забудете пароль, открыть хранилище можно только этими 24 словами. Запишите их на бумаге или сохраните в надёжном месте. Больше они показаны не будут.'**
+  /// **'Если забудете пароль, открыть хранилище можно только этими 24 словами. Запишите их на бумаге или сохраните в надёжном месте. После создания хранилища ключ больше не покажется.'**
   String get frKeyText;
 
   /// No description provided for @frKeyQrLabel.
@@ -3128,7 +3128,7 @@ abstract class MnemosL10n {
   /// No description provided for @frWrongRecoveryKey.
   ///
   /// In ru, this message translates to:
-  /// **'Ключ не подходит. Проверьте слова.'**
+  /// **'Слова ключа верные, но это ключ другого хранилища.'**
   String get frWrongRecoveryKey;
 
   /// No description provided for @frWorking.
@@ -4048,6 +4048,36 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Вход этого устройства завершён в Telegram — например, в «Настройки → Устройства». Хранилище не создано; начните вход заново.'**
   String get frEndedText;
+
+  /// No description provided for @frKeyCopied.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ скопирован. Буфер очистится через 5 минут.'**
+  String get frKeyCopied;
+
+  /// No description provided for @frWordsCount.
+  ///
+  /// In ru, this message translates to:
+  /// **'Нужно 24 слова, а введено {count}.'**
+  String frWordsCount(int count);
+
+  /// No description provided for @frWordUnknown.
+  ///
+  /// In ru, this message translates to:
+  /// **'Слово № {n} «{word}» не из словаря ключа.'**
+  String frWordUnknown(int n, String word);
+
+  /// No description provided for @frWordLooksLike.
+  ///
+  /// In ru, this message translates to:
+  /// **'Похоже на {word}'**
+  String frWordLooksLike(String word);
+
+  /// No description provided for @frWordsChecksum.
+  ///
+  /// In ru, this message translates to:
+  /// **'Все слова из словаря, но ключ не сходится. Проверьте порядок слов и что ни одно не пропущено и не заменено похожим.'**
+  String get frWordsChecksum;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

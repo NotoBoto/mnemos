@@ -23,6 +23,7 @@ import '../lock/app_lock_screen.dart';
 import '../lock/lock_providers.dart';
 import 'first_run.dart';
 import 'first_run_providers.dart';
+import 'key_clipboard.dart';
 import 'key_printer.dart';
 import '../lock/outside_app.dart';
 
@@ -1317,14 +1318,7 @@ class _RecoveryKey extends ConsumerWidget {
         _title(context, l.frKeyTitle),
         Text(l.frKeyText),
         const SizedBox(height: 16),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (var i = 0; i < words.length; i++)
-              Chip(label: Text('${i + 1}. ${words[i]}')),
-          ],
-        ),
+        RecoveryWordsGrid(words: words),
         const SizedBox(height: 16),
         Center(
           child: QrView(data: w.recoveryText, semanticLabel: l.frKeyQrLabel),
@@ -1332,14 +1326,8 @@ class _RecoveryKey extends ConsumerWidget {
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,
+          runSpacing: 8,
           children: [
-            if (canSave)
-              OutlinedButton.icon(
-                key: const ValueKey('fr-key-save'),
-                icon: const Icon(Icons.save_alt),
-                label: Text(l.frKeySave),
-                onPressed: () => _save(context),
-              ),
             if (printer != null)
               OutlinedButton.icon(
                 key: const ValueKey('fr-key-print'),
@@ -1347,11 +1335,20 @@ class _RecoveryKey extends ConsumerWidget {
                 label: Text(l.frKeyPrint),
                 onPressed: () => _print(context, printer),
               ),
+            if (canSave)
+              OutlinedButton.icon(
+                key: const ValueKey('fr-key-save'),
+                icon: const Icon(Icons.save_alt),
+                label: Text(l.frKeySave),
+                onPressed: () => _save(context),
+              ),
+            // On the phone and the PC (owner's decision 16.12.2026): a
+            // secret copy, cleared after 5 minutes if still ours.
             OutlinedButton.icon(
+              key: const ValueKey('fr-key-copy'),
               icon: const Icon(Icons.copy),
               label: Text(l.frKeyCopy),
-              onPressed: () =>
-                  Clipboard.setData(ClipboardData(text: w.recoveryText)),
+              onPressed: () => _copy(context, ref),
             ),
           ],
         ),
@@ -1363,6 +1360,15 @@ class _RecoveryKey extends ConsumerWidget {
         _next(l.frKeyWritten, w.toVerify),
       ],
     );
+  }
+
+  Future<void> _copy(BuildContext context, WidgetRef ref) async {
+    final l = MnemosL10n.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    await ref
+        .read(keyClipboardProvider)
+        .copy(w.recoveryText, (b) => w.crypto.blake2b(Uint8List.fromList(b)));
+    messenger.showSnackBar(SnackBar(content: Text(l.frKeyCopied)));
   }
 
   Future<void> _print(BuildContext context, KeyPrinter printer) async {
@@ -1434,21 +1440,16 @@ class _VerifyKeyState extends State<_VerifyKey> {
       children: [
         _title(context, l.frVerifyTitle),
         Text(l.frVerifyText),
-        TextField(
-          key: const ValueKey('fr-w1'),
+        const SizedBox(height: 8),
+        _KeyWordField(
+          fieldKey: const ValueKey('fr-w1'),
           controller: _a,
-          autocorrect: false,
-          decoration: InputDecoration(
-            labelText: l.frWordNo(w.checkWords[0] + 1),
-          ),
+          label: l.frWordNo(w.checkWords[0] + 1),
         ),
-        TextField(
-          key: const ValueKey('fr-w2'),
+        _KeyWordField(
+          fieldKey: const ValueKey('fr-w2'),
           controller: _b,
-          autocorrect: false,
-          decoration: InputDecoration(
-            labelText: l.frWordNo(w.checkWords[1] + 1),
-          ),
+          label: l.frWordNo(w.checkWords[1] + 1),
         ),
         Align(
           alignment: AlignmentDirectional.centerStart,
@@ -1463,6 +1464,89 @@ class _VerifyKeyState extends State<_VerifyKey> {
   }
 }
 
+/// Keyboard settings of every key field (requirements 8.4): no
+/// autocorrection, no suggestions, a «password» keyboard, so that the
+/// words do not land in the keyboard's dictionary.
+const _keyKeyboard = TextInputType.visiblePassword;
+
+/// One word of the key: autocomplete from the BIP39 list after three
+/// letters (the first four letters name every word).
+class _KeyWordField extends StatelessWidget {
+  const _KeyWordField({
+    required this.fieldKey,
+    required this.controller,
+    required this.label,
+  });
+  final Key fieldKey;
+  final TextEditingController controller;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      TextField(
+        key: fieldKey,
+        controller: controller,
+        autocorrect: false,
+        enableSuggestions: false,
+        keyboardType: _keyKeyboard,
+        decoration: InputDecoration(labelText: label),
+      ),
+      _WordSuggestions(controller: controller, last: false),
+    ],
+  );
+}
+
+/// Words of the list that start as the word being typed (the whole field,
+/// or its [last] word); a tap puts the word in.
+class _WordSuggestions extends StatelessWidget {
+  const _WordSuggestions({required this.controller, required this.last});
+  final TextEditingController controller;
+  final bool last;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: controller,
+    builder: (context, v, _) {
+      final text = v.text;
+      final m = RegExp(r'([A-Za-z]+)$').firstMatch(last ? text : text.trim());
+      final typed = m?.group(1)?.toLowerCase() ?? '';
+      if (typed.length < 3 || (last && text.endsWith(' '))) {
+        return const SizedBox.shrink();
+      }
+      final found = completeRecoveryWord(typed);
+      if (found.isEmpty || (found.length == 1 && found.single == typed)) {
+        return const SizedBox.shrink();
+      }
+      return Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final word in found.take(4))
+              ActionChip(
+                key: ValueKey('fr-suggest-$word'),
+                label: Text(word),
+                onPressed: () {
+                  final start = text.length - m!.group(1)!.length;
+                  final next = last
+                      ? '${text.substring(0, start)}$word '
+                      : word;
+                  controller.value = TextEditingValue(
+                    text: next,
+                    selection: TextSelection.collapsed(offset: next.length),
+                  );
+                },
+              ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
 class _Unlock extends StatefulWidget {
   const _Unlock(this.w);
   final FirstRun w;
@@ -1475,6 +1559,25 @@ class _UnlockState extends State<_Unlock> {
   final _field = TextEditingController();
   bool _words = false;
 
+  /// What is wrong with the typed words, before any decryption
+  /// (requirements 8.4: «не из словаря» and «контрольная сумма» apart).
+  RecoveryWordsProblem? _wordsProblem;
+
+  @override
+  void initState() {
+    super.initState();
+    // Any change, a picked suggestion too, ends the old error (review of
+    // D5).
+    _field.addListener(() {
+      if (_wordsProblem != null && _field.text != _checked) {
+        setState(() => _wordsProblem = null);
+      }
+    });
+  }
+
+  /// The text [_wordsProblem] is about.
+  String? _checked;
+
   @override
   void dispose() {
     _field.dispose();
@@ -1484,22 +1587,40 @@ class _UnlockState extends State<_Unlock> {
   void _go() {
     final w = widget.w;
     final t = _field.text;
-    _field.clear();
     if (_words) {
-      w.unlock(
-        words: t
-            .split(RegExp(r'[\s,.;:0-9]+'))
-            .where((s) => s.isNotEmpty)
-            .toList(),
-      );
+      _checked = t;
+      // A paste from the printed list: numbers, dots and line breaks go.
+      final words = normalizeRecoveryWords(t);
+      final p = checkRecoveryWords(w.crypto, words);
+      setState(() => _wordsProblem = p);
+      if (p != null) return;
+      _field.clear();
+      w.unlock(words: words);
     } else {
+      _field.clear();
       w.unlock(password: Uint8List.fromList(utf8.encode(t)));
     }
+  }
+
+  /// «Похоже на …»: the word number [n] becomes [word].
+  void _replace(int n, String word) {
+    final words = normalizeRecoveryWords(_field.text);
+    if (n < 1 || n > words.length) return;
+    words[n - 1] = word;
+    final text = '${words.join(' ')} ';
+    setState(() {
+      _wordsProblem = null;
+      _field.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
+    final p = _wordsProblem;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1512,6 +1633,7 @@ class _UnlockState extends State<_Unlock> {
           selected: {_words},
           onSelectionChanged: (s) => setState(() {
             _words = s.single;
+            _wordsProblem = null;
             _field.clear();
           }),
         ),
@@ -1523,10 +1645,38 @@ class _UnlockState extends State<_Unlock> {
           minLines: _words ? 3 : 1,
           maxLines: _words ? 6 : 1,
           autocorrect: false,
+          enableSuggestions: false,
+          keyboardType: _words ? _keyKeyboard : null,
           decoration: InputDecoration(
             labelText: _words ? l.frKeyWordsHint : l.frPassword,
           ),
         ),
+        if (_words) _WordSuggestions(controller: _field, last: true),
+        if (p != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: SeverityBanner(
+              key: const ValueKey('fr-words-problem'),
+              severity: Severity.error,
+              text: switch (p) {
+                RecoveryWordCount(:final count) => l.frWordsCount(count),
+                RecoveryUnknownWord(:final number, :final word) =>
+                  l.frWordUnknown(number, word),
+                RecoveryChecksum() => l.frWordsChecksum,
+              },
+              actions: [
+                if (p case RecoveryUnknownWord(
+                  :final number,
+                  :final suggestion?,
+                ))
+                  TextButton(
+                    key: const ValueKey('fr-word-fix'),
+                    onPressed: () => _replace(number, suggestion),
+                    child: Text(l.frWordLooksLike(suggestion)),
+                  ),
+              ],
+            ),
+          ),
         _next(l.frConnect, widget.w.busy ? null : _go),
       ],
     );

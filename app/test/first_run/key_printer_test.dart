@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mnemos/src/first_run/key_printer.dart';
+import 'package:mnemos_core/mnemos_core.dart' show normalizeRecoveryWords;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -28,11 +29,23 @@ void main() {
     expect(page, contains('<h1>Ключ &lt;восстановления&gt;</h1>'));
     expect(page, contains('Храните &amp; в тайне'));
     var at = 0;
-    for (final w in words) {
-      final i = page.indexOf('<li>$w</li>', at);
-      expect(i, greaterThan(at), reason: w);
+    for (var n = 0; n < words.length; n++) {
+      final cell = '<td class="n">${n + 1}.</td><td>${words[n]}</td>';
+      final i = page.indexOf(cell, at);
+      expect(i, greaterThan(at), reason: words[n]);
       at = i;
     }
+    // Rows of three (requirements 8.4): 1 2 3, then 4.
+    final rows = RegExp('<tr>(.*?)</tr>').allMatches(page).toList();
+    expect(rows, hasLength(8));
+    expect(rows.first.group(1), contains('>word2<'));
+    expect(rows.first.group(1), isNot(contains('>word3<')));
+    // A paste of the printed list reads back as the words (8.4).
+    final text = page.replaceAll(RegExp('<[^>]+>'), ' ');
+    expect(
+      normalizeRecoveryWords(text.substring(text.indexOf('1.'))),
+      containsAllInOrder(['word', 'word']),
+    );
     expect(page, contains('<svg'));
     for (final bad in [
       '<script',

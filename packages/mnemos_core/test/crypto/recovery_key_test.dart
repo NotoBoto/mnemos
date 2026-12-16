@@ -113,6 +113,61 @@ void main() {
     });
   });
 
+  group('CRYPTO-4.2-a typing and pasting the key (requirements 8.4)', () {
+    test('a paste from the printed list reads as its words', () {
+      expect(
+        normalizeRecoveryWords('1. Abandon  2. ability\n3.able, 4) about;'),
+        ['abandon', 'ability', 'able', 'about'],
+      );
+      expect(normalizeRecoveryWords(' \n 12.\t'), isEmpty);
+      // The Russian layout: look-alike letters become Latin; another
+      // letter keeps the word whole («not in the list»).
+      expect(normalizeRecoveryWords('аbаndon оrbit'), ['abandon', 'orbit']);
+      expect(normalizeRecoveryWords('abжndon orbit'), ['abжndon', 'orbit']);
+    });
+
+    test('«Похоже на …» only for the one nearest word, 1–2 edits away', () {
+      expect(recoveryWordSuggestion('abandn'), 'abandon');
+      expect(recoveryWordSuggestion('orbt'), 'orbit');
+      expect(recoveryWordSuggestion('categry'), 'category');
+      expect(recoveryWordSuggestion('ABSTRAC'), 'abstract');
+      expect(recoveryWordSuggestion('zooo'), 'zoo');
+      // fat, fall and fatal are all one edit away: no guess.
+      expect(recoveryWordSuggestion('fatl'), isNull);
+      expect(recoveryWordSuggestion('qqqq'), isNull, reason: 'too far');
+      expect(recoveryWordSuggestion(''), isNull);
+      expect(recoveryWordSuggestion('orbit'), 'orbit');
+    });
+
+    test('«not in the list» and «checksum» are different problems', () {
+      final rk = RecoveryKey.generate(crypto);
+      addTearDown(rk.dispose);
+      final words = rk.toWords();
+      expect(checkRecoveryWords(crypto, words), isNull);
+      expect(
+        checkRecoveryWords(crypto, words.sublist(1)),
+        isA<RecoveryWordCount>().having((p) => p.count, 'count', 23),
+      );
+      final typo = [...words]..[6] = 'abandn';
+      expect(
+        checkRecoveryWords(crypto, typo),
+        isA<RecoveryUnknownWord>()
+            .having((p) => p.number, 'number', 7)
+            .having((p) => p.suggestion, 'suggestion', 'abandon'),
+      );
+      // Some swap of two different words breaks the checksum.
+      RecoveryWordsProblem? swapped;
+      for (var i = 1; i < 24 && swapped == null; i++) {
+        if (words[i] == words[0]) continue;
+        final w = [...words]
+          ..[0] = words[i]
+          ..[i] = words[0];
+        swapped = checkRecoveryWords(crypto, w);
+      }
+      expect(swapped, isA<RecoveryChecksum>());
+    });
+  });
+
   group('CRYPTO-4.2-c confirmation questions', () {
     test('two different word numbers in 1..24, ascending', () {
       final seen = <int>{};

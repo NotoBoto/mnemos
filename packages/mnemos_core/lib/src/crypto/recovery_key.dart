@@ -149,6 +149,130 @@ List<String> completeRecoveryWord(String prefix) {
   ];
 }
 
+/// Words of a typed or pasted key (requirements 8.4, CRYPTO-4.2-a): lower
+/// case; numbers, dots, commas, brackets and line breaks are dropped, so a
+/// key pasted from the printed list («1. abandon  2. ability…») reads as
+/// its words. Cyrillic letters that look Latin (a keyboard left on the
+/// Russian layout) become Latin; any other letter stays in its word, which
+/// is then «not in the list», not split in two (review of D5).
+List<String> normalizeRecoveryWords(String text) {
+  final t = text.toLowerCase().replaceAllMapped(
+    RegExp('[аеорсхук]'),
+    (m) => _latinTwins[m[0]]!,
+  );
+  return [
+    for (final w in t.split(RegExp(r'[\s\d.,;:!?()\[\]{}<>"«»/\\|_+=*#№-]+')))
+      if (w.isNotEmpty) w,
+  ];
+}
+
+const _latinTwins = {
+  'а': 'a',
+  'е': 'e',
+  'о': 'o',
+  'р': 'p',
+  'с': 'c',
+  'х': 'x',
+  'у': 'y',
+  'к': 'k',
+};
+
+/// «Похоже на …» (requirements 8.4): the one BIP39 word nearest to [word],
+/// when it is 1–2 edits away and no other word is as near; otherwise null
+/// («не из словаря»). A word of the list is its own answer.
+String? recoveryWordSuggestion(String word) {
+  final w = word.trim().toLowerCase();
+  if (w.isEmpty) return null;
+  if (bip39WordIndex(w) >= 0) return w;
+  String? best;
+  var bestDistance = 3;
+  var ties = 0;
+  for (final c in bip39English) {
+    if ((c.length - w.length).abs() > bestDistance) continue;
+    final d = _editDistance(w, c, bestDistance + 1);
+    if (d < bestDistance) {
+      best = c;
+      bestDistance = d;
+      ties = 1;
+    } else if (d == bestDistance) {
+      ties++;
+    }
+  }
+  return ties == 1 ? best : null;
+}
+
+/// Levenshtein distance, or [limit] when it is not smaller.
+int _editDistance(String a, String b, int limit) {
+  var prev = List<int>.generate(b.length + 1, (i) => i);
+  for (var i = 1; i <= a.length; i++) {
+    final cur = List<int>.filled(b.length + 1, 0)..[0] = i;
+    var rowMin = cur[0];
+    for (var j = 1; j <= b.length; j++) {
+      final cost = a.codeUnitAt(i - 1) == b.codeUnitAt(j - 1) ? 0 : 1;
+      final v = [
+        prev[j] + 1,
+        cur[j - 1] + 1,
+        prev[j - 1] + cost,
+      ].reduce((x, y) => x < y ? x : y);
+      cur[j] = v;
+      if (v < rowMin) rowMin = v;
+    }
+    if (rowMin >= limit) return limit;
+    prev = cur;
+  }
+  return prev[b.length] < limit ? prev[b.length] : limit;
+}
+
+/// What is wrong with typed words, before any decryption (requirements
+/// 8.4: «слово не из словаря» and «не сходится контрольная сумма» are
+/// different errors).
+sealed class RecoveryWordsProblem {
+  const RecoveryWordsProblem();
+}
+
+/// Not 24 words.
+final class RecoveryWordCount extends RecoveryWordsProblem {
+  const RecoveryWordCount(this.count);
+  final int count;
+}
+
+/// Word number [number] (1-based) is not in the list; [suggestion] per
+/// [recoveryWordSuggestion].
+final class RecoveryUnknownWord extends RecoveryWordsProblem {
+  const RecoveryUnknownWord(this.number, this.word, this.suggestion);
+  final int number;
+  final String word;
+  final String? suggestion;
+}
+
+/// Every word is in the list, but the checksum does not match: a word is
+/// wrong or out of place.
+final class RecoveryChecksum extends RecoveryWordsProblem {
+  const RecoveryChecksum();
+}
+
+/// Null when [words] make a key; else the first problem.
+RecoveryWordsProblem? checkRecoveryWords(
+  CryptoPrimitives crypto,
+  List<String> words,
+) {
+  if (words.length != recoveryWordCount) {
+    return RecoveryWordCount(words.length);
+  }
+  for (var i = 0; i < words.length; i++) {
+    final w = words[i].trim().toLowerCase();
+    if (bip39WordIndex(w) < 0) {
+      return RecoveryUnknownWord(i + 1, w, recoveryWordSuggestion(w));
+    }
+  }
+  try {
+    RecoveryKey.fromWords(crypto, words).dispose();
+    return null;
+  } on MalformedDataException {
+    return const RecoveryChecksum();
+  }
+}
+
 /// Two different random word numbers (1-based, ascending) to ask after the
 /// key is shown: «введите слово №7 и №18» (CRYPTO-4.2-c).
 (int, int) recoveryConfirmationQuestions(RandomSource random) {
