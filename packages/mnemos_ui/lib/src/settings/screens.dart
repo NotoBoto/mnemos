@@ -42,6 +42,10 @@ Iterable<SettingDef> visibleSettings(SettingsStore store, {bool? showSoon}) {
   );
 }
 
+/// Lower case, no-break spaces as plain ones (the strings use them for
+/// typography, requirements 8.1; people type plain spaces).
+String _norm(String s) => s.replaceAll('\u00a0', ' ').toLowerCase();
+
 /// Settings whose title or description contains [query] (case ignored).
 List<SettingDef> searchSettings(
   SettingsStore store,
@@ -49,12 +53,12 @@ List<SettingDef> searchSettings(
   String query, {
   bool? showSoon,
 }) {
-  final q = query.trim().toLowerCase();
+  final q = _norm(query.trim());
   if (q.isEmpty) return const [];
   return [
     for (final d in visibleSettings(store, showSoon: showSoon))
-      if (d.title(l).toLowerCase().contains(q) ||
-          (d.description?.call(l).toLowerCase().contains(q) ?? false))
+      if (_norm(d.title(l)).contains(q) ||
+          (d.description != null && _norm(d.description!(l)).contains(q)))
         d,
   ];
 }

@@ -36,7 +36,7 @@ final Map<String, _Open> _screens = {
   'appearance': (t) => _go(t, ['Ещё', 'Настройки', '#category-appearance']),
   'theme picker': (t) =>
       _go(t, ['Ещё', 'Настройки', '#category-appearance', '#setting-theme']),
-  'about': (t) => _go(t, ['Ещё', 'О программе']),
+  'about': (t) => _go(t, ['Ещё', 'О\u00a0программе']),
 };
 
 void main() {

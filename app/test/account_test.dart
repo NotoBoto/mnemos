@@ -84,7 +84,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('account-details')));
     await tester.pumpAndSettle();
     expect(find.textContaining('@SpamBot'), findsWidgets);
-    expect(find.textContaining('Раз в 6 часов'), findsOneWidget);
+    expect(find.textContaining('Раз в\u00a06\u00a0часов'), findsOneWidget);
     expect(find.text('Что работает'), findsOneWidget);
     expect(find.text('Что делать'), findsOneWidget);
 
@@ -212,7 +212,7 @@ void main() {
       await tester.pump();
       expect(copied, spamBotLink);
       expect(
-        find.text('Не удалось открыть ссылку — она скопирована'),
+        find.text('Не удалось открыть ссылку\u00a0— она скопирована'),
         findsOneWidget,
       );
     });

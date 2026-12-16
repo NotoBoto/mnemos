@@ -14,9 +14,9 @@ class MnemosL10nRu extends MnemosL10n {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count дней',
-      few: '$count дня',
-      one: '$count день',
+      other: '$count дней',
+      few: '$count дня',
+      one: '$count день',
     );
     return '$_temp0';
   }
@@ -26,9 +26,9 @@ class MnemosL10nRu extends MnemosL10n {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count часов',
-      few: '$count часа',
-      one: '$count час',
+      other: '$count часов',
+      few: '$count часа',
+      one: '$count час',
     );
     return '$_temp0';
   }
@@ -38,9 +38,9 @@ class MnemosL10nRu extends MnemosL10n {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count минут',
-      few: '$count минуты',
-      one: '$count минута',
+      other: '$count минут',
+      few: '$count минуты',
+      one: '$count минута',
     );
     return '$_temp0';
   }
@@ -50,9 +50,9 @@ class MnemosL10nRu extends MnemosL10n {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count месяцев',
-      few: '$count месяца',
-      one: '$count месяц',
+      other: '$count месяцев',
+      few: '$count месяца',
+      one: '$count месяц',
     );
     return '$_temp0';
   }
@@ -62,9 +62,9 @@ class MnemosL10nRu extends MnemosL10n {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count секунд',
-      few: '$count секунды',
-      one: '$count секунда',
+      other: '$count секунд',
+      few: '$count секунды',
+      one: '$count секунда',
     );
     return '$_temp0';
   }
@@ -74,9 +74,9 @@ class MnemosL10nRu extends MnemosL10n {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count файлов',
-      few: '$count файла',
-      one: '$count файл',
+      other: '$count файлов',
+      few: '$count файла',
+      one: '$count файл',
     );
     return '$_temp0';
   }
@@ -149,7 +149,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get navExport => 'Экспорт';
 
   @override
-  String get navAbout => 'О программе';
+  String get navAbout => 'О программе';
 
   @override
   String get photosFeed => 'Лента';
@@ -170,13 +170,13 @@ class MnemosL10nRu extends MnemosL10n {
   String get sharedWithMe => 'Доступные мне';
 
   @override
-  String get emptyPhotos => 'Здесь появятся ваши фото и видео';
+  String get emptyPhotos => 'Здесь появятся ваши фото и видео';
 
   @override
-  String get emptyFiles => 'Здесь появятся ваши файлы и папки';
+  String get emptyFiles => 'Здесь появятся ваши файлы и папки';
 
   @override
-  String get emptyTransfers => 'Загрузок и скачиваний пока нет';
+  String get emptyTransfers => 'Загрузок и скачиваний пока нет';
 
   @override
   String get emptyShared => 'Пока ничего не открыто для других';
@@ -202,13 +202,13 @@ class MnemosL10nRu extends MnemosL10n {
   String get catAppearance => 'Внешний вид';
 
   @override
-  String get catInterface => 'Интерфейс и навигация';
+  String get catInterface => 'Интерфейс и навигация';
 
   @override
   String get catPhotos => 'Фото';
 
   @override
-  String get catPhotoBackup => 'Бэкап фото и видео';
+  String get catPhotoBackup => 'Бэкап фото и видео';
 
   @override
   String get catDeviceBackup => 'Бэкап устройства';
@@ -217,10 +217,10 @@ class MnemosL10nRu extends MnemosL10n {
   String get catPcBackup => 'Бэкап ПК';
 
   @override
-  String get catTransfer => 'Передача и сеть';
+  String get catTransfer => 'Передача и сеть';
 
   @override
-  String get catStorage => 'Хранилище и кэш';
+  String get catStorage => 'Хранилище и кэш';
 
   @override
   String get catSharing => 'Общий доступ';
@@ -232,7 +232,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get catSecurity => 'Безопасность';
 
   @override
-  String get catProfiles => 'Профили и Telegram';
+  String get catProfiles => 'Профили и Telegram';
 
   @override
   String get catDevices => 'Синхронизация устройств';
@@ -241,16 +241,16 @@ class MnemosL10nRu extends MnemosL10n {
   String get catNotifications => 'Уведомления';
 
   @override
-  String get catWindow => 'Окно и система';
+  String get catWindow => 'Окно и система';
 
   @override
-  String get catData => 'Данные и обслуживание';
+  String get catData => 'Данные и обслуживание';
 
   @override
-  String get catEnergy => 'Энергия и трафик';
+  String get catEnergy => 'Энергия и трафик';
 
   @override
-  String get catDiagnostics => 'Диагностика и обновления';
+  String get catDiagnostics => 'Диагностика и обновления';
 
   @override
   String get museMnemosyne => 'Мнемосина';
@@ -286,7 +286,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get museMelpomene => 'Мельпомена';
 
   @override
-  String get museAttrMelpomene => 'трагедия, кровь и вино';
+  String get museAttrMelpomene => 'трагедия, кровь и вино';
 
   @override
   String get musePolyhymnia => 'Полигимния';
@@ -313,7 +313,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get museAttrUrania => 'астрономия, звёздная бирюза';
 
   @override
-  String get oSystem => 'Как в системе';
+  String get oSystem => 'Как в системе';
 
   @override
   String get oLight => 'Светлая';
@@ -337,10 +337,10 @@ class MnemosL10nRu extends MnemosL10n {
   String get oYmd => 'ГГГГ-ММ-ДД';
 
   @override
-  String get oDecimal => 'КБ = 1000 байт';
+  String get oDecimal => 'КБ = 1000 байт';
 
   @override
-  String get oBinary => 'КБ = 1024 байта';
+  String get oBinary => 'КБ = 1024 байта';
 
   @override
   String get oList => 'Список';
@@ -412,7 +412,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get oWifiOnly => 'Только Wi-Fi';
 
   @override
-  String get oWifiAndMobile => 'Wi-Fi и мобильная сеть';
+  String get oWifiAndMobile => 'Wi-Fi и мобильная сеть';
 
   @override
   String get oGentle => 'Щадящий';
@@ -463,10 +463,10 @@ class MnemosL10nRu extends MnemosL10n {
   String get oDaily => 'Каждый день';
 
   @override
-  String get oWeekly => 'Раз в неделю';
+  String get oWeekly => 'Раз в неделю';
 
   @override
-  String get oMonthly => 'Раз в месяц';
+  String get oMonthly => 'Раз в месяц';
 
   @override
   String get oManual => 'Вручную';
@@ -478,19 +478,19 @@ class MnemosL10nRu extends MnemosL10n {
   String get sTheme => 'Цветовая тема';
 
   @override
-  String get dTheme => 'Мнемосина и девять муз';
+  String get dTheme => 'Мнемосина и девять муз';
 
   @override
   String get sDynamicColor => 'Цвета из обоев';
 
   @override
-  String get dDynamicColor => 'Material You, Android 12 и новее';
+  String get dDynamicColor => 'Material You, Android 12 и новее';
 
   @override
   String get sAmoled => 'Чёрный фон';
 
   @override
-  String get dAmoled => 'Для экранов AMOLED в тёмном режиме';
+  String get dAmoled => 'Для экранов AMOLED в тёмном режиме';
 
   @override
   String get sTextScale => 'Размер текста';
@@ -518,13 +518,13 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get dAnimations =>
-      'Выключаются и системной настройкой «уменьшить движение»';
+      'Выключаются и системной настройкой «уменьшить движение»';
 
   @override
   String get sStartSection => 'Стартовый раздел';
 
   @override
-  String get sTabsLayout => 'Порядок и видимость вкладок';
+  String get sTabsLayout => 'Порядок и видимость вкладок';
 
   @override
   String get sFilesView => 'Вид файлов по умолчанию';
@@ -539,7 +539,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get sFoldersFirst => 'Папки сверху';
 
   @override
-  String get sPhotoColumns => 'Колонки в сетке фото';
+  String get sPhotoColumns => 'Колонки в сетке фото';
 
   @override
   String get sDetailsPanel => 'Панель «Сведения»';
@@ -584,7 +584,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get dMemoryWidgetLocked => 'Что показывать, пока Mnemos заблокирован';
 
   @override
-  String get sBackupEnabled => 'Бэкап фото и видео';
+  String get sBackupEnabled => 'Бэкап фото и видео';
 
   @override
   String get sBackupFolders => 'Папки';
@@ -593,7 +593,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get sBackupNetwork => 'Сеть';
 
   @override
-  String get sBackupMobileLimit => 'Лимит мобильного трафика в месяц';
+  String get sBackupMobileLimit => 'Лимит мобильного трафика в месяц';
 
   @override
   String get sBackupChargingOnly => 'Только при зарядке';
@@ -611,10 +611,10 @@ class MnemosL10nRu extends MnemosL10n {
   String get sSyncNow => 'Синхронизировать сейчас';
 
   @override
-  String get dSyncNow => 'В обход ограничений сети и зарядки';
+  String get dSyncNow => 'В обход ограничений сети и зарядки';
 
   @override
-  String get sOfferTile => 'Добавить плитку в шторку';
+  String get sOfferTile => 'Добавить плитку в шторку';
 
   @override
   String get sDeviceBackupContacts => 'Контакты';
@@ -647,14 +647,14 @@ class MnemosL10nRu extends MnemosL10n {
   String get dPcBackupExcludes => 'Маски, например *.tmp';
 
   @override
-  String get sSendToMenu => 'Пункт «Отправить в Mnemos»';
+  String get sSendToMenu => 'Пункт «Отправить в Mnemos»';
 
   @override
   String get sParallelTransfers => 'Одновременных загрузок';
 
   @override
   String get dParallelTransfers =>
-      'Больше — быстрее, но выше риск ограничений Telegram';
+      'Больше — быстрее, но выше риск ограничений Telegram';
 
   @override
   String get sUploadSpeedLimit => 'Лимит скорости отправки';
@@ -669,7 +669,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get sCautionMode => 'Режим осторожности';
 
   @override
-  String get dCautionMode => 'Щадящий — одна передача и паузы между запросами';
+  String get dCautionMode => 'Щадящий — одна передача и паузы между запросами';
 
   @override
   String get sRetries => 'Повторы при ошибке';
@@ -715,7 +715,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get sWarnSharedFolderAdd =>
-      'Предупреждать при добавлении в общую папку';
+      'Предупреждать при добавлении в общую папку';
 
   @override
   String get sShowSenderName => 'Показывать отправителя по имени';
@@ -737,7 +737,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get sReceivedExcludeFolders =>
-      'Полученные ссылки: исключать из папок с непрочитанными';
+      'Полученные ссылки: исключать из папок с непрочитанными';
 
   @override
   String get sLeaveAfterDownload => 'Выходить из канала после скачивания';
@@ -746,7 +746,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get sAskBeforeJoin => 'Спрашивать перед вступлением';
 
   @override
-  String get sTrashDays => 'Срок хранения в корзине';
+  String get sTrashDays => 'Срок хранения в корзине';
 
   @override
   String get dTrashDays => 'Общий для всех устройств хранилища';
@@ -767,7 +767,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get sProfileLock => 'Замок профиля';
 
   @override
-  String get dProfileLock => 'В том числе строгий режим по паролю хранилища';
+  String get dProfileLock => 'В том числе строгий режим по паролю хранилища';
 
   @override
   String get sAutoLock => 'Автоблокировка';
@@ -781,20 +781,20 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get dWipeAfterFailures =>
-      'На ПК не защищает от того, кто заранее скопировал папку приложения. Данные в Telegram не затрагиваются';
+      'На ПК не защищает от того, кто заранее скопировал папку приложения. Данные в Telegram не затрагиваются';
 
   @override
   String get sWipeAttempts => 'Число попыток';
 
   @override
   String get sHideNamesWhenLocked =>
-      'Скрывать имена файлов в уведомлениях, пока заблокировано';
+      'Скрывать имена файлов в уведомлениях, пока заблокировано';
 
   @override
   String get sSecureScreen => 'Запрет скриншотов';
 
   @override
-  String get dSecureScreen => 'И скрытие содержимого в «Недавних»';
+  String get dSecureScreen => 'И скрытие содержимого в «Недавних»';
 
   @override
   String get sHiddenFolder => 'Скрытая папка';
@@ -820,7 +820,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get dRotateMainKey =>
-      'С полной перешифровкой; завершается не раньше чем через ~30 дней';
+      'С полной перешифровкой; завершается не раньше чем через ~30 дней';
 
   @override
   String get sEndOtherSessions => 'Завершить сеансы на других устройствах';
@@ -835,7 +835,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get sBackupProfilePriority => 'Приоритет профилей для бэкапа';
 
   @override
-  String get sAccountAndChannel => 'Аккаунт и канал';
+  String get sAccountAndChannel => 'Аккаунт и канал';
 
   @override
   String get sCustomApiId => 'Свой api_id';
@@ -845,7 +845,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get dAccountTtl =>
-      'Telegram удаляет аккаунт, если в него долго не входить';
+      'Telegram удаляет аккаунт, если в него долго не входить';
 
   @override
   String get sMirrorAccount => 'Зеркало во втором аккаунте';
@@ -885,7 +885,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get dSyncSettings =>
-      'Тема, язык и настройки профиля на всех устройствах';
+      'Тема, язык и настройки профиля на всех устройствах';
 
   @override
   String get sNotifyBackupProgress => 'Ход бэкапа';
@@ -909,7 +909,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get sQuietTo => 'Конец';
 
   @override
-  String get sCloseToTray => 'Закрывать в трей';
+  String get sCloseToTray => 'Закрывать в трей';
 
   @override
   String get sAutostart => 'Автозапуск';
@@ -949,19 +949,19 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get dIntegrityEvery =>
-      'Выборочная, в окне обслуживания (зарядка и Wi-Fi)';
+      'Выборочная, в окне обслуживания (зарядка и Wi-Fi)';
 
   @override
   String get sIntegritySample => 'Объём проверки';
 
   @override
-  String get sRecoveryKeyReminder => 'Напоминание о ключе восстановления';
+  String get sRecoveryKeyReminder => 'Напоминание о ключе восстановления';
 
   @override
   String get sRebuildIndex => 'Восстановить индекс';
 
   @override
-  String get sCompactYearly => 'Сжимать историю раз в год';
+  String get sCompactYearly => 'Сжимать историю раз в год';
 
   @override
   String get dCompactYearly => 'Автоматически, когда все устройства дочитали';
@@ -973,7 +973,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get sDiskMirror => 'Зеркало на диске или NAS';
 
   @override
-  String get dDiskMirror => 'Зашифрованная копия хранилища в папке';
+  String get dDiskMirror => 'Зашифрованная копия хранилища в папке';
 
   @override
   String get sImportTakeout => 'Импорт из Google Takeout';
@@ -1013,17 +1013,17 @@ class MnemosL10nRu extends MnemosL10n {
       'Без «Всегда на связи» Mnemos просыпается только так';
 
   @override
-  String get sRoamingPause => 'Пауза в роуминге';
+  String get sRoamingPause => 'Пауза в роуминге';
 
   @override
   String get sHeavyOnChargerWifi =>
-      'Тяжёлое обслуживание только на зарядке и по Wi-Fi';
+      'Тяжёлое обслуживание только на зарядке и по Wi-Fi';
 
   @override
   String get dHeavyOnChargerWifi => 'Выключать не рекомендуется';
 
   @override
-  String get sCostWarnings => 'Предупреждать о расходе батареи и трафика';
+  String get sCostWarnings => 'Предупреждать о расходе батареи и трафика';
 
   @override
   String get sResetDontAsk => 'Сбросить «больше не спрашивать»';
@@ -1045,7 +1045,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get sCheckUpdates => 'Проверять обновления';
 
   @override
-  String get dCheckUpdates => 'Запрос к GitHub раскрывает ваш IP-адрес GitHub';
+  String get dCheckUpdates => 'Запрос к GitHub раскрывает ваш IP-адрес GitHub';
 
   @override
   String get sUpdateChannel => 'Канал обновлений';
@@ -1133,7 +1133,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get settingsResetBody =>
-      'Настройки этого устройства вернутся к значениям по умолчанию. Синхронизируемые настройки изменятся и на других устройствах.';
+      'Настройки этого устройства вернутся к значениям по умолчанию. Синхронизируемые настройки изменятся и на других устройствах.';
 
   @override
   String get settingsResetDone => 'Настройки сброшены';
@@ -1148,7 +1148,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get close => 'Закрыть';
 
   @override
-  String get soonMessage => 'Появится в следующих версиях';
+  String get soonMessage => 'Появится в следующих версиях';
 
   @override
   String get themePickerTitle => 'Цветовая тема';
@@ -1167,19 +1167,19 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get hotkeysNote =>
-      'Сочетания работают при любой раскладке клавиатуры. Изменить их можно будет в следующих версиях.';
+      'Сочетания работают при любой раскладке клавиатуры. Изменить их можно будет в следующих версиях.';
 
   @override
-  String get hkGoPhotos => 'Перейти в «Фото»';
+  String get hkGoPhotos => 'Перейти в «Фото»';
 
   @override
-  String get hkGoFiles => 'Перейти в «Файлы»';
+  String get hkGoFiles => 'Перейти в «Файлы»';
 
   @override
-  String get hkGoTransfers => 'Перейти в «Загрузки»';
+  String get hkGoTransfers => 'Перейти в «Загрузки»';
 
   @override
-  String get hkGoShared => 'Перейти в «Общие»';
+  String get hkGoShared => 'Перейти в «Общие»';
 
   @override
   String get hkSettings => 'Открыть настройки';
@@ -1210,14 +1210,14 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get aboutTagline =>
-      'Зашифрованные файлы и фото в вашем канале Telegram';
+      'Зашифрованные файлы и фото в вашем канале Telegram';
 
   @override
   String get aboutTelegramApi => 'Mnemos использует Telegram API';
 
   @override
   String get aboutNotOfficial =>
-      'Неофициальное приложение, не связанное с Telegram';
+      'Неофициальное приложение, не связанное с Telegram';
 
   @override
   String get aboutComponents => 'Компоненты';
@@ -1256,47 +1256,47 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get dRestrictionRecheck =>
-      'Если Telegram ограничил аккаунт, Mnemos проверяет, снято ли ограничение, не чаще этого и только когда и так на связи';
+      'Если Telegram ограничил аккаунт, Mnemos проверяет, снято ли ограничение, не чаще этого и только когда и так на связи';
 
   @override
   String get accSpamTitle => 'Telegram ограничил аккаунт';
 
   @override
   String get accSpamWhat =>
-      'Telegram посчитал аккаунт подозрительным и запретил ему публиковать. Новые файлы и изменения ждут на этом устройстве и не потеряются.';
+      'Telegram посчитал аккаунт подозрительным и запретил ему публиковать. Новые файлы и изменения ждут на этом устройстве и не потеряются.';
 
   @override
   String get accFrozenTitle => 'Telegram заморозил аккаунт';
 
   @override
   String get accFrozenWhat =>
-      'В замороженном аккаунте можно только смотреть. Новые файлы и изменения ждут на этом устройстве и не потеряются.';
+      'В замороженном аккаунте можно только смотреть. Новые файлы и изменения ждут на этом устройстве и не потеряются.';
 
   @override
   String get accGoneTitle => 'Аккаунт Telegram недоступен';
 
   @override
   String get accGoneWhat =>
-      'Telegram заблокировал или удалил аккаунт. Хранилище в нём больше не открыть.';
+      'Telegram заблокировал или удалил аккаунт. Хранилище в нём больше не открыть.';
 
   @override
   String get accSessionTitle => 'Сеанс Telegram завершён';
 
   @override
   String get accSessionWhat =>
-      'Сеанс Mnemos в Telegram закрыт — например, его завершили на другом устройстве.';
+      'Сеанс Mnemos в Telegram закрыт — например, его завершили на другом устройстве.';
 
   @override
   String get accWorksLabel => 'Что работает';
 
   @override
   String accSpamWorks(String hours) {
-    return 'Просмотр и скачивание. Раз в $hours Mnemos осторожно проверяет, снято ли ограничение, и сам отправит всё, что ждёт.';
+    return 'Просмотр и скачивание. Раз в $hours Mnemos осторожно проверяет, снято ли ограничение, и сам отправит всё, что ждёт.';
   }
 
   @override
   String get accFrozenWorks =>
-      'Просмотр и скачивание, пока Telegram их разрешает. Когда заморозку снимут, Mnemos сам отправит всё, что ждёт.';
+      'Просмотр и скачивание, пока Telegram их разрешает. Когда заморозку снимут, Mnemos сам отправит всё, что ждёт.';
 
   @override
   String get accGoneWorks =>
@@ -1304,26 +1304,26 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get accSessionWorks =>
-      'Данные на устройстве и в канале не пострадали.';
+      'Данные на устройстве и в канале не пострадали.';
 
   @override
   String get accTodoLabel => 'Что делать';
 
   @override
   String get accSpamTodo =>
-      'Узнайте статус у официального бота @SpamBot в Telegram. Если ограничение ошибочное, подайте там апелляцию. Часто оно снимается само через несколько дней. Не создавайте новые аккаунты и не повторяйте действия — это продлевает ограничение.';
+      'Узнайте статус у официального бота @SpamBot в Telegram. Если ограничение ошибочное, подайте там апелляцию. Часто оно снимается само через несколько дней. Не создавайте новые аккаунты и не повторяйте действия — это продлевает ограничение.';
 
   @override
   String get accFrozenTodo =>
-      'Подайте апелляцию в Telegram — по ссылке ниже или через бота @SpamBot. Без апелляции Telegram может удалить аккаунт: сохраните важное на диск (экспорт или зеркало на диске).';
+      'Подайте апелляцию в Telegram — по ссылке ниже или через бота @SpamBot. Без апелляции Telegram может удалить аккаунт: сохраните важное на диск (экспорт или зеркало на диске).';
 
   @override
   String get accGoneTodo =>
-      'Восстановите хранилище из зеркала, если оно настроено. Причину можно узнать в поддержке Telegram.';
+      'Восстановите хранилище из зеркала, если оно настроено. Причину можно узнать в поддержке Telegram.';
 
   @override
   String get accSessionTodo =>
-      'Войдите в Telegram заново. Хранилище откроется с того же места.';
+      'Войдите в Telegram заново. Хранилище откроется с того же места.';
 
   @override
   String get accCopyAppeal => 'Скопировать ссылку на апелляцию';
@@ -1338,11 +1338,11 @@ class MnemosL10nRu extends MnemosL10n {
   String get accDetails => 'Подробнее';
 
   @override
-  String get sMouseBackForward => 'Боковые кнопки мыши «назад» и «вперёд»';
+  String get sMouseBackForward => 'Боковые кнопки мыши «назад» и «вперёд»';
 
   @override
   String get dMouseBackForward =>
-      'Переходят назад и вперёд по истории, как в браузере';
+      'Переходят назад и вперёд по истории, как в браузере';
 
   @override
   String get accOpenSpamBot => 'Открыть @SpamBot';
@@ -1351,7 +1351,7 @@ class MnemosL10nRu extends MnemosL10n {
   String get accOpenAppeal => 'Подать апелляцию';
 
   @override
-  String get accOpenFailed => 'Не удалось открыть ссылку — она скопирована';
+  String get accOpenFailed => 'Не удалось открыть ссылку — она скопирована';
 
   @override
   String accBannerOfProfile(String profile, String title) {
@@ -1360,14 +1360,14 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frNoTelegram =>
-      'В этой сборке нет ключей Telegram, вход невозможен.';
+      'В этой сборке нет ключей Telegram, вход невозможен.';
 
   @override
-  String get frWelcomeTitle => 'Добро пожаловать в Mnemos';
+  String get frWelcomeTitle => 'Добро пожаловать в Mnemos';
 
   @override
   String get frWelcomeText =>
-      'Mnemos хранит ваши файлы и фото в приватном канале вашего аккаунта Telegram, зашифрованными. Ключ есть только у вас: ни Telegram, ни мы не можем их прочитать.';
+      'Mnemos хранит ваши файлы и фото в приватном канале вашего аккаунта Telegram, зашифрованными. Ключ есть только у вас: ни Telegram, ни мы не можем их прочитать.';
 
   @override
   String get frStart => 'Начать';
@@ -1386,17 +1386,17 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frCancelText =>
-      'Mnemos выйдет из аккаунта на этом устройстве, всё начатое будет удалено. Хранилище, уже созданное в Telegram, останется.';
+      'Mnemos выйдет из аккаунта на этом устройстве, всё начатое будет удалено. Хранилище, уже созданное в Telegram, останется.';
 
   @override
   String get frStay => 'Остаться';
 
   @override
-  String get frPhoneTitle => 'Вход в Telegram';
+  String get frPhoneTitle => 'Вход в Telegram';
 
   @override
   String get frPhoneText =>
-      'Введите номер телефона аккаунта Telegram в международном формате. Код придёт в Telegram или по SMS.';
+      'Введите номер телефона аккаунта Telegram в международном формате. Код придёт в Telegram или по SMS.';
 
   @override
   String get frPhone => 'Номер телефона';
@@ -1409,13 +1409,13 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frCodeInTelegram =>
-      'Код отправлен в Telegram на другом вашем устройстве.';
+      'Код отправлен в Telegram на другом вашем устройстве.';
 
   @override
   String get frCodeBySms => 'Код отправлен по SMS.';
 
   @override
-  String get frCodeByCall => 'Код продиктуют в звонке.';
+  String get frCodeByCall => 'Код продиктуют в звонке.';
 
   @override
   String get frCodeOther => 'Код отправлен.';
@@ -1431,7 +1431,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frTwoFaText =>
-      'У аккаунта включена двухэтапная проверка. Введите облачный пароль Telegram (это не пароль Mnemos).';
+      'У аккаунта включена двухэтапная проверка. Введите облачный пароль Telegram (это не пароль Mnemos).';
 
   @override
   String get frTwoFa => 'Облачный пароль';
@@ -1446,27 +1446,27 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frQrText =>
-      'Откройте Telegram на телефоне: Настройки → Устройства → Подключить устройство, и наведите камеру на код.';
+      'Откройте Telegram на телефоне: Настройки → Устройства → Подключить устройство, и наведите камеру на код.';
 
   @override
-  String get frQrLabel => 'QR-код для входа в Telegram';
+  String get frQrLabel => 'QR-код для входа в Telegram';
 
   @override
   String get frNoAccountTitle => 'Аккаунта нет';
 
   @override
   String get frNoAccountText =>
-      'С этим номером нет аккаунта Telegram. Зарегистрируйтесь в официальном приложении Telegram и вернитесь.';
+      'С этим номером нет аккаунта Telegram. Зарегистрируйтесь в официальном приложении Telegram и вернитесь.';
 
   @override
   String get frOfficialTitle => 'Нужно официальное приложение';
 
   @override
   String get frOfficialText =>
-      'Telegram просит подтвердить почту. Сделайте это в официальном приложении Telegram и начните вход снова.';
+      'Telegram просит подтвердить почту. Сделайте это в официальном приложении Telegram и начните вход снова.';
 
   @override
-  String get frCheckFailedTitle => 'Нет связи с Telegram';
+  String get frCheckFailedTitle => 'Нет связи с Telegram';
 
   @override
   String get frRetry => 'Повторить';
@@ -1476,7 +1476,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frRefusedText =>
-      'Эта сборка не работает с этим аккаунтом. Сеанс на устройстве удалён.';
+      'Эта сборка не работает с этим аккаунтом. Сеанс на устройстве удалён.';
 
   @override
   String get frBadPhone => 'Неверный номер.';
@@ -1493,10 +1493,10 @@ class MnemosL10nRu extends MnemosL10n {
   }
 
   @override
-  String get frPhoneBanned => 'Этот номер заблокирован в Telegram.';
+  String get frPhoneBanned => 'Этот номер заблокирован в Telegram.';
 
   @override
-  String get frNetwork => 'Нет связи с Telegram. Проверьте сеть и повторите.';
+  String get frNetwork => 'Нет связи с Telegram. Проверьте сеть и повторите.';
 
   @override
   String get frOther => 'Что-то пошло не так. Повторите позже.';
@@ -1506,7 +1506,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String frTtlText(int days) {
-    return 'Telegram удалит аккаунт, если в него не заходить $days дн. Вместе с аккаунтом исчезнет и хранилище.';
+    return 'Telegram удалит аккаунт, если в него не заходить $days дн. Вместе с аккаунтом исчезнет и хранилище.';
   }
 
   @override
@@ -1518,14 +1518,14 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frTwoFaOff =>
-      'Облачный пароль не включён. Советуем включить его в Telegram: Настройки → Конфиденциальность → Облачный пароль.';
+      'Облачный пароль не включён. Советуем включить его в Telegram: Настройки → Конфиденциальность → Облачный пароль.';
 
   @override
   String get frStoragesTitle => 'Хранилище';
 
   @override
   String get frStoragesNone =>
-      'В аккаунте нет хранилищ Mnemos. Создадим новое.';
+      'В аккаунте нет хранилищ Mnemos. Создадим новое.';
 
   @override
   String get frStorageFound => 'Хранилище Mnemos';
@@ -1548,7 +1548,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String frDeleteText(String title) {
-    return 'Канал «$title» будет удалён из Telegram. В нём нет файлов, только пояснение Mnemos.';
+    return 'Канал «$title» будет удалён из Telegram. В нём нет файлов, только пояснение Mnemos.';
   }
 
   @override
@@ -1556,7 +1556,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frCannotCreate =>
-      'Telegram не даёт этому аккаунту создать канал. Создайте пустой приватный канал в официальном приложении Telegram и выберите его ниже.';
+      'Telegram не даёт этому аккаунту создать канал. Создайте пустой приватный канал в официальном приложении Telegram и выберите его ниже.';
 
   @override
   String get frRestrictedText =>
@@ -1564,18 +1564,18 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frChannelUnfit =>
-      'Канал не подходит: выключите автоудаление и запрет пересылки, дайте право публиковать, редактировать и удалять.';
+      'Канал не подходит: выключите автоудаление и запрет пересылки, дайте право публиковать, редактировать и удалять.';
 
   @override
   String get frChannelNotEmpty =>
-      'В канале уже есть сообщения. Нужен пустой канал.';
+      'В канале уже есть сообщения. Нужен пустой канал.';
 
   @override
   String get frChannelEmpty => 'Подходит';
 
   @override
   String get frNotOwner =>
-      'Подходит, но владелец — другой аккаунт: он сможет удалить канал.';
+      'Подходит, но владелец — другой аккаунт: он сможет удалить канал.';
 
   @override
   String get frUse => 'Выбрать';
@@ -1615,41 +1615,41 @@ class MnemosL10nRu extends MnemosL10n {
   }
 
   @override
-  String get frStrength0 => 'очень слабый';
+  String get frStrength0 => 'очень низкая';
 
   @override
-  String get frStrength1 => 'слабый';
+  String get frStrength1 => 'низкая';
 
   @override
-  String get frStrength2 => 'средний';
+  String get frStrength2 => 'средняя';
 
   @override
-  String get frStrength3 => 'хороший';
+  String get frStrength3 => 'хорошая';
 
   @override
-  String get frStrength4 => 'отличный';
+  String get frStrength4 => 'отличная';
 
   @override
   String get frKeyTitle => 'Ключ восстановления';
 
   @override
   String get frKeyText =>
-      'Если забудете пароль, открыть хранилище можно только этими 24 словами. Запишите их на бумаге или сохраните в надёжном месте. Больше они показаны не будут.';
+      'Если забудете пароль, открыть хранилище можно только этими 24 словами. Запишите их на бумаге или сохраните в надёжном месте. Больше они показаны не будут.';
 
   @override
   String get frKeyQrLabel => 'QR-код ключа восстановления';
 
   @override
-  String get frKeySave => 'Сохранить в файл';
+  String get frKeySave => 'Сохранить в файл';
 
   @override
   String get frKeyCopy => 'Скопировать';
 
   @override
-  String get frKeyWritten => 'Я записал ключ';
+  String get frKeyWritten => 'Ключ записан';
 
   @override
-  String get frKeyFileHeader => 'Ключ восстановления Mnemos. Храните в тайне.';
+  String get frKeyFileHeader => 'Ключ восстановления Mnemos. Храните в тайне.';
 
   @override
   String get frVerifyTitle => 'Проверка ключа';
@@ -1669,13 +1669,13 @@ class MnemosL10nRu extends MnemosL10n {
   String get frCreate => 'Создать хранилище';
 
   @override
-  String get frUnlockTitle => 'Подключение к хранилищу';
+  String get frUnlockTitle => 'Подключение к хранилищу';
 
   @override
   String get frKeyWords => 'Ключ восстановления';
 
   @override
-  String get frKeyWordsHint => '24 слова через пробел';
+  String get frKeyWordsHint => '24 слова через пробел';
 
   @override
   String get frWrongPassword => 'Неверный пароль.';
@@ -1691,14 +1691,14 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frBackupText =>
-      'Сохранять фото и видео с этого устройства в хранилище? Настроить папки и сеть можно будет в настройках.';
+      'Сохранять фото и видео с этого устройства в хранилище? Настроить папки и сеть можно будет в настройках.';
 
   @override
   String get frMirrorTitle => 'Зеркало';
 
   @override
   String get frMirrorText =>
-      'Зеркало — вторая копия хранилища на диске или во втором аккаунте Telegram, на случай если аккаунт пропадёт. Настроить зеркало?';
+      'Зеркало — вторая копия хранилища на диске или во втором аккаунте Telegram, на случай если аккаунт пропадёт. Настроить зеркало?';
 
   @override
   String get frYes => 'Да';
@@ -1730,11 +1730,11 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frWelcomeRisks =>
-      'Mnemos использует Telegram API и входит в ваш аккаунт как ещё одно устройство. Telegram может ограничить или удалить аккаунт, поэтому:\n• лучше завести для Mnemos отдельный аккаунт;\n• Mnemos не должен быть единственной копией важных данных.';
+      'Mnemos использует Telegram API и входит в ваш аккаунт как ещё одно устройство. Telegram может ограничить или удалить аккаунт, поэтому:\n• лучше завести для Mnemos отдельный аккаунт;\n• Mnemos не должен быть единственной копией важных данных.';
 
   @override
   String get frKeyFileWarning =>
-      'Если сохраните ключ в файл, перенесите его на флешку или в другое надёжное место и удалите с этого устройства.';
+      'Если сохраните ключ в файл, перенесите его на флешку или в другое надёжное место и удалите с этого устройства.';
 
   @override
   String get frKeySaveFailed => 'Не удалось сохранить файл.';
@@ -1747,7 +1747,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frKeyPrintWarning =>
-      'Если сохраните ключ в PDF, перенесите файл на флешку или в другое надёжное место и удалите с телефона.';
+      'Если сохраните ключ в PDF, перенесите файл на флешку или в другое надёжное место и удалите с телефона.';
 
   @override
   String get lkTitle => 'Mnemos заблокирован';
@@ -1778,7 +1778,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get lkWiped =>
-      'После неверных попыток данные на этом устройстве стёрты. Данные в Telegram целы: войдите заново с паролем хранилища.';
+      'После неверных попыток данные на этом устройстве стёрты. Данные в Telegram целы: войдите заново с паролем хранилища.';
 
   @override
   String get lkForgot => 'Забыли PIN или пароль?';
@@ -1788,7 +1788,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String lkForgotText(String name) {
-    return 'Введите пароль хранилища профиля «$name». Забытый PIN или пароль будет удалён, и вы сразу сможете задать новый.';
+    return 'Введите пароль хранилища профиля «$name». Забытый PIN или пароль будет удалён, и вы сразу сможете задать новый.';
   }
 
   @override
@@ -1799,7 +1799,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get lkForgotUnavailable =>
-      'Профиль ещё не открыт: нужна связь с Telegram. Попробуйте чуть позже.';
+      'Профиль ещё не открыт: нужна связь с Telegram. Попробуйте чуть позже.';
 
   @override
   String get lkChecking => 'Проверяю…';
@@ -1835,10 +1835,10 @@ class MnemosL10nRu extends MnemosL10n {
   String get alLockNow => 'Заблокировать сейчас';
 
   @override
-  String get alPinRule => '6–12 цифр';
+  String get alPinRule => '6–12 цифр';
 
   @override
-  String get alPasswordRule => 'Не короче 8 символов';
+  String get alPasswordRule => 'Не короче 8 символов';
 
   @override
   String get alRepeat => 'Ещё раз';
@@ -1848,7 +1848,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get alBackgroundNote =>
-      'Замок закрывает интерфейс. Ключи остаются в системном хранилище, поэтому фоновый бэкап работает и при заблокированном приложении.';
+      'Замок закрывает интерфейс. Ключи остаются в системном хранилище, поэтому фоновый бэкап работает и при заблокированном приложении.';
 
   @override
   String get alSaving => 'Сохраняю…';
@@ -1858,7 +1858,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String wpBody(int count) {
-    return 'После $count неверных попыток подряд Mnemos выйдет из Telegram и сотрёт с этого устройства базы, кэш, ключи и сессии всех профилей. Данные в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища.\n\nНа ПК это не защищает от того, кто заранее скопировал папку приложения.';
+    return 'После $count неверных попыток подряд Mnemos выйдет из Telegram и сотрёт с этого устройства базы, кэш, ключи и сессии всех профилей. Данные в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища.\n\nНа ПК это не защищает от того, кто заранее скопировал папку приложения.';
   }
 
   @override
@@ -1880,7 +1880,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frProtectText =>
-      'PIN-код или пароль приложения закрывает Mnemos от того, кто возьмёт ваш разблокированный телефон или ПК. Фоновый бэкап при этом работает. Это можно сделать и позже в настройках.';
+      'PIN-код или пароль приложения закрывает Mnemos от того, кто возьмёт ваш разблокированный телефон или ПК. Фоновый бэкап при этом работает. Это можно сделать и позже в настройках.';
 
   @override
   String get frProtectSkip => 'Пропустить';
@@ -1892,7 +1892,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String frCodeSentTo(String phone) {
-    return 'Номер: $phone. Если он неверный, закройте вход («✕») и начните заново.';
+    return 'Номер: $phone. Если он неверный, закройте вход («✕») и начните заново.';
   }
 
   @override
@@ -1900,7 +1900,7 @@ class MnemosL10nRu extends MnemosL10n {
       'Замок снят: забытый PIN или пароль удалён. Задайте новый, чтобы Mnemos снова был закрыт.';
 
   @override
-  String get lkResetLater => 'Позже, в настройках';
+  String get lkResetLater => 'Позже, в настройках';
 
   @override
   String get alBio => 'Отпечаток или лицо';
@@ -1913,15 +1913,15 @@ class MnemosL10nRu extends MnemosL10n {
   String get alBioNeedsLock => 'Сначала задайте PIN-код или пароль приложения.';
 
   @override
-  String get alBioNone => 'Добавьте отпечаток или лицо в настройках Android.';
+  String get alBioNone => 'Добавьте отпечаток или лицо в настройках Android.';
 
   @override
   String get alBioUnsupported =>
-      'На этом устройстве нет надёжной биометрии (класс 3): с более простой Mnemos ключ не защитит, поэтому её не использует.';
+      'На этом устройстве нет надёжной биометрии (класс 3): с более простой Mnemos ключ не защитит, поэтому её не использует.';
 
   @override
   String get alBioConfirm =>
-      'Введите PIN или пароль, затем приложите палец или посмотрите в камеру.';
+      'Введите PIN или пароль, затем приложите палец или посмотрите в камеру.';
 
   @override
   String get alBioPrompt => 'Включить вход по биометрии';
@@ -1941,7 +1941,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get lkBioInvalidated =>
-      'Биометрия выключена: в системе изменились отпечатки или лица. Введите PIN или пароль и включите её снова в настройках.';
+      'Биометрия выключена: в системе изменились отпечатки или лица. Введите PIN или пароль и включите её снова в настройках.';
 
   @override
   String get lkBioFailed =>
