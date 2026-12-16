@@ -74,6 +74,7 @@ const excerptNames = [
   'authenticationCodeInfo',
   'authenticationCodeTypeTelegramMessage',
   'authenticationCodeTypeSms',
+  'authenticationCodeTypeSmsWord',
   'resendCodeReasonUserRequest',
   'chats',
   'chatTypeSupergroup',

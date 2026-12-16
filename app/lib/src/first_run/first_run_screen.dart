@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:clock/clock.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
@@ -424,14 +425,21 @@ class _LoginState extends ConsumerState<_Login> {
   /// «Код отсканирован»).
   bool _afterQr = false;
 
-  /// Seconds before the code can be sent the other way (counted by a
-  /// one-second timer, so tests drive it with fake time).
-  int _resendLeft = 0;
-
-  /// A pause from Telegram: when it ends, and the seconds left.
+  /// When the code can be sent the other way, and when a pause from
+  /// Telegram ends. Counted from the clock, not from timer ticks: timers
+  /// stop while a phone sleeps (review of D4); the timer only repaints.
+  DateTime? _resendAt;
   DateTime? _waitAt;
-  int _waitLeft = 0;
   Timer? _tick;
+
+  int _left(DateTime? at) {
+    if (at == null) return 0;
+    final ms = at.difference(clock.now()).inMilliseconds;
+    return ms <= 0 ? 0 : (ms + 999) ~/ 1000;
+  }
+
+  int get _resendLeft => _left(_resendAt);
+  int get _waitLeft => _left(_waitAt);
 
   @override
   void dispose() {
@@ -446,8 +454,7 @@ class _LoginState extends ConsumerState<_Login> {
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       setState(() {
-        if (_resendLeft > 0) _resendLeft--;
-        if (_waitLeft > 0 && --_waitLeft == 0) {
+        if (_waitAt != null && _waitLeft == 0) {
           // The pause is over: the field comes back.
           _waitAt = null;
           _problem = null;
@@ -490,10 +497,11 @@ class _LoginState extends ConsumerState<_Login> {
         setState(() {
           _problem = p;
           if (_isWait(p) && p.waitSeconds > 0) {
-            _waitLeft = p.waitSeconds;
-            _waitAt = DateTime.now().add(Duration(seconds: p.waitSeconds));
+            _waitAt = clock.now().add(Duration(seconds: p.waitSeconds));
             _count();
           }
+          // A refused code is not sent again by Enter (review of D4).
+          if (p.kind == LoginProblemKind.codeInvalid) _field.clear();
         });
       }
     } finally {
@@ -521,7 +529,9 @@ class _LoginState extends ConsumerState<_Login> {
         (before is LoginQr || (_afterQr && before is LoginPassword));
     if (step is LoginCode && !identical(before, step)) {
       _debugLog('code: ${step.delivery.name}, next: ${step.next?.name}');
-      _resendLeft = step.next == null ? 0 : step.timeoutSeconds;
+      _resendAt = step.next == null || step.timeoutSeconds <= 0
+          ? null
+          : clock.now().add(Duration(seconds: step.timeoutSeconds));
       _count();
     }
     _field.clear();
@@ -671,7 +681,8 @@ class _LoginState extends ConsumerState<_Login> {
                 text: m == LoginMethod.phone
                     ? l.frMethodPhoneText
                     : l.frMethodQrText,
-                onTap: _busy || waiting
+                // A pause is for the number; the QR code may still go.
+                onTap: _busy || (waiting && m == LoginMethod.phone)
                     ? null
                     : () {
                         w.chooseLogin(m);
@@ -730,11 +741,13 @@ class _LoginState extends ConsumerState<_Login> {
                 ),
               )
               ..add(
-                field(
-                  l.frCode,
-                  type: TextInputType.number,
-                  autoLength: step.length,
-                ),
+                step.digits
+                    ? field(
+                        l.frCode,
+                        type: TextInputType.number,
+                        autoLength: step.length,
+                      )
+                    : field(l.frCode, type: TextInputType.text),
               );
             final next = step.next;
             if (next != null) {
@@ -753,14 +766,18 @@ class _LoginState extends ConsumerState<_Login> {
                     alignment: AlignmentDirectional.centerStart,
                     child: Padding(
                       padding: const EdgeInsets.only(top: 12),
-                      child: OutlinedButton(
-                        key: const ValueKey('fr-resend'),
-                        onPressed: _busy ? null : () => _try(s.resendCode),
-                        child: Text(switch (next) {
-                          CodeDelivery.sms => l.frSendSms,
-                          CodeDelivery.call => l.frCallMe,
-                          _ => l.frResend,
-                        }),
+                      // Announced once when it appears (review of D4).
+                      child: Semantics(
+                        liveRegion: true,
+                        child: OutlinedButton(
+                          key: const ValueKey('fr-resend'),
+                          onPressed: _busy ? null : () => _try(s.resendCode),
+                          child: Text(switch (next) {
+                            CodeDelivery.sms => l.frSendSms,
+                            CodeDelivery.call => l.frCallMe,
+                            _ => l.frResend,
+                          }),
+                        ),
                       ),
                     ),
                   ),
@@ -896,7 +913,9 @@ class _LoginState extends ConsumerState<_Login> {
         const SizedBox(height: 24),
         Text(
           key: const ValueKey('fr-wait-at'),
-          step is LoginCode ? l.frWaitCodeAt(at) : l.frWaitAt(at),
+          step is LoginCode && !_typingPhone
+              ? l.frWaitCodeAt(at)
+              : l.frWaitAt(at),
           style: Theme.of(context).textTheme.titleLarge,
         ),
         line(l.frWaitLeft(_clock(_waitLeft))),

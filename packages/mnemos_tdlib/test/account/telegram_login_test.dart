@@ -216,6 +216,26 @@ void main() {
     expect(login.step, isNot(isA<LoginEnded>()));
   });
 
+  test('review of D4: a code sent as an SMS word is not digits', () async {
+    await begin();
+    tg.push({
+      '@type': 'updateAuthorizationState',
+      'authorization_state': {
+        '@type': 'authorizationStateWaitCode',
+        'code_info': {
+          '@type': 'authenticationCodeInfo',
+          'phone_number': '99966',
+          'type': {'@type': 'authenticationCodeTypeSmsWord'},
+          'timeout': 0,
+        },
+      },
+    });
+    await settle();
+    final step = login.step as LoginCode;
+    expect(step.delivery, CodeDelivery.sms);
+    expect(step.digits, isFalse);
+  });
+
   test('a number without an account: Mnemos does not register', () async {
     tg.registered = false;
     await begin();

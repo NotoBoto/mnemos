@@ -292,10 +292,19 @@ final class FirstRun extends ChangeNotifier {
       problem = FirstRunProblem.other;
     } finally {
       busy = false;
+      // Ended in Telegram while a request ran: the login screen now
+      // (review of D4), not a retry on a dead session.
+      if (_ended && !_written) {
+        stage = FirstRunStage.login;
+        problem = null;
+      }
       notifyListeners();
     }
     return null;
   }
+
+  /// The session was ended in Telegram ([LoginEnded]).
+  bool _ended = false;
 
   /// Welcome → login: a new profile id, its folder and TDLib key.
   Future<void> begin() async {
@@ -321,9 +330,13 @@ final class FirstRun extends ChangeNotifier {
         if (step is! LoginPhone) changingPhone = false;
         // Ended in Telegram before the profile exists: the login screen
         // says so and starts over (8.4).
-        if (step is LoginEnded && !_written && !busy) {
-          _go(FirstRunStage.login);
-          return;
+        if (step is LoginEnded && !_written) {
+          _ended = true;
+          // A running request ends first ([_run]).
+          if (!busy) {
+            _go(FirstRunStage.login);
+            return;
+          }
         }
         notifyListeners();
       });
@@ -759,9 +772,24 @@ final class FirstRun extends ChangeNotifier {
   /// everything of the unfinished profile removed.
   /// «Начать заново» on the login screen: a new session from the start.
   Future<void> restart() async {
-    await abandon();
-    await begin();
+    // Closing TDLib takes seconds: a second tap is not a second session
+    // (review of D4).
+    if (_restarting) return;
+    _restarting = true;
+    busy = true;
+    notifyListeners();
+    try {
+      await abandon();
+      busy = false;
+      await begin();
+    } finally {
+      _restarting = false;
+      busy = false;
+      notifyListeners();
+    }
   }
+
+  bool _restarting = false;
 
   Future<void> abandon() async {
     // A written profile is the user's storage: never logged out or removed
@@ -789,6 +817,7 @@ final class FirstRun extends ChangeNotifier {
     checkWords = const [];
     loginMethod = null;
     changingPhone = false;
+    _ended = false;
     if (id != null) {
       await keys.deleteAll(id);
       final d = Directory(_dir(id));

@@ -39,8 +39,13 @@ final class LoginCode extends LoginStep {
     this.next,
     this.timeoutSeconds = 0,
     this.phone = '',
+    this.digits = true,
   });
   final CodeDelivery delivery;
+
+  /// The code is digits; false: a word or a phrase sent by SMS (review of
+  /// D4: typed as text, not sent by itself).
+  final bool digits;
 
   /// The number the code went to, as Telegram has it: shown on the code
   /// step, so that a mistyped number is seen at once (live run 16.12.2026).
@@ -197,7 +202,8 @@ final class TelegramLogin {
   LoginStep _step = const LoginStarting();
   var _readyChecked = false;
 
-  /// The app logs out itself: not «ended in Telegram».
+  /// The app logs out itself: not «ended in Telegram». One-shot: the
+  /// session is closed right after, whether the logout worked or not.
   var _loggingOut = false;
 
   /// Marks the coming `authorizationStateLoggingOut` as the app's own.
@@ -244,6 +250,11 @@ final class TelegramLogin {
             next: next == null ? null : _delivery(next),
             timeoutSeconds: (info['timeout'] ?? 0) as int,
             phone: (info['phone_number'] ?? '') as String,
+            digits: switch (type['@type']) {
+              'authenticationCodeTypeSmsWord' ||
+              'authenticationCodeTypeSmsPhrase' => false,
+              _ => true,
+            },
           ),
         );
       case 'authorizationStateWaitPassword':

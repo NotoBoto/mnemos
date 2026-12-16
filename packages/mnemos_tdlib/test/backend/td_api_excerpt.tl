@@ -19,6 +19,10 @@ authenticationCodeTypeTelegramMessage length:int32 = AuthenticationCodeType;
 //@length Length of the code
 authenticationCodeTypeSms length:int32 = AuthenticationCodeType;
 
+//@description An authentication code is a word delivered via an SMS message to the specified phone number; unofficial applications may not receive this type of code
+//@first_letter The first letters of the word if known
+authenticationCodeTypeSmsWord first_letter:string = AuthenticationCodeType;
+
 //@description Information about the authentication code that was sent
 //@phone_number A phone number that is being authenticated
 //@type The way the code was sent to the user

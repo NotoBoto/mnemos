@@ -106,8 +106,16 @@ class FakeSession implements TelegramSession {
 
   @override
   Future<int> lengthenTtl() async => ttl = 730;
+
+  /// Holds [findChannels] until completed.
+  Completer<void>? findGate;
+
   @override
-  Future<List<FoundChannel>> findChannels() async => found;
+  Future<List<FoundChannel>> findChannels() async {
+    await findGate?.future;
+    return found;
+  }
+
   @override
   Future<void> deleteUnfinished(FoundChannel c) async => deleted.add(c.chatId);
   @override
@@ -138,8 +146,11 @@ class FakeSessions implements TelegramSessions {
   FakeSessions(this.session);
   final FakeSession session;
   String? dir;
+  int starts = 0;
+
   @override
   Future<TelegramSession> start(String dir, Uint8List dbKey) async {
+    starts++;
     this.dir = dir;
     expect(dbKey, hasLength(32));
     return session;
