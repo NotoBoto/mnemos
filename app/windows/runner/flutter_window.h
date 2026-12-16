@@ -44,6 +44,11 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       screen_channel_;
   bool session_notifications_ = false;
+
+  // «io.github.notoboto.mnemos/key_printer»: printPage (the recovery key,
+  // key_printer.cpp).
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      key_printer_channel_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

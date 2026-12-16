@@ -6,28 +6,54 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../providers.dart';
 
-/// Prints the recovery key through the system dialog, which also offers
-/// «Save as PDF» (owner's decision 15.12.2026: no printing package, the
-/// size of the app stays small; ARCHITECTURE.md §10). Android only; on a
-/// PC the key is saved to a file.
-abstract class KeyPrinter {
-  /// True once the print dialog is open. [page] is zeroed when the call
-  /// returns.
-  Future<bool> print(Uint8List page);
+/// What goes on the printed page: the title, the header and the 24 words.
+/// Each platform lays it out itself.
+class KeyPage {
+  const KeyPage({
+    required this.title,
+    required this.header,
+    required this.words,
+  });
+  final String title;
+  final String header;
+  final List<String> words;
 }
 
-class ChannelKeyPrinter implements KeyPrinter {
-  ChannelKeyPrinter([MethodChannel? channel])
-    : _channel = channel ?? const MethodChannel(name);
+/// Prints the recovery key through the system print dialog (no printing
+/// package, owner's decisions 15.12.2026 and 17.12.2026; ARCHITECTURE.md
+/// §10). Android: an HTML page in a WebView, the dialog offers «Save as
+/// PDF». Windows: drawn by GDI after `PrintDlgEx`, «Microsoft Print to
+/// PDF» makes a PDF.
+abstract class KeyPrinter {
+  /// True once the print dialog was shown (printed or cancelled by the
+  /// user); false when printing could not start. Every byte of the key
+  /// sent to the platform is zeroed when the call returns.
+  Future<bool> print(KeyPage page);
+}
 
-  static const name = 'io.github.notoboto.mnemos/key_printer';
+const keyPrinterChannel = 'io.github.notoboto.mnemos/key_printer';
+
+/// Android: the HTML page of [recoveryKeyPage].
+class ChannelKeyPrinter implements KeyPrinter {
+  ChannelKeyPrinter({MethodChannel? channel, this.zeroed})
+    : _channel = channel ?? const MethodChannel(keyPrinterChannel);
+
+  static const name = keyPrinterChannel;
   final MethodChannel _channel;
 
+  /// Tests: the buffers sent, after they were zeroed.
+  final void Function(List<Uint8List> sent)? zeroed;
+
   @override
-  Future<bool> print(Uint8List page) async {
+  Future<bool> print(KeyPage page) async {
+    final html = recoveryKeyPage(
+      title: page.title,
+      header: page.header,
+      words: page.words,
+    );
     try {
       final ok = await _channel.invokeMethod<bool>('print', {
-        'page': page,
+        'page': html,
         'job': 'Mnemos',
       });
       return ok ?? false;
@@ -36,16 +62,58 @@ class ChannelKeyPrinter implements KeyPrinter {
     } on MissingPluginException {
       return false;
     } finally {
-      page.fillRange(0, page.length, 0);
+      html.fillRange(0, html.length, 0);
+      zeroed?.call([html]);
     }
   }
 }
 
-/// Null where the key is not printed (PCs, tests).
+/// Windows: the parts of the page, the runner draws them
+/// (`key_printer.cpp`). The words go as UTF-8 bytes, one per line, and the
+/// QR as its modules, so both can be zeroed here.
+class GdiKeyPrinter implements KeyPrinter {
+  GdiKeyPrinter({MethodChannel? channel, this.zeroed})
+    : _channel = channel ?? const MethodChannel(keyPrinterChannel);
+
+  final MethodChannel _channel;
+
+  /// Tests: the buffers sent, after they were zeroed.
+  final void Function(List<Uint8List> sent)? zeroed;
+
+  @override
+  Future<bool> print(KeyPage page) async {
+    final words = Uint8List.fromList(utf8.encode(page.words.join('\n')));
+    final qr = qrModules(page.words.join(' '));
+    try {
+      final ok = await _channel.invokeMethod<bool>('printPage', {
+        'title': page.title,
+        'header': page.header,
+        'words': words,
+        'qr': qr.dark,
+        'qrSize': qr.size,
+        'job': 'Mnemos',
+      });
+      return ok ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    } finally {
+      words.fillRange(0, words.length, 0);
+      qr.dark.fillRange(0, qr.dark.length, 0);
+      zeroed?.call([words, qr.dark]);
+    }
+  }
+}
+
+/// Null where the key is not printed (Linux and Apple until stage 13,
+/// tests).
 final keyPrinterProvider = Provider<KeyPrinter?>(
-  (ref) => ref.watch(platformProvider) == UiPlatform.android
-      ? ChannelKeyPrinter()
-      : null,
+  (ref) => switch (ref.watch(platformProvider)) {
+    UiPlatform.android => ChannelKeyPrinter(),
+    UiPlatform.windows => GdiKeyPrinter(),
+    _ => null,
+  },
 );
 
 /// The page: header, title, the 24 words numbered in rows of three

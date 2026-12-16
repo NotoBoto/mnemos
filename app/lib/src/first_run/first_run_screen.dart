@@ -1569,7 +1569,7 @@ class _RecoveryKey extends ConsumerWidget {
 
   Future<void> _print(BuildContext context, KeyPrinter printer) async {
     final l = MnemosL10n.of(context);
-    final page = recoveryKeyPage(
+    final page = KeyPage(
       title: l.frKeyTitle,
       header: l.frKeyFileHeader,
       words: w.recoveryWords,

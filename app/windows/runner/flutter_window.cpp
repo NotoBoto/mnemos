@@ -9,10 +9,27 @@
 #include <string>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "key_printer.h"
 
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011
 #endif
+
+namespace {
+
+std::wstring Utf16(const std::string& utf8) {
+  if (utf8.empty()) return std::wstring();
+  int n = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(),
+                              static_cast<int>(utf8.size()), nullptr, 0);
+  std::wstring w(n, L'\0');
+  if (n > 0) {
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(),
+                        static_cast<int>(utf8.size()), &w[0], n);
+  }
+  return w;
+}
+
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -87,6 +104,58 @@ bool FlutterWindow::OnCreate() {
   session_notifications_ =
       WTSRegisterSessionNotification(GetHandle(), NOTIFY_FOR_THIS_SESSION);
 
+  key_printer_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "io.github.notoboto.mnemos/key_printer",
+          &flutter::StandardMethodCodec::GetInstance());
+  key_printer_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() != "printPage") {
+          result->NotImplemented();
+          return;
+        }
+        const auto* args =
+            std::get_if<flutter::EncodableMap>(call.arguments());
+        if (args == nullptr) {
+          result->Success(flutter::EncodableValue(false));
+          return;
+        }
+        auto find = [args](const char* name) -> const flutter::EncodableValue* {
+          auto it = args->find(flutter::EncodableValue(name));
+          return it == args->end() ? nullptr : &it->second;
+        };
+        auto text = [&find](const char* name) {
+          const auto* v = find(name);
+          const auto* s = v ? std::get_if<std::string>(v) : nullptr;
+          return s ? Utf16(*s) : std::wstring();
+        };
+        // The codec's own buffers: zeroed by PrintKeyPage after use.
+        auto bytes = [&find](const char* name) -> std::vector<uint8_t>* {
+          const auto* v = find(name);
+          const auto* b = v ? std::get_if<std::vector<uint8_t>>(v) : nullptr;
+          return const_cast<std::vector<uint8_t>*>(b);
+        };
+        KeyPage page;
+        page.job = text("job");
+        page.title = text("title");
+        page.header = text("header");
+        page.words = bytes("words");
+        page.qr = bytes("qr");
+        const auto* size = find("qrSize");
+        const auto* n = size ? std::get_if<int32_t>(size) : nullptr;
+        page.qr_size = n ? *n : 0;
+        if (page.words == nullptr) {
+          if (page.qr != nullptr) SecureZeroMemory(page.qr->data(), page.qr->size());
+          result->Success(flutter::EncodableValue(false));
+          return;
+        }
+        bool ok = PrintKeyPage(GetAncestor(GetHandle(), GA_ROOT), page);
+        result->Success(flutter::EncodableValue(ok));
+      });
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -158,6 +227,7 @@ void FlutterWindow::OnDestroy() {
     WTSUnRegisterSessionNotification(GetHandle());
     session_notifications_ = false;
   }
+  key_printer_channel_ = nullptr;
   screen_channel_ = nullptr;
   window_channel_ = nullptr;
   if (flutter_controller_) {

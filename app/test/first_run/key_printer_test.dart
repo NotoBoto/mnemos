@@ -6,6 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mnemos/src/first_run/key_printer.dart';
 import 'package:mnemos_core/mnemos_core.dart' show normalizeRecoveryWords;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mnemos/src/providers.dart';
+import 'package:mnemos_ui/mnemos_ui.dart' show UiPlatform, qrModules;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -60,8 +63,10 @@ void main() {
     }
   });
 
-  test('the channel gets the page and the job name; the bytes are zeroed '
-      'after the call', () async {
+  final page = KeyPage(title: 't', header: 'h', words: words);
+
+  test('Android: the channel gets the HTML page and the job name; the bytes '
+      'are zeroed after the call', () async {
     MethodCall? got;
     List<int>? seen;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -70,31 +75,79 @@ void main() {
           seen = List.of((call.arguments as Map)['page'] as Uint8List);
           return true;
         });
-    final page = recoveryKeyPage(title: 't', header: 'h', words: words);
-    final copy = List.of(page);
-    expect(await ChannelKeyPrinter().print(page), isTrue);
+    List<Uint8List>? sent;
+    final printer = ChannelKeyPrinter(zeroed: (b) => sent = b);
+    expect(await printer.print(page), isTrue);
     expect(got!.method, 'print');
     expect((got!.arguments as Map)['job'], 'Mnemos');
-    expect(seen, copy);
-    expect(page.every((b) => b == 0), isTrue);
+    expect(seen, recoveryKeyPage(title: 't', header: 'h', words: words));
+    expect(sent!.single.every((b) => b == 0), isTrue);
+  });
+
+  test('Windows: the parts of the page, the words one per line and the QR '
+      'modules of the key; all zeroed after the call', () async {
+    MethodCall? got;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          got = call;
+          return true;
+        });
+    List<Uint8List>? sent;
+    final printer = GdiKeyPrinter(zeroed: (b) => sent = b);
+    expect(await printer.print(page), isTrue);
+    expect(got!.method, 'printPage');
+    final args = got!.arguments as Map;
+    expect(args['title'], 't');
+    expect(args['header'], 'h');
+    expect(args['job'], 'Mnemos');
+    expect(utf8.decode(args['words'] as Uint8List).split('\n'), words);
+    final qr = qrModules(words.join(' '));
+    expect(args['qrSize'], qr.size);
+    expect(args['qr'], qr.dark);
+    expect(sent, hasLength(2));
+    for (final b in sent!) {
+      expect(b.every((x) => x == 0), isTrue);
+    }
   });
 
   test(
     'a failure on the platform side or no handler: false, bytes zeroed',
     () async {
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, (call) async {
-            throw PlatformException(code: 'x');
-          });
-      final page = recoveryKeyPage(title: 't', header: 'h', words: words);
-      expect(await ChannelKeyPrinter().print(page), isFalse);
-      expect(page.every((b) => b == 0), isTrue);
+      for (final make in <KeyPrinter Function(void Function(List<Uint8List>))>[
+        (z) => ChannelKeyPrinter(zeroed: z),
+        (z) => GdiKeyPrinter(zeroed: z),
+      ]) {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+              throw PlatformException(code: 'x');
+            });
+        List<Uint8List>? sent;
+        expect(await make((b) => sent = b).print(page), isFalse);
+        expect(sent!.every((b) => b.every((x) => x == 0)), isTrue);
 
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, null);
-      final page2 = recoveryKeyPage(title: 't', header: 'h', words: words);
-      expect(await ChannelKeyPrinter().print(page2), isFalse);
-      expect(page2.every((b) => b == 0), isTrue);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+        sent = null;
+        expect(await make((b) => sent = b).print(page), isFalse);
+        expect(sent!.every((b) => b.every((x) => x == 0)), isTrue);
+      }
     },
   );
+
+  test('who prints: Android through the WebView, Windows through GDI; '
+      'elsewhere nothing until stage 13', () {
+    KeyPrinter? on(UiPlatform p) {
+      final c = ProviderContainer(
+        overrides: [platformProvider.overrideWithValue(p)],
+      );
+      addTearDown(c.dispose);
+      return c.read(keyPrinterProvider);
+    }
+
+    expect(on(UiPlatform.android), isA<ChannelKeyPrinter>());
+    expect(on(UiPlatform.windows), isA<GdiKeyPrinter>());
+    for (final p in [UiPlatform.linux, UiPlatform.macos, UiPlatform.ios]) {
+      expect(on(p), isNull, reason: p.name);
+    }
+  });
 }
