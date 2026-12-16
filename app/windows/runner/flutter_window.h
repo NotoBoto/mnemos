@@ -34,6 +34,12 @@ class FlutterWindow : public Win32Window {
   // «io.github.notoboto.mnemos/window»: setSecure (screens with secrets).
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       window_channel_;
+
+  // The Windows session was locked (Win+L): the app lock may lock too
+  // (requirements 8.5), as on Android when the screen goes off.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      screen_channel_;
+  bool session_notifications_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

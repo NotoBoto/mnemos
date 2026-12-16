@@ -1,5 +1,6 @@
 // The first-run controller on a fake Telegram (docs/ARCHITECTURE.md 10).
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -37,13 +38,15 @@ void main() {
   late Map<int, InMemoryChannelBackend> channels;
   final finished = <(ProfileRecord, bool)>[];
 
-  FirstRun wizard() => FirstRun(
+  FirstRun wizard({bool desktop = false}) => FirstRun(
     telegram: FakeSessions(tg),
+    desktop: desktop,
     keys: keys,
     crypto: crypto,
     supportDir: support.path,
     existing: const ProfileList([]),
     keysService: fastKeys(),
+    signedInPause: Duration.zero,
     finish: (r, s, {required newStorage}) async {
       // The keys are in the system store before the profile is listed.
       expect(await keys.loadMasters(r.id), isNotNull);
@@ -67,18 +70,23 @@ void main() {
     expect(w.stage, FirstRunStage.login);
     await tg.submitPhone('+99966');
     await tg.submitCode('22222');
-    await pumpUntil(() => w.stage == FirstRunStage.security);
+    // «Вход выполнен», then nothing found: a new storage at once.
+    await pumpUntil(() => w.stage == FirstRunStage.password);
     return w;
+  }
+
+  /// The storage is there: «Безопасность аккаунта», then the profile.
+  Future<void> leaveSecurity(FirstRun w) async {
+    expect(w.stage, FirstRunStage.security);
+    expect(w.place.phase, WizardPhase.setup);
+    await w.afterSecurity();
+    expect(w.stage, FirstRunStage.protect);
   }
 
   test('a new storage: login, TTL on a tap, password, key, two words, '
       'a channel; the profile is listed last', () async {
     final w = await loggedIn();
-    expect(w.security!.ttlDays, 180);
-    await w.lengthenTtl();
-    expect(w.security!.ttlDays, 730);
-    await w.findStorages();
-    w.createNew();
+    expect(w.place, (phase: WizardPhase.storage, step: 1, of: 4));
     await w.setPassword(pw('short'));
     expect(w.stage, FirstRunStage.password, reason: 'under 12 characters');
     await w.setPassword(pw('correct horse battery'));
@@ -92,7 +100,17 @@ void main() {
       words[w.checkWords[0]],
       ' ${words[w.checkWords[1]].toUpperCase()} ',
     );
-    expect(w.stage, FirstRunStage.backup);
+    // Written at once (a killed app opens it), the session stays open
+    // for the account security step (review).
+    expect(finished, hasLength(1));
+    expect(w.profileWritten, isTrue);
+    expect(tg.closed, isFalse);
+    // The account security step uses the wizard's session still.
+    expect(w.security!.ttlDays, 180);
+    await w.lengthenTtl();
+    expect(w.security!.ttlDays, 730);
+    await leaveSecurity(w);
+    expect(tg.closed, isTrue, reason: 'closed when the step is left');
     expect(finished.single.$2, isTrue);
     final r = finished.single.$1;
     expect(r.chatId, -200);
@@ -114,15 +132,14 @@ void main() {
       expect(w.stage, FirstRunStage.login);
       await tg.submitPhone('+99966');
       await tg.submitCode('22222');
-      await pumpUntil(() => w.stage == FirstRunStage.security);
+      await pumpUntil(() => w.stage == FirstRunStage.password);
+      // Nothing found: the password is the first step after the login.
       expect(w.back(), WizardBack.confirmLeave);
-      await w.findStorages();
-      expect(w.back(), WizardBack.stepped);
-      expect(w.stage, FirstRunStage.security);
       await w.findStorages();
       w.createNew();
       expect(w.back(), WizardBack.stepped);
       expect(w.stage, FirstRunStage.storages);
+      expect(w.back(), WizardBack.confirmLeave);
       w.createNew();
       await w.setPassword(pw('correct horse battery'));
       final first = w.recoveryWords;
@@ -145,16 +162,26 @@ void main() {
       expect(w.back(), WizardBack.ignored);
       expect(w.stage, isNot(FirstRunStage.verifyKey));
       await creating;
-      expect(w.stage, FirstRunStage.backup);
+      expect(w.stage, FirstRunStage.security);
       expect(w.back(), WizardBack.ignored, reason: 'the storage is ready');
-      w.toMirror();
+      await leaveSecurity(w);
+      expect(w.back(), WizardBack.ignored);
+      w.afterProtect(on: false);
+      expect(w.stage, FirstRunStage.backup);
+      w.afterBackup(on: true);
       expect(w.back(), WizardBack.stepped);
       expect(w.stage, FirstRunStage.backup);
-      w
-        ..toMirror()
-        ..toProtect();
       expect(w.back(), WizardBack.stepped);
-      expect(w.stage, FirstRunStage.mirror);
+      expect(w.stage, FirstRunStage.protect);
+      w
+        ..afterProtect(on: true)
+        ..afterBackup(on: false)
+        ..afterMirror(on: false);
+      expect(w.stage, FirstRunStage.ready);
+      expect((w.lockOn, w.backupOn, w.mirrorOn), (true, false, false));
+      expect(w.back(), WizardBack.ignored);
+      w.done();
+      expect(w.stage, FirstRunStage.done);
       expect(finished, hasLength(1));
     },
   );
@@ -163,8 +190,6 @@ void main() {
       'an unfit one is refused', () async {
     tg.restricted = true;
     final w = await loggedIn();
-    await w.findStorages();
-    w.createNew();
     await w.setPassword(pw('correct horse battery'));
     final words = w.recoveryWords;
     tg.found = [
@@ -193,7 +218,7 @@ void main() {
     channels[-301] = InMemoryChannelBackend(chatId: -301);
     // The key already shown and checked stays: the storage is made at once.
     await w.useChannel(tg.found[1]);
-    expect(w.stage, FirstRunStage.backup);
+    await leaveSecurity(w);
     expect(finished.single.$1.chatId, -301);
     final opened = await openStorage(
       crypto: crypto,
@@ -229,7 +254,8 @@ void main() {
     await w.unlock(words: ['abandon', 'ability']);
     expect(w.problem, FirstRunProblem.wrongRecoveryKey);
     await w.unlock(words: words);
-    expect(w.stage, FirstRunStage.backup);
+    expect(w.createdHere, isFalse);
+    await leaveSecurity(w);
     expect(finished.single.$2, isFalse);
     expect(finished.single.$1.storageId, made.storageId);
   });
@@ -237,8 +263,6 @@ void main() {
   test('a failed creation never hangs and a retry reuses the channel it '
       'made', () async {
     final w = await loggedIn();
-    await w.findStorages();
-    w.createNew();
     await w.setPassword(pw('correct horse battery'));
     final words = w.recoveryWords;
     w.toVerify();
@@ -253,8 +277,134 @@ void main() {
     expect(w.problem, FirstRunProblem.other);
     tg.failChannel = null;
     await w.verifyAndCreate(words[w.checkWords[0]], words[w.checkWords[1]]);
-    expect(w.stage, FirstRunStage.backup);
+    expect(w.stage, FirstRunStage.security);
+    expect(w.leavesChannel, isFalse, reason: 'the profile is written');
     expect(tg.created, 1, reason: 'one channel «Mnemos», not three');
+  });
+
+  test('«Закончить позже» on account security writes the profile and '
+      'shows the final screen; nothing is set', () async {
+    final w = await loggedIn();
+    await w.setPassword(pw('correct horse battery'));
+    final words = w.recoveryWords;
+    w.toVerify();
+    await w.verifyAndCreate(words[w.checkWords[0]], words[w.checkWords[1]]);
+    expect(w.stage, FirstRunStage.security);
+    await w.finishLater();
+    expect(w.stage, FirstRunStage.ready);
+    expect(finished, hasLength(1));
+    expect((w.lockOn, w.backupOn, w.mirrorOn), (null, null, null));
+    expect(w.leavesChannel, isFalse, reason: 'finished: nothing to leave');
+  });
+
+  test('Telegram did not tell the account security at the login: asked '
+      'again when the storage is there; the step works without it', () async {
+    tg.failSecurity = true;
+    final w = await loggedIn();
+    expect(w.security, isNull);
+    tg.failSecurity = false;
+    await w.setPassword(pw('correct horse battery'));
+    final words = w.recoveryWords;
+    w.toVerify();
+    await w.verifyAndCreate(words[w.checkWords[0]], words[w.checkWords[1]]);
+    expect(w.stage, FirstRunStage.security);
+    expect(w.security, isNotNull);
+  });
+
+  test('a written profile survives leaving the wizard: only its session '
+      'is closed, nothing logged out or removed', () async {
+    final w = await loggedIn();
+    final id = profileDirId(support);
+    await w.setPassword(pw('correct horse battery'));
+    final words = w.recoveryWords;
+    w.toVerify();
+    await w.verifyAndCreate(words[w.checkWords[0]], words[w.checkWords[1]]);
+    expect(w.profileWritten, isTrue);
+    await w.abandon();
+    expect(tg.closed, isTrue);
+    expect(tg.loggedOut, isFalse);
+    expect(Directory('${support.path}/profiles/$id').existsSync(), isTrue);
+    expect(await keys.loadMasters(id!), isNotNull);
+  });
+
+  test('8.4: the login ways in their order; the number on a phone, the QR '
+      'code on a PC', () {
+    final phone = wizard();
+    final pc = wizard(desktop: true);
+    expect(phone.loginMethods, [LoginMethod.phone, LoginMethod.qr]);
+    expect(pc.loginMethods, [LoginMethod.qr, LoginMethod.phone]);
+    phone.dispose();
+    pc.dispose();
+  });
+
+  test('8.4: Back inside the login: the number → the cards, «Изменить» → '
+      'the code; then leaving is asked', () async {
+    final w = wizard();
+    await w.begin();
+    expect(w.back(), WizardBack.confirmLeave);
+    w.chooseLogin(LoginMethod.phone);
+    expect(w.back(), WizardBack.stepped);
+    expect(w.loginMethod, isNull);
+    w.changePhone();
+    expect(w.back(), WizardBack.stepped);
+    expect(w.changingPhone, isFalse);
+    await w.abandon();
+    w.dispose();
+  });
+
+  test('8.4: the session ended in Telegram before the storage exists: back '
+      'to the login screen, which starts over', () async {
+    final w = await loggedIn();
+    expect(w.stage, FirstRunStage.password);
+    tg.emit(const LoginEnded());
+    await Future<void>.delayed(Duration.zero);
+    expect(w.stage, FirstRunStage.login);
+    tg.step = const LoginPhone();
+    await w.restart();
+    expect(w.stage, FirstRunStage.login);
+    expect(tg.closed, isTrue);
+  });
+
+  test(
+    'review of D4: «Начать заново» tapped twice makes one new session',
+    () async {
+      final sessions = FakeSessions(tg);
+      final w = FirstRun(
+        telegram: sessions,
+        keys: keys,
+        crypto: crypto,
+        supportDir: support.path,
+        existing: const ProfileList([]),
+        keysService: fastKeys(),
+        signedInPause: Duration.zero,
+        finish: (r, s, {required newStorage}) async {},
+      );
+      await w.begin();
+      tg.emit(const LoginEnded());
+      await Future.wait([w.restart(), w.restart()]);
+      expect(sessions.starts, 2, reason: 'the first and one restart');
+      expect(w.stage, FirstRunStage.login);
+      await w.abandon();
+      w.dispose();
+    },
+  );
+
+  test('review of D4: ended in Telegram while the storages are searched: '
+      'the login screen once the request ends', () async {
+    final w = wizard();
+    await w.begin();
+    await tg.submitPhone('+99966');
+    final gate = tg.findGate = Completer<void>();
+    await tg.submitCode('22222');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(w.busy, isTrue);
+    tg.emit(const LoginEnded());
+    await Future<void>.delayed(Duration.zero);
+    gate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(w.stage, FirstRunStage.login);
+    await w.abandon();
+    w.dispose();
   });
 
   test('a second tap on «Connect» while connecting does nothing', () async {
@@ -280,13 +430,12 @@ void main() {
     expect(w.stage, FirstRunStage.working);
     await w.unlock(password: pw('correct horse battery'));
     await first;
+    await leaveSecurity(w);
     expect(finished, hasLength(1));
   });
 
   test('a password of 6 Cyrillic letters (12 bytes) is too short', () async {
     final w = await loggedIn();
-    await w.findStorages();
-    w.createNew();
     final p = pw('пароль');
     await w.setPassword(p);
     expect(w.stage, FirstRunStage.password);

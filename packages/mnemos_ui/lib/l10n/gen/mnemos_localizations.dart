@@ -1514,13 +1514,13 @@ abstract class MnemosL10n {
   /// No description provided for @sSecureScreen.
   ///
   /// In ru, this message translates to:
-  /// **'Запрет скриншотов'**
+  /// **'Запретить снимки экрана везде'**
   String get sSecureScreen;
 
   /// No description provided for @dSecureScreen.
   ///
   /// In ru, this message translates to:
-  /// **'И скрытие содержимого в «Недавних»'**
+  /// **'Экраны ключа восстановления и замка закрыты всегда. Эта настройка закрывает все экраны'**
   String get dSecureScreen;
 
   /// No description provided for @sHiddenFolder.
@@ -2582,7 +2582,7 @@ abstract class MnemosL10n {
   /// No description provided for @frWelcomeText.
   ///
   /// In ru, this message translates to:
-  /// **'Mnemos хранит ваши файлы и фото в приватном канале вашего аккаунта Telegram, зашифрованными. Ключ есть только у вас: ни Telegram, ни мы не можем их прочитать.'**
+  /// **'Mnemos хранит ваши файлы и фото в приватном канале вашего аккаунта Telegram, зашифрованными. Ключ есть только у вас.'**
   String get frWelcomeText;
 
   /// No description provided for @frStart.
@@ -2618,7 +2618,7 @@ abstract class MnemosL10n {
   /// No description provided for @frCancelText.
   ///
   /// In ru, this message translates to:
-  /// **'Mnemos выйдет из аккаунта на этом устройстве, всё начатое будет удалено. Хранилище, уже созданное в Telegram, останется.'**
+  /// **'Mnemos выйдет из аккаунта на этом устройстве, всё начатое будет удалено.'**
   String get frCancelText;
 
   /// No description provided for @frStay.
@@ -2644,12 +2644,6 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Номер телефона'**
   String get frPhone;
-
-  /// No description provided for @frUseQr.
-  ///
-  /// In ru, this message translates to:
-  /// **'Войти по QR-коду'**
-  String get frUseQr;
 
   /// No description provided for @frCodeTitle.
   ///
@@ -2723,12 +2717,6 @@ abstract class MnemosL10n {
   /// **'Вход по QR-коду'**
   String get frQrTitle;
 
-  /// No description provided for @frQrText.
-  ///
-  /// In ru, this message translates to:
-  /// **'Откройте Telegram на телефоне: Настройки → Устройства → Подключить устройство, и наведите камеру на код.'**
-  String get frQrText;
-
   /// No description provided for @frQrLabel.
   ///
   /// In ru, this message translates to:
@@ -2800,12 +2788,6 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Код устарел, запросите новый.'**
   String get frCodeExpired;
-
-  /// No description provided for @frTooMany.
-  ///
-  /// In ru, this message translates to:
-  /// **'Слишком много попыток. Повторите через {minutes} мин.'**
-  String frTooMany(int minutes);
 
   /// No description provided for @frPhoneBanned.
   ///
@@ -3464,7 +3446,7 @@ abstract class MnemosL10n {
   /// No description provided for @wpBody.
   ///
   /// In ru, this message translates to:
-  /// **'После {count} неверных попыток подряд Mnemos выйдет из Telegram и сотрёт с этого устройства базы, кэш, ключи и сессии всех профилей. Данные в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища.\n\nНа ПК это не защищает от того, кто заранее скопировал папку приложения.'**
+  /// **'После {count} неверных попыток подряд Mnemos выйдет из Telegram и сотрёт на этом устройстве базы, кэш, ключи и сеансы всех профилей.\n\nНа ПК это не защищает от того, кто заранее скопировал папку приложения.'**
   String wpBody(int count);
 
   /// No description provided for @wpConfirm.
@@ -3514,12 +3496,6 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'{count} с'**
   String lkSeconds(int count);
-
-  /// No description provided for @frCodeSentTo.
-  ///
-  /// In ru, this message translates to:
-  /// **'Номер: {phone}. Если он неверный, закройте вход («✕») и начните заново.'**
-  String frCodeSentTo(String phone);
 
   /// No description provided for @lkResetDone.
   ///
@@ -3610,6 +3586,468 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Биометрия сейчас не сработала. Введите PIN или пароль.'**
   String get lkBioFailed;
+
+  /// No description provided for @sIdleLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Блокировать при бездействии'**
+  String get sIdleLock;
+
+  /// No description provided for @dIdleLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Без мыши и клавиатуры столько минут'**
+  String get dIdleLock;
+
+  /// No description provided for @oDontLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не блокировать'**
+  String get oDontLock;
+
+  /// No description provided for @lkRetryLeft.
+  ///
+  /// In ru, this message translates to:
+  /// **'Повторите через {time} · {count, plural, one{осталась {count} попытка} few{осталось {count} попытки} other{осталось {count} попыток}} до стирания'**
+  String lkRetryLeft(int count, String time);
+
+  /// No description provided for @lkRetryLast.
+  ///
+  /// In ru, this message translates to:
+  /// **'Повторите через {time} · это последняя попытка до стирания. Ещё одна ошибка — и Mnemos выйдет из Telegram и сотрёт данные на этом устройстве. Файлы в Telegram останутся.'**
+  String lkRetryLast(String time);
+
+  /// No description provided for @wpRisk.
+  ///
+  /// In ru, this message translates to:
+  /// **'Файлы в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища. Без пароля хранилища или ключа восстановления их не вернуть никак.'**
+  String get wpRisk;
+
+  /// No description provided for @frPhaseIntro.
+  ///
+  /// In ru, this message translates to:
+  /// **'Знакомство'**
+  String get frPhaseIntro;
+
+  /// No description provided for @frPhaseLogin.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вход в Telegram'**
+  String get frPhaseLogin;
+
+  /// No description provided for @frPhaseStorage.
+  ///
+  /// In ru, this message translates to:
+  /// **'Хранилище · {step} из {count}'**
+  String frPhaseStorage(int step, int count);
+
+  /// No description provided for @frPhaseSetup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Настройка · можно пропустить'**
+  String get frPhaseSetup;
+
+  /// No description provided for @frFinishLater.
+  ///
+  /// In ru, this message translates to:
+  /// **'Закончить позже'**
+  String get frFinishLater;
+
+  /// No description provided for @frLaterTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Закончить позже?'**
+  String get frLaterTitle;
+
+  /// No description provided for @frLaterText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Хранилище уже создано и работает. Пропущенное — замок, бэкап, зеркало — можно настроить в настройках; о зеркале Mnemos напомнит.'**
+  String get frLaterText;
+
+  /// No description provided for @frLaterContinue.
+  ///
+  /// In ru, this message translates to:
+  /// **'Продолжить настройку'**
+  String get frLaterContinue;
+
+  /// No description provided for @frLaterFinish.
+  ///
+  /// In ru, this message translates to:
+  /// **'Закончить'**
+  String get frLaterFinish;
+
+  /// No description provided for @frSignedIn.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вход выполнен'**
+  String get frSignedIn;
+
+  /// No description provided for @frHowItWorks.
+  ///
+  /// In ru, this message translates to:
+  /// **'Как это устроено и чем рискую'**
+  String get frHowItWorks;
+
+  /// No description provided for @frHowItWorksTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Как это устроено'**
+  String get frHowItWorksTitle;
+
+  /// No description provided for @frUsesApi.
+  ///
+  /// In ru, this message translates to:
+  /// **'Mnemos использует Telegram API.'**
+  String get frUsesApi;
+
+  /// No description provided for @frTrustCode.
+  ///
+  /// In ru, this message translates to:
+  /// **'Код Mnemos открыт — его можно проверить: github.com/NotoBoto/mnemos.'**
+  String get frTrustCode;
+
+  /// No description provided for @frTrustSession.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сеанс хранится только на этом устройстве. Своих серверов у Mnemos нет.'**
+  String get frTrustSession;
+
+  /// No description provided for @frTrustDevices.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сеанс виден в Telegram: «Настройки → Устройства». Там же он завершается.'**
+  String get frTrustDevices;
+
+  /// No description provided for @frTrustChannel.
+  ///
+  /// In ru, this message translates to:
+  /// **'Mnemos создаёт один канал и пишет только в него.'**
+  String get frTrustChannel;
+
+  /// No description provided for @frReadyTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Хранилище готово'**
+  String get frReadyTitle;
+
+  /// No description provided for @frConnectedTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Хранилище подключено'**
+  String get frConnectedTitle;
+
+  /// No description provided for @frReadyBackup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Фото с камеры начнут сохраняться по Wi-Fi и на зарядке.'**
+  String get frReadyBackup;
+
+  /// No description provided for @frConnectedText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Файлы уже можно открывать; список догружается в фоне.'**
+  String get frConnectedText;
+
+  /// No description provided for @frDoneKeys.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль и ключ восстановления'**
+  String get frDoneKeys;
+
+  /// No description provided for @frDoneLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Замок приложения'**
+  String get frDoneLock;
+
+  /// No description provided for @frDoneBackup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Бэкап фото'**
+  String get frDoneBackup;
+
+  /// No description provided for @frDoneMirror.
+  ///
+  /// In ru, this message translates to:
+  /// **'Зеркало'**
+  String get frDoneMirror;
+
+  /// No description provided for @frDoneLater.
+  ///
+  /// In ru, this message translates to:
+  /// **'{what} — позже'**
+  String frDoneLater(String what);
+
+  /// No description provided for @frOpenApp.
+  ///
+  /// In ru, this message translates to:
+  /// **'Открыть Mnemos'**
+  String get frOpenApp;
+
+  /// No description provided for @frEnableBackup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Включить бэкап'**
+  String get frEnableBackup;
+
+  /// No description provided for @frCoinPlaceholder.
+  ///
+  /// In ru, this message translates to:
+  /// **'Mnemos'**
+  String get frCoinPlaceholder;
+
+  /// No description provided for @frCancelChannel.
+  ///
+  /// In ru, this message translates to:
+  /// **'Канал, уже созданный в Telegram, останется: его можно достроить при следующем входе.'**
+  String get frCancelChannel;
+
+  /// No description provided for @frPhaseStorageOnly.
+  ///
+  /// In ru, this message translates to:
+  /// **'Хранилище'**
+  String get frPhaseStorageOnly;
+
+  /// No description provided for @frLoginHow.
+  ///
+  /// In ru, this message translates to:
+  /// **'Как войти?'**
+  String get frLoginHow;
+
+  /// No description provided for @frMethodPhone.
+  ///
+  /// In ru, this message translates to:
+  /// **'По номеру телефона'**
+  String get frMethodPhone;
+
+  /// No description provided for @frMethodPhoneText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Код придёт в Telegram или по SMS.'**
+  String get frMethodPhoneText;
+
+  /// No description provided for @frMethodQr.
+  ///
+  /// In ru, this message translates to:
+  /// **'QR-код с другого устройства'**
+  String get frMethodQr;
+
+  /// No description provided for @frMethodQrText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Telegram открыт на компьютере, планшете или втором телефоне.'**
+  String get frMethodQrText;
+
+  /// No description provided for @frPhoneHint.
+  ///
+  /// In ru, this message translates to:
+  /// **'Номер — с кодом страны, например +7 900 000-00-00.'**
+  String get frPhoneHint;
+
+  /// No description provided for @frChange.
+  ///
+  /// In ru, this message translates to:
+  /// **'Изменить'**
+  String get frChange;
+
+  /// No description provided for @frCodeNumber.
+  ///
+  /// In ru, this message translates to:
+  /// **'Номер: {phone}'**
+  String frCodeNumber(String phone);
+
+  /// No description provided for @frCodeWarn.
+  ///
+  /// In ru, this message translates to:
+  /// **'Telegram напишет, что код никому нельзя сообщать. Это правильно: вводите его только в приложение, которое установили сами.'**
+  String get frCodeWarn;
+
+  /// No description provided for @frSendSms.
+  ///
+  /// In ru, this message translates to:
+  /// **'Отправить по SMS'**
+  String get frSendSms;
+
+  /// No description provided for @frCallMe.
+  ///
+  /// In ru, this message translates to:
+  /// **'Позвонить'**
+  String get frCallMe;
+
+  /// No description provided for @frSendSmsIn.
+  ///
+  /// In ru, this message translates to:
+  /// **'Отправить по SMS можно через {time}'**
+  String frSendSmsIn(String time);
+
+  /// No description provided for @frCallMeIn.
+  ///
+  /// In ru, this message translates to:
+  /// **'Позвонить можно через {time}'**
+  String frCallMeIn(String time);
+
+  /// No description provided for @frResendIn.
+  ///
+  /// In ru, this message translates to:
+  /// **'Отправить другим способом можно через {time}'**
+  String frResendIn(String time);
+
+  /// No description provided for @frWaitTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Слишком много попыток.'**
+  String get frWaitTitle;
+
+  /// No description provided for @frWaitText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Telegram временно не принимает попытки для этого номера. Попытки до конца паузы только продлевают её, поэтому Mnemos ждёт.'**
+  String get frWaitText;
+
+  /// No description provided for @frWaitCodeAt.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ввести код можно будет в {time}'**
+  String frWaitCodeAt(String time);
+
+  /// No description provided for @frWaitAt.
+  ///
+  /// In ru, this message translates to:
+  /// **'Попробовать снова можно будет в {time}'**
+  String frWaitAt(String time);
+
+  /// No description provided for @frWaitLeft.
+  ///
+  /// In ru, this message translates to:
+  /// **'через {left} · можно закрыть приложение и вернуться'**
+  String frWaitLeft(String left);
+
+  /// No description provided for @frTwoFaProtocol.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль проверяется по протоколу Telegram и не передаётся в открытом виде.'**
+  String get frTwoFaProtocol;
+
+  /// No description provided for @frTwoFaForgot.
+  ///
+  /// In ru, this message translates to:
+  /// **'Забыли пароль?'**
+  String get frTwoFaForgot;
+
+  /// No description provided for @frForgotTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Забыли облачный пароль?'**
+  String get frForgotTitle;
+
+  /// No description provided for @frForgotEmail.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сбросить облачный пароль можно в официальном приложении Telegram: «Забыли пароль?» на экране облачного пароля. Код сброса придёт на почту восстановления, указанную в аккаунте.'**
+  String get frForgotEmail;
+
+  /// No description provided for @frForgotNoEmail.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сбросить облачный пароль можно только в официальном приложении Telegram: «Забыли пароль?» на экране облачного пароля.'**
+  String get frForgotNoEmail;
+
+  /// No description provided for @frForgotRisk.
+  ///
+  /// In ru, this message translates to:
+  /// **'Если почты восстановления нет, аккаунт после сброса будет недоступен несколько дней.'**
+  String get frForgotRisk;
+
+  /// No description provided for @frUnderstood.
+  ///
+  /// In ru, this message translates to:
+  /// **'Понятно'**
+  String get frUnderstood;
+
+  /// No description provided for @frQrScanned.
+  ///
+  /// In ru, this message translates to:
+  /// **'Код отсканирован, устройство подтверждено в Telegram.'**
+  String get frQrScanned;
+
+  /// No description provided for @frQrFrom.
+  ///
+  /// In ru, this message translates to:
+  /// **'С другого устройства, где Telegram уже открыт:'**
+  String get frQrFrom;
+
+  /// No description provided for @frQrStep1.
+  ///
+  /// In ru, this message translates to:
+  /// **'Откройте Telegram на другом устройстве.'**
+  String get frQrStep1;
+
+  /// No description provided for @frQrStep2.
+  ///
+  /// In ru, this message translates to:
+  /// **'Откройте «Настройки → Устройства».'**
+  String get frQrStep2;
+
+  /// No description provided for @frQrStep3.
+  ///
+  /// In ru, this message translates to:
+  /// **'Нажмите «Подключить устройство» и наведите камеру на код.'**
+  String get frQrStep3;
+
+  /// No description provided for @frQrRefresh.
+  ///
+  /// In ru, this message translates to:
+  /// **'Код обновляется примерно раз в 30 секунд. Подтверждение — в вашем Telegram.'**
+  String get frQrRefresh;
+
+  /// No description provided for @frOfficialNote.
+  ///
+  /// In ru, this message translates to:
+  /// **'Так бывает при первом входе с нового устройства. Почтовый код Mnemos у вас не спрашивает.'**
+  String get frOfficialNote;
+
+  /// No description provided for @frStartOver.
+  ///
+  /// In ru, this message translates to:
+  /// **'Начать заново'**
+  String get frStartOver;
+
+  /// No description provided for @frOpenTelegram.
+  ///
+  /// In ru, this message translates to:
+  /// **'Открыть Telegram'**
+  String get frOpenTelegram;
+
+  /// No description provided for @frBannedNote.
+  ///
+  /// In ru, this message translates to:
+  /// **'Обжаловать блокировку можно только в Telegram. Исправьте номер, если ошиблись.'**
+  String get frBannedNote;
+
+  /// No description provided for @frNoAccountNote.
+  ///
+  /// In ru, this message translates to:
+  /// **'Mnemos не создаёт аккаунты Telegram, только входит в существующие.'**
+  String get frNoAccountNote;
+
+  /// No description provided for @frOtherNumber.
+  ///
+  /// In ru, this message translates to:
+  /// **'Другой номер'**
+  String get frOtherNumber;
+
+  /// No description provided for @frEndedTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сеанс завершён в Telegram'**
+  String get frEndedTitle;
+
+  /// No description provided for @frEndedText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вход этого устройства завершён в Telegram — например, в «Настройки → Устройства». Хранилище не создано; начните вход заново.'**
+  String get frEndedText;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

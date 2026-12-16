@@ -13,7 +13,6 @@ import '../providers.dart';
 import 'app_lock.dart';
 import 'biometric.dart';
 import 'lock_providers.dart';
-import 'secret_screen.dart';
 
 class AppLockScreen extends ConsumerWidget {
   const AppLockScreen({super.key});
@@ -139,7 +138,7 @@ Widget _bioTile(
             final messenger = ScaffoldMessenger.of(context);
             final error = await showDialog<String>(
               context: context,
-              builder: (_) => SecretScreen(child: _BioConfirmDialog(lock)),
+              builder: (_) => _BioConfirmDialog(lock),
             );
             if (error != null) {
               messenger.showSnackBar(SnackBar(content: Text(error)));
@@ -249,7 +248,7 @@ Future<bool> setLockSecret(
 ) async {
   final secret = await showDialog<Uint8List>(
     context: context,
-    builder: (_) => SecretScreen(child: NewSecretDialog(kind: kind)),
+    builder: (_) => NewSecretDialog(kind: kind),
   );
   if (secret == null) return false;
   await lock.setSecret(kind, secret);
@@ -380,11 +379,9 @@ Future<void> editWipeSetting(BuildContext context) async {
   if (!context.mounted) return;
   final ok = await showDialog<bool>(
     context: context,
-    builder: (_) => SecretScreen(
-      child: _WipeConfirmDialog(
-        lock: lock,
-        attempts: store.value('wipe_attempts')! as int,
-      ),
+    builder: (_) => _WipeConfirmDialog(
+      lock: lock,
+      attempts: store.value('wipe_attempts')! as int,
     ),
   );
   if (ok != true) await store.set('wipe_after_failures', false);
@@ -435,10 +432,6 @@ class _WipeConfirmDialogState extends State<_WipeConfirmDialog> {
     final l = MnemosL10n.of(context);
     final pin = widget.lock.kind == LockKind.pin;
     return AlertDialog(
-      icon: Icon(
-        Icons.warning_amber,
-        color: Theme.of(context).colorScheme.error,
-      ),
       title: Text(l.wpTitle),
       content: SingleChildScrollView(
         child: Column(
@@ -446,6 +439,13 @@ class _WipeConfirmDialogState extends State<_WipeConfirmDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(l.wpBody(widget.attempts)),
+            const SizedBox(height: 12),
+            // Designer's package check: a «risk», not plain text.
+            SeverityBanner(
+              key: const ValueKey('wipe-risk'),
+              severity: Severity.risk,
+              text: l.wpRisk,
+            ),
             const SizedBox(height: 16),
             Text(l.wpConfirm),
             const SizedBox(height: 8),

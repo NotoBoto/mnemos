@@ -1,8 +1,10 @@
 // The first-run wizard's screens (requirements 8.4; docs/ARCHITECTURE.md,
 // section 10): one step at a time, «Далее» and «Назад», outside the shell.
 
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:clock/clock.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
@@ -22,6 +24,7 @@ import '../lock/lock_providers.dart';
 import 'first_run.dart';
 import 'first_run_providers.dart';
 import 'key_printer.dart';
+import '../lock/outside_app.dart';
 
 class FirstRunScreen extends ConsumerStatefulWidget {
   const FirstRunScreen({super.key});
@@ -68,30 +71,34 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
 
   Widget _step(BuildContext context, FirstRun w) => switch (w.stage) {
     FirstRunStage.welcome => _Welcome(w),
-    // Screens with secrets: always out of captures (requirements 8.5).
-    FirstRunStage.login => SecretScreen(child: _Login(w)),
+    // The recovery key (shown, checked or typed) is always out of
+    // captures; the code and passwords are not (requirements 8.5).
+    FirstRunStage.login => _Login(w),
+    FirstRunStage.signedIn => const _SignedIn(),
     FirstRunStage.security => _Security(w),
     FirstRunStage.storages => _Storages(w),
-    FirstRunStage.password => SecretScreen(child: _Password(w)),
+    FirstRunStage.password => _Password(w),
     FirstRunStage.recoveryKey => SecretScreen(child: _RecoveryKey(w)),
     FirstRunStage.verifyKey => SecretScreen(child: _VerifyKey(w)),
     FirstRunStage.unlock => SecretScreen(child: _Unlock(w)),
     FirstRunStage.working || FirstRunStage.done => const _Working(),
+    FirstRunStage.protect => _Protect(w),
     FirstRunStage.backup => _Question(
       w,
       setting: 'first_run_backup',
       title: (l) => l.frBackupTitle,
       text: (l) => l.frBackupText,
-      next: w.toMirror,
+      yes: (l) => l.frEnableBackup,
+      next: (on) => w.afterBackup(on: on),
     ),
     FirstRunStage.mirror => _Question(
       w,
       setting: 'first_run_mirror',
       title: (l) => l.frMirrorTitle,
       text: (l) => l.frMirrorText,
-      next: w.toProtect,
+      next: (on) => w.afterMirror(on: on),
     ),
-    FirstRunStage.protect => _Protect(w),
+    FirstRunStage.ready => _Ready(w),
   };
 }
 
@@ -110,6 +117,10 @@ class _Frame extends StatelessWidget {
         w.stage != FirstRunStage.welcome &&
         w.stage.index < FirstRunStage.working.index &&
         !w.busy;
+    final later =
+        w.place.phase == WizardPhase.setup &&
+        w.stage != FirstRunStage.ready &&
+        !w.busy;
     final problem = w.problem;
     // The system «Назад» goes one step back (dispatcher 16.12.2026); on
     // the first step it is the system's. A route that cannot pop tells
@@ -120,7 +131,7 @@ class _Frame extends StatelessWidget {
         if (didPop) return;
         if (w.back() == WizardBack.confirmLeave) _confirmLeave(context, w);
       },
-      child: _scaffold(context, l, w, canLeave, problem),
+      child: _scaffold(context, l, w, canLeave, later, problem),
     );
   }
 
@@ -129,21 +140,35 @@ class _Frame extends StatelessWidget {
     MnemosL10n l,
     FirstRun w,
     bool canLeave,
+    bool later,
     FirstRunProblem? problem,
   ) {
+    // The welcome and the final screen have no header: nothing to leave.
+    final header =
+        w.stage != FirstRunStage.welcome && w.stage != FirstRunStage.ready;
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Mnemos'),
-        automaticallyImplyLeading: false,
-        leading: canLeave
-            ? IconButton(
-                key: const ValueKey('fr-cancel'),
-                tooltip: l.frCancel,
-                icon: const Icon(Icons.close),
-                onPressed: () => _confirmLeave(context, w),
-              )
-            : null,
-      ),
+      appBar: !header
+          ? null
+          : AppBar(
+              automaticallyImplyLeading: false,
+              titleSpacing: 24,
+              title: _PhaseBar(place: w.place),
+              actions: [
+                if (canLeave)
+                  TextButton(
+                    key: const ValueKey('fr-cancel'),
+                    onPressed: () => _confirmLeave(context, w),
+                    child: Text(l.frCancel),
+                  ),
+                if (later)
+                  TextButton(
+                    key: const ValueKey('fr-finish-later'),
+                    onPressed: () => _confirmLater(context, w),
+                    child: Text(l.frFinishLater),
+                  ),
+                const SizedBox(width: 8),
+              ],
+            ),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -176,7 +201,13 @@ class _Frame extends StatelessWidget {
       context: context,
       builder: (c) => AlertDialog(
         title: Text(l.frCancelTitle),
-        content: Text(l.frCancelText),
+        // The channel sentence only when a channel was made and not
+        // finished (designer's package check).
+        content: Text(
+          w.leavesChannel
+              ? '${l.frCancelText} ${l.frCancelChannel}'
+              : l.frCancelText,
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(c, false),
@@ -191,6 +222,114 @@ class _Frame extends StatelessWidget {
       ),
     );
     if (ok == true) await w.abandon();
+  }
+
+  /// «Закончить позже»: no threat of a logout, the storage exists.
+  Future<void> _confirmLater(BuildContext context, FirstRun w) async {
+    final l = MnemosL10n.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(l.frLaterTitle),
+        content: Text(l.frLaterText),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: Text(l.frLaterContinue),
+          ),
+          TextButton(
+            key: const ValueKey('fr-later-yes'),
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(l.frLaterFinish),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await w.finishLater();
+  }
+}
+
+/// Four segments filled inside, and the phase with its step under them.
+class _PhaseBar extends StatelessWidget {
+  const _PhaseBar({required this.place});
+  final WizardPlace place;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final s = Theme.of(context).colorScheme;
+    final p = place.phase.index;
+    final label = switch (place.phase) {
+      WizardPhase.intro => l.frPhaseIntro,
+      WizardPhase.login => l.frPhaseLogin,
+      WizardPhase.storage when place.of > 0 => l.frPhaseStorage(
+        place.step,
+        place.of,
+      ),
+      WizardPhase.storage => l.frPhaseStorageOnly,
+      WizardPhase.setup => l.frPhaseSetup,
+    };
+    double fill(int i) => i < p
+        ? 1
+        : i > p
+        ? 0
+        : place.of > 0
+        ? place.step / place.of
+        : 0.5;
+    return Semantics(
+      key: const ValueKey('fr-phase'),
+      label: label,
+      excludeSemantics: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              for (var i = 0; i < WizardPhase.values.length; i++) ...[
+                if (i > 0) const SizedBox(width: 4),
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(2),
+                    child: LinearProgressIndicator(
+                      value: fill(i),
+                      minHeight: 4,
+                      backgroundColor: s.surfaceContainerHighest,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(label, style: Theme.of(context).textTheme.labelMedium),
+        ],
+      ),
+    );
+  }
+}
+
+/// The place of the coin until the identity is in the app (the user has
+/// not allowed it yet): a plain circle.
+class _CoinPlaceholder extends StatelessWidget {
+  const _CoinPlaceholder({this.size = 96});
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Theme.of(context).colorScheme;
+    return Center(
+      child: Container(
+        key: const ValueKey('fr-coin'),
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: s.primaryContainer,
+          border: Border.all(color: s.primary, width: 2),
+        ),
+      ),
+    );
   }
 }
 
@@ -235,35 +374,97 @@ class _Welcome extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        const SizedBox(height: 24),
+        const _CoinPlaceholder(size: 120),
+        const SizedBox(height: 32),
         _title(context, l.frWelcomeTitle),
         Text(l.frWelcomeText),
-        const SizedBox(height: 16),
-        Text(l.frWelcomeRisks),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton(
+            key: const ValueKey('fr-how'),
+            style: TextButton.styleFrom(padding: EdgeInsets.zero),
+            onPressed: () => showHelpSheet(
+              context,
+              title: l.frHowItWorksTitle,
+              paragraphs: [
+                l.frTrustCode,
+                l.frTrustSession,
+                l.frTrustDevices,
+                l.frTrustChannel,
+                l.frWelcomeRisks,
+              ],
+            ),
+            // Long links wrap (designer's package check).
+            child: Text(l.frHowItWorks, softWrap: true),
+          ),
+        ),
+        Text(l.frUsesApi, style: Theme.of(context).textTheme.bodySmall),
         _next(l.frStart, w.busy ? null : w.begin),
       ],
     );
   }
 }
 
-class _Login extends StatefulWidget {
+class _Login extends ConsumerStatefulWidget {
   const _Login(this.w);
   final FirstRun w;
 
   @override
-  State<_Login> createState() => _LoginState();
+  ConsumerState<_Login> createState() => _LoginState();
 }
 
-class _LoginState extends State<_Login> {
+class _LoginState extends ConsumerState<_Login> {
   final _field = TextEditingController();
   final _focus = FocusNode();
-  LoginStep? _shown;
+  Object? _shown;
   LoginProblem? _problem;
+  bool _show = false;
+
+  /// The QR code was on screen before the cloud password (8.4 mockup:
+  /// «Код отсканирован»).
+  bool _afterQr = false;
+
+  /// When the code can be sent the other way, and when a pause from
+  /// Telegram ends. Counted from the clock, not from timer ticks: timers
+  /// stop while a phone sleeps (review of D4); the timer only repaints.
+  DateTime? _resendAt;
+  DateTime? _waitAt;
+  Timer? _tick;
+
+  int _left(DateTime? at) {
+    if (at == null) return 0;
+    final ms = at.difference(clock.now()).inMilliseconds;
+    return ms <= 0 ? 0 : (ms + 999) ~/ 1000;
+  }
+
+  int get _resendLeft => _left(_resendAt);
+  int get _waitLeft => _left(_waitAt);
 
   @override
   void dispose() {
+    _tick?.cancel();
     _field.dispose();
     _focus.dispose();
     super.dispose();
+  }
+
+  void _count() {
+    if (_tick != null || (_resendLeft <= 0 && _waitLeft <= 0)) return;
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() {
+        if (_waitAt != null && _waitLeft == 0) {
+          // The pause is over: the field comes back.
+          _waitAt = null;
+          _problem = null;
+        }
+        if (_resendLeft <= 0 && _waitLeft <= 0) {
+          _tick?.cancel();
+          _tick = null;
+        }
+      });
+    });
   }
 
   Future<void> _submit(Future<void> Function(String) f) async {
@@ -292,139 +493,433 @@ class _LoginState extends State<_Login> {
       await f();
     } on LoginProblem catch (p) {
       _debugLog('${asked.runtimeType} refused: ${p.code} (${p.kind.name})');
-      if (mounted && identical(s.step, asked)) setState(() => _problem = p);
+      if (mounted && identical(s.step, asked)) {
+        setState(() {
+          _problem = p;
+          if (_isWait(p) && p.waitSeconds > 0) {
+            _waitAt = clock.now().add(Duration(seconds: p.waitSeconds));
+            _count();
+          }
+          // A refused code is not sent again by Enter (review of D4).
+          if (p.kind == LoginProblemKind.codeInvalid) _field.clear();
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
+  /// The phone number is typed (the card «По номеру телефона», «Изменить»
+  /// on the code step, «Другой номер»).
+  bool get _typingPhone {
+    final w = widget.w;
+    return w.changingPhone ||
+        (w.session!.step is LoginPhone && w.loginMethod == LoginMethod.phone);
+  }
+
+  void _onStep(LoginStep step) {
+    final mode = (step, _typingPhone);
+    if (_shown == mode) return;
+    final before = _shown is (LoginStep, bool)
+        ? (_shown! as (LoginStep, bool)).$1
+        : null;
+    _shown = mode;
+    _afterQr =
+        step is LoginPassword &&
+        (before is LoginQr || (_afterQr && before is LoginPassword));
+    if (step is LoginCode && !identical(before, step)) {
+      _debugLog('code: ${step.delivery.name}, next: ${step.next?.name}');
+      _resendAt = step.next == null || step.timeoutSeconds <= 0
+          ? null
+          : clock.now().add(Duration(seconds: step.timeoutSeconds));
+      _count();
+    }
+    _field.clear();
+    _show = false;
+    if (_waitLeft <= 0) _problem = null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
-    final s = widget.w.session!;
+    final w = widget.w;
+    final s = w.session!;
     final step = s.step;
-    if (step.runtimeType != _shown.runtimeType) {
-      _shown = step;
-      if (step is LoginCode) {
-        _debugLog('code: ${step.delivery.name}, next: ${step.next?.name}');
-      }
-      _field.clear();
-      _problem = null;
-    }
+    _onStep(step);
     final problem = _problem;
+    final waiting = problem != null && _isWait(problem);
     final children = <Widget>[];
-    Widget field(String label, {bool obscure = false, TextInputType? type}) =>
-        TextField(
-          key: const ValueKey('fr-field'),
-          controller: _field,
-          focusNode: _focus,
-          autofocus: true,
-          obscureText: obscure,
-          keyboardType: type,
-          autofillHints: obscure ? const [AutofillHints.password] : null,
-          decoration: InputDecoration(
-            labelText: label,
-            // A pause from Telegram is «waiting», shown above (8.1).
-            errorText: problem == null || _isWait(problem)
-                ? null
-                : _loginProblem(l, problem),
-          ),
-          onSubmitted: (_) => _submitFor(step),
-        );
-    if (problem != null && _isWait(problem)) {
+
+    Widget field(
+      String label, {
+      bool obscure = false,
+      TextInputType? type,
+      int? autoLength,
+      Widget? help,
+    }) => TextField(
+      key: const ValueKey('fr-field'),
+      controller: _field,
+      focusNode: _focus,
+      autofocus: true,
+      obscureText: obscure && !_show,
+      keyboardType: type,
+      autocorrect: false,
+      enableSuggestions: false,
+      inputFormatters: autoLength == null
+          ? null
+          : [FilteringTextInputFormatter.digitsOnly],
+      autofillHints: obscure
+          ? const [AutofillHints.password]
+          : autoLength != null
+          ? const [AutofillHints.oneTimeCode]
+          : const [AutofillHints.telephoneNumber],
+      style: autoLength == null
+          ? null
+          : const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
+      decoration: InputDecoration(
+        labelText: label,
+        // A pause from Telegram is «waiting», shown above (8.1).
+        errorText: problem == null || waiting
+            ? null
+            : _loginProblem(l, problem),
+        errorMaxLines: 3,
+        suffixIcon: obscure
+            ? IconButton(
+                tooltip: _show ? l.frHide : l.frShow,
+                icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
+                onPressed: () => setState(() => _show = !_show),
+              )
+            : null,
+      ),
+      // The 5-digit code goes by itself on its last digit (package 1
+      // review); «Далее» is for a paste or slow typing.
+      onChanged: (v) {
+        setState(() {});
+        if (autoLength != null && autoLength > 0 && v.length == autoLength) {
+          _submitFor(step);
+        }
+      },
+      onSubmitted: (_) => _submitFor(step),
+    );
+
+    Widget nextButton(String label) => ValueListenableBuilder(
+      valueListenable: _field,
+      builder: (_, v, _) => _next(
+        label,
+        v.text.trim().isEmpty || _busy ? null : () => _submitFor(step),
+      ),
+    );
+
+    Widget line(String text, {Key? key}) => Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Text(
+        key: key,
+        text,
+        style: Theme.of(context).textTheme.bodySmall
+            ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+      ),
+    );
+
+    Widget openTelegram() => FilledButton.icon(
+      key: const ValueKey('fr-open-telegram'),
+      icon: const Icon(Icons.open_in_new),
+      label: Text(l.frOpenTelegram),
+      onPressed: () => ref.read(linkOpenerProvider)('https://t.me/'),
+    );
+
+    Widget actions(List<Widget> buttons) => Padding(
+      padding: const EdgeInsets.only(top: 24),
+      child: Wrap(
+        alignment: WrapAlignment.end,
+        spacing: 8,
+        runSpacing: 8,
+        children: buttons,
+      ),
+    );
+
+    if (waiting) {
       children.add(
-        Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: SeverityBanner(
-            key: const ValueKey('fr-login-wait'),
-            severity: Severity.waiting,
-            text: _loginProblem(l, problem),
-          ),
+        SeverityBanner(
+          key: const ValueKey('fr-login-wait'),
+          severity: Severity.waiting,
+          title: l.frWaitTitle,
+          text: l.frWaitText,
         ),
       );
     }
-    switch (step) {
-      case LoginStarting():
-        children.add(const Center(child: CircularProgressIndicator()));
-      case LoginPhone():
-        children
-          ..add(_title(context, l.frPhoneTitle))
-          ..add(Text(l.frPhoneText))
-          ..add(field(l.frPhone, type: TextInputType.phone))
-          ..add(
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TextButton(
-                key: const ValueKey('fr-qr'),
-                onPressed: () => _try(s.requestQr),
-                child: Text(l.frUseQr),
+
+    void phoneStep() {
+      children
+        ..add(_title(context, l.frPhoneTitle))
+        ..add(Text(l.frPhoneText))
+        ..add(const SizedBox(height: 16))
+        ..add(field(l.frPhone, type: TextInputType.phone))
+        ..add(line(l.frPhoneHint));
+      if (problem?.kind == LoginProblemKind.phoneBanned) {
+        children.add(line(l.frBannedNote, key: const ValueKey('fr-banned')));
+      }
+      children.add(nextButton(l.frNext));
+    }
+
+    if (_typingPhone && !waiting) {
+      phoneStep();
+    } else {
+      switch (step) {
+        case LoginStarting():
+          children.add(const Center(child: CircularProgressIndicator()));
+        case LoginPhone():
+          // The cards are the buttons (package 1 review, item 1).
+          children
+            ..add(_title(context, l.frPhoneTitle))
+            ..add(Text(l.frLoginHow));
+          for (final m in w.loginMethods) {
+            children.add(
+              _MethodCard(
+                key: ValueKey('fr-method-${m.name}'),
+                icon: m == LoginMethod.phone ? Icons.phone : Icons.qr_code_2,
+                title: m == LoginMethod.phone ? l.frMethodPhone : l.frMethodQr,
+                text: m == LoginMethod.phone
+                    ? l.frMethodPhoneText
+                    : l.frMethodQrText,
+                // A pause is for the number; the QR code may still go.
+                onTap: _busy || (waiting && m == LoginMethod.phone)
+                    ? null
+                    : () {
+                        w.chooseLogin(m);
+                        if (m == LoginMethod.qr) _try(s.requestQr);
+                      },
               ),
-            ),
-          )
-          ..add(_next(l.frNext, () => _submitFor(step)));
-      case LoginCode():
-        children
-          ..add(_title(context, l.frCodeTitle))
-          ..add(Text(_delivery(l, step.delivery)));
-        if (step.phone.isNotEmpty) {
-          final shown = step.phone.startsWith('+')
-              ? step.phone
-              : '+${step.phone}';
-          children.add(
-            Text(key: const ValueKey('fr-code-phone'), l.frCodeSentTo(shown)),
-          );
-        }
-        children.add(field(l.frCode, type: TextInputType.number));
-        if (step.next != null) {
-          children.add(
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TextButton(
-                onPressed: () => _try(s.resendCode),
-                child: Text(l.frResend),
+            );
+          }
+          if (problem != null && !waiting) {
+            children.add(
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: SeverityBanner(
+                  severity: Severity.error,
+                  text: _loginProblem(l, problem),
+                ),
               ),
-            ),
-          );
-        }
-        children.add(_next(l.frNext, () => _submitFor(step)));
-      case LoginPassword():
-        children
-          ..add(_title(context, l.frTwoFaTitle))
-          ..add(Text(l.frTwoFaText))
-          ..add(field(l.frTwoFa, obscure: true));
-        if (step.hint.isNotEmpty) children.add(Text(l.frHint(step.hint)));
-        children.add(_next(l.frNext, () => _submitFor(step)));
-      case LoginQr():
-        children
-          ..add(_title(context, l.frQrTitle))
-          ..add(Text(l.frQrText))
-          ..add(const SizedBox(height: 16))
-          ..add(
-            Center(
-              child: QrView(data: step.link, semanticLabel: l.frQrLabel),
-            ),
-          );
-      case LoginNeedsRegistration():
-        children
-          ..add(_title(context, l.frNoAccountTitle))
-          ..add(Text(l.frNoAccountText));
-      case LoginNeedsOfficialApp():
-        children
-          ..add(_title(context, l.frOfficialTitle))
-          ..add(Text(l.frOfficialText));
-      case LoginCheckFailed():
-        children
-          ..add(_title(context, l.frCheckFailedTitle))
-          ..add(Text(l.frNetwork))
-          ..add(_next(l.frRetry, () => _try(s.retry)));
-      case LoginRefused():
-        children
-          ..add(_title(context, l.frRefusedTitle))
-          ..add(Text(l.frRefusedText));
-      case LoginReady():
-        children.add(const Center(child: CircularProgressIndicator()));
-      case LoginClosed():
-        children.add(Text(l.frOther));
+            );
+          }
+        case LoginCode():
+          children
+            ..add(_title(context, l.frCodeTitle))
+            ..add(Text(_delivery(l, step.delivery)));
+          if (step.phone.isNotEmpty) {
+            final shown = step.phone.startsWith('+')
+                ? step.phone
+                : '+${step.phone}';
+            children.add(
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      key: const ValueKey('fr-code-phone'),
+                      l.frCodeNumber(shown),
+                    ),
+                  ),
+                  TextButton(
+                    key: const ValueKey('fr-code-change'),
+                    onPressed: waiting ? null : () => w.changePhone(),
+                    child: Text(l.frChange),
+                  ),
+                ],
+              ),
+            );
+          }
+          if (!waiting) {
+            children
+              ..add(
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: SeverityBanner(
+                    key: const ValueKey('fr-code-warn'),
+                    severity: Severity.info,
+                    text: l.frCodeWarn,
+                  ),
+                ),
+              )
+              ..add(
+                step.digits
+                    ? field(
+                        l.frCode,
+                        type: TextInputType.number,
+                        autoLength: step.length,
+                      )
+                    : field(l.frCode, type: TextInputType.text),
+              );
+            final next = step.next;
+            if (next != null) {
+              if (_resendLeft > 0) {
+                final t = _clock(_resendLeft);
+                children.add(
+                  line(key: const ValueKey('fr-resend-in'), switch (next) {
+                    CodeDelivery.sms => l.frSendSmsIn(t),
+                    CodeDelivery.call => l.frCallMeIn(t),
+                    _ => l.frResendIn(t),
+                  }),
+                );
+              } else {
+                children.add(
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      // Announced once when it appears (review of D4).
+                      child: Semantics(
+                        liveRegion: true,
+                        child: OutlinedButton(
+                          key: const ValueKey('fr-resend'),
+                          onPressed: _busy ? null : () => _try(s.resendCode),
+                          child: Text(switch (next) {
+                            CodeDelivery.sms => l.frSendSms,
+                            CodeDelivery.call => l.frCallMe,
+                            _ => l.frResend,
+                          }),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }
+            }
+            children.add(nextButton(l.frNext));
+          }
+        case LoginPassword():
+          children.add(_title(context, l.frTwoFaTitle));
+          if (_afterQr) {
+            children.add(
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: SeverityBanner(
+                  key: const ValueKey('fr-qr-scanned'),
+                  severity: Severity.info,
+                  text: l.frQrScanned,
+                ),
+              ),
+            );
+          }
+          children
+            ..add(Text(l.frTwoFaText))
+            ..add(const SizedBox(height: 16));
+          if (!waiting) {
+            children.add(field(l.frTwoFa, obscure: true));
+            if (step.hint.isNotEmpty) children.add(line(l.frHint(step.hint)));
+            children
+              ..add(line(l.frTwoFaProtocol))
+              ..add(
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton(
+                    key: const ValueKey('fr-forgot'),
+                    onPressed: () => _forgot(context, step),
+                    child: Text(l.frTwoFaForgot),
+                  ),
+                ),
+              )
+              ..add(nextButton(l.frNext));
+          }
+        case LoginQr():
+          final steps = [l.frQrStep1, l.frQrStep2, l.frQrStep3];
+          children
+            ..add(_title(context, l.frQrTitle))
+            ..add(Text(l.frQrFrom))
+            ..add(const SizedBox(height: 8));
+          for (var i = 0; i < steps.length; i++) {
+            children.add(
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(width: 24, child: Text('${i + 1}.')),
+                    Expanded(child: Text(steps[i])),
+                  ],
+                ),
+              ),
+            );
+          }
+          children
+            ..add(const SizedBox(height: 16))
+            ..add(
+              Center(
+                child: QrView(data: step.link, semanticLabel: l.frQrLabel),
+              ),
+            )
+            ..add(line(l.frQrRefresh));
+        case LoginNeedsRegistration():
+          children
+            ..add(_title(context, l.frNoAccountTitle))
+            ..add(Text(l.frNoAccountText))
+            ..add(line(l.frNoAccountNote))
+            ..add(
+              actions([
+                TextButton(
+                  key: const ValueKey('fr-other-number'),
+                  onPressed: () => w.changePhone(),
+                  child: Text(l.frOtherNumber),
+                ),
+                openTelegram(),
+              ]),
+            );
+        case LoginNeedsOfficialApp():
+          children
+            ..add(_title(context, l.frOfficialTitle))
+            ..add(Text(l.frOfficialText))
+            ..add(line(l.frOfficialNote))
+            ..add(
+              actions([
+                TextButton(
+                  key: const ValueKey('fr-start-over'),
+                  onPressed: w.busy ? null : w.restart,
+                  child: Text(l.frStartOver),
+                ),
+                openTelegram(),
+              ]),
+            );
+        case LoginCheckFailed():
+          children
+            ..add(_title(context, l.frCheckFailedTitle))
+            ..add(Text(l.frNetwork))
+            ..add(_next(l.frRetry, () => _try(s.retry)));
+        case LoginRefused():
+          children
+            ..add(_title(context, l.frRefusedTitle))
+            ..add(Text(l.frRefusedText));
+        case LoginReady():
+          children.add(const Center(child: CircularProgressIndicator()));
+        case LoginEnded() || LoginClosed():
+          children
+            ..add(
+              _title(
+                context,
+                step is LoginEnded ? l.frEndedTitle : l.frCheckFailedTitle,
+              ),
+            )
+            ..add(Text(step is LoginEnded ? l.frEndedText : l.frOther))
+            ..add(
+              _next(
+                l.frStartOver,
+                w.busy ? null : w.restart,
+                key: const ValueKey('fr-start-over'),
+              ),
+            );
+      }
+    }
+    if (waiting && _waitAt != null) {
+      final at = _when(context, _waitAt!);
+      children.addAll([
+        const SizedBox(height: 24),
+        Text(
+          key: const ValueKey('fr-wait-at'),
+          step is LoginCode && !_typingPhone
+              ? l.frWaitCodeAt(at)
+              : l.frWaitAt(at),
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+        line(l.frWaitLeft(_clock(_waitLeft))),
+      ]);
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -432,11 +927,41 @@ class _LoginState extends State<_Login> {
     );
   }
 
+  Future<void> _forgot(BuildContext context, LoginPassword step) {
+    final l = MnemosL10n.of(context);
+    return showDialog<void>(
+      context: context,
+      builder: (c) => AlertDialog(
+        key: const ValueKey('fr-forgot-dialog'),
+        title: Text(l.frForgotTitle),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(step.hasRecoveryEmail ? l.frForgotEmail : l.frForgotNoEmail),
+            if (!step.hasRecoveryEmail) ...[
+              const SizedBox(height: 14),
+              SeverityBanner(severity: Severity.risk, text: l.frForgotRisk),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(c).pop(),
+            child: Text(l.frUnderstood),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _submitFor(LoginStep step) {
     final s = widget.w.session!;
+    if (_typingPhone) {
+      _submit(s.submitPhone);
+      return;
+    }
     switch (step) {
-      case LoginPhone():
-        _submit(s.submitPhone);
       case LoginCode():
         _submit(s.submitCode);
       case LoginPassword():
@@ -444,6 +969,34 @@ class _LoginState extends State<_Login> {
       default:
     }
   }
+}
+
+/// A way to log in: the card is the button (package 1 review, item 1).
+class _MethodCard extends StatelessWidget {
+  const _MethodCard({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.text,
+    required this.onTap,
+  });
+  final IconData icon;
+  final String title;
+  final String text;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    margin: const EdgeInsets.only(top: 12),
+    clipBehavior: Clip.antiAlias,
+    child: ListTile(
+      leading: Icon(icon),
+      title: Text(title),
+      subtitle: Text(text),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: onTap,
+    ),
+  );
 }
 
 /// Login answers in a debug build's console, for live runs: the Telegram
@@ -467,13 +1020,31 @@ String _loginProblem(MnemosL10n l, LoginProblem p) => switch (p.kind) {
   LoginProblemKind.codeInvalid => l.frBadCode,
   LoginProblemKind.codeExpired => l.frCodeExpired,
   LoginProblemKind.passwordInvalid => l.frWrongPassword,
-  LoginProblemKind.tooManyAttempts => l.frTooMany(_minutes(p.waitSeconds)),
+  LoginProblemKind.tooManyAttempts => l.frWaitTitle,
   LoginProblemKind.phoneBanned => l.frPhoneBanned,
   LoginProblemKind.network => l.frNetwork,
   LoginProblemKind.other => l.frOther,
 };
 
-int _minutes(int seconds) => (seconds + 59) ~/ 60;
+/// `m:ss`, or `h:mm:ss` for a long pause.
+String _clock(int seconds) {
+  final h = seconds ~/ 3600;
+  final m = (seconds % 3600) ~/ 60;
+  final s = (seconds % 60).toString().padLeft(2, '0');
+  return h > 0 ? '$h:${m.toString().padLeft(2, '0')}:$s' : '$m:$s';
+}
+
+/// The exact time a pause ends; with the date when it is not today.
+String _when(BuildContext context, DateTime t) {
+  final ml = MaterialLocalizations.of(context);
+  final time = ml.formatTimeOfDay(
+    TimeOfDay.fromDateTime(t),
+    alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+  );
+  final now = DateTime.now();
+  final today = t.year == now.year && t.month == now.month && t.day == now.day;
+  return today ? time : '${ml.formatMediumDate(t)}, $time';
+}
 
 class _Security extends StatelessWidget {
   const _Security(this.w);
@@ -482,13 +1053,15 @@ class _Security extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
-    final s = w.security!;
+    // Unknown when Telegram did not answer: the step goes on without it
+    // (review).
+    final s = w.security;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _title(context, l.frSecurityTitle),
-        Text(l.frTtlText(s.ttlDays)),
-        if (s.ttlDays < 365)
+        if (s != null) Text(l.frTtlText(s.ttlDays)),
+        if (s != null && s.ttlDays < 365)
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: TextButton(
@@ -498,8 +1071,8 @@ class _Security extends StatelessWidget {
             ),
           ),
         const SizedBox(height: 16),
-        Text(s.hasPassword ? l.frTwoFaOn : l.frTwoFaOff),
-        _next(l.frNext, w.busy ? null : w.findStorages),
+        if (s != null) Text(s.hasPassword ? l.frTwoFaOn : l.frTwoFaOff),
+        _next(l.frNext, w.busy ? null : w.afterSecurity),
       ],
     );
   }
@@ -799,7 +1372,7 @@ class _RecoveryKey extends ConsumerWidget {
       header: l.frKeyFileHeader,
       words: w.recoveryWords,
     );
-    final ok = await printer.print(page);
+    final ok = await OutsideApp.run(() => printer.print(page));
     if (!ok && context.mounted) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(l.frKeyPrintFailed)));
@@ -808,7 +1381,9 @@ class _RecoveryKey extends ConsumerWidget {
 
   Future<void> _save(BuildContext context) async {
     final l = MnemosL10n.of(context);
-    final loc = await getSaveLocation(suggestedName: 'mnemos-recovery-key.txt');
+    final loc = await OutsideApp.run(
+      () => getSaveLocation(suggestedName: 'mnemos-recovery-key.txt'),
+    );
     if (loc == null) return;
     final words = w.recoveryWords;
     final lines = [
@@ -984,19 +1559,21 @@ class _Question extends ConsumerWidget {
     required this.title,
     required this.text,
     required this.next,
+    this.yes,
   });
   final FirstRun w;
   final String setting;
   final String Function(MnemosL10n) title;
   final String Function(MnemosL10n) text;
-  final VoidCallback next;
+  final String Function(MnemosL10n)? yes;
+  final void Function(bool on) next;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l = MnemosL10n.of(context);
     Future<void> answer(String v) async {
       await ref.read(settingsStoreProvider).set(setting, v);
-      next();
+      next(v == 'yes');
     }
 
     return Column(
@@ -1017,7 +1594,7 @@ class _Question extends ConsumerWidget {
             FilledButton(
               key: const ValueKey('fr-yes'),
               onPressed: () => answer('yes'),
-              child: Text(l.frYes),
+              child: Text(yes?.call(l) ?? l.frYes),
             ),
           ],
         ),
@@ -1038,7 +1615,7 @@ class _Protect extends ConsumerWidget {
     final lock = ref.watch(appLockProvider).value;
     Future<void> set(LockKind kind) async {
       if (lock == null) return;
-      if (await setLockSecret(context, lock, kind)) w.done();
+      if (await setLockSecret(context, lock, kind)) w.afterProtect(on: true);
     }
 
     return Column(
@@ -1054,7 +1631,7 @@ class _Protect extends ConsumerWidget {
           children: [
             TextButton(
               key: const ValueKey('fr-protect-skip'),
-              onPressed: w.done,
+              onPressed: () => w.afterProtect(on: false),
               child: Text(l.frProtectSkip),
             ),
             OutlinedButton(
@@ -1069,6 +1646,74 @@ class _Protect extends ConsumerWidget {
             ),
           ],
         ),
+      ],
+    );
+  }
+}
+
+/// «Вход выполнен»: a check mark for a moment, no buttons.
+class _SignedIn extends StatelessWidget {
+  const _SignedIn();
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final s = Theme.of(context).colorScheme;
+    return Semantics(
+      liveRegion: true,
+      child: Column(
+        key: const ValueKey('fr-signed-in'),
+        children: [
+          const SizedBox(height: 64),
+          Icon(Icons.check_circle_outline, size: 72, color: s.primary),
+          const SizedBox(height: 16),
+          Text(l.frSignedIn, style: Theme.of(context).textTheme.titleLarge),
+        ],
+      ),
+    );
+  }
+}
+
+/// «Хранилище готово» (or «подключено»): what is done and what is left for
+/// later; required (designer's review of package 1).
+class _Ready extends ConsumerWidget {
+  const _Ready(this.w);
+  final FirstRun w;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = MnemosL10n.of(context);
+    // The lock as it is now (a step back and «Пропустить» does not undo a
+    // PIN set before; review).
+    final lockOn =
+        ref.watch(appLockProvider).value?.enabled ?? w.lockOn == true;
+    final s = Theme.of(context).colorScheme;
+    Widget row(String text, {required bool done}) => ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(
+        done ? Icons.check_circle_outline : Icons.schedule,
+        color: done ? s.primary : s.onSurfaceVariant,
+      ),
+      title: Text(done ? text : l.frDoneLater(text)),
+    );
+    return Column(
+      key: const ValueKey('fr-ready'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 24),
+        const _CoinPlaceholder(size: 104),
+        const SizedBox(height: 24),
+        _title(context, w.createdHere ? l.frReadyTitle : l.frConnectedTitle),
+        if (!w.createdHere)
+          Text(l.frConnectedText)
+        else if (w.backupOn == true)
+          Text(l.frReadyBackup),
+        const SizedBox(height: 8),
+        if (w.createdHere) row(l.frDoneKeys, done: true),
+        row(l.frDoneLock, done: lockOn),
+        if (w.askBackup) row(l.frDoneBackup, done: w.backupOn == true),
+        row(l.frDoneMirror, done: w.mirrorOn == true),
+        _next(l.frOpenApp, w.done, key: const ValueKey('fr-open')),
       ],
     );
   }
