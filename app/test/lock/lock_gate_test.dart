@@ -106,6 +106,28 @@ void main() {
     }
   }
 
+  testWidgets('the pause after wrong PINs is «waiting», not red '
+      '(requirements 8.1)', (tester) async {
+    await pump(tester, pin: '246810');
+    for (var i = 0; i < 5; i++) {
+      await tester.enterText(
+        find.byKey(const ValueKey('lock-field')),
+        '111111',
+      );
+      await tester.tap(find.byKey(const ValueKey('lock-unlock')));
+      await settle(tester);
+    }
+    final banner = tester.widget<SeverityBanner>(
+      find.byKey(const ValueKey('lock-wait')),
+    );
+    expect(banner.severity, Severity.waiting);
+    final field = tester.widget<TextField>(
+      find.byKey(const ValueKey('lock-field')),
+    );
+    expect(field.decoration?.errorText, isNull);
+    expect(field.enabled, isFalse);
+  });
+
   testWidgets('a set lock: the app starts hidden behind the lock screen; a '
       'wrong PIN is counted; the right one opens; Ctrl+L locks again', (
     tester,

@@ -13,3 +13,4 @@ export 'src/shortcuts/shortcuts.dart';
 export 'src/theme/build_theme.dart';
 export 'src/theme/muses.dart';
 export 'src/theme/theme_picker.dart';
+export 'src/widgets/severity.dart';
