@@ -1945,4 +1945,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get dIdleLock => 'After this many minutes without mouse or keyboard';
+
+  @override
+  String get oDontLock => 'Never lock';
 }

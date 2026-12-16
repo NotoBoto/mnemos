@@ -135,8 +135,8 @@ void main() {
     SettingDef def(String k) => settingsRegistry.firstWhere((d) => d.key == k);
     expect(def('auto_lock_minutes').defaultValue, 1);
     final idle = def('idle_lock_minutes');
-    expect(idle.defaultValue, 10);
-    expect(idle.options, [5, 10, 15]);
+    expect(idle.defaultValue, 5);
+    expect(idle.options, [1, 5, 10, 15, 30, 0]);
     expect(idle.platforms, {PlatformMark.desktop});
     expect(def('secure_screen').defaultValue, false);
   });

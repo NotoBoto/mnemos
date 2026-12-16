@@ -587,5 +587,6 @@
   "lkBioInvalidated": "Biometrics is off: the fingerprints or faces in the system changed. Enter the PIN or password and turn it on again in the settings.",
   "lkBioFailed": "Biometrics did not work now. Enter the PIN or password.",
   "sIdleLock": "Lock when idle",
-  "dIdleLock": "After this many minutes without mouse or keyboard"
+  "dIdleLock": "After this many minutes without mouse or keyboard",
+  "oDontLock": "Never lock"
 }

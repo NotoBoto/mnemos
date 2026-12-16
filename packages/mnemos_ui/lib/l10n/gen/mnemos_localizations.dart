@@ -3622,6 +3622,12 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Без мыши и клавиатуры столько минут'**
   String get dIdleLock;
+
+  /// No description provided for @oDontLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не блокировать'**
+  String get oDontLock;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

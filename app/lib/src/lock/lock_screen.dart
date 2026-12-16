@@ -53,9 +53,22 @@ final class LockBackGuard with WidgetsBindingObserver {
   }
 }
 
+/// How long the app may be away before it locks: [setting], or at least
+/// [LockGate.outsideGrace] when it left for a system screen of Mnemos (file
+/// picker, camera, print). Such a screen is not leaving the app, but it
+/// does not turn auto-lock off either (review).
+Duration autoLockAfter(Duration setting, {required bool outside}) =>
+    outside && setting < LockGate.outsideGrace
+    ? LockGate.outsideGrace
+    : setting;
+
 class LockGate extends ConsumerStatefulWidget {
   const LockGate({super.key, required this.child});
   final Widget child;
+
+  /// How long a system screen opened by Mnemos may stay open before the
+  /// lock counts it as leaving (phone) or idle (PC).
+  static const outsideGrace = Duration(minutes: 30);
 
   @override
   ConsumerState<LockGate> createState() => _LockGateState();
@@ -93,12 +106,17 @@ class _LockGateState extends ConsumerState<LockGate> {
       onResume: () => _cover(false),
       onHide: () {
         _cover(true);
-        // A file picker, camera or print dialog of Mnemos is not leaving.
-        if (!OutsideApp.active) _lock?.wentAway();
+        _awayOutside = OutsideApp.active;
+        _lock?.wentAway();
       },
       onShow: () {
         final m = ref.read(settingsStoreProvider).value('auto_lock_minutes');
-        _lock?.cameBack(Duration(minutes: (m as int?) ?? 1));
+        final after = autoLockAfter(
+          Duration(minutes: (m as int?) ?? 1),
+          outside: _awayOutside,
+        );
+        _awayOutside = false;
+        _lock?.cameBack(after);
       },
     );
     if (platform == UiPlatform.windows ||
@@ -138,6 +156,7 @@ class _LockGateState extends ConsumerState<LockGate> {
   /// PC: locks after `idle_lock_minutes` without mouse or keyboard
   /// (requirements 8.5). Counted in ticks, not by the clock.
   static const idleTick = Duration(seconds: 15);
+  bool _awayOutside = false;
   Timer? _idle;
   int _idleTicks = 0;
 
@@ -151,7 +170,17 @@ class _LockGateState extends ConsumerState<LockGate> {
     }
     _idleTicks++;
     final m = ref.read(settingsStoreProvider).value('idle_lock_minutes');
-    final limit = Duration(minutes: (m as int?) ?? 10);
+    final minutes = (m as int?) ?? 5;
+    // 0 is «Не блокировать».
+    if (minutes <= 0) {
+      _idleTicks = 0;
+      return;
+    }
+    var limit = Duration(minutes: minutes);
+    // A native dialog of Mnemos takes the mouse and keys (review).
+    if (OutsideApp.active && limit < LockGate.outsideGrace) {
+      limit = LockGate.outsideGrace;
+    }
     if (idleTick * _idleTicks >= limit) {
       _idleTicks = 0;
       lock.lock();
@@ -575,8 +604,6 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                     decoration: InputDecoration(
                       labelText: pin ? l.lkPin : l.lkPassword,
                       border: const OutlineInputBorder(),
-                      errorText: null,
-                      errorMaxLines: 4,
                     ),
                     onSubmitted: (_) => _submit(),
                   ),
@@ -622,14 +649,14 @@ class _LockScreenState extends ConsumerState<LockScreen> {
 
   Widget? _notice(MnemosL10n l, bool waiting, Duration pause, int? left) {
     final wipe = left == null ? null : l.lkWipeWarning(left);
-    final (severity, text) = waiting
-        ? (Severity.waiting, l.lkWait(_duration(l, pause)))
-        : _error != null
-        ? (Severity.error, _error!)
+    final text = waiting ? l.lkWait(_duration(l, pause)) : _error ?? wipe;
+    if (text == null) return null;
+    // The wipe warning is never downgraded to a grey «waiting» (review).
+    final severity = _error != null && !waiting
+        ? Severity.error
         : wipe != null
-        ? (Severity.risk, wipe)
-        : (null, null);
-    if (severity == null || text == null) return null;
+        ? Severity.risk
+        : Severity.waiting;
     return SeverityBanner(
       key: const ValueKey('lock-notice'),
       severity: severity,

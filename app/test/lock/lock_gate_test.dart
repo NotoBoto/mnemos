@@ -160,26 +160,39 @@ void main() {
     await task;
     await settle(tester);
     expect(lockOf(tester).locked, isFalse, reason: 'the picker is ours');
+    // A picker left open for long is leaving after all (review).
+    expect(autoLockAfter(Duration.zero, outside: true), LockGate.outsideGrace);
+    expect(autoLockAfter(Duration.zero, outside: false), Duration.zero);
+    expect(
+      autoLockAfter(const Duration(hours: 1), outside: true),
+      const Duration(hours: 1),
+    );
     away(tester);
     back(tester);
     await settle(tester);
     expect(lockOf(tester).locked, isTrue, reason: 'really leaving');
   });
 
-  testWidgets('PC: locks after 10 idle minutes by default; the mouse '
-      'resets the count (requirements 8.5)', (tester) async {
+  testWidgets('PC: locks after 5 idle minutes by default; the mouse '
+      'resets the count; «Не блокировать» never locks (requirements 8.5)', (
+    tester,
+  ) async {
     final (:vault, :store) = await pump(tester, pin: '246810');
-    expect(store.value('idle_lock_minutes'), 10);
+    expect(store.value('idle_lock_minutes'), 5);
     await unlock(tester);
-    await tester.pump(const Duration(minutes: 9));
+    await tester.pump(const Duration(minutes: 4));
     final g = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await g.addPointer(location: const Offset(10, 10));
     await g.moveTo(const Offset(40, 40));
-    await tester.pump(const Duration(minutes: 9));
+    await tester.pump(const Duration(minutes: 4));
     expect(lockOf(tester).locked, isFalse);
     await tester.pump(const Duration(minutes: 2));
     expect(lockOf(tester).locked, isTrue);
     await g.removePointer();
+    await unlock(tester);
+    await store.set('idle_lock_minutes', 0);
+    await tester.pump(const Duration(hours: 2));
+    expect(lockOf(tester).locked, isFalse);
   });
 
   testWidgets('wrong PIN: one notice, no error under the field', (

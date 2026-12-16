@@ -1953,4 +1953,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get dIdleLock => 'Без мыши и клавиатуры столько минут';
+
+  @override
+  String get oDontLock => 'Не блокировать';
 }

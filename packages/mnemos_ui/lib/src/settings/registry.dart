@@ -925,9 +925,11 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     kind: _K.choice,
     title: (l) => l.sIdleLock,
     description: (l) => l.dIdleLock,
-    defaultValue: 10,
-    options: const [5, 10, 15],
-    optionLabel: (l, v) => l.nMinutes(v as int),
+    // The user's answer 16.12.2026: «5 как основа, настраиваемо, вплоть
+    // до без блокировки»; 0 is «Не блокировать».
+    defaultValue: 5,
+    options: const [1, 5, 10, 15, 30, 0],
+    optionLabel: (l, v) => v == 0 ? l.oDontLock : l.nMinutes(v as int),
     platforms: const {_P.desktop},
   ),
   SettingDef(
