@@ -123,4 +123,15 @@ void main() {
       }
     }
   });
+
+  test("Mnemosyne's hand-set colors (development package check)", () {
+    final d = museColorScheme(MuseTheme.mnemosyne, Brightness.dark);
+    expect(d.secondaryContainer, const Color(0xFF4A3C1F));
+    expect(d.onSecondaryContainer, const Color(0xFFF6E3B8));
+    final l = museColorScheme(MuseTheme.mnemosyne, Brightness.light);
+    expect(l.onSurfaceVariant, const Color(0xFF4F483F));
+    expect(l.outline, const Color(0xFF7F776C));
+    expect(l.secondaryContainer, const Color(0xFFECE2CE));
+    expect(l.onSecondaryContainer, const Color(0xFF281D05));
+  });
 }

@@ -53,7 +53,7 @@ ColorScheme museColorScheme(
   if (dark && amoled) {
     Color deeper(Color c) => Color.lerp(c, amoledBlack, 0.55)!;
     final own = dynamicAccent == null
-        ? museAccents(base, muse.accent(brightness))
+        ? museAccents(base, muse.accent(brightness), muse: muse)
         : base;
     return own.copyWith(
       surface: amoledBlack,
@@ -67,7 +67,7 @@ ColorScheme museColorScheme(
   }
   if (dynamicAccent != null) return base;
   final bg = muse.background(brightness);
-  return museAccents(base, muse.accent(brightness)).copyWith(
+  return museAccents(base, muse.accent(brightness), muse: muse).copyWith(
     surface: bg,
     surfaceDim: dark ? bg : base.surfaceDim,
     surfaceBright: dark ? base.surfaceBright : bg,
@@ -81,7 +81,7 @@ const double tertiaryHueShift = -30;
 /// [s] with secondary and tertiary (with their containers and fixed
 /// variants) from the hue of [accent]: secondary — the same hue, muted;
 /// tertiary — the hue moved by [tertiaryHueShift]. Tones as in Material 3.
-ColorScheme museAccents(ColorScheme s, Color accent) {
+ColorScheme museAccents(ColorScheme s, Color accent, {MuseTheme? muse}) {
   final hct = Hct.fromInt(accent.toARGB32());
   final dark = s.brightness == Brightness.dark;
   final secondary = TonalPalette.of(hct.hue, math.max(16, hct.chroma / 2.5));
@@ -90,7 +90,7 @@ ColorScheme museAccents(ColorScheme s, Color accent) {
     math.max(24, hct.chroma / 1.5),
   );
   Color t(TonalPalette p, int tone) => Color(p.get(tone));
-  return s.copyWith(
+  final out = s.copyWith(
     secondary: t(secondary, dark ? 80 : 40),
     onSecondary: t(secondary, dark ? 20 : 100),
     secondaryContainer: t(secondary, dark ? 30 : 90),
@@ -108,7 +108,22 @@ ColorScheme museAccents(ColorScheme s, Color accent) {
     onTertiaryFixed: t(tertiary, 10),
     onTertiaryFixedVariant: t(tertiary, 30),
   );
+  return muse == MuseTheme.mnemosyne ? _mnemosyneByHand(out) : out;
 }
+
+/// Mnemosyne's colors set by hand by the designer, not from the seed
+/// (development package check 16.12.2026, requirements 8.1).
+ColorScheme _mnemosyneByHand(ColorScheme s) => s.brightness == Brightness.dark
+    ? s.copyWith(
+        secondaryContainer: const Color(0xFF4A3C1F),
+        onSecondaryContainer: const Color(0xFFF6E3B8),
+      )
+    : s.copyWith(
+        onSurfaceVariant: const Color(0xFF4F483F),
+        outline: const Color(0xFF7F776C),
+        secondaryContainer: const Color(0xFFECE2CE),
+        onSecondaryContainer: const Color(0xFF281D05),
+      );
 
 /// The whole theme from the appearance settings.
 ThemeData buildMnemosTheme(
