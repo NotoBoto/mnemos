@@ -4640,7 +4640,7 @@ abstract class MnemosL10n {
   /// No description provided for @pfLockText.
   ///
   /// In ru, this message translates to:
-  /// **'Спрашивается при переключении на профиль, при запуске и после блокировки приложения. Ключи остаются на устройстве, фоновый бэкап работает.'**
+  /// **'Спрашивается при переключении на профиль, при запуске и после блокировки приложения. Ключи остаются на устройстве, фоновый бэкап работает. Неверные попытки считаются вместе с замком приложения.'**
   String get pfLockText;
 
   /// No description provided for @pfLockSetPassword.
@@ -4690,6 +4690,12 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Выключить'**
   String get pfLockOff;
+
+  /// No description provided for @pfLockFailed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не получилось сохранить замок профиля. Повторите.'**
+  String get pfLockFailed;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

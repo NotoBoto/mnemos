@@ -12,6 +12,7 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 import '../core/core_providers.dart';
 import '../core/profile_switcher.dart';
 import '../core/profiles.dart';
+import '../first_run/first_run_providers.dart' show profileOpenerProvider;
 import 'app_lock.dart';
 import 'app_lock_screen.dart' show NewSecretDialog;
 import 'lock_providers.dart';
@@ -64,15 +65,26 @@ class _ProfilePinScreenState extends ConsumerState<ProfilePinScreen> {
     try {
       final lock = await ref.read(appLockProvider.future);
       final sessions = await ref.read(sessionsProvider.future);
+      final opener = await ref.read(profileOpenerProvider.future);
       final r = await lock.checkStorageSecret(() {
         if (!forgot) {
           return widget.locks.matches(id, Uint8List.fromList(secret));
         }
+        // Checked by the open profile, or else against the channel's
+        // keys.bin (the profile could not open: review).
         final open = sessions[id];
-        if (open == null) throw StateError('the profile is not open');
-        return open.profile
-            .checkPassword(Uint8List.fromList(secret))
-            .timeout(const Duration(seconds: 30));
+        final Future<bool> check;
+        if (open != null) {
+          check = open.profile.checkPassword(Uint8List.fromList(secret));
+        } else if (opener != null) {
+          check = opener.checkStrict(
+            widget.profile,
+            Uint8List.fromList(secret),
+          );
+        } else {
+          throw StateError('the profile is not open');
+        }
+        return check.timeout(const Duration(seconds: 30));
       });
       switch (r) {
         case Unlocked():
@@ -151,6 +163,16 @@ class _ProfilePinScreenState extends ConsumerState<ProfilePinScreen> {
                   _forgot ? l.pfLockForgotText : l.pfLockScreenText,
                   textAlign: TextAlign.center,
                 ),
+                // Counted with the app lock: the wipe is said here too.
+                if (ref.watch(appLockProvider).value?.triesBeforeWipe
+                    case final left?) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    key: const ValueKey('profile-pin-wipe'),
+                    l.lkWipeWarning(left),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
                 const SizedBox(height: 16),
                 Semantics(liveRegion: true, child: field),
                 Align(
@@ -262,8 +284,13 @@ class ProfileLockTile extends ConsumerWidget {
       context: context,
       builder: (_) => SecretScreen(child: NewSecretDialog(kind: kind)),
     );
-    if (secret == null) return;
-    await locks.set(profile.id, kind, secret);
+    if (secret == null || !context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await locks.set(profile.id, kind, secret);
+    } on Object {
+      messenger.showSnackBar(SnackBar(content: Text(l.pfLockFailed)));
+    }
   }
 
   /// Off: the current PIN or password first (counted).
@@ -296,6 +323,8 @@ class ProfileLockTile extends ConsumerWidget {
         case DataWiped():
           break;
       }
+    } on Object {
+      error = l.pfLockFailed;
     } finally {
       secret.fillRange(0, secret.length, 0);
     }
@@ -346,6 +375,7 @@ class _CurrentSecretDialogState extends State<_CurrentSecretDialog> {
         autocorrect: false,
         enableSuggestions: false,
         keyboardType: pin ? TextInputType.number : null,
+        inputFormatters: pin ? [FilteringTextInputFormatter.digitsOnly] : null,
         decoration: InputDecoration(
           labelText: pin ? l.pfLockPinField : l.pfLockPasswordField,
         ),

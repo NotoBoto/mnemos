@@ -19,6 +19,7 @@ import '../security/key_changes.dart';
 import 'app_lock.dart';
 import 'lock_providers.dart';
 import 'lock_screen.dart' show pauseText;
+import 'profile_lock.dart';
 import 'profile_lock_ui.dart';
 import 'secret_screen.dart';
 
@@ -248,7 +249,15 @@ class StrictModeSection extends ConsumerWidget {
       );
       switch (res) {
         case Unlocked():
-          on ? await enableStrict(ref, r) : await disableStrict(ref, r);
+          if (on) {
+            await enableStrict(ref, r);
+            // The storage password asks now: the profile's own lock goes,
+            // never two locks one after the other (review).
+            final locks = await ref.read(profileLocksProvider.future);
+            if (locks.kindOf(r.id) != null) await locks.remove(r.id);
+          } else {
+            await disableStrict(ref, r);
+          }
         case WrongSecret(:final failures):
           error = l.lkWrong(failures);
         case WaitBeforeTry(:final remaining):

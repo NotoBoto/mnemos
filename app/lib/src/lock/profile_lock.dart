@@ -15,6 +15,7 @@ import '../core/core_providers.dart';
 import '../core/key_vault.dart';
 import '../core/profile_keys.dart';
 import 'app_lock.dart';
+import '../providers.dart' show popupTrackerProvider;
 import 'lock_providers.dart';
 
 /// The profile locks of the device: their Argon2id hashes in the vault
@@ -28,8 +29,11 @@ final class ProfileLocks extends ChangeNotifier {
   });
 
   final KeyVault vault;
-  final LockHasher hasher;
-  final Uint8List Function(int n) random;
+
+  /// Needed only to set or check a lock: reading which profiles are
+  /// locked needs nothing but the vault (the gate is up at once).
+  final Future<LockHasher> Function() hasher;
+  final Future<Uint8List> Function(int n) random;
 
   static String kindName(String id) => '${ProfileKeyStore.prefix(id)}lock.kind';
   static String saltName(String id) => '${ProfileKeyStore.prefix(id)}lock.salt';
@@ -61,8 +65,8 @@ final class ProfileLocks extends ChangeNotifier {
       if (!validSecret(kind, utf8.decode(secret, allowMalformed: true))) {
         throw ArgumentError('not a valid ${kind.name}');
       }
-      final salt = random(16);
-      final hash = await hasher.hash(secret, salt);
+      final salt = await random(16);
+      final hash = await (await hasher()).hash(secret, salt);
       await vault.write(saltName(id), salt);
       await vault.write(hashName(id), hash);
       await vault.write(kindName(id), Uint8List.fromList([kind.index]));
@@ -86,16 +90,18 @@ final class ProfileLocks extends ChangeNotifier {
 
   /// Whether [secret] (wiped) is [id]'s PIN or password. Nothing changes.
   Future<bool> matches(String id, Uint8List secret) async {
+    Uint8List? want;
+    Uint8List? got;
     try {
       final salt = await vault.read(saltName(id));
-      final want = await vault.read(hashName(id));
+      want = await vault.read(hashName(id));
       if (salt == null || want == null) return false;
-      final got = await hasher.hash(secret, salt);
-      final cmp = Uint8List.fromList(got);
-      got.fillRange(0, got.length, 0);
-      return _same(cmp, want);
+      got = await (await hasher()).hash(secret, salt);
+      return _same(got, want);
     } finally {
       secret.fillRange(0, secret.length, 0);
+      want?.fillRange(0, want.length, 0);
+      got?.fillRange(0, got.length, 0);
     }
   }
 
@@ -104,11 +110,13 @@ final class ProfileLocks extends ChangeNotifier {
     if (_open.add(id)) notifyListeners();
   }
 
-  /// Every profile lock closes (the app locked, a switch).
-  void lockAll() {
-    if (_open.isEmpty) return;
+  /// Every profile lock closes (the app locked, a switch). True when one
+  /// that was open closed.
+  bool lockAll() {
+    if (_open.isEmpty) return false;
     _open.clear();
     notifyListeners();
+    return true;
   }
 
   static bool _same(Uint8List a, Uint8List b) {
@@ -122,24 +130,27 @@ final class ProfileLocks extends ChangeNotifier {
 }
 
 /// The profile locks, closed again by the app lock and by every switch.
+/// Only the vault is read to start: the gate does not wait for crypto.
 final profileLocksProvider = FutureProvider<ProfileLocks>((ref) async {
-  final crypto = await ref.watch(cryptoProvider.future);
   final locks = ProfileLocks(
     vault: ref.watch(keyVaultProvider),
-    hasher: await ref.watch(lockHasherProvider.future),
-    random: crypto.randomBytes,
+    hasher: () => ref.read(lockHasherProvider.future),
+    random: (n) async => (await ref.read(cryptoProvider.future)).randomBytes(n),
   );
   ref.onDispose(locks.dispose);
-  final list = await ref.read(profilesFileProvider).read();
-  for (final p in list.profiles) {
-    await locks.load(p.id);
-  }
-  if (!ref.mounted) return locks;
-  AppLock? followed;
-  void onLock() {
-    if (followed?.locked ?? false) locks.lockAll();
+  // Closed: popups opened over the profile's content go too (review).
+  void closeAll() {
+    if (!locks.lockAll()) return;
+    final popups = ref.read(popupTrackerProvider);
+    while (popups.open && popups.closeTop()) {}
   }
 
+  AppLock? followed;
+  void onLock() {
+    if (followed?.locked ?? false) closeAll();
+  }
+
+  // Followed before anything is awaited: nothing is missed meanwhile.
   ref.listen(appLockProvider, (_, next) {
     if (next case AsyncData(:final value)) {
       if (identical(value, followed)) return;
@@ -152,12 +163,14 @@ final profileLocksProvider = FutureProvider<ProfileLocks>((ref) async {
   ref.listen(profilesProvider, (prev, next) {
     final now = next.value;
     if (now == null) return;
-    if (prev?.value?.defaultId != now.defaultId) locks.lockAll();
+    if (prev?.value?.defaultId != now.defaultId) closeAll();
     for (final p in now.profiles) {
-      if (locks.kindOf(p.id) == null) {
-        locks.load(p.id).ignore();
-      }
+      if (locks.kindOf(p.id) == null) locks.load(p.id).ignore();
     }
   });
+  final list = await ref.read(profilesFileProvider).read();
+  for (final p in list.profiles) {
+    await locks.load(p.id);
+  }
   return locks;
 });

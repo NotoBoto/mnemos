@@ -88,13 +88,36 @@ class AccountBannerArea extends ConsumerWidget {
         profile: locked.profile,
       );
     }
-    // A profile with its own lock: its PIN or password first (8.5).
-    final locks = ref.watch(profileLocksProvider).value;
+    // A profile with its own lock: its PIN or password first (8.5). Shut
+    // while the locks are read or cannot be (never open by failure), and
+    // while a switch is under way (review).
     final id = startup.value;
-    final record = id == null
-        ? null
-        : ref.watch(profilesProvider).value?.byId(id);
-    if (locks != null && record != null) {
+    final list = ref.watch(profilesProvider).value;
+    final record = id == null ? null : list?.byId(id);
+    if (record != null) {
+      final state = ref.watch(profileLocksProvider);
+      if (state.hasError && !state.isLoading) {
+        final l = MnemosL10n.of(context);
+        return Scaffold(
+          key: const ValueKey('profile-locks-error'),
+          body: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(l.frOpenFailed),
+                TextButton(
+                  onPressed: () => ref.invalidate(profileLocksProvider),
+                  child: Text(l.frRetry),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+      if (state.isLoading || list?.defaultId != id) {
+        return const Scaffold(key: ValueKey('profile-locks-wait'));
+      }
+      final locks = state.requireValue;
       return ListenableBuilder(
         listenable: locks,
         builder: (context, _) => locks.locked(record.id)

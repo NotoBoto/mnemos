@@ -2582,7 +2582,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get pfLockText =>
-      'Asked when switching to the profile, at start and after the app is locked. The keys stay on the device, background backup goes on.';
+      'Asked when switching to the profile, at start and after the app is locked. The keys stay on the device, background backup goes on. Wrong tries count with the app lock\'s.';
 
   @override
   String get pfLockSetPassword => 'Set a profile password';
@@ -2609,4 +2609,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get pfLockOff => 'Turn off';
+
+  @override
+  String get pfLockFailed => 'Could not save the profile lock. Try again.';
 }

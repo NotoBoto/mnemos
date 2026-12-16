@@ -177,7 +177,7 @@ void main() {
     ({
       MemoryProfilesFile file,
       StrictOpener opener,
-      MemoryKeyVault vault,
+      KeyVault vault,
       ProviderContainer c,
     })
   >
@@ -185,7 +185,7 @@ void main() {
     WidgetTester tester, {
     required bool strict,
     String? pin,
-    MemoryKeyVault? vault,
+    KeyVault? vault,
     bool seedKeys = false,
     String? profilePin,
   }) async {
@@ -209,8 +209,8 @@ void main() {
       if (profilePin != null) {
         await ProfileLocks(
           vault: store,
-          hasher: FakeHasher(),
-          random: crypto.randomBytes,
+          hasher: () async => FakeHasher(),
+          random: (n) async => crypto.randomBytes(n),
         ).set(record().id, LockKind.pin, pw(profilePin));
       }
     });
@@ -582,9 +582,88 @@ void main() {
     expect(locks.kindOf(record().id), isNull);
     await closeAll();
   });
+
+  testWidgets('the locks cannot be read: shut, never open by failure', (
+    tester,
+  ) async {
+    final vault = _LockReadFails();
+    await start(tester, strict: false, vault: vault);
+    expect(find.byKey(const ValueKey('profile-locks-error')), findsOneWidget);
+    expect(find.byKey(const ValueKey('profile-pin')), findsNothing);
+    await closeAll();
+  });
+
+  testWidgets('strict mode on: the profile\'s own lock goes (one lock, the '
+      'storage password)', (tester) async {
+    final (:file, :opener, :vault, :c) = await start(
+      tester,
+      strict: false,
+      profilePin: '246813',
+    );
+    await pin(tester, '246813');
+    c.read(routerProvider).go('/more/settings/app-lock');
+    await settle(tester);
+    final tile = find.byKey(const ValueKey('pf-strict'));
+    await tester.scrollUntilVisible(
+      tile,
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('pf-strict-password')),
+      'correct horse battery',
+    );
+    await tester.tap(find.byKey(const ValueKey('pf-strict-ok')));
+    await settle(tester);
+    expect((await file.read()).profiles.single.strict, isTrue);
+    expect(c.read(profileLocksProvider).value!.kindOf(record().id), isNull);
+    expect(
+      await tester.runAsync(
+        () => vault.read(ProfileLocks.kindName(record().id)),
+      ),
+      isNull,
+    );
+    await closeAll();
+  });
+
+  test('deleting a profile\'s keys deletes its lock', () async {
+    final vault = MemoryKeyVault();
+    await ProfileLocks(
+      vault: vault,
+      hasher: () async => FakeHasher(),
+      random: (n) async => crypto.randomBytes(n),
+    ).set('p-1', LockKind.pin, pw('246813'));
+    expect(vault.values.keys, hasLength(3));
+    await ProfileKeyStore(vault, crypto).deleteAll('p-1');
+    expect(vault.values, isEmpty);
+  });
 }
 
 /// A network failure as the opener sees it.
 final class SocketLikeError implements Exception {
   const SocketLikeError();
+}
+
+/// A vault whose profile-lock entries cannot be read.
+final class _LockReadFails implements KeyVault {
+  final _inner = MemoryKeyVault();
+
+  @override
+  Future<Uint8List?> read(String name) async {
+    if (name.startsWith('mnemos.') && name.endsWith('.lock.kind')) {
+      throw StateError('vault locked');
+    }
+    return _inner.read(name);
+  }
+
+  @override
+  Future<void> write(String name, Uint8List value) => _inner.write(name, value);
+
+  @override
+  Future<void> delete(String name) => _inner.delete(name);
+
+  @override
+  Future<void> deletePrefix(String prefix) => _inner.deletePrefix(prefix);
 }
