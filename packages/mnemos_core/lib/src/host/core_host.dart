@@ -128,6 +128,15 @@ final class PasswordNeeded extends HostEvent {
   const PasswordNeeded(super.profile);
 }
 
+/// CRYPTO-10-a: the profile's key ring changed — this device's rotation
+/// was decided in its favour (CRYPTO-4.5-d) or the password of a newer
+/// `keys.bin` was entered ([Profile.unlock]). An app that keeps the MK on
+/// the device stores the ring now; never earlier, while the old key is
+/// still the working one.
+final class KeysChanged extends HostEvent {
+  const KeysChanged(super.profile);
+}
+
 /// SYNC-5.5-g: records of these devices (hex id → count) are missing for
 /// more than 10 minutes.
 final class SeqGapsWarning extends HostEvent {
@@ -993,6 +1002,7 @@ final class Profile {
     engine.sql.setLocal('login_keys_version', null);
     engine.keysHeld = false;
     _passwordAsked = false;
+    host._emit(KeysChanged(id));
     await sync();
   }
 
@@ -1315,12 +1325,17 @@ final class Profile {
     }
 
     if (won) {
+      // Said once per change, not on every pass while the pin waits
+      // (review): a ring loaded without v (a restart) changes again.
+      final changed =
+          !engine.keys.hasVersion(v) || engine.keys.currentVersion != v;
       if (!engine.keys.hasVersion(v)) {
         engine.keys.addMaster(v, crypto.secureCopy(mkBytes));
       }
       engine.keys.switchCurrent(v);
       engine.acceptedKeys = AcceptedKeys(hash: hash, keyVersion: v);
       _passwordAsked = false;
+      if (changed) host._emit(KeysChanged(id));
       // SYNC-13-c: the pin is a write; the rotation stays remembered until
       // it is done (pinning again is harmless).
       if (!guard.mayWrite) return true;
