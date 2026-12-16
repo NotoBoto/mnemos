@@ -14,8 +14,8 @@ class MnemosL10nEn extends MnemosL10n {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count days',
-      one: '$count day',
+      other: '$count days',
+      one: '$count day',
     );
     return '$_temp0';
   }
@@ -25,8 +25,8 @@ class MnemosL10nEn extends MnemosL10n {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count hours',
-      one: '$count hour',
+      other: '$count hours',
+      one: '$count hour',
     );
     return '$_temp0';
   }
@@ -36,8 +36,8 @@ class MnemosL10nEn extends MnemosL10n {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count minutes',
-      one: '$count minute',
+      other: '$count minutes',
+      one: '$count minute',
     );
     return '$_temp0';
   }
@@ -47,8 +47,8 @@ class MnemosL10nEn extends MnemosL10n {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count months',
-      one: '$count month',
+      other: '$count months',
+      one: '$count month',
     );
     return '$_temp0';
   }
@@ -58,8 +58,8 @@ class MnemosL10nEn extends MnemosL10n {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count seconds',
-      one: '$count second',
+      other: '$count seconds',
+      one: '$count second',
     );
     return '$_temp0';
   }
@@ -69,8 +69,8 @@ class MnemosL10nEn extends MnemosL10n {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count files',
-      one: '$count file',
+      other: '$count files',
+      one: '$count file',
     );
     return '$_temp0';
   }
@@ -331,10 +331,10 @@ class MnemosL10nEn extends MnemosL10n {
   String get oYmd => 'YYYY-MM-DD';
 
   @override
-  String get oDecimal => 'KB = 1000 bytes';
+  String get oDecimal => 'KB = 1000 bytes';
 
   @override
-  String get oBinary => 'KB = 1024 bytes';
+  String get oBinary => 'KB = 1024 bytes';
 
   @override
   String get oList => 'List';
@@ -478,7 +478,7 @@ class MnemosL10nEn extends MnemosL10n {
   String get sDynamicColor => 'Wallpaper colors';
 
   @override
-  String get dDynamicColor => 'Material You, Android 12 and later';
+  String get dDynamicColor => 'Material You, Android 12 and later';
 
   @override
   String get sAmoled => 'Pure black background';
@@ -812,7 +812,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get dRotateMainKey =>
-      'With full re-encryption; finishes no earlier than in ~30 days';
+      'With full re-encryption; finishes no earlier than in ~30 days';
 
   @override
   String get sEndOtherSessions => 'End sessions on other devices';
@@ -1626,7 +1626,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get frKeyText =>
-      'If you forget the password, only these 24 words open the storage. Write them on paper or keep them somewhere safe. They are not shown again.';
+      'If you forget the password, only these 24 words open the storage. Write them on paper or keep them somewhere safe. They are not shown again.';
 
   @override
   String get frKeyQrLabel => 'QR code of the recovery key';
@@ -1638,7 +1638,7 @@ class MnemosL10nEn extends MnemosL10n {
   String get frKeyCopy => 'Copy';
 
   @override
-  String get frKeyWritten => 'I wrote the key down';
+  String get frKeyWritten => 'Key written down';
 
   @override
   String get frKeyFileHeader => 'Mnemos recovery key. Keep it secret.';
@@ -1668,7 +1668,7 @@ class MnemosL10nEn extends MnemosL10n {
   String get frKeyWords => 'Recovery key';
 
   @override
-  String get frKeyWordsHint => '24 words separated by spaces';
+  String get frKeyWordsHint => '24 words separated by spaces';
 
   @override
   String get frWrongPassword => 'Wrong password.';
@@ -1828,10 +1828,10 @@ class MnemosL10nEn extends MnemosL10n {
   String get alLockNow => 'Lock now';
 
   @override
-  String get alPinRule => '6–12 digits';
+  String get alPinRule => '6–12 digits';
 
   @override
-  String get alPasswordRule => 'At least 8 characters';
+  String get alPasswordRule => 'At least 8 characters';
 
   @override
   String get alRepeat => 'Again';

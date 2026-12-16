@@ -48,7 +48,7 @@ void main() {
       await pumpApp(tester);
       await tester.tap(find.text('Ещё').last);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('О программе'));
+      await tester.tap(find.text('О\u00a0программе'));
       await tester.pumpAndSettle();
     }
 
