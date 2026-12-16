@@ -1228,12 +1228,12 @@
       "expect": "not_understood"
     },
     {
-      "id": "op-share-set-title",
+      "id": "op-share-set-title-null",
       "rule": "SYNC-4.4-a",
       "kind": "op",
-      "input": "a561746973686172652e736574657469746c656161687265766973696f6e016873686172655f696450464d545b626970777e858c939aa1a8af6f6d616e69666573745f6f626a65637450464d545b626970777e858c939aa1a8af",
+      "input": "a561746973686172652e736574657469746c65f6687265766973696f6e016873686172655f696450464d545b626970777e858c939aa1a8af6f6d616e69666573745f6f626a65637450464d545b626970777e858c939aa1a8af",
       "expect": "not_understood",
-      "note": "no renaming"
+      "note": "title: not nullable"
     },
     {
       "id": "op-share-set-allow-save-null",

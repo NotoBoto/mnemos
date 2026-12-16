@@ -1092,7 +1092,7 @@ final class RulesV1 implements Rules {
       op.id('manifest_object'),
       id,
     ]);
-    const cols = ['expires_at', 'note', 'owner', 'allow_save'];
+    const cols = ['expires_at', 'title', 'note', 'owner', 'allow_save'];
     for (final col in cols) {
       if (!op.has(col)) continue;
       final v = op[col];

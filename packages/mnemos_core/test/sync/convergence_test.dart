@@ -391,6 +391,7 @@ List<KnownOp> _shareOps(_Sim s, Sql sql, Uint8List node, Uint8List me) {
             ? null
             : s.net.clock - 50000 + s.r.nextInt(100000),
       if (s.chance(0.3)) 'allow_save': s.chance(0.5),
+      if (s.chance(0.3)) 'title': _name(s),
       if (s.chance(0.2)) 'owner': s.chance(0.3) ? null : _name(s),
     }),
     1 => op('share.rekey', {

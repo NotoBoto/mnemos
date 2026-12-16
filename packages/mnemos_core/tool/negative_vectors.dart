@@ -1036,7 +1036,7 @@ void _ops(_Add add) {
     'expires_at': -maxUserDateSeconds - 1,
   });
   op('op-share-set-no-revision', {...set}..remove('revision'));
-  op('op-share-set-title', {...set, 'title': 'a'}, 'no renaming');
+  op('op-share-set-title-null', {...set, 'title': null}, 'title: not nullable');
   op('op-share-set-allow-save-null', {...set, 'allow_save': null});
   op('op-share-rekey-msg-0', {
     't': 'share.rekey',
