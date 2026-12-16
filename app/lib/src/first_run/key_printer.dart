@@ -26,8 +26,11 @@ class KeyPage {
 /// PDF» makes a PDF.
 abstract class KeyPrinter {
   /// True once the print dialog was shown (printed or cancelled by the
-  /// user); false when printing could not start. Every byte of the key
-  /// sent to the platform is zeroed when the call returns.
+  /// user); false when printing could not start. On Windows also false
+  /// when the page failed to print or did not fit the paper; Android's
+  /// dialog prints on its own after this returns. The buffers of the key
+  /// made here are zeroed when the call returns; the platform codec's
+  /// copies are not ours to wipe.
   Future<bool> print(KeyPage page);
 }
 
@@ -82,7 +85,8 @@ class GdiKeyPrinter implements KeyPrinter {
 
   @override
   Future<bool> print(KeyPage page) async {
-    final words = Uint8List.fromList(utf8.encode(page.words.join('\n')));
+    // utf8.encode gives the one buffer: no second copy to forget.
+    final words = utf8.encode(page.words.join('\n'));
     final qr = qrModules(page.words.join(' '));
     try {
       final ok = await _channel.invokeMethod<bool>('printPage', {
@@ -145,7 +149,7 @@ Uint8List recoveryKeyPage({
     ..write('</table>')
     ..write(qrSvg(words.join(' ')))
     ..write('</body></html>');
-  return Uint8List.fromList(utf8.encode(b.toString()));
+  return utf8.encode(b.toString());
 }
 
 String _escape(String s) => s

@@ -3,12 +3,12 @@
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mnemos/src/first_run/key_printer.dart';
-import 'package:mnemos_core/mnemos_core.dart' show normalizeRecoveryWords;
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mnemos/src/providers.dart';
-import 'package:mnemos_ui/mnemos_ui.dart' show UiPlatform, qrModules;
+import 'package:mnemos_core/mnemos_core.dart' show normalizeRecoveryWords;
+import 'package:mnemos_ui/mnemos_ui.dart' show UiPlatform, qrModules, qrSvg;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -149,5 +149,23 @@ void main() {
     for (final p in [UiPlatform.linux, UiPlatform.macos, UiPlatform.ios]) {
       expect(on(p), isNull, reason: p.name);
     }
+  });
+
+  test('the PC prints the same QR as the screen and the Android page: the '
+      'modules of the words joined by spaces', () {
+    final text = words.join(' ');
+    final m = qrModules(text);
+    // The SVG's dark modules sit at (x + 4, y + 4): the quiet zone.
+    final svg = {
+      for (final d in RegExp(r'M(\d+) (\d+)h1').allMatches(qrSvg(text)))
+        (int.parse(d.group(1)!) - 4, int.parse(d.group(2)!) - 4),
+    };
+    final gdi = {
+      for (var y = 0; y < m.size; y++)
+        for (var x = 0; x < m.size; x++)
+          if (m.dark[y * m.size + x] == 1) (x, y),
+    };
+    expect(gdi, isNotEmpty);
+    expect(gdi, svg);
   });
 }

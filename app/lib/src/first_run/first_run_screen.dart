@@ -1496,6 +1496,9 @@ class _PasswordState extends ConsumerState<_Password> {
   }
 }
 
+/// A print of the recovery key is under way.
+var _keyPrinting = false;
+
 class _RecoveryKey extends ConsumerWidget {
   const _RecoveryKey(this.w);
   final FirstRun w;
@@ -1568,6 +1571,18 @@ class _RecoveryKey extends ConsumerWidget {
   }
 
   Future<void> _print(BuildContext context, KeyPrinter printer) async {
+    // One job at a time: the driver's own «Save as» may leave the app
+    // clickable (review).
+    if (_keyPrinting) return;
+    _keyPrinting = true;
+    try {
+      await _printOnce(context, printer);
+    } finally {
+      _keyPrinting = false;
+    }
+  }
+
+  Future<void> _printOnce(BuildContext context, KeyPrinter printer) async {
     final l = MnemosL10n.of(context);
     final page = KeyPage(
       title: l.frKeyTitle,

@@ -152,7 +152,17 @@ bool FlutterWindow::OnCreate() {
           result->Success(flutter::EncodableValue(false));
           return;
         }
+        if (printing_) {
+          SecureZeroMemory(page.words->data(), page.words->size());
+          if (page.qr != nullptr) {
+            SecureZeroMemory(page.qr->data(), page.qr->size());
+          }
+          result->Success(flutter::EncodableValue(true));
+          return;
+        }
+        printing_ = true;
         bool ok = PrintKeyPage(GetAncestor(GetHandle(), GA_ROOT), page);
+        printing_ = false;
         result->Success(flutter::EncodableValue(ok));
       });
 
