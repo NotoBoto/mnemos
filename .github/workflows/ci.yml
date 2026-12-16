@@ -67,7 +67,13 @@ jobs:
         working-directory: packages/mnemos_core
         env:
           MNEMOS_NORMALIZATION_REQUIRED: '1'
-        run: MNEMOS_NORMALIZATION_TEST="$RUNNER_TEMP/NormalizationTest.txt" dart test -x perf
+        # Coverage costs about 5 % of the run (measured 16.12.2026).
+        run: >-
+          MNEMOS_NORMALIZATION_TEST="$RUNNER_TEMP/NormalizationTest.txt"
+          dart test -x perf --coverage-path="$RUNNER_TEMP/core.lcov"
+      - name: Line coverage of mnemos_core (stage 2 criterion, at least 90 % per module)
+        working-directory: packages/mnemos_core
+        run: dart run tool/coverage_check.dart "$RUNNER_TEMP/core.lcov" --file lib/src/sync/relocation.dart
       - name: Test mnemos_core (process-wide measurements, one suite at a time)
         working-directory: packages/mnemos_core
         run: dart test -t perf --concurrency=1
