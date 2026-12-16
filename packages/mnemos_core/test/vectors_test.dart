@@ -1,6 +1,7 @@
 /// Test vectors (CRYPTO_SPEC.md section 13): the committed JSON files are
 /// checked byte for byte against a fresh generation, and every vector is
-/// also opened through the public API.
+/// also opened through the public API. The web reader reads the same files
+/// (SHARE-9.2-b, web/test/format/vectors.ts).
 library;
 
 import 'dart:convert';

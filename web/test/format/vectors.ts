@@ -1,5 +1,6 @@
 // Shared access to the vectors produced by mnemos_core (packages/mnemos_core/test/vectors)
-// and the compatibility corpus (test-corpus). The reader is checked against these files only.
+// and the compatibility corpus (test-corpus). The reader is checked against these files only:
+// the core and the web page pass the same vectors (SHARE-9.2-b).
 import objects from '../../../packages/mnemos_core/test/vectors/objects.json';
 import keysBin from '../../../packages/mnemos_core/test/vectors/keys_bin.json';
 import kdf from '../../../packages/mnemos_core/test/vectors/kdf.json';
