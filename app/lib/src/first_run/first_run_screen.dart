@@ -1496,9 +1496,6 @@ class _PasswordState extends ConsumerState<_Password> {
   }
 }
 
-/// A print of the recovery key is under way.
-var _keyPrinting = false;
-
 class _RecoveryKey extends ConsumerWidget {
   const _RecoveryKey(this.w);
   final FirstRun w;
@@ -1532,7 +1529,8 @@ class _RecoveryKey extends ConsumerWidget {
                 key: const ValueKey('fr-key-print'),
                 icon: const Icon(Icons.print_outlined),
                 label: Text(l.frKeyPrint),
-                onPressed: () => _print(context, printer),
+                onPressed: () =>
+                    printRecoveryKey(context, printer, w.recoveryWords),
               ),
             if (canSave)
               OutlinedButton.icon(
@@ -1568,32 +1566,6 @@ class _RecoveryKey extends ConsumerWidget {
         .read(keyClipboardProvider)
         .copy(w.recoveryText, (b) => w.crypto.blake2b(Uint8List.fromList(b)));
     messenger.showSnackBar(SnackBar(content: Text(l.frKeyCopied)));
-  }
-
-  Future<void> _print(BuildContext context, KeyPrinter printer) async {
-    // One job at a time: the driver's own «Save as» may leave the app
-    // clickable (review).
-    if (_keyPrinting) return;
-    _keyPrinting = true;
-    try {
-      await _printOnce(context, printer);
-    } finally {
-      _keyPrinting = false;
-    }
-  }
-
-  Future<void> _printOnce(BuildContext context, KeyPrinter printer) async {
-    final l = MnemosL10n.of(context);
-    final page = KeyPage(
-      title: l.frKeyTitle,
-      header: l.frKeyFileHeader,
-      words: w.recoveryWords,
-    );
-    final ok = await OutsideApp.run(() => printer.print(page));
-    if (!ok && context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(l.frKeyPrintFailed)));
-    }
   }
 
   Future<void> _save(BuildContext context) async {

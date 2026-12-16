@@ -2,8 +2,10 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
+import '../lock/outside_app.dart';
 import '../providers.dart';
 
 /// What goes on the printed page: the title, the header and the 24 words.
@@ -157,3 +159,36 @@ String _escape(String s) => s
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
+
+/// A print of the recovery key is under way.
+var _keyPrinting = false;
+
+/// Prints [words] as the recovery key page (the wizard and «Новый ключ
+/// восстановления»); a failure says so in a snack bar.
+Future<void> printRecoveryKey(
+  BuildContext context,
+  KeyPrinter printer,
+  List<String> words,
+) async {
+  // One job at a time: the driver's own «Save as» may leave the app
+  // clickable (review).
+  if (_keyPrinting) return;
+  _keyPrinting = true;
+  try {
+    final l = MnemosL10n.of(context);
+    final page = KeyPage(
+      title: l.frKeyTitle,
+      header: l.frKeyFileHeader,
+      words: words,
+    );
+    final ok = await OutsideApp.run(() => printer.print(page));
+    if (!ok && context.mounted) {
+      // Said at once, over a «copied» still shown.
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(l.frKeyPrintFailed)));
+    }
+  } finally {
+    _keyPrinting = false;
+  }
+}
