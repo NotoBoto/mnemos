@@ -565,6 +565,20 @@ void main() {
       expect(p2.engine.keyVersion, 2);
     });
 
+    test('turned strict while written: the key goes again; a profile '
+        'gone from the list stores nothing', () async {
+      final (r, c) = await start();
+      final p = await sessions.openProfile(r, c, isDefault: true);
+      await p.flush();
+      await keys.deleteMasters(r.id);
+      final flipping = _FlipToStrict(file.list);
+      await storeChangedKeys(keys, flipping, sessions[r.id]!);
+      expect(await keys.loadMasters(r.id), isNull);
+      final gone = MemoryProfilesFile();
+      await storeChangedKeys(keys, gone, sessions[r.id]!);
+      expect(await keys.loadMasters(r.id), isNull);
+    });
+
     test('never for a strict profile', () async {
       final (r, c) = await start(strict: true);
       final p = await sessions.openProfile(r, c, isDefault: true);
@@ -579,4 +593,26 @@ void main() {
       expect(await keys.loadMasters(r.id), isNull);
     });
   });
+}
+
+/// The list, turned strict after its first read (strict mode switched on
+/// while the keys were being stored).
+final class _FlipToStrict implements ProfilesFile {
+  _FlipToStrict(this.list);
+  ProfileList list;
+  var _reads = 0;
+
+  @override
+  Future<ProfileList> read() async {
+    final now = list;
+    if (_reads++ == 0) {
+      list = ProfileList([
+        for (final p in list.profiles) p.copyWith(strict: true),
+      ], defaultId: list.defaultId);
+    }
+    return now;
+  }
+
+  @override
+  Future<void> write(ProfileList l) async => list = l;
 }

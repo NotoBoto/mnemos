@@ -1325,13 +1325,17 @@ final class Profile {
     }
 
     if (won) {
+      // Said once per change, not on every pass while the pin waits
+      // (review): a ring loaded without v (a restart) changes again.
+      final changed =
+          !engine.keys.hasVersion(v) || engine.keys.currentVersion != v;
       if (!engine.keys.hasVersion(v)) {
         engine.keys.addMaster(v, crypto.secureCopy(mkBytes));
       }
       engine.keys.switchCurrent(v);
       engine.acceptedKeys = AcceptedKeys(hash: hash, keyVersion: v);
       _passwordAsked = false;
-      host._emit(KeysChanged(id));
+      if (changed) host._emit(KeysChanged(id));
       // SYNC-13-c: the pin is a write; the rotation stays remembered until
       // it is done (pinning again is harmless).
       if (!guard.mayWrite) return true;

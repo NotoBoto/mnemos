@@ -1179,7 +1179,13 @@ void main() {
       await loser.flush();
       expect(loser.needsPassword, isTrue);
       expect(keysCopies(), hasLength(1), reason: 'loser file deleted');
+      // CRYPTO-10-a: the winner once; the loser only after the password.
+      Iterable<String> changed() =>
+          events.whereType<KeysChanged>().map((e) => e.profile);
+      await winner.flush();
+      expect(changed(), [winner.id]);
       await loser.unlock(password: pw(winPw), keysService: fastKeys());
+      expect(changed(), [winner.id, loser.id]);
       loser.mkdirs('после гонки');
       await loser.flush();
       await winner.flush();
