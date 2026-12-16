@@ -2407,4 +2407,43 @@ class MnemosL10nRu extends MnemosL10n {
   @override
   String get secNewKeyConfirm =>
       'Старый ключ восстановления перестанет работать. Новый будет показан один раз.';
+
+  @override
+  String get pfTitle => 'Профили';
+
+  @override
+  String pfAvatar(String name) {
+    return 'Профиль «$name». Профили';
+  }
+
+  @override
+  String get pfAdd => 'Добавить профиль';
+
+  @override
+  String get pfAddHint => 'Другой аккаунт Telegram или другое хранилище';
+
+  @override
+  String get pfCurrent => 'Текущий';
+
+  @override
+  String get pfOneOpen =>
+      'Пока работает только текущий профиль. Остальные ждут, параллельная работа появится позже.';
+
+  @override
+  String get frBackToApp => 'Вернуться в приложение';
+
+  @override
+  String get frAlreadyHere =>
+      'Хранилище этого аккаунта уже есть на этом устройстве. Можно создать ещё одно или вернуться в приложение.';
+
+  @override
+  String get pfBusyTitle => 'Переключить профиль?';
+
+  @override
+  String pfBusyText(String name) {
+    return 'В профиле «$name» идёт работа: передачи, синхронизация или перешифровка. Она остановится и продолжится, когда вы вернётесь к этому профилю.';
+  }
+
+  @override
+  String get pfSwitch => 'Переключить';
 }

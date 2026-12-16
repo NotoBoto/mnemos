@@ -171,7 +171,41 @@ final class FirstRun extends ChangeNotifier {
   StreamSubscription<LoginStep>? _steps;
   String? _profileId;
   AccountSecurity? security;
-  List<FoundChannel> channels = const [];
+  List<FoundChannel> get channels => _channels;
+  set channels(List<FoundChannel> found) {
+    // A storage this device already has (same account, same channel) is
+    // not offered again: it is a profile already (4d).
+    _channels = [
+      for (final c in found)
+        if (!_onDevice(c)) c,
+    ];
+    alreadyHere = found.length - _channels.length;
+  }
+
+  List<FoundChannel> _channels = const [];
+
+  /// Storages of this account found but already on this device.
+  int alreadyHere = 0;
+
+  /// The account the wizard logged in with (from [LoginReady]).
+  int? _userId;
+
+  bool _onDevice(FoundChannel c) {
+    final user = _userId;
+    final testDc = _session?.testDc;
+    return existing.profiles.any(
+      (p) =>
+          p.chatId == c.chatId &&
+          p.testDc == testDc &&
+          // An unknown account (an old record) counts as this one: never
+          // two profiles on one channel by mistake (review of 4d-1).
+          (p.userId == 0 || p.userId == user),
+    );
+  }
+
+  /// Profiles exist already: the wizard adds one (4d). Leaving it returns
+  /// to the app; the new profile becomes the current one.
+  bool get adding => existing.profiles.isNotEmpty;
 
   /// The channel the storage goes into or comes from; null: a new channel.
   FoundChannel? target;
@@ -324,6 +358,7 @@ final class FirstRun extends ChangeNotifier {
       _session = s;
       _steps = s.steps.listen((step) {
         if (step is LoginReady) {
+          _userId = step.userId;
           unawaited(_afterLogin());
         }
         // A step answered: the number is not being changed any more.
@@ -362,7 +397,9 @@ final class FirstRun extends ChangeNotifier {
       final found = await session!.findChannels();
       if (gone()) return;
       channels = found;
-      if (channels.isEmpty) {
+      // Nothing at all: a new storage at once. Only storages already on
+      // this device: the list says so (review of 4d-1).
+      if (channels.isEmpty && alreadyHere == 0) {
         _listSkipped = true;
         createNew();
       } else {
@@ -822,6 +859,8 @@ final class FirstRun extends ChangeNotifier {
     security = null;
     _ttlLengthened = false;
     checkWords = const [];
+    alreadyHere = 0;
+    _userId = null;
     loginMethod = null;
     changingPhone = false;
     _ended = false;

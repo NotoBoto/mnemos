@@ -4360,6 +4360,72 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Старый ключ восстановления перестанет работать. Новый будет показан один раз.'**
   String get secNewKeyConfirm;
+
+  /// No description provided for @pfTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Профили'**
+  String get pfTitle;
+
+  /// No description provided for @pfAvatar.
+  ///
+  /// In ru, this message translates to:
+  /// **'Профиль «{name}». Профили'**
+  String pfAvatar(String name);
+
+  /// No description provided for @pfAdd.
+  ///
+  /// In ru, this message translates to:
+  /// **'Добавить профиль'**
+  String get pfAdd;
+
+  /// No description provided for @pfAddHint.
+  ///
+  /// In ru, this message translates to:
+  /// **'Другой аккаунт Telegram или другое хранилище'**
+  String get pfAddHint;
+
+  /// No description provided for @pfCurrent.
+  ///
+  /// In ru, this message translates to:
+  /// **'Текущий'**
+  String get pfCurrent;
+
+  /// No description provided for @pfOneOpen.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пока работает только текущий профиль. Остальные ждут, параллельная работа появится позже.'**
+  String get pfOneOpen;
+
+  /// No description provided for @frBackToApp.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вернуться в приложение'**
+  String get frBackToApp;
+
+  /// No description provided for @frAlreadyHere.
+  ///
+  /// In ru, this message translates to:
+  /// **'Хранилище этого аккаунта уже есть на этом устройстве. Можно создать ещё одно или вернуться в приложение.'**
+  String get frAlreadyHere;
+
+  /// No description provided for @pfBusyTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Переключить профиль?'**
+  String get pfBusyTitle;
+
+  /// No description provided for @pfBusyText.
+  ///
+  /// In ru, this message translates to:
+  /// **'В профиле «{name}» идёт работа: передачи, синхронизация или перешифровка. Она остановится и продолжится, когда вы вернётесь к этому профилю.'**
+  String pfBusyText(String name);
+
+  /// No description provided for @pfSwitch.
+  ///
+  /// In ru, this message translates to:
+  /// **'Переключить'**
+  String get pfSwitch;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

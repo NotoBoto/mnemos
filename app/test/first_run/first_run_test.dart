@@ -38,13 +38,16 @@ void main() {
   late Map<int, InMemoryChannelBackend> channels;
   final finished = <(ProfileRecord, bool)>[];
 
-  FirstRun wizard({bool desktop = false}) => FirstRun(
+  FirstRun wizard({
+    bool desktop = false,
+    ProfileList existing = const ProfileList([]),
+  }) => FirstRun(
     telegram: FakeSessions(tg),
     desktop: desktop,
     keys: keys,
     crypto: crypto,
     supportDir: support.path,
-    existing: const ProfileList([]),
+    existing: existing,
     keysService: fastKeys(),
     signedInPause: Duration.zero,
     finish: (r, s, {required newStorage}) async {
@@ -492,6 +495,73 @@ void main() {
       );
     },
   );
+
+  test('4d: adding a profile: storages already on this device (same '
+      'account) are not offered again; another account\'s are', () async {
+    ProfileRecord on(int chatId, {int userId = 777}) => ProfileRecord(
+      id: 'p-0000000$chatId'.replaceAll('-', ''),
+      name: 'x',
+      chatId: chatId,
+      storageId: Uint8List(16),
+      deviceId: Uint8List(16),
+      userId: userId,
+      testDc: true,
+    );
+    FoundChannel storage(int chatId) => FoundChannel(
+      chatId: chatId,
+      title: 'Mnemos $chatId',
+      kind: StorageChannelKind.storage,
+      isOwner: true,
+      check: const ChannelCheck(),
+    );
+    tg.found = [storage(-400), storage(-401), storage(-402), storage(-403)];
+    final elsewhere = ProfileRecord(
+      id: 'p-00000403',
+      name: 'x',
+      chatId: -403,
+      storageId: Uint8List(16),
+      deviceId: Uint8List(16),
+      userId: 777,
+    );
+    final w = wizard(
+      existing: ProfileList([
+        on(-400),
+        on(-401, userId: 5),
+        // An old record without the account: counted as this one.
+        on(-402, userId: 0),
+        // The same chat and account on the real servers: another storage.
+        elsewhere,
+      ]),
+    );
+    expect(w.adding, isTrue);
+    expect(wizard().adding, isFalse);
+    await w.begin();
+    await tg.submitPhone('+99966');
+    await tg.submitCode('22222');
+    await pumpUntil(() => w.stage == FirstRunStage.storages);
+    expect(w.channels.map((c) => c.chatId), [-401, -403]);
+    expect(w.alreadyHere, 2);
+    // Only the one on this device: a new storage at once.
+    await w.abandon();
+    tg = FakeSession(channels)..found = [storage(-400)];
+    final w2 = wizard(existing: ProfileList([on(-400)]));
+    await w2.begin();
+    await tg.submitPhone('+99966');
+    await tg.submitCode('22222');
+    // Only the one on this device: the list says so, nothing is created
+    // without a word (review of 4d-1).
+    await pumpUntil(() => w2.stage == FirstRunStage.storages);
+    expect(w2.channels, isEmpty);
+    expect(w2.alreadyHere, 1);
+    // Leaving mid-way: the new session logs out, its folder and keys go.
+    final id = profileDirId(support);
+    expect(id, isNotNull);
+    await w2.abandon();
+    expect(tg.loggedOut, isTrue);
+    expect(profileDirId(support), isNull);
+    await expectLater(keys.tdlibKey(id!), throwsA(isA<ProfileKeyMissing>()));
+    expect(w2.alreadyHere, 0);
+  });
 }
 
 String? profileDirId(Directory support) {

@@ -67,6 +67,10 @@ class Profiles extends AsyncNotifier<ProfileList> {
   Future<void> remove(String id) => _change((l) => l.remove(id));
 
   Future<void> setDefault(String id) => _change((l) => l.withDefault(id));
+
+  /// The list as it is now (also after the provider that asked was
+  /// rebuilt: the switch queue reads it, startupProvider).
+  Future<ProfileList> latest() => future;
 }
 
 final profilesProvider = AsyncNotifierProvider<Profiles, ProfileList>(

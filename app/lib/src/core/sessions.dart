@@ -59,6 +59,18 @@ final class ProfileSessions extends ChangeNotifier {
   bool _started = false;
 
   Iterable<OpenProfile> get open => _open.values;
+
+  Future<void> _queue = Future.value();
+
+  /// Runs [f] after every earlier one finished: opening and closing for a
+  /// switch never overlap (review of 4d-1: two quick switches must not
+  /// leave two profiles open).
+  Future<T> exclusive<T>(Future<T> Function() f) {
+    final run = _queue.then((_) => f());
+    _queue = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
   OpenProfile? operator [](String id) => _open[id];
 
   void _start() {
