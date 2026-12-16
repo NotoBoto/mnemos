@@ -572,5 +572,18 @@
   "lkSeconds": "{count} s",
   "frCodeSentTo": "Number: {phone}. If it is wrong, close the login («✕») and start again.",
   "lkResetDone": "The lock is off: the forgotten PIN or password is gone. Set a new one to keep Mnemos closed.",
-  "lkResetLater": "Later, in the settings"
+  "lkResetLater": "Later, in the settings",
+  "alBio": "Fingerprint or face",
+  "alBioText": "A quick way to open Mnemos. The PIN or password stays as the fallback.",
+  "alBioNeedsLock": "Set a PIN or an app password first.",
+  "alBioNone": "Add a fingerprint or face in the Android settings.",
+  "alBioUnsupported": "This device has no strong biometrics (class 3): a weaker one could not protect the key, so Mnemos does not use it.",
+  "alBioConfirm": "Enter the PIN or password, then touch the sensor or look at the camera.",
+  "alBioPrompt": "Turn on biometric unlock",
+  "lkBio": "Fingerprint or face",
+  "lkBioPrompt": "Open Mnemos",
+  "lkBioUsePin": "Use PIN",
+  "lkBioLockout": "Too many tries: the system has turned the sensor off for a while. Enter the PIN or password.",
+  "lkBioInvalidated": "Biometrics is off: the fingerprints or faces in the system changed. Enter the PIN or password and turn it on again in the settings.",
+  "lkBioFailed": "Biometrics did not work now. Enter the PIN or password."
 }

@@ -6,18 +6,33 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mnemos_tdlib/mnemos_tdlib.dart';
+import 'package:mnemos_ui/mnemos_ui.dart' show UiPlatform;
 
 import '../core/core_providers.dart';
 import '../core/profiles.dart';
 import '../first_run/first_run_providers.dart';
 import '../providers.dart';
 import 'app_lock.dart';
+import 'biometric.dart';
 import 'local_data_wiper.dart';
 
 /// Argon2id of the PIN; tests use a fast stand-in.
 final lockHasherProvider = FutureProvider<LockHasher>(
   (ref) async => SodiumLockHasher(await ref.watch(cryptoProvider.future)),
 );
+
+/// Biometrics: Android only (decision of the user 16.12.2026).
+final biometricProvider = Provider<BiometricBackend?>(
+  (ref) => ref.watch(platformProvider) == UiPlatform.android
+      ? const ChannelBiometric()
+      : null,
+);
+
+/// Whether biometrics may be turned on (asked again when the screen opens).
+final bioStatusProvider = FutureProvider.autoDispose<BioStatus>((ref) async {
+  final b = ref.watch(biometricProvider);
+  return b == null ? BioStatus.unsupported : b.status();
+});
 
 /// The lock, loaded. A set lock starts locked.
 final appLockProvider = FutureProvider<AppLock>((ref) async {
@@ -32,6 +47,7 @@ final appLockProvider = FutureProvider<AppLock>((ref) async {
       await w.wipe();
       ref.invalidate(profilesProvider);
     }),
+    bio: ref.watch(biometricProvider),
   );
   await lock.load();
   ref.onDispose(lock.dispose);

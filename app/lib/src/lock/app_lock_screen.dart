@@ -11,6 +11,7 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../providers.dart';
 import 'app_lock.dart';
+import 'biometric.dart';
 import 'lock_providers.dart';
 import 'secret_screen.dart';
 
@@ -67,6 +68,7 @@ class AppLockScreen extends ConsumerWidget {
           subtitle: Text(l.alPasswordRule),
           onTap: () => setLockSecret(context, lock, LockKind.password),
         ),
+        if (platform == UiPlatform.android) _bioTile(context, ref, l, lock),
         if (lock.enabled) ...[
           ListTile(
             key: const ValueKey('al-lock-now'),
@@ -98,6 +100,141 @@ class AppLockScreen extends ConsumerWidget {
         Padding(
           padding: const EdgeInsets.all(16),
           child: Text(l.alBackgroundNote),
+        ),
+      ],
+    );
+  }
+}
+
+/// Biometrics (Android): on only with a lock and strong biometrics; why
+/// not, when it cannot be.
+Widget _bioTile(
+  BuildContext context,
+  WidgetRef ref,
+  MnemosL10n l,
+  AppLock lock,
+) {
+  final status = ref.watch(bioStatusProvider).value;
+  final String? why = !lock.enabled
+      ? l.alBioNeedsLock
+      : switch (status) {
+          BioStatus.ready => null,
+          BioStatus.none => l.alBioNone,
+          BioStatus.unsupported => l.alBioUnsupported,
+          null => null,
+        };
+  return SwitchListTile(
+    key: const ValueKey('al-bio'),
+    secondary: const Icon(Icons.fingerprint),
+    title: Text(l.alBio),
+    subtitle: Text(why ?? l.alBioText),
+    value: lock.bioEnabled,
+    // Off is always allowed, even when the device lost its biometrics.
+    onChanged: lock.bioEnabled
+        ? (_) => lock.disableBio()
+        : why != null || status == null
+        ? null
+        : (on) async {
+            if (!on) return lock.disableBio();
+            final messenger = ScaffoldMessenger.of(context);
+            final error = await showDialog<String>(
+              context: context,
+              builder: (_) => SecretScreen(child: _BioConfirmDialog(lock)),
+            );
+            if (error != null) {
+              messenger.showSnackBar(SnackBar(content: Text(error)));
+            }
+          },
+  );
+}
+
+/// Confirms biometrics with the PIN or app password, then shows the
+/// prompt. Pops null when on or cancelled, or the text of what went wrong.
+class _BioConfirmDialog extends StatefulWidget {
+  const _BioConfirmDialog(this.lock);
+  final AppLock lock;
+
+  @override
+  State<_BioConfirmDialog> createState() => _BioConfirmDialogState();
+}
+
+class _BioConfirmDialogState extends State<_BioConfirmDialog> {
+  final _field = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _field
+      ..clear()
+      ..dispose();
+    super.dispose();
+  }
+
+  Future<void> _confirm() async {
+    final l = MnemosL10n.of(context);
+    if (_field.text.isEmpty || _busy) return;
+    final secret = Uint8List.fromList(utf8.encode(_field.text));
+    _field.clear();
+    setState(() => _busy = true);
+    try {
+      final ok = await widget.lock.enableBio(secret, (
+        title: l.alBioPrompt,
+        cancel: l.cancel,
+      ));
+      if (!mounted) return;
+      if (ok) return Navigator.pop(context);
+      setState(() {
+        _busy = false;
+        _error = l.wpWrong;
+      });
+    } on BioFailure catch (e) {
+      if (!mounted) return;
+      Navigator.pop(context, switch (e.kind) {
+        BioFailureKind.cancel || BioFailureKind.notNow => null,
+        BioFailureKind.lockout => l.lkBioLockout,
+        _ => l.lkBioFailed,
+      });
+    } on Object {
+      if (mounted) Navigator.pop(context, l.lkBioFailed);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final pin = widget.lock.kind == LockKind.pin;
+    return AlertDialog(
+      title: Text(l.alBio),
+      content: TextField(
+        key: const ValueKey('bio-secret'),
+        controller: _field,
+        autofocus: true,
+        obscureText: true,
+        enabled: !_busy,
+        enableSuggestions: false,
+        autocorrect: false,
+        keyboardType: pin
+            ? TextInputType.number
+            : TextInputType.visiblePassword,
+        decoration: InputDecoration(
+          labelText: pin ? l.lkPin : l.lkPassword,
+          helperText: l.alBioConfirm,
+          helperMaxLines: 3,
+          errorText: _error,
+          border: const OutlineInputBorder(),
+        ),
+        onSubmitted: (_) => _confirm(),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.pop(context),
+          child: Text(l.cancel),
+        ),
+        FilledButton(
+          key: const ValueKey('bio-confirm'),
+          onPressed: _busy ? null : _confirm,
+          child: Text(_busy ? l.lkChecking : l.frNext),
         ),
       ],
     );

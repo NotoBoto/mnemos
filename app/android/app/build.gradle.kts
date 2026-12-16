@@ -46,3 +46,9 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // BiometricPrompt with a CryptoObject for the app lock (CRYPTO_SPEC.md
+    // 10); measured size in plan/PROGRESS.md.
+    implementation("androidx.biometric:biometric:1.1.0")
+}

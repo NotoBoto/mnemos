@@ -1893,4 +1893,49 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get lkResetLater => 'Later, in the settings';
+
+  @override
+  String get alBio => 'Fingerprint or face';
+
+  @override
+  String get alBioText =>
+      'A quick way to open Mnemos. The PIN or password stays as the fallback.';
+
+  @override
+  String get alBioNeedsLock => 'Set a PIN or an app password first.';
+
+  @override
+  String get alBioNone => 'Add a fingerprint or face in the Android settings.';
+
+  @override
+  String get alBioUnsupported =>
+      'This device has no strong biometrics (class 3): a weaker one could not protect the key, so Mnemos does not use it.';
+
+  @override
+  String get alBioConfirm =>
+      'Enter the PIN or password, then touch the sensor or look at the camera.';
+
+  @override
+  String get alBioPrompt => 'Turn on biometric unlock';
+
+  @override
+  String get lkBio => 'Fingerprint or face';
+
+  @override
+  String get lkBioPrompt => 'Open Mnemos';
+
+  @override
+  String get lkBioUsePin => 'Use PIN';
+
+  @override
+  String get lkBioLockout =>
+      'Too many tries: the system has turned the sensor off for a while. Enter the PIN or password.';
+
+  @override
+  String get lkBioInvalidated =>
+      'Biometrics is off: the fingerprints or faces in the system changed. Enter the PIN or password and turn it on again in the settings.';
+
+  @override
+  String get lkBioFailed =>
+      'Biometrics did not work now. Enter the PIN or password.';
 }

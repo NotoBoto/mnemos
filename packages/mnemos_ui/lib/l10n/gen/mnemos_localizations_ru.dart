@@ -1901,4 +1901,49 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get lkResetLater => 'Позже, в настройках';
+
+  @override
+  String get alBio => 'Отпечаток или лицо';
+
+  @override
+  String get alBioText =>
+      'Быстрый способ открыть Mnemos. PIN или пароль остаются запасным способом.';
+
+  @override
+  String get alBioNeedsLock => 'Сначала задайте PIN-код или пароль приложения.';
+
+  @override
+  String get alBioNone => 'Добавьте отпечаток или лицо в настройках Android.';
+
+  @override
+  String get alBioUnsupported =>
+      'На этом устройстве нет надёжной биометрии (класс 3): с более простой Mnemos ключ не защитит, поэтому её не использует.';
+
+  @override
+  String get alBioConfirm =>
+      'Введите PIN или пароль, затем приложите палец или посмотрите в камеру.';
+
+  @override
+  String get alBioPrompt => 'Включить вход по биометрии';
+
+  @override
+  String get lkBio => 'Отпечаток или лицо';
+
+  @override
+  String get lkBioPrompt => 'Открыть Mnemos';
+
+  @override
+  String get lkBioUsePin => 'Ввести PIN';
+
+  @override
+  String get lkBioLockout =>
+      'Слишком много попыток: система временно отключила датчик. Введите PIN или пароль.';
+
+  @override
+  String get lkBioInvalidated =>
+      'Биометрия выключена: в системе изменились отпечатки или лица. Введите PIN или пароль и включите её снова в настройках.';
+
+  @override
+  String get lkBioFailed =>
+      'Биометрия сейчас не сработала. Введите PIN или пароль.';
 }

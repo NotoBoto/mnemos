@@ -6,9 +6,11 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mnemos/src/core/key_vault.dart';
 import 'package:mnemos/src/lock/app_lock.dart';
+import 'package:mnemos/src/lock/biometric.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:sodium/sodium_sumo.dart';
 
+import 'fake_bio.dart';
 import 'fake_hasher.dart';
 
 /// A stopwatch the test moves by hand (the lock never reads the clock).
@@ -38,12 +40,17 @@ void main() {
   var r = 0;
 
   var wall = DateTime(2026, 12, 16);
-  AppLock make({bool wipeOn = false, Future<void> Function()? wipe}) => AppLock(
+  AppLock make({
+    bool wipeOn = false,
+    Future<void> Function()? wipe,
+    BiometricBackend? bio,
+  }) => AppLock(
     vault: vault,
     hasher: hasher,
     random: (n) => Uint8List.fromList(List.filled(n, ++r)),
     wipeOn: () => wipeOn,
     wipe: wipe,
+    bio: bio,
     stopwatch: clock.make,
     now: () => wall,
   );
@@ -354,6 +361,161 @@ void main() {
     expect(a, isNot(c));
     expect(SodiumLockHasher(crypto).memLimitKiB, 64 * 1024);
     expect(SodiumLockHasher(crypto).opsLimit, 3);
+  });
+  const texts = (title: 'Mnemos', cancel: 'PIN');
+
+  group('biometrics (Android, CRYPTO_SPEC.md 10)', () {
+    test('turned on only with the right PIN; opens by decrypting the bio '
+        'secret; not counted as a wrong PIN', () async {
+      final bio = FakeBio();
+      final lock = make(bio: bio);
+      await lock.load();
+      await lock.setSecret(LockKind.pin, _b('246810'));
+      expect(await lock.enableBio(_b('111111'), texts), isFalse);
+      expect(lock.bioEnabled, isFalse);
+      expect(bio.prompts, 0, reason: 'no prompt without the PIN');
+      expect(await lock.enableBio(_b('246810'), texts), isTrue);
+      expect(lock.bioEnabled, isTrue);
+      // The secret itself is never stored, only sealed and hashed.
+      expect(
+        vault.values.keys,
+        containsAll(<String>[AppLock.bioCtName, AppLock.bioHashName]),
+      );
+      lock.lock();
+      await lock.unlock(_b('111111'));
+      expect(lock.failures, 1);
+      expect(await lock.unlockByBio(texts), isA<Unlocked>());
+      expect(lock.locked, isFalse);
+      expect(lock.failures, 0);
+      final again = make(bio: bio);
+      await again.load();
+      expect(again.bioEnabled, isTrue, reason: 'kept across starts');
+    });
+
+    test('«Отмена» or a locked sensor: still locked, biometrics stays on, '
+        'nothing counted', () async {
+      final bio = FakeBio();
+      final lock = make(bio: bio);
+      await lock.load();
+      await lock.setSecret(LockKind.pin, _b('246810'));
+      await lock.enableBio(_b('246810'), texts);
+      lock.lock();
+      for (final kind in [BioFailureKind.cancel, BioFailureKind.lockout]) {
+        bio.next = kind;
+        await expectLater(
+          lock.unlockByBio(texts),
+          throwsA(isA<BioFailure>().having((e) => e.kind, 'kind', kind)),
+        );
+        expect(lock.locked, isTrue);
+        expect(lock.bioEnabled, isTrue);
+        expect(lock.failures, 0);
+      }
+    });
+
+    test('a new fingerprint in the system (the key is invalidated): '
+        'biometrics turns off and its data go; the PIN still opens', () async {
+      final bio = FakeBio();
+      final lock = make(bio: bio);
+      await lock.load();
+      await lock.setSecret(LockKind.pin, _b('246810'));
+      await lock.enableBio(_b('246810'), texts);
+      lock.lock();
+      bio.key = null; // KeyPermanentlyInvalidatedException
+      await expectLater(
+        lock.unlockByBio(texts),
+        throwsA(
+          isA<BioFailure>().having(
+            (e) => e.kind,
+            'kind',
+            BioFailureKind.invalidated,
+          ),
+        ),
+      );
+      expect(lock.bioEnabled, isFalse);
+      expect(vault.values.keys, isNot(contains(AppLock.bioCtName)));
+      expect(lock.locked, isTrue);
+      expect(await lock.unlock(_b('246810')), isA<Unlocked>());
+    });
+
+    test('a prompt the system never answers does not block the PIN '
+        '(review)', () async {
+      final bio = FakeBio();
+      final lock = make(bio: bio);
+      await lock.load();
+      await lock.setSecret(LockKind.pin, _b('246810'));
+      await lock.enableBio(_b('246810'), texts);
+      lock.lock();
+      bio.hold = Completer();
+      final pending = lock.unlockByBio(texts);
+      await Future<void>.delayed(Duration.zero);
+      expect(lock.bioPending, isTrue);
+      expect(lock.checking, isFalse);
+      expect(await lock.unlock(_b('246810')), isA<Unlocked>());
+      bio.hold!.complete();
+      expect(await pending, isA<Unlocked>());
+      expect(lock.bioPending, isFalse);
+    });
+
+    test('turning biometrics on again replaces the old key and data', () async {
+      final bio = FakeBio();
+      final lock = make(bio: bio);
+      await lock.load();
+      await lock.setSecret(LockKind.pin, _b('246810'));
+      await lock.enableBio(_b('246810'), texts);
+      bio.next = BioFailureKind.cancel;
+      await expectLater(
+        lock.enableBio(_b('246810'), texts),
+        throwsA(isA<BioFailure>()),
+      );
+      expect(lock.bioEnabled, isFalse);
+      expect(vault.values.keys, isNot(contains(AppLock.bioCtName)));
+    });
+
+    test('a key that opens to another secret does not unlock', () async {
+      final bio = FakeBio();
+      final lock = make(bio: bio);
+      await lock.load();
+      await lock.setSecret(LockKind.pin, _b('246810'));
+      await lock.enableBio(_b('246810'), texts);
+      lock.lock();
+      bio.key = Uint8List(32); // a different key: another «secret» comes out
+      await expectLater(lock.unlockByBio(texts), throwsA(isA<BioFailure>()));
+      expect(lock.locked, isTrue);
+      expect(lock.bioEnabled, isFalse);
+    });
+
+    test('turning the lock off, «Забыли PIN?» and the wipe delete the '
+        'Keystore key too', () async {
+      final bio = FakeBio();
+      var lock = make(bio: bio);
+      await lock.load();
+      await lock.setSecret(LockKind.pin, _b('246810'));
+      await lock.enableBio(_b('246810'), texts);
+      await lock.remove();
+      expect(bio.forgotten, 1);
+      expect(lock.bioEnabled, isFalse);
+
+      await lock.setSecret(LockKind.pin, _b('246810'));
+      await lock.enableBio(_b('246810'), texts);
+      lock.lock();
+      await lock.unlockByStoragePassword(() async => true);
+      expect(bio.forgotten, 2);
+      expect(vault.values.keys, isNot(contains(AppLock.bioHashName)));
+
+      lock.resetSeen();
+      lock = make(bio: bio, wipeOn: true, wipe: () async {});
+      await lock.load();
+      await lock.setSecret(LockKind.pin, _b('246810'));
+      await lock.enableBio(_b('246810'), texts);
+      expect(await lock.armWipe(_b('246810'), 5), isTrue);
+      lock.lock();
+      for (var i = 0; i < 5; i++) {
+        clock.now += const Duration(hours: 2);
+        await lock.unlock(_b('000000'));
+      }
+      expect(lock.wiped, isTrue);
+      expect(bio.forgotten, 3);
+    });
   });
 }
 
