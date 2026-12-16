@@ -8,12 +8,14 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mnemos/src/account/account_state.dart';
 import 'package:mnemos/src/app.dart';
 import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/profiles.dart';
 import 'package:mnemos/src/first_run/key_clipboard.dart';
 import 'package:mnemos/src/lock/secret_screen.dart';
 import 'package:mnemos/src/security/key_changes.dart';
+import 'package:mnemos/src/security/security_screens.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:sodium/sodium_sumo.dart';
@@ -32,14 +34,24 @@ final class _Clip implements SecretClipboard {
   Future<void> clear() async => secret.clear();
 }
 
+const currentPassword = 'the current storage password';
+
 final class FakeKeys implements KeyChanges {
   @override
   AccountStatus accountStatus = AccountStatus.ok;
   KeysUpdateResult result = KeysUpdateResult.done;
   Object? throwing;
+  Object? reencryptThrows;
   final passwords = <String>[];
+  final checked = <String>[];
+  List<String> recoveryWords = const [];
   int newKeys = 0;
   RotationResult Function()? rotation;
+  @override
+  bool rotationPending = false;
+  bool rotated = false;
+  bool complete = false;
+  int? lastReencryptDate;
   int total = 5;
   int remaining = 5;
   int reencryptCalls = 0;
@@ -60,29 +72,50 @@ final class FakeKeys implements KeyChanges {
   @override
   Future<RotationResult> rotate(Uint8List password) async {
     passwords.add(String.fromCharCodes(password));
-    return rotation?.call() ??
+    final r =
+        rotation?.call() ??
         RotationResult.won(RecoveryKey.generate(crypto), verified: true);
+    if (r.won) rotated = true;
+    if (r.pending) rotationPending = true;
+    return r;
   }
-
-  @override
-  bool get rotationPending => false;
 
   @override
   Future<int> reencrypt({int limit = 1 << 30}) async {
     reencryptCalls++;
+    if (reencryptThrows case final e?) throw e;
     final n = remaining < limit ? remaining : limit;
     remaining -= n;
+    if (n > 0) {
+      lastReencryptDate = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    }
     return n;
   }
 
   @override
-  RotationStatus rotationStatus() => RotationStatus(
-    total: total,
-    remaining: remaining,
-    skipped: const [],
-    oldAwaitingGc: total - remaining,
-    compacted: false,
-  );
+  RotationStatus rotationStatus() => !rotated
+      ? const RotationStatus.none()
+      : RotationStatus(
+          total: total,
+          remaining: remaining,
+          skipped: const [],
+          oldAwaitingGc: complete ? 0 : total - remaining,
+          compacted: complete,
+          lastReencryptDate: lastReencryptDate,
+        );
+
+  @override
+  Future<bool> checkPassword(Uint8List password) async {
+    final p = String.fromCharCodes(password);
+    checked.add(p);
+    return p == currentPassword;
+  }
+
+  @override
+  Future<bool> checkRecoveryKey(List<String> words) async {
+    checked.add(words.join(' '));
+    return words.join(' ') == recoveryWords.join(' ');
+  }
 }
 
 void main() {
@@ -110,11 +143,42 @@ void main() {
     }
   }
 
+  Future<void> tap(WidgetTester tester, String key) async {
+    final f = find.byKey(ValueKey(key));
+    await tester.ensureVisible(f);
+    await tester.pumpAndSettle();
+    await tester.tap(f);
+    await settle(tester);
+  }
+
+  Future<void> password(WidgetTester tester, String p) async {
+    await tester.enterText(find.byKey(const ValueKey('sec-pw')), p);
+    await tester.enterText(find.byKey(const ValueKey('sec-pw2')), p);
+    await tester.pump();
+  }
+
+  Future<void> passGate(
+    WidgetTester tester, [
+    String p = currentPassword,
+  ]) async {
+    await tester.enterText(find.byKey(const ValueKey('sec-current')), p);
+    await tap(tester, 'sec-current-check');
+  }
+
+  void go(WidgetTester tester, String path) =>
+      ProviderScope.containerOf(tester.element(find.byType(MnemosApp)))
+          .read(routerProvider)
+          .go(path);
+
+  FilledButton button(WidgetTester tester, String key) =>
+      tester.widget<FilledButton>(find.byKey(ValueKey(key)));
+
   Future<void> open(
     WidgetTester tester,
     FakeKeys keys,
     String path, {
     Size size = const Size(420, 2400),
+    bool pass = true,
   }) async {
     clip = _Clip();
     l = await MnemosL10n.delegate.load(const Locale('ru'));
@@ -132,24 +196,11 @@ void main() {
         .read(routerProvider)
         .go(path);
     await settle(tester);
+    if (pass &&
+        find.byKey(const ValueKey('sec-current')).evaluate().isNotEmpty) {
+      await passGate(tester);
+    }
   }
-
-  Future<void> tap(WidgetTester tester, String key) async {
-    final f = find.byKey(ValueKey(key));
-    await tester.ensureVisible(f);
-    await tester.pumpAndSettle();
-    await tester.tap(f);
-    await settle(tester);
-  }
-
-  Future<void> password(WidgetTester tester, String p) async {
-    await tester.enterText(find.byKey(const ValueKey('sec-pw')), p);
-    await tester.enterText(find.byKey(const ValueKey('sec-pw2')), p);
-    await tester.pump();
-  }
-
-  FilledButton button(WidgetTester tester, String key) =>
-      tester.widget<FilledButton>(find.byKey(ValueKey(key)));
 
   testWidgets('the settings open the three screens', (tester) async {
     final keys = FakeKeys();
@@ -164,10 +215,12 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(tile);
       await settle(tester);
+      // Not without the current storage password (requirements 8.5).
+      expect(find.text(text), findsNothing, reason: title);
+      expect(find.byKey(const ValueKey('sec-current')), findsOneWidget);
+      await passGate(tester);
       expect(find.text(text), findsOneWidget, reason: title);
-      ProviderScope.containerOf(tester.element(find.byType(MnemosApp)))
-          .read(routerProvider)
-          .go('/more/settings/security');
+      go(tester, '/more/settings/security');
       await settle(tester);
     }
   });
@@ -200,6 +253,7 @@ void main() {
       isEmpty,
     );
     await tap(tester, 'sec-to-rotate');
+    await passGate(tester);
     expect(find.text(l.secRotateWhat), findsOneWidget);
   });
 
@@ -233,15 +287,12 @@ void main() {
     expect(find.byKey(const ValueKey('sec-restricted')), findsOneWidget);
     await password(tester, 'a brand new long password');
     expect(button(tester, 'sec-change').onPressed, isNull);
-    ProviderScope.containerOf(tester.element(find.byType(MnemosApp)))
-        .read(routerProvider)
-        .go('/more/settings/new-recovery-key');
+    go(tester, '/more/settings/new-recovery-key');
     await settle(tester);
+    await passGate(tester);
     expect(find.byKey(const ValueKey('sec-restricted')), findsOneWidget);
     expect(button(tester, 'sec-new-key').onPressed, isNull);
-    ProviderScope.containerOf(tester.element(find.byType(MnemosApp)))
-        .read(routerProvider)
-        .go('/more/settings/rotation');
+    go(tester, '/more/settings/rotation');
     await settle(tester);
     expect(find.byKey(const ValueKey('sec-restricted')), findsOneWidget);
     expect(keys.reencryptCalls, 0, reason: 'only with the account free');
@@ -254,6 +305,10 @@ void main() {
     await open(tester, keys, '/more/settings/new-recovery-key');
     expect(find.text(l.secNewKeyText), findsOneWidget);
     await tap(tester, 'sec-new-key');
+    // «Старый ключ перестанет работать» first; nothing changed yet.
+    expect(find.text(l.secNewKeyConfirm), findsOneWidget);
+    expect(keys.newKeys, 0);
+    await tap(tester, 'sec-new-key-confirm');
     expect(keys.newKeys, 1);
     expect(find.byType(SecretScreen), findsOneWidget);
     expect(SecureWindow.instance.held, isTrue);
@@ -276,6 +331,7 @@ void main() {
     final keys = FakeKeys()..result = KeysUpdateResult.verifyFailed;
     await open(tester, keys, '/more/settings/new-recovery-key');
     await tap(tester, 'sec-new-key');
+    await tap(tester, 'sec-new-key-confirm');
     expect(find.byType(RecoveryWordsGrid), findsNothing);
     expect(find.byKey(const ValueKey('sec-verify-failed')), findsOneWidget);
   });
@@ -297,7 +353,8 @@ void main() {
     expect(keys.remaining, 0);
     expect(keys.reencryptCalls, greaterThanOrEqualTo(3), reason: 'by steps');
     expect(find.text(l.secProgress(45, 45)), findsOneWidget);
-    expect(find.byKey(const ValueKey('sec-until')), findsNothing);
+    // 30 days after the last re-encryption (CRYPTO_SPEC.md 4.5, item 6).
+    expect(find.byKey(const ValueKey('sec-until')), findsOneWidget);
     expect(find.text(l.secOldAwaiting(45)), findsOneWidget);
     expect(find.byKey(const ValueKey('sec-complete')), findsNothing);
   });
@@ -321,12 +378,162 @@ void main() {
   testWidgets('the progress while re-encrypting: the date, the button when '
       'stopped', (tester) async {
     final keys = FakeKeys()
+      ..rotated = true
       ..total = 10
       ..remaining = 10
       ..accountStatus = AccountStatus.spam;
     await open(tester, keys, '/more/settings/rotation');
+    // An account event, as the host sends it (SYNC-13-c).
+    void event(AccountStatus s) =>
+        ProviderScope.containerOf(tester.element(find.byType(MnemosApp)))
+            .read(accountNoticesProvider.notifier)
+            .onEvent(AccountStateChanged(record.id, s));
     expect(find.text(l.secProgress(0, 10)), findsOneWidget);
     expect(find.byKey(const ValueKey('sec-until')), findsOneWidget);
     expect(keys.reencryptCalls, 0);
+    // The restriction is lifted: re-encryption starts by itself.
+    keys.accountStatus = AccountStatus.ok;
+    event(AccountStatus.ok);
+    await settle(tester);
+    expect(keys.remaining, 0);
+    expect(find.text(l.secProgress(10, 10)), findsOneWidget);
+    // Another rebuild while nothing is left: no more steps.
+    final calls = keys.reencryptCalls;
+    event(AccountStatus.ok);
+    await settle(tester);
+    expect(keys.reencryptCalls, calls);
+  });
+
+  testWidgets('the gate: a wrong password is refused and counted like a '
+      'wrong PIN, with the same pause; the recovery key opens it too', (
+    tester,
+  ) async {
+    final keys = FakeKeys()..recoveryWords = List.filled(24, 'abandon');
+    await open(tester, keys, '/more/settings/change-password', pass: false);
+    expect(find.text(l.secPasswordText), findsNothing);
+    for (var i = 0; i < 5; i++) {
+      await passGate(tester, 'wrong password $i');
+      expect(find.text(l.secPasswordText), findsNothing);
+    }
+    expect(keys.checked, hasLength(5));
+    // After 5 wrong tries: 30 seconds, without asking the profile.
+    await passGate(tester);
+    expect(find.textContaining(l.lkWait('').trim()), findsOneWidget);
+    expect(keys.checked, hasLength(5));
+    expect(find.text(l.secPasswordText), findsNothing);
+    // The recovery key, typed out of captures.
+    await tap(tester, 'sec-current-mode');
+    expect(SecureWindow.instance.held, isTrue);
+    expect(find.text(l.secGateKey), findsOneWidget);
+  });
+
+  testWidgets('the gate: the recovery key instead of the password', (
+    tester,
+  ) async {
+    final keys = FakeKeys()..recoveryWords = List.filled(24, 'abandon');
+    await open(tester, keys, '/more/settings/new-recovery-key', pass: false);
+    await tap(tester, 'sec-current-mode');
+    await passGate(tester, List.filled(23, 'abandon').join(' '));
+    expect(find.text(l.secNewKeyText), findsNothing);
+    expect(find.text(l.secGateWrong), findsOneWidget);
+    await passGate(tester, ' ${List.filled(24, 'abandon').join('  ')} ');
+    expect(find.text(l.secNewKeyText), findsOneWidget);
+    expect(SecureWindow.instance.held, isFalse);
+  });
+
+  testWidgets('a rotation being decided: no new change, the progress says '
+      'it waits and never «complete»', (tester) async {
+    final keys = FakeKeys()
+      ..rotationPending = true
+      ..rotated = true
+      ..complete = true
+      ..total = 0
+      ..remaining = 0;
+    await open(tester, keys, '/more/settings/rotate-key', pass: false);
+    // Without the password: the link to the progress.
+    expect(find.byKey(const ValueKey('sec-rotation-going')), findsOneWidget);
+    await passGate(tester);
+    expect(find.byKey(const ValueKey('sec-rotate')), findsNothing);
+    await tap(tester, 'sec-open-progress');
+    expect(find.byKey(const ValueKey('sec-rotate-pending')), findsOneWidget);
+    expect(find.byKey(const ValueKey('sec-complete')), findsNothing);
+    expect(keys.reencryptCalls, 0);
+  });
+
+  testWidgets('a rotation going on: the settings lead back to its progress; '
+      'none at all: «не меняли», never «complete»', (tester) async {
+    final keys = FakeKeys()
+      ..rotated = true
+      ..accountStatus = AccountStatus.frozen;
+    await open(tester, keys, '/more/settings/security');
+    await tap(tester, 'setting-rotate_main_key');
+    expect(find.byKey(const ValueKey('sec-rotation-going')), findsOneWidget);
+    await tap(tester, 'sec-open-progress');
+    expect(find.text(l.secProgress(0, 5)), findsOneWidget);
+    keys.rotated = false;
+    go(tester, '/more/settings/security');
+    await settle(tester);
+    go(tester, '/more/settings/rotation');
+    await settle(tester);
+    expect(find.byKey(const ValueKey('sec-none')), findsOneWidget);
+    expect(find.byKey(const ValueKey('sec-complete')), findsNothing);
+  });
+
+  testWidgets('a won rotation not read back yet says so; an account problem '
+      'while re-encrypting is «ожидание»', (tester) async {
+    final keys = FakeKeys()
+      ..rotation = (() =>
+          RotationResult.won(RecoveryKey.generate(crypto), verified: false))
+      ..reencryptThrows = const AccountRestricted(RestrictionKind.spam);
+    await open(tester, keys, '/more/settings/rotate-key');
+    await password(tester, 'another good password');
+    await tap(tester, 'sec-rotate');
+    expect(
+      find.byKey(const ValueKey('sec-rotate-not-verified')),
+      findsOneWidget,
+    );
+    await tap(tester, 'sec-key-done');
+    expect(find.byKey(const ValueKey('sec-restricted')), findsOneWidget);
+    expect(find.byKey(const ValueKey('sec-failed')), findsNothing);
+  });
+
+  testWidgets('a new key superseded by another device does not name the '
+      'password; one sent later is shown with «ожидание»', (tester) async {
+    final keys = FakeKeys()..result = KeysUpdateResult.superseded;
+    await open(tester, keys, '/more/settings/new-recovery-key');
+    await tap(tester, 'sec-new-key');
+    await tap(tester, 'sec-new-key-confirm');
+    expect(find.text(l.secSupersededKeys), findsOneWidget);
+    expect(find.byType(RecoveryWordsGrid), findsNothing);
+    keys.result = KeysUpdateResult.pending;
+    await tap(tester, 'sec-new-key');
+    await tap(tester, 'sec-new-key-confirm');
+    expect(find.byKey(const ValueKey('sec-offline')), findsOneWidget);
+    expect(find.byType(RecoveryWordsGrid), findsOneWidget);
+  });
+
+  test('the date of the old copies: 30 days after the last re-encryption, '
+      'not before 30 days from now while objects remain', () {
+    final now = DateTime(2026, 12, 16);
+    final last = DateTime(2026, 12, 20).millisecondsSinceEpoch ~/ 1000;
+    RotationStatus st({required int remaining, int? lastAt}) => RotationStatus(
+      total: 10,
+      remaining: remaining,
+      skipped: const [],
+      oldAwaitingGc: 10,
+      compacted: false,
+      lastReencryptDate: lastAt,
+    );
+    expect(oldCopiesUntil(st(remaining: 3), now), DateTime(2027, 1, 15));
+    expect(
+      oldCopiesUntil(st(remaining: 3, lastAt: last), now),
+      DateTime(2027, 1, 19),
+    );
+    expect(
+      oldCopiesUntil(st(remaining: 0, lastAt: last), now),
+      DateTime(2027, 1, 19),
+    );
+    expect(oldCopiesUntil(st(remaining: 0), now), isNull);
+    expect(oldCopiesUntil(const RotationStatus.none(), now), isNull);
   });
 }

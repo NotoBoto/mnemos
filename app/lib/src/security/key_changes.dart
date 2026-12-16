@@ -27,6 +27,13 @@ abstract interface class KeyChanges {
   Future<int> reencrypt({int limit});
 
   RotationStatus rotationStatus();
+
+  /// Whether [password] is the current storage password (the `keys.bin`
+  /// announced last). Nothing changes; throws when it cannot be checked.
+  Future<bool> checkPassword(Uint8List password);
+
+  /// Whether [words] are the current recovery key, like [checkPassword].
+  Future<bool> checkRecoveryKey(List<String> words);
 }
 
 /// The real profile.
@@ -57,6 +64,23 @@ final class ProfileKeyChanges implements KeyChanges {
 
   @override
   RotationStatus rotationStatus() => profile.rotationStatus();
+
+  @override
+  Future<bool> checkPassword(Uint8List password) =>
+      profile.checkPassword(password);
+
+  @override
+  Future<bool> checkRecoveryKey(List<String> words) =>
+      profile.checkRecoveryKey(words);
+
+  // The same profile is the same: a rebuild of [keyChangesProvider] does
+  // not stop the re-encryption (review).
+  @override
+  bool operator ==(Object other) =>
+      other is ProfileKeyChanges && identical(other.profile, profile);
+
+  @override
+  int get hashCode => identityHashCode(profile);
 }
 
 /// The default profile, if it is open.
@@ -112,7 +136,10 @@ Future<(KeyChangeOutcome, T?)> runKeyChange<T>(
     return (KeyChangeOutcome.done, await change());
   } on AccountProblem {
     return (KeyChangeOutcome.restricted, null);
-  } on Object {
+  } on Exception {
+    return (KeyChangeOutcome.failed, null);
+  } on StateError {
+    // The core refuses (writes held, a rotation being decided).
     return (KeyChangeOutcome.failed, null);
   }
 }

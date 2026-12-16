@@ -2352,4 +2352,51 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get secResume => 'Continue re-encryption';
+
+  @override
+  String get secGateText =>
+      'To change the password and keys, enter the current storage password.';
+
+  @override
+  String get secGateUseKey => 'Forgot the password? Enter the recovery key';
+
+  @override
+  String get secGateUsePassword => 'Enter the storage password';
+
+  @override
+  String get secGateKey => 'Recovery key, 24 words';
+
+  @override
+  String get secGateCheck => 'Continue';
+
+  @override
+  String get secGateWrong => 'Wrong. Mistakes count as for the PIN.';
+
+  @override
+  String get secGateUnavailable =>
+      'Could not check: the key file in the channel is not reachable. Check the connection.';
+
+  @override
+  String get secSupersededKeys =>
+      'The keys were changed later on another device; that change stands.';
+
+  @override
+  String get secRotateNotVerified =>
+      'The main key is changed, but the new key file is not checked in the channel yet. The old copies stay until it is.';
+
+  @override
+  String get secRotationGoing => 'A main key change is in progress.';
+
+  @override
+  String get secRotationOpen => 'Re-encryption progress';
+
+  @override
+  String get secNoRotation => 'The main key has not been changed.';
+
+  @override
+  String get secNewKeyConfirmTitle => 'Create a new key?';
+
+  @override
+  String get secNewKeyConfirm =>
+      'The old recovery key stops working. The new one is shown once.';
 }

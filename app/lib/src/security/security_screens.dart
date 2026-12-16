@@ -14,14 +14,23 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
+import '../account/account_state.dart';
 import '../core/core_providers.dart';
 import '../first_run/first_run.dart' show minPasswordLength;
 import '../first_run/key_clipboard.dart';
+import '../lock/app_lock.dart' hide minPasswordLength;
+import '../lock/lock_providers.dart';
+import '../lock/lock_screen.dart' show pauseText;
 import '../lock/secret_screen.dart';
 import 'key_changes.dart';
 
-/// The banner of an outcome that is not «done».
-Widget? outcomeBanner(MnemosL10n l, KeyChangeOutcome? o) => switch (o) {
+/// The banner of an outcome that is not «done». [ofKeys]: the screen is
+/// not about the password, so «superseded» does not name it.
+Widget? outcomeBanner(
+  MnemosL10n l,
+  KeyChangeOutcome? o, {
+  bool ofKeys = false,
+}) => switch (o) {
   null || KeyChangeOutcome.done => null,
   KeyChangeOutcome.restricted => SeverityBanner(
     key: const ValueKey('sec-restricted'),
@@ -36,7 +45,7 @@ Widget? outcomeBanner(MnemosL10n l, KeyChangeOutcome? o) => switch (o) {
   KeyChangeOutcome.superseded => SeverityBanner(
     key: const ValueKey('sec-superseded'),
     severity: Severity.info,
-    text: l.secSuperseded,
+    text: ofKeys ? l.secSupersededKeys : l.secSuperseded,
   ),
   KeyChangeOutcome.verifyFailed => SeverityBanner(
     key: const ValueKey('sec-verify-failed'),
@@ -51,18 +60,37 @@ Widget? outcomeBanner(MnemosL10n l, KeyChangeOutcome? o) => switch (o) {
 };
 
 /// A page with a title and a scrolling column; «Хранилище не открыто»
-/// without a profile.
-class _Page extends ConsumerWidget {
-  const _Page({required this.title, required this.builder});
+/// without a profile. [gated]: the current storage password (or the
+/// recovery key) is asked first (requirements 8.5); [above] is shown
+/// without it.
+class _Page extends ConsumerStatefulWidget {
+  const _Page({
+    required this.title,
+    required this.builder,
+    this.gated = true,
+    this.above,
+  });
   final String title;
   final List<Widget> Function(BuildContext, KeyChanges) builder;
+  final bool gated;
+  final List<Widget> Function(BuildContext, KeyChanges)? above;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_Page> createState() => _PageState();
+}
+
+class _PageState extends ConsumerState<_Page> {
+  bool _passed = false;
+
+  @override
+  Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
     final keys = ref.watch(keyChangesProvider);
+    // The account status is read anew on every account event (SYNC-13-c):
+    // the banner, the buttons and the re-encryption follow it.
+    ref.watch(accountNoticesProvider);
     return Scaffold(
-      appBar: AppBar(title: Text(title)),
+      appBar: AppBar(title: Text(widget.title)),
       body: keys == null
           ? Center(child: Text(l.secNoProfile))
           : ListView(
@@ -73,9 +101,147 @@ class _Page extends ConsumerWidget {
                   outcomeBanner(l, KeyChangeOutcome.restricted)!,
                   const SizedBox(height: 16),
                 ],
-                ...builder(context, keys),
+                ...?widget.above?.call(context, keys),
+                if (widget.gated && !_passed)
+                  CurrentSecretGate(
+                    keys: keys,
+                    onPassed: () => setState(() => _passed = true),
+                  )
+                else
+                  ...widget.builder(context, keys),
               ],
             ),
+    );
+  }
+}
+
+/// The current storage password, or the recovery key if it is forgotten,
+/// before a key change (requirements 8.5): checked against the `keys.bin`
+/// announced last, counted like a wrong PIN (the same pauses and wipe).
+class CurrentSecretGate extends ConsumerStatefulWidget {
+  const CurrentSecretGate({
+    super.key,
+    required this.keys,
+    required this.onPassed,
+  });
+  final KeyChanges keys;
+  final VoidCallback onPassed;
+
+  @override
+  ConsumerState<CurrentSecretGate> createState() => _CurrentSecretGateState();
+}
+
+class _CurrentSecretGateState extends ConsumerState<CurrentSecretGate> {
+  final _field = TextEditingController();
+  bool _usesKey = false;
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _field.clear();
+    _field.dispose();
+    super.dispose();
+  }
+
+  Future<void> _check() async {
+    final l = MnemosL10n.of(context);
+    final text = _field.text.trim();
+    if (text.isEmpty || _busy) return;
+    _field.clear();
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final keys = widget.keys;
+    final usesKey = _usesKey;
+    String? error;
+    var passed = false;
+    try {
+      final lock = await ref.read(appLockProvider.future);
+      final r = await lock.checkStorageSecret(() {
+        const limit = Duration(seconds: 30);
+        if (usesKey) {
+          return keys
+              .checkRecoveryKey(text.split(RegExp(r'\s+')))
+              .timeout(limit);
+        }
+        // Zeroed by the check.
+        return keys.checkPassword(_bytes(text)).timeout(limit);
+      });
+      switch (r) {
+        case Unlocked():
+          passed = true;
+        case WrongSecret():
+          error = l.secGateWrong;
+        case WaitBeforeTry(:final remaining):
+          error = l.lkWait(pauseText(l, remaining));
+        case DataWiped():
+          error = l.lkWiped;
+      }
+    } on Object {
+      error = l.secGateUnavailable;
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _error = error;
+    });
+    if (passed) widget.onPassed();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final field = TextField(
+      key: const ValueKey('sec-current'),
+      controller: _field,
+      obscureText: !_usesKey,
+      enabled: !_busy,
+      enableSuggestions: false,
+      autocorrect: false,
+      minLines: 1,
+      maxLines: _usesKey ? 4 : 1,
+      autofillHints: _usesKey ? null : const [AutofillHints.password],
+      decoration: InputDecoration(
+        labelText: _usesKey ? l.secGateKey : l.lkStoragePassword,
+        border: const OutlineInputBorder(),
+        errorText: _error,
+        errorMaxLines: 3,
+      ),
+      onSubmitted: (_) => _check(),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(l.secGateText),
+        const SizedBox(height: 16),
+        // The recovery key typed in is always out of captures (8.5).
+        if (_usesKey) SecretScreen(child: field) else field,
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton(
+            key: const ValueKey('sec-current-mode'),
+            onPressed: _busy
+                ? null
+                : () => setState(() {
+                    _usesKey = !_usesKey;
+                    _field.clear();
+                    _error = null;
+                  }),
+            child: Text(_usesKey ? l.secGateUsePassword : l.secGateUseKey),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: FilledButton(
+            key: const ValueKey('sec-current-check'),
+            onPressed: _busy ? null : _check,
+            child: Text(_busy ? l.lkChecking : l.secGateCheck),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -138,6 +304,8 @@ class _PasswordPairState extends ConsumerState<PasswordPair> {
             key: const ValueKey('sec-pw'),
             controller: _a,
             obscureText: !_show,
+            enableSuggestions: false,
+            autocorrect: false,
             autofillHints: const [AutofillHints.newPassword],
             decoration: InputDecoration(
               labelText: l.frPassword,
@@ -160,6 +328,8 @@ class _PasswordPairState extends ConsumerState<PasswordPair> {
             key: const ValueKey('sec-pw2'),
             controller: _b,
             obscureText: !_show,
+            enableSuggestions: false,
+            autocorrect: false,
             autofillHints: const [AutofillHints.newPassword],
             decoration: InputDecoration(
               labelText: l.frPasswordAgain,
@@ -364,6 +534,30 @@ class _NewRecoveryKeyScreenState extends State<NewRecoveryKeyScreen> {
   KeyChangeOutcome? _outcome;
   List<String>? _words;
 
+  /// «Старый ключ перестанет работать» before anything changes (8.5).
+  Future<void> _confirm(BuildContext context, KeyChanges keys) async {
+    final l = MnemosL10n.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(l.secNewKeyConfirmTitle),
+        content: Text(l.secNewKeyConfirm),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: Text(l.cancel),
+          ),
+          FilledButton(
+            key: const ValueKey('sec-new-key-confirm'),
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(l.secNewKeyCreate),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) await _go(keys);
+  }
+
   Future<void> _go(KeyChanges keys) async {
     setState(() {
       _busy = true;
@@ -402,7 +596,7 @@ class _NewRecoveryKeyScreenState extends State<NewRecoveryKeyScreen> {
       title: l.sNewRecoveryKey,
       builder: (context, keys) {
         final words = _words;
-        final banner = outcomeBanner(l, _outcome);
+        final banner = outcomeBanner(l, _outcome, ofKeys: true);
         if (words != null) {
           return [
             if (banner != null) ...[banner, const SizedBox(height: 16)],
@@ -428,7 +622,7 @@ class _NewRecoveryKeyScreenState extends State<NewRecoveryKeyScreen> {
               key: const ValueKey('sec-new-key'),
               onPressed: _busy || keys.accountStatus != AccountStatus.ok
                   ? null
-                  : () => _go(keys),
+                  : () => _confirm(context, keys),
               child: Text(l.secNewKeyCreate),
             ),
           ),
@@ -453,6 +647,7 @@ class _RotateKeyScreenState extends State<RotateKeyScreen> {
   KeyChangeOutcome? _outcome;
   bool _lost = false;
   bool _pending = false;
+  bool _notVerified = false;
   List<String>? _words;
   int _form = 0;
 
@@ -476,6 +671,7 @@ class _RotateKeyScreenState extends State<RotateKeyScreen> {
       _outcome = o == KeyChangeOutcome.done ? null : o;
       _lost = r != null && !r.won && !r.pending;
       _pending = r?.pending ?? false;
+      _notVerified = r != null && r.won && !r.verified;
       _words = words;
       // The fields are emptied: the password is not kept on screen.
       _password = null;
@@ -488,7 +684,32 @@ class _RotateKeyScreenState extends State<RotateKeyScreen> {
     final l = MnemosL10n.of(context);
     return _Page(
       title: l.sRotateMainKey,
+      // A change already started: its progress, without the password.
+      above: (context, keys) {
+        if (_words != null) return const [];
+        final s = keys.rotationStatus();
+        final pending = keys.rotationPending;
+        if (!pending && (!s.rotated || s.complete)) return const [];
+        return [
+          SeverityBanner(
+            key: const ValueKey('sec-rotation-going'),
+            severity: Severity.waiting,
+            text: pending ? l.secRotatePending : l.secRotationGoing,
+          ),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              key: const ValueKey('sec-open-progress'),
+              onPressed: () => context.go('/more/settings/rotation'),
+              child: Text(l.secRotationOpen),
+            ),
+          ),
+          const SizedBox(height: 16),
+        ];
+      },
       builder: (context, keys) {
+        // Being decided: a new change would be refused by the core.
+        if (keys.rotationPending && _words == null) return const [];
         final words = _words;
         if (words != null) {
           return [
@@ -497,6 +718,14 @@ class _RotateKeyScreenState extends State<RotateKeyScreen> {
                 key: const ValueKey('sec-rotate-pending'),
                 severity: Severity.waiting,
                 text: l.secRotatePending,
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (_notVerified) ...[
+              SeverityBanner(
+                key: const ValueKey('sec-rotate-not-verified'),
+                severity: Severity.waiting,
+                text: l.secRotateNotVerified,
               ),
               const SizedBox(height: 16),
             ],
@@ -571,23 +800,35 @@ class RotationProgressScreen extends StatefulWidget {
 class _RotationProgressState extends State<RotationProgressScreen> {
   bool _running = false;
   bool _failed = false;
+  bool _restricted = false;
   KeyChanges? _keys;
+  AccountStatus? _lastStatus;
 
-  Future<void> _run(KeyChanges keys) async {
+  /// Steps while the screen is open and the account is free; reads the
+  /// current [_keys] each step, so a rebuild of the provider goes on.
+  Future<void> _run() async {
     if (_running) return;
     setState(() {
       _running = true;
       _failed = false;
+      _restricted = false;
     });
     try {
-      while (mounted &&
-          identical(_keys, keys) &&
-          keys.accountStatus == AccountStatus.ok &&
-          !keys.rotationStatus().reencrypted) {
+      while (mounted) {
+        final keys = _keys;
+        if (keys == null ||
+            keys.accountStatus != AccountStatus.ok ||
+            keys.rotationPending ||
+            !keys.rotationStatus().rotated ||
+            keys.rotationStatus().reencrypted) {
+          break;
+        }
         final n = await keys.reencrypt(limit: reencryptStep);
         if (mounted) setState(() {});
         if (n == 0) break;
       }
+    } on AccountProblem {
+      if (mounted) setState(() => _restricted = true);
     } on Object {
       if (mounted) setState(() => _failed = true);
     } finally {
@@ -600,19 +841,31 @@ class _RotationProgressState extends State<RotationProgressScreen> {
     final l = MnemosL10n.of(context);
     return _Page(
       title: l.sRotateMainKey,
+      gated: false,
       builder: (context, keys) {
-        if (!identical(_keys, keys)) {
-          _keys = keys;
-          // Only with the account free (review of 3d).
-          if (keys.accountStatus == AccountStatus.ok) {
-            scheduleMicrotask(() => _run(keys));
-          }
+        _keys = keys;
+        final status = keys.accountStatus;
+        // Starts when the screen opens and again when the account is free
+        // again (SYNC-13-c: only with `ok`).
+        if (status == AccountStatus.ok && _lastStatus != AccountStatus.ok) {
+          scheduleMicrotask(_run);
+        }
+        _lastStatus = status;
+        if (keys.rotationPending) {
+          return [
+            SeverityBanner(
+              key: const ValueKey('sec-rotate-pending'),
+              severity: Severity.waiting,
+              text: l.secRotatePending,
+            ),
+          ];
         }
         final s = keys.rotationStatus();
+        if (!s.rotated) {
+          return [Text(l.secNoRotation, key: const ValueKey('sec-none'))];
+        }
         final done = s.total - s.remaining - s.skipped.length;
-        final until = DateFormat.yMMMMd(
-          Localizations.localeOf(context).toLanguageTag(),
-        ).format(clock.now().add(const Duration(days: 30)));
+        final until = oldCopiesUntil(s, clock.now());
         return [
           Text(
             l.secProgress(done, s.total),
@@ -625,8 +878,15 @@ class _RotationProgressState extends State<RotationProgressScreen> {
           if (s.complete)
             Text(l.secComplete, key: const ValueKey('sec-complete'))
           else ...[
-            if (!s.reencrypted)
-              Text(l.secOldUntil(until), key: const ValueKey('sec-until')),
+            if (until != null)
+              Text(
+                l.secOldUntil(
+                  DateFormat.yMMMMd(
+                    Localizations.localeOf(context).toLanguageTag(),
+                  ).format(until),
+                ),
+                key: const ValueKey('sec-until'),
+              ),
             if (s.oldAwaitingGc > 0) Text(l.secOldAwaiting(s.oldAwaitingGc)),
             if (s.skipped.isNotEmpty)
               Padding(
@@ -642,15 +902,15 @@ class _RotationProgressState extends State<RotationProgressScreen> {
             const SizedBox(height: 8),
             if (_running)
               Text(l.secRunning, key: const ValueKey('sec-running')),
+            if (_restricted && status == AccountStatus.ok)
+              outcomeBanner(l, KeyChangeOutcome.restricted)!,
             if (_failed) outcomeBanner(l, KeyChangeOutcome.failed)!,
-            if (!_running &&
-                !s.reencrypted &&
-                keys.accountStatus == AccountStatus.ok)
+            if (!_running && !s.reencrypted && status == AccountStatus.ok)
               Align(
                 alignment: AlignmentDirectional.centerEnd,
                 child: FilledButton(
                   key: const ValueKey('sec-resume'),
-                  onPressed: () => _run(keys),
+                  onPressed: _run,
                   child: Text(l.secResume),
                 ),
               ),
@@ -659,4 +919,20 @@ class _RotationProgressState extends State<RotationProgressScreen> {
       },
     );
   }
+}
+
+/// The earliest the old copies of a rotation go (CRYPTO_SPEC.md 4.5, item
+/// 6): 30 days after the last `object.reencrypt`; while objects remain,
+/// not before 30 days from [now] either. Null when it is not known.
+DateTime? oldCopiesUntil(RotationStatus s, DateTime now) {
+  if (!s.rotated || s.complete) return null;
+  const grace = Duration(days: 30);
+  final last = s.lastReencryptDate;
+  final fromLast = last == null
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(last * 1000).add(grace);
+  final fromNow = s.reencrypted ? null : now.add(grace);
+  if (fromLast == null) return fromNow;
+  if (fromNow == null) return fromLast;
+  return fromLast.isAfter(fromNow) ? fromLast : fromNow;
 }

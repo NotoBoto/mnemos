@@ -456,6 +456,35 @@ final class AppLock extends ChangeNotifier {
     Future<bool> Function() check,
   ) async {
     if (_kind == null || !_locked) return const Unlocked();
+    return _counted(check, () async {
+      // The forgotten PIN goes with the lock; a new one is offered.
+      for (final n in _names) {
+        await vault.delete(n);
+      }
+      _bioEnabled = false;
+      await _forgetBioKey();
+      _armedLimit = null;
+      _kind = null;
+      _pause = Duration.zero;
+      _pauseClock = null;
+      _reset = true;
+      _locked = false;
+    });
+  }
+
+  /// The current storage password or recovery key before a key change
+  /// (requirements 8.5 «Экраны безопасности профиля»): counted like a
+  /// wrong PIN, with the same pauses and wipe, so the screens give no free
+  /// guessing either. The lock itself does not change.
+  Future<UnlockResult> checkStorageSecret(Future<bool> Function() check) =>
+      _counted(check, () async {});
+
+  /// Counts the try before [check], stored, like [unlock]; [onOk] runs
+  /// after a right one, with the count reset.
+  Future<UnlockResult> _counted(
+    Future<bool> Function() check,
+    Future<void> Function() onOk,
+  ) async {
     if (_checking) return WrongSecret(_failures);
     final left = remainingPause;
     if (left > Duration.zero) return WaitBeforeTry(left);
@@ -476,18 +505,7 @@ final class AppLock extends ChangeNotifier {
       }
       if (!ok) return await _wrong();
       await _resetFailures();
-      // The forgotten PIN goes with the lock; a new one is offered.
-      for (final n in _names) {
-        await vault.delete(n);
-      }
-      _bioEnabled = false;
-      await _forgetBioKey();
-      _armedLimit = null;
-      _kind = null;
-      _pause = Duration.zero;
-      _pauseClock = null;
-      _reset = true;
-      _locked = false;
+      await onOk();
       return const Unlocked();
     } finally {
       _checking = false;

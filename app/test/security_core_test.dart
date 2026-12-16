@@ -21,17 +21,46 @@ KeysService fastKeys() => KeysService(
 
 Uint8List pw(String s) => Uint8List.fromList(utf8.encode(s));
 
+/// Documents sent once [armed] cannot be downloaded: the read back of a
+/// new `keys.bin` fails after its `keys.update` / `keys.rotate`.
+final class _ReadBackFails extends InMemoryChannelBackend {
+  bool armed = false;
+  final _sent = <int>{};
+
+  @override
+  Future<SentMessage> sendDocumentMessage(
+    String fileName,
+    Uint8List bytes, {
+    String? caption,
+  }) async {
+    final m = await super.sendDocumentMessage(
+      fileName,
+      bytes,
+      caption: caption,
+    );
+    if (armed) _sent.add(m.id);
+    return m;
+  }
+
+  @override
+  Future<Uint8List> downloadDocument(int msgId) async {
+    if (_sent.contains(msgId)) throw const ChannelNotFound('read back');
+    return super.downloadDocument(msgId);
+  }
+}
+
 void main() {
   setUpAll(() async {
     crypto = CryptoPrimitives(await SodiumSumoInit.init());
   });
 
-  late InMemoryChannelBackend channel;
+  late _ReadBackFails channel;
   late CoreHost host;
   final dbs = <Database>[];
+  final files = <String, MemorySource>{};
 
   setUp(() {
-    channel = InMemoryChannelBackend();
+    channel = _ReadBackFails();
     host = CoreHost(crypto: crypto, sleep: (_) async {});
   });
 
@@ -63,7 +92,7 @@ void main() {
         storageId: s.storageId,
         deviceId: crypto.randomBytes(16),
         deviceName: 'test',
-        sources: (_) => null,
+        sources: (k) => files[k],
         sinks: (k, {required resumeAt}) async => MemorySink(),
         batchDelay: Duration.zero,
         loginKeys: AcceptedKeys(
@@ -139,23 +168,35 @@ void main() {
       'the status counts it', () async {
     final p = await open();
     for (var i = 0; i < 3; i++) {
-      p.mkdirs('d$i');
+      files['f$i'] = MemorySource(Uint8List.fromList(List.filled(900 + i, i)));
+      p.putFile('f$i', 'Документы/f$i.bin');
     }
-    await p.flush();
+    expect(await p.runTransfers(), 3);
     final keys = ProfileKeyChanges(p);
+    expect(keys.rotationStatus().rotated, isFalse);
     final (o, r) = await runKeyChange(
       keys,
       () => keys.rotate(pw('another good password')),
     );
     expect(o, KeyChangeOutcome.done);
     expect(r!.won, isTrue);
+    expect(r.verified, isTrue);
     r.recoveryKey?.dispose();
+    final before = keys.rotationStatus();
+    expect(before.rotated, isTrue);
+    expect(before.total, 3);
+    expect(before.remaining, 3);
+    expect(before.lastReencryptDate, isNull);
     var guard = 0;
     while (!keys.rotationStatus().reencrypted && guard++ < 50) {
-      await keys.reencrypt(limit: 1);
+      expect(await keys.reencrypt(limit: 1), 1);
     }
-    expect(keys.rotationStatus().reencrypted, isTrue);
-    expect(keys.rotationStatus().remaining, 0);
+    final after = keys.rotationStatus();
+    expect(after.reencrypted, isTrue);
+    expect(after.total - after.remaining - after.skipped.length, 3);
+    expect(after.complete, isFalse, reason: 'old copies wait 30 days');
+    // The date of the last `object.reencrypt` (CRYPTO_SPEC.md 4.5, item 6).
+    expect(after.lastReencryptDate, isNotNull);
   });
 
   test('a restricted account: nothing is started, «ожидание»', () async {
@@ -171,5 +212,59 @@ void main() {
       return keys.changePassword(pw('a brand new long password'));
     });
     expect((o, r, called), (KeyChangeOutcome.restricted, null, false));
+  });
+
+  test('the current password and recovery key are checked against the '
+      'channel; nothing changes', () async {
+    final keys = ProfileKeyChanges(await open());
+    final other = RecoveryKey.generate(crypto);
+    final words = other.toWords();
+    other.dispose();
+    expect(
+      await keys.checkPassword(pw('correct horse battery staple')),
+      isTrue,
+    );
+    expect(await keys.checkPassword(pw('wrong')), isFalse);
+    // A recovery key, but not this storage's.
+    expect(await keys.checkRecoveryKey(words), isFalse);
+    expect(await keys.checkRecoveryKey(['abandon']), isFalse);
+    expect(await keys.checkRecoveryKey(List.filled(24, 'nonword')), isFalse);
+    final (_, r) = await runKeyChange(keys, keys.newRecoveryKey);
+    final (_, key) = r!;
+    final mine = key.toWords();
+    key.dispose();
+    expect(await keys.checkRecoveryKey(mine), isTrue);
+    expect(ProfileKeyChanges(keys.profile), keys, reason: 'same profile');
+  });
+
+  test('CRYPTO-4.4-a: the new recovery key is returned even if the read '
+      'back fails after `keys.update`; the old copies stay', () async {
+    final keys = ProfileKeyChanges(await open());
+    final pinnedBefore = channel.pinned.length;
+    channel.armed = true;
+    final (o, r) = await runKeyChange(keys, keys.newRecoveryKey);
+    expect(o, KeyChangeOutcome.done);
+    final (result, key) = r!;
+    expect(result, KeysUpdateResult.pending);
+    final words = key.toWords();
+    key.dispose();
+    expect(words, hasLength(24));
+    expect(channel.pinned.length, greaterThan(pinnedBefore));
+    channel.armed = false;
+  });
+
+  test('CRYPTO-4.5: a won rotation not read back still gives its key '
+      '(verified: false)', () async {
+    final keys = ProfileKeyChanges(await open());
+    channel.armed = true;
+    final (o, r) = await runKeyChange(
+      keys,
+      () => keys.rotate(pw('another good password')),
+    );
+    expect(o, KeyChangeOutcome.done);
+    expect(r!.won, isTrue);
+    expect(r.verified, isFalse);
+    expect(r.recoveryKey, isNotNull);
+    r.recoveryKey!.dispose();
   });
 }

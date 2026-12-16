@@ -4276,6 +4276,90 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Продолжить перешифровку'**
   String get secResume;
+
+  /// No description provided for @secGateText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Чтобы менять пароль и ключи, введите текущий пароль хранилища.'**
+  String get secGateText;
+
+  /// No description provided for @secGateUseKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Забыли пароль? Ввести ключ восстановления'**
+  String get secGateUseKey;
+
+  /// No description provided for @secGateUsePassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ввести пароль хранилища'**
+  String get secGateUsePassword;
+
+  /// No description provided for @secGateKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ восстановления, 24 слова'**
+  String get secGateKey;
+
+  /// No description provided for @secGateCheck.
+  ///
+  /// In ru, this message translates to:
+  /// **'Продолжить'**
+  String get secGateCheck;
+
+  /// No description provided for @secGateWrong.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не подходит. Ошибки считаются так же, как у PIN-кода.'**
+  String get secGateWrong;
+
+  /// No description provided for @secGateUnavailable.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не удалось проверить: файл ключей в канале недоступен. Проверьте связь.'**
+  String get secGateUnavailable;
+
+  /// No description provided for @secSupersededKeys.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключи изменили на другом устройстве позже, действует то изменение.'**
+  String get secSupersededKeys;
+
+  /// No description provided for @secRotateNotVerified.
+  ///
+  /// In ru, this message translates to:
+  /// **'Главный ключ сменён, но новый файл ключей ещё не проверен в канале. Старые копии останутся до проверки.'**
+  String get secRotateNotVerified;
+
+  /// No description provided for @secRotationGoing.
+  ///
+  /// In ru, this message translates to:
+  /// **'Смена главного ключа идёт.'**
+  String get secRotationGoing;
+
+  /// No description provided for @secRotationOpen.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ход перешифровки'**
+  String get secRotationOpen;
+
+  /// No description provided for @secNoRotation.
+  ///
+  /// In ru, this message translates to:
+  /// **'Главный ключ не меняли.'**
+  String get secNoRotation;
+
+  /// No description provided for @secNewKeyConfirmTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Создать новый ключ?'**
+  String get secNewKeyConfirmTitle;
+
+  /// No description provided for @secNewKeyConfirm.
+  ///
+  /// In ru, this message translates to:
+  /// **'Старый ключ восстановления перестанет работать. Новый будет показан один раз.'**
+  String get secNewKeyConfirm;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

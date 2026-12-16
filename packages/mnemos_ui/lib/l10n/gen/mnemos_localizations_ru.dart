@@ -2359,4 +2359,52 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get secResume => 'Продолжить перешифровку';
+
+  @override
+  String get secGateText =>
+      'Чтобы менять пароль и ключи, введите текущий пароль хранилища.';
+
+  @override
+  String get secGateUseKey => 'Забыли пароль? Ввести ключ восстановления';
+
+  @override
+  String get secGateUsePassword => 'Ввести пароль хранилища';
+
+  @override
+  String get secGateKey => 'Ключ восстановления, 24 слова';
+
+  @override
+  String get secGateCheck => 'Продолжить';
+
+  @override
+  String get secGateWrong =>
+      'Не подходит. Ошибки считаются так же, как у PIN-кода.';
+
+  @override
+  String get secGateUnavailable =>
+      'Не удалось проверить: файл ключей в канале недоступен. Проверьте связь.';
+
+  @override
+  String get secSupersededKeys =>
+      'Ключи изменили на другом устройстве позже, действует то изменение.';
+
+  @override
+  String get secRotateNotVerified =>
+      'Главный ключ сменён, но новый файл ключей ещё не проверен в канале. Старые копии останутся до проверки.';
+
+  @override
+  String get secRotationGoing => 'Смена главного ключа идёт.';
+
+  @override
+  String get secRotationOpen => 'Ход перешифровки';
+
+  @override
+  String get secNoRotation => 'Главный ключ не меняли.';
+
+  @override
+  String get secNewKeyConfirmTitle => 'Создать новый ключ?';
+
+  @override
+  String get secNewKeyConfirm =>
+      'Старый ключ восстановления перестанет работать. Новый будет показан один раз.';
 }

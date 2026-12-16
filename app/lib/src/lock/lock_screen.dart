@@ -672,11 +672,14 @@ class _LockScreenState extends ConsumerState<LockScreen> {
     );
   }
 
-  static String _duration(MnemosL10n l, Duration d) {
-    final m = d.inMinutes;
-    final s = d.inSeconds % 60;
-    return m > 0 ? '$m:${s.toString().padLeft(2, '0')}' : l.lkSeconds(s);
-  }
+  static String _duration(MnemosL10n l, Duration d) => pauseText(l, d);
+}
+
+/// A pause before the next try: «1:30» or «45 с».
+String pauseText(MnemosL10n l, Duration d) {
+  final m = d.inMinutes;
+  final s = d.inSeconds % 60;
+  return m > 0 ? '$m:${s.toString().padLeft(2, '0')}' : l.lkSeconds(s);
 }
 
 /// «Забыли PIN?»: the storage password of the default profile, checked
