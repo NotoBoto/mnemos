@@ -42,9 +42,9 @@ void main() {
     ..createSync(recursive: true)
     ..writeAsStringSync(text);
 
-  test('only the listed profiles\' folders and keys go; whatever lies '
-      'beside them stays: other folders, an unlisted profile, a planted id, '
-      'the target of a link', () async {
+  test('the profiles\' folders and keys go, listed or not (V2); whatever '
+      'lies beside them stays: other folders, a planted id, the target of a '
+      'link', () async {
     // The app's data.
     put('$support${sep}profiles${sep}p-0000000a${sep}db${sep}local.db');
     put(
@@ -60,7 +60,8 @@ void main() {
     );
     final lab = put('${root.path}${sep}lab${sep}data.db');
     final settings = put('$support${sep}settings.json', '{}');
-    final unlisted = put('$support${sep}profiles${sep}p-0000000c${sep}keep.db');
+    // A profile the list does not name (a wizard cut short): goes too.
+    put('$support${sep}profiles${sep}p-0000000c${sep}local.db');
     final orphan = put('$support${sep}profiles${sep}notes.txt');
     // A link inside a profile that points outside: only the link goes.
     Link('$support${sep}profiles${sep}p-0000000b${sep}out')
@@ -91,14 +92,17 @@ void main() {
       profiles: profilesFile,
       keys: keys,
       closeAll: () async => closed = true,
-      logOut: (p, dir) async {
-        expect(dir, endsWith('profiles$sep${p.id}'));
-        loggedOut.add(p.id);
+      logOut: (id, dir) async {
+        expect(dir, endsWith('profiles$sep$id'));
+        loggedOut.add(id);
       },
     ).wipe();
 
     expect(closed, isTrue);
-    expect(loggedOut, containsAll(['p-0000000a', 'p-0000000b']));
+    expect(
+      loggedOut,
+      unorderedEquals(['p-0000000a', 'p-0000000b', 'p-0000000c']),
+    );
     expect(
       Directory('$support${sep}profiles${sep}p-0000000a').existsSync(),
       isFalse,
@@ -107,15 +111,16 @@ void main() {
       Directory('$support${sep}profiles${sep}p-0000000b').existsSync(),
       isFalse,
     );
-    for (final f in [secrets, tdlibData, lab, settings, unlisted, orphan]) {
+    expect(
+      Directory('$support${sep}profiles${sep}p-0000000c').existsSync(),
+      isFalse,
+    );
+    for (final f in [secrets, tdlibData, lab, settings, orphan]) {
       expect(f.existsSync(), isTrue, reason: f.path);
     }
     expect(Directory('${root.path}${sep}mnemos-dev').existsSync(), isTrue);
     expect((await profilesFile.read()).profiles, isEmpty);
-    expect(vault.values.keys, {
-      '${ProfileKeyStore.prefix('p-0000000c')}db',
-      'mnemos-dev.other',
-    });
+    expect(vault.values.keys, {'mnemos-dev.other'});
   });
 
   test('a logout that fails or hangs does not stop the wipe', () async {
@@ -127,7 +132,7 @@ void main() {
       profiles: profilesFile,
       keys: ProfileKeyStore(MemoryKeyVault(), crypto),
       closeAll: () async => throw StateError('x'),
-      logOut: (p, _) => Completer<void>().future,
+      logOut: (_, _) => Completer<void>().future,
       logOutTimeout: const Duration(milliseconds: 10),
     ).wipe();
     expect(
@@ -179,6 +184,103 @@ void main() {
     }
   });
 
+  test('V2: an unreadable profiles.json still wipes the folders and every '
+      '`mnemos.*` key; keys but TDLib\'s go before the logout, TDLib\'s '
+      'after', () async {
+    put('$support${sep}profiles${sep}p-0000000a${sep}tdlib${sep}td.binlog');
+    final vault = MemoryKeyVault();
+    final keys = ProfileKeyStore(vault, crypto);
+    for (final n in ['mk.1', 'mk.current', 'db', 'cache', 'tdlib']) {
+      await vault.write(
+        '${ProfileKeyStore.prefix('p-0000000a')}$n',
+        Uint8List(32),
+      );
+    }
+    // A profile the store alone knows (no folder, not listed).
+    await vault.write(
+      '${ProfileKeyStore.prefix('p-0000000d')}db',
+      Uint8List(32),
+    );
+    await vault.write('lock.hash', Uint8List(32));
+    final seenAtLogout = <String>{};
+    final profilesFile = _BrokenProfilesFile();
+    await LocalDataWiper(
+      supportDir: support,
+      profiles: profilesFile,
+      keys: keys,
+      closeAll: () async {},
+      logOut: (id, _) async => seenAtLogout.addAll(await vault.names()),
+    ).wipe();
+    expect(seenAtLogout, {
+      '${ProfileKeyStore.prefix('p-0000000a')}tdlib',
+      'lock.hash',
+    });
+    expect(
+      Directory('$support${sep}profiles${sep}p-0000000a').existsSync(),
+      isFalse,
+    );
+    expect(vault.values.keys, {'lock.hash'}, reason: 'the lock\'s own');
+    expect(profilesFile.written, isTrue);
+  });
+
+  test('V2: a store that cannot be listed: the known names of every found '
+      'profile go one by one', () async {
+    put('$support${sep}profiles${sep}p-0000000a${sep}x.db');
+    final inner = MemoryKeyVault();
+    final p = ProfileKeyStore.prefix('p-0000000a');
+    for (final n in ['mk.1', 'mk.2', 'mk.current', 'db', 'cache', 'tdlib']) {
+      await inner.write('$p$n', Uint8List(32));
+    }
+    await inner.write('${p}mk.current', Uint8List.fromList('2'.codeUnits));
+    await inner.write('${p}lock.hash', Uint8List(32));
+    await LocalDataWiper(
+      supportDir: support,
+      profiles: MemoryProfilesFile(),
+      keys: ProfileKeyStore(_UnlistableVault(inner), crypto),
+      closeAll: () async {},
+      logOut: (_, _) async {},
+    ).wipe();
+    expect(inner.values, isEmpty);
+  });
+
+  test('V2: a key that cannot be deleted: not reported as wiped', () async {
+    final inner = MemoryKeyVault();
+    await inner.write(
+      '${ProfileKeyStore.prefix('p-0000000a')}db',
+      Uint8List(32),
+    );
+    await expectLater(
+      LocalDataWiper(
+        supportDir: support,
+        profiles: MemoryProfilesFile(),
+        keys: ProfileKeyStore(_StuckVault(inner), crypto),
+        closeAll: () async {},
+        logOut: (_, _) async {},
+      ).wipe(),
+      throwsA(isA<WipeIncomplete>()),
+    );
+  });
+
+  test('V2: a store that can neither be listed nor delete: not reported as '
+      'wiped (review of PR 65)', () async {
+    put('$support${sep}profiles${sep}p-0000000a${sep}x.db');
+    final inner = MemoryKeyVault();
+    await inner.write(
+      '${ProfileKeyStore.prefix('p-0000000a')}db',
+      Uint8List(32),
+    );
+    await expectLater(
+      LocalDataWiper(
+        supportDir: support,
+        profiles: MemoryProfilesFile(),
+        keys: ProfileKeyStore(_StuckUnlistableVault(inner), crypto),
+        closeAll: () async {},
+        logOut: (_, _) async {},
+      ).wipe(),
+      throwsA(isA<WipeIncomplete>()),
+    );
+  });
+
   test('profiles root that is a link: nothing is deleted through it', () {
     final elsewhere = Directory('${root.path}${sep}elsewhere')..createSync();
     put('${elsewhere.path}${sep}p-0000000a${sep}keep.db');
@@ -217,4 +319,61 @@ void main() {
       expect(w.profileDir(bad), isNull, reason: bad);
     }
   });
+}
+
+/// A `profiles.json` that cannot be read.
+final class _BrokenProfilesFile implements ProfilesFile {
+  bool written = false;
+  @override
+  Future<ProfileList> read() async => throw const FormatException('broken');
+  @override
+  Future<void> write(ProfileList list) async => written = true;
+}
+
+/// A store whose names cannot be listed (readAll fails).
+final class _UnlistableVault implements KeyVault {
+  _UnlistableVault(this.inner);
+  final MemoryKeyVault inner;
+  @override
+  Future<Uint8List?> read(String name) => inner.read(name);
+  @override
+  Future<void> write(String name, Uint8List value) => inner.write(name, value);
+  @override
+  Future<void> delete(String name) => inner.delete(name);
+  @override
+  Future<void> deletePrefix(String prefix) => throw StateError('readAll');
+  @override
+  Future<List<String>> names() => throw StateError('readAll');
+}
+
+/// A store that refuses every delete.
+final class _StuckVault implements KeyVault {
+  _StuckVault(this.inner);
+  final MemoryKeyVault inner;
+  @override
+  Future<Uint8List?> read(String name) => inner.read(name);
+  @override
+  Future<void> write(String name, Uint8List value) => inner.write(name, value);
+  @override
+  Future<void> delete(String name) => throw StateError('locked');
+  @override
+  Future<void> deletePrefix(String prefix) => throw StateError('locked');
+  @override
+  Future<List<String>> names() => inner.names();
+}
+
+/// Neither lists nor deletes.
+final class _StuckUnlistableVault implements KeyVault {
+  _StuckUnlistableVault(this.inner);
+  final MemoryKeyVault inner;
+  @override
+  Future<Uint8List?> read(String name) => inner.read(name);
+  @override
+  Future<void> write(String name, Uint8List value) => inner.write(name, value);
+  @override
+  Future<void> delete(String name) => throw StateError('locked');
+  @override
+  Future<void> deletePrefix(String prefix) => throw StateError('locked');
+  @override
+  Future<List<String>> names() => throw StateError('readAll');
 }
