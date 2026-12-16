@@ -523,16 +523,24 @@ void main() {
     expect(host.profile('one'), isNull);
   });
 
-  test('a big burst of operations goes as a journal block', () async {
+  test('a big burst of operations goes as a journal block (SYNC-4.4-a); '
+      'another device reads it through the host', () async {
     final s = await create();
     final a = await open('A', s);
-    for (var i = 0; i < 120; i++) {
-      a.mkdirs('folder number $i with a rather long name to fill the record');
+    // Random names: similar ones compress into one text message, and the
+    // test would not see a block at all.
+    for (var i = 0; i < 150; i++) {
+      a.mkdirs(hexOf(crypto.randomBytes(24)));
     }
     await a.flush();
+    int blocks(Profile p) =>
+        p.engine.sql.one('SELECT count(*) AS n FROM journal_blocks')!['n']!
+            as int;
+    expect(blocks(a), greaterThan(0));
     final b = await open('B', await join());
     await b.flush();
-    expect(b.list(''), hasLength(120));
+    expect(blocks(b), blocks(a));
+    expect(b.list(''), hasLength(150));
     expect(b.engine.stateHash(), a.engine.stateHash());
   });
 

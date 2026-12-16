@@ -155,15 +155,10 @@ class _Frame extends StatelessWidget {
                 if (problem != null)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 12),
-                    child: Semantics(
-                      liveRegion: true,
-                      child: Text(
-                        _problemText(l, problem),
-                        key: const ValueKey('fr-problem'),
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
-                      ),
+                    child: SeverityBanner(
+                      key: const ValueKey('fr-problem'),
+                      severity: Severity.error,
+                      text: _problemText(l, problem),
                     ),
                   ),
                 child,
@@ -329,10 +324,25 @@ class _LoginState extends State<_Login> {
           autofillHints: obscure ? const [AutofillHints.password] : null,
           decoration: InputDecoration(
             labelText: label,
-            errorText: problem == null ? null : _loginProblem(l, problem),
+            // A pause from Telegram is «waiting», shown above (8.1).
+            errorText: problem == null || _isWait(problem)
+                ? null
+                : _loginProblem(l, problem),
           ),
           onSubmitted: (_) => _submitFor(step),
         );
+    if (problem != null && _isWait(problem)) {
+      children.add(
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: SeverityBanner(
+            key: const ValueKey('fr-login-wait'),
+            severity: Severity.waiting,
+            text: _loginProblem(l, problem),
+          ),
+        ),
+      );
+    }
     switch (step) {
       case LoginStarting():
         children.add(const Center(child: CircularProgressIndicator()));
@@ -449,6 +459,8 @@ String _delivery(MnemosL10n l, CodeDelivery d) => switch (d) {
   CodeDelivery.call => l.frCodeByCall,
   CodeDelivery.other => l.frCodeOther,
 };
+
+bool _isWait(LoginProblem p) => p.kind == LoginProblemKind.tooManyAttempts;
 
 String _loginProblem(MnemosL10n l, LoginProblem p) => switch (p.kind) {
   LoginProblemKind.phoneInvalid => l.frBadPhone,

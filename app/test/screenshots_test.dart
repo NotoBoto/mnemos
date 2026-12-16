@@ -88,7 +88,7 @@ void main() {
       await _shot(tester, 'phone_${mode}_5_theme_picker');
       await _tap(tester, 'Ещё');
       await _tap(tester, 'Ещё');
-      await _tap(tester, 'О программе');
+      await _tap(tester, 'О\u00a0программе');
       await _shot(tester, 'phone_${mode}_6_about');
     }, skip: _out == null);
 

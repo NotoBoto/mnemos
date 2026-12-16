@@ -18,6 +18,8 @@ import 'package:mnemos/src/first_run/key_printer.dart';
 import 'package:mnemos/src/first_run/first_run_screen.dart';
 import 'package:mnemos/src/first_run/telegram_session.dart';
 import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_tdlib/mnemos_tdlib.dart'
+    show LoginProblem, LoginProblemKind;
 import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:sodium/sodium_sumo.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -312,6 +314,40 @@ void main() {
       findsOneWidget,
       reason: 'the number Telegram sent the code to',
     );
+  });
+
+  testWidgets('a pause from Telegram is «waiting», not an error under the '
+      'field (requirements 8.1)', (tester) async {
+    final (:tg, :opener, :profiles) = await startWizard(tester);
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('fr-next')));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('fr-next')));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+    tg.codeProblem = const LoginProblem(
+      LoginProblemKind.tooManyAttempts,
+      waitSeconds: 600,
+    );
+    await tester.enterText(find.byKey(const ValueKey('fr-field')), '12345');
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('fr-next')));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+    final banner = tester.widget<SeverityBanner>(
+      find.byKey(const ValueKey('fr-login-wait')),
+    );
+    expect(banner.severity, Severity.waiting);
+    final field = tester.widget<TextField>(
+      find.byKey(const ValueKey('fr-field')),
+    );
+    expect(field.decoration?.errorText, isNull);
   });
 
   testWidgets('while the wizard is open, settings and «О программе» lead '

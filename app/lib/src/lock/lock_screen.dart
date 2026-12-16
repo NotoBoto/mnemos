@@ -504,6 +504,15 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                     style: theme.textTheme.titleLarge,
                   ),
                   const SizedBox(height: 24),
+                  // A pause is «waiting», not an error (requirements 8.1).
+                  if (waiting) ...[
+                    SeverityBanner(
+                      key: const ValueKey('lock-wait'),
+                      severity: Severity.waiting,
+                      text: l.lkWait(_duration(l, pause)),
+                    ),
+                    const SizedBox(height: 16),
+                  ],
                   TextField(
                     key: const ValueKey('lock-field'),
                     controller: _field,
@@ -522,18 +531,17 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                     decoration: InputDecoration(
                       labelText: pin ? l.lkPin : l.lkPassword,
                       border: const OutlineInputBorder(),
-                      errorText: waiting
-                          ? l.lkWait(_duration(l, pause))
-                          : _error,
+                      errorText: waiting ? null : _error,
                       errorMaxLines: 4,
                     ),
                     onSubmitted: (_) => _submit(),
                   ),
                   if (left != null) ...[
                     const SizedBox(height: 8),
-                    Text(
-                      l.lkWipeWarning(left),
-                      style: TextStyle(color: theme.colorScheme.error),
+                    SeverityBanner(
+                      key: const ValueKey('lock-wipe-warning'),
+                      severity: Severity.risk,
+                      text: l.lkWipeWarning(left),
                     ),
                   ],
                   const SizedBox(height: 16),

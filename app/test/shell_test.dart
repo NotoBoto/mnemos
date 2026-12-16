@@ -28,7 +28,7 @@ void main() {
 
     await tester.tap(find.text('Файлы').last);
     await tester.pumpAndSettle();
-    expect(find.text('Здесь появятся ваши файлы и папки'), findsOneWidget);
+    expect(find.text('Здесь появятся ваши файлы и\u00a0папки'), findsOneWidget);
 
     await tester.tap(find.text('Общие').last);
     await tester.pumpAndSettle();
@@ -44,7 +44,7 @@ void main() {
       'Корзина',
       'Экспорт',
       'Настройки',
-      'О программе',
+      'О\u00a0программе',
     ]) {
       expect(find.text(t), findsOneWidget, reason: t);
     }
@@ -89,7 +89,7 @@ void main() {
       },
     );
     await pumpApp(tester, store: store);
-    expect(find.text('Здесь появятся ваши файлы и папки'), findsOneWidget);
+    expect(find.text('Здесь появятся ваши файлы и\u00a0папки'), findsOneWidget);
   });
 
   testWidgets('INVARIANTS #37: Ctrl+2 and Ctrl+, work with a Cyrillic layout', (
@@ -105,7 +105,7 @@ void main() {
     }
 
     await ctrl(LogicalKeyboardKey.digit2, PhysicalKeyboardKey.digit2);
-    expect(find.text('Здесь появятся ваши файлы и папки'), findsOneWidget);
+    expect(find.text('Здесь появятся ваши файлы и\u00a0папки'), findsOneWidget);
     // «б» sits on the comma key in the Russian layout.
     await ctrl(const LogicalKeyboardKey(0x0431), PhysicalKeyboardKey.comma);
     expect(find.text('Внешний вид'), findsOneWidget);

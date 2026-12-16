@@ -132,7 +132,7 @@ const gSections = 'Разделы';
 const gExtras = 'Экраны «Ещё» и быстрого доступа';
 const gSettings = 'Настройки';
 const gDialogs = 'Диалоги и сообщения';
-const gAbout = 'О программе';
+const gAbout = 'О\u00a0программе';
 const gAccount = 'Ограничения аккаунта Telegram';
 const gStates = 'Особые состояния';
 
@@ -148,23 +148,23 @@ List<SettingCategory> categoriesOn(Device d) {
 
 const _categoryNames = {
   SettingCategory.appearance: 'Внешний вид',
-  SettingCategory.interface: 'Интерфейс и навигация',
+  SettingCategory.interface: 'Интерфейс и\u00a0навигация',
   SettingCategory.photos: 'Фото',
-  SettingCategory.photoBackup: 'Бэкап фото и видео',
+  SettingCategory.photoBackup: 'Бэкап фото и\u00a0видео',
   SettingCategory.deviceBackup: 'Бэкап устройства',
   SettingCategory.pcBackup: 'Бэкап ПК',
-  SettingCategory.transfer: 'Передача и сеть',
-  SettingCategory.storage: 'Хранилище и кэш',
+  SettingCategory.transfer: 'Передача и\u00a0сеть',
+  SettingCategory.storage: 'Хранилище и\u00a0кэш',
   SettingCategory.sharing: 'Общий доступ',
   SettingCategory.trash: 'Корзина',
   SettingCategory.security: 'Безопасность',
-  SettingCategory.profiles: 'Профили и Telegram',
+  SettingCategory.profiles: 'Профили и\u00a0Telegram',
   SettingCategory.devices: 'Синхронизация устройств',
   SettingCategory.notifications: 'Уведомления',
-  SettingCategory.window: 'Окно и система',
-  SettingCategory.data: 'Данные и обслуживание',
-  SettingCategory.energy: 'Энергия и трафик',
-  SettingCategory.diagnostics: 'Диагностика и обновления',
+  SettingCategory.window: 'Окно и\u00a0система',
+  SettingCategory.data: 'Данные и\u00a0обслуживание',
+  SettingCategory.energy: 'Энергия и\u00a0трафик',
+  SettingCategory.diagnostics: 'Диагностика и\u00a0обновления',
 };
 
 /// Every scene of the catalog, in gallery order.
@@ -356,7 +356,7 @@ final List<Scene> allScenes = [
   ),
 
   // About -----------------------------------------------------------------
-  Scene('about', gAbout, 'О программе', (t, c) => c.go('/more/about')),
+  Scene('about', gAbout, 'О\u00a0программе', (t, c) => c.go('/more/about')),
   Scene('about-components', gAbout, 'О программе → Компоненты', (t, c) async {
     await c.go('/more/about');
     await t.tap(find.byType(ExpansionTile));

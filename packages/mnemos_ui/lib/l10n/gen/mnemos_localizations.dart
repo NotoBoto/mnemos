@@ -98,37 +98,37 @@ abstract class MnemosL10n {
   /// No description provided for @nDays.
   ///
   /// In ru, this message translates to:
-  /// **'{count, plural, one{{count} день} few{{count} дня} other{{count} дней}}'**
+  /// **'{count, plural, one{{count} день} few{{count} дня} other{{count} дней}}'**
   String nDays(int count);
 
   /// No description provided for @nHours.
   ///
   /// In ru, this message translates to:
-  /// **'{count, plural, one{{count} час} few{{count} часа} other{{count} часов}}'**
+  /// **'{count, plural, one{{count} час} few{{count} часа} other{{count} часов}}'**
   String nHours(int count);
 
   /// No description provided for @nMinutes.
   ///
   /// In ru, this message translates to:
-  /// **'{count, plural, one{{count} минута} few{{count} минуты} other{{count} минут}}'**
+  /// **'{count, plural, one{{count} минута} few{{count} минуты} other{{count} минут}}'**
   String nMinutes(int count);
 
   /// No description provided for @nMonths.
   ///
   /// In ru, this message translates to:
-  /// **'{count, plural, one{{count} месяц} few{{count} месяца} other{{count} месяцев}}'**
+  /// **'{count, plural, one{{count} месяц} few{{count} месяца} other{{count} месяцев}}'**
   String nMonths(int count);
 
   /// No description provided for @nSeconds.
   ///
   /// In ru, this message translates to:
-  /// **'{count, plural, one{{count} секунда} few{{count} секунды} other{{count} секунд}}'**
+  /// **'{count, plural, one{{count} секунда} few{{count} секунды} other{{count} секунд}}'**
   String nSeconds(int count);
 
   /// No description provided for @nFiles.
   ///
   /// In ru, this message translates to:
-  /// **'{count, plural, one{{count} файл} few{{count} файла} other{{count} файлов}}'**
+  /// **'{count, plural, one{{count} файл} few{{count} файла} other{{count} файлов}}'**
   String nFiles(int count);
 
   /// No description provided for @nKb.
@@ -248,7 +248,7 @@ abstract class MnemosL10n {
   /// No description provided for @navAbout.
   ///
   /// In ru, this message translates to:
-  /// **'О программе'**
+  /// **'О программе'**
   String get navAbout;
 
   /// No description provided for @photosFeed.
@@ -290,19 +290,19 @@ abstract class MnemosL10n {
   /// No description provided for @emptyPhotos.
   ///
   /// In ru, this message translates to:
-  /// **'Здесь появятся ваши фото и видео'**
+  /// **'Здесь появятся ваши фото и видео'**
   String get emptyPhotos;
 
   /// No description provided for @emptyFiles.
   ///
   /// In ru, this message translates to:
-  /// **'Здесь появятся ваши файлы и папки'**
+  /// **'Здесь появятся ваши файлы и папки'**
   String get emptyFiles;
 
   /// No description provided for @emptyTransfers.
   ///
   /// In ru, this message translates to:
-  /// **'Загрузок и скачиваний пока нет'**
+  /// **'Загрузок и скачиваний пока нет'**
   String get emptyTransfers;
 
   /// No description provided for @emptyShared.
@@ -350,7 +350,7 @@ abstract class MnemosL10n {
   /// No description provided for @catInterface.
   ///
   /// In ru, this message translates to:
-  /// **'Интерфейс и навигация'**
+  /// **'Интерфейс и навигация'**
   String get catInterface;
 
   /// No description provided for @catPhotos.
@@ -362,7 +362,7 @@ abstract class MnemosL10n {
   /// No description provided for @catPhotoBackup.
   ///
   /// In ru, this message translates to:
-  /// **'Бэкап фото и видео'**
+  /// **'Бэкап фото и видео'**
   String get catPhotoBackup;
 
   /// No description provided for @catDeviceBackup.
@@ -380,13 +380,13 @@ abstract class MnemosL10n {
   /// No description provided for @catTransfer.
   ///
   /// In ru, this message translates to:
-  /// **'Передача и сеть'**
+  /// **'Передача и сеть'**
   String get catTransfer;
 
   /// No description provided for @catStorage.
   ///
   /// In ru, this message translates to:
-  /// **'Хранилище и кэш'**
+  /// **'Хранилище и кэш'**
   String get catStorage;
 
   /// No description provided for @catSharing.
@@ -410,7 +410,7 @@ abstract class MnemosL10n {
   /// No description provided for @catProfiles.
   ///
   /// In ru, this message translates to:
-  /// **'Профили и Telegram'**
+  /// **'Профили и Telegram'**
   String get catProfiles;
 
   /// No description provided for @catDevices.
@@ -428,25 +428,25 @@ abstract class MnemosL10n {
   /// No description provided for @catWindow.
   ///
   /// In ru, this message translates to:
-  /// **'Окно и система'**
+  /// **'Окно и система'**
   String get catWindow;
 
   /// No description provided for @catData.
   ///
   /// In ru, this message translates to:
-  /// **'Данные и обслуживание'**
+  /// **'Данные и обслуживание'**
   String get catData;
 
   /// No description provided for @catEnergy.
   ///
   /// In ru, this message translates to:
-  /// **'Энергия и трафик'**
+  /// **'Энергия и трафик'**
   String get catEnergy;
 
   /// No description provided for @catDiagnostics.
   ///
   /// In ru, this message translates to:
-  /// **'Диагностика и обновления'**
+  /// **'Диагностика и обновления'**
   String get catDiagnostics;
 
   /// No description provided for @museMnemosyne.
@@ -518,7 +518,7 @@ abstract class MnemosL10n {
   /// No description provided for @museAttrMelpomene.
   ///
   /// In ru, this message translates to:
-  /// **'трагедия, кровь и вино'**
+  /// **'трагедия, кровь и вино'**
   String get museAttrMelpomene;
 
   /// No description provided for @musePolyhymnia.
@@ -572,7 +572,7 @@ abstract class MnemosL10n {
   /// No description provided for @oSystem.
   ///
   /// In ru, this message translates to:
-  /// **'Как в системе'**
+  /// **'Как в системе'**
   String get oSystem;
 
   /// No description provided for @oLight.
@@ -620,13 +620,13 @@ abstract class MnemosL10n {
   /// No description provided for @oDecimal.
   ///
   /// In ru, this message translates to:
-  /// **'КБ = 1000 байт'**
+  /// **'КБ = 1000 байт'**
   String get oDecimal;
 
   /// No description provided for @oBinary.
   ///
   /// In ru, this message translates to:
-  /// **'КБ = 1024 байта'**
+  /// **'КБ = 1024 байта'**
   String get oBinary;
 
   /// No description provided for @oList.
@@ -770,7 +770,7 @@ abstract class MnemosL10n {
   /// No description provided for @oWifiAndMobile.
   ///
   /// In ru, this message translates to:
-  /// **'Wi-Fi и мобильная сеть'**
+  /// **'Wi-Fi и мобильная сеть'**
   String get oWifiAndMobile;
 
   /// No description provided for @oGentle.
@@ -872,13 +872,13 @@ abstract class MnemosL10n {
   /// No description provided for @oWeekly.
   ///
   /// In ru, this message translates to:
-  /// **'Раз в неделю'**
+  /// **'Раз в неделю'**
   String get oWeekly;
 
   /// No description provided for @oMonthly.
   ///
   /// In ru, this message translates to:
-  /// **'Раз в месяц'**
+  /// **'Раз в месяц'**
   String get oMonthly;
 
   /// No description provided for @oManual.
@@ -902,7 +902,7 @@ abstract class MnemosL10n {
   /// No description provided for @dTheme.
   ///
   /// In ru, this message translates to:
-  /// **'Мнемосина и девять муз'**
+  /// **'Мнемосина и девять муз'**
   String get dTheme;
 
   /// No description provided for @sDynamicColor.
@@ -914,7 +914,7 @@ abstract class MnemosL10n {
   /// No description provided for @dDynamicColor.
   ///
   /// In ru, this message translates to:
-  /// **'Material You, Android 12 и новее'**
+  /// **'Material You, Android 12 и новее'**
   String get dDynamicColor;
 
   /// No description provided for @sAmoled.
@@ -926,7 +926,7 @@ abstract class MnemosL10n {
   /// No description provided for @dAmoled.
   ///
   /// In ru, this message translates to:
-  /// **'Для экранов AMOLED в тёмном режиме'**
+  /// **'Для экранов AMOLED в тёмном режиме'**
   String get dAmoled;
 
   /// No description provided for @sTextScale.
@@ -980,7 +980,7 @@ abstract class MnemosL10n {
   /// No description provided for @dAnimations.
   ///
   /// In ru, this message translates to:
-  /// **'Выключаются и системной настройкой «уменьшить движение»'**
+  /// **'Выключаются и системной настройкой «уменьшить движение»'**
   String get dAnimations;
 
   /// No description provided for @sStartSection.
@@ -992,7 +992,7 @@ abstract class MnemosL10n {
   /// No description provided for @sTabsLayout.
   ///
   /// In ru, this message translates to:
-  /// **'Порядок и видимость вкладок'**
+  /// **'Порядок и видимость вкладок'**
   String get sTabsLayout;
 
   /// No description provided for @sFilesView.
@@ -1022,7 +1022,7 @@ abstract class MnemosL10n {
   /// No description provided for @sPhotoColumns.
   ///
   /// In ru, this message translates to:
-  /// **'Колонки в сетке фото'**
+  /// **'Колонки в сетке фото'**
   String get sPhotoColumns;
 
   /// No description provided for @sDetailsPanel.
@@ -1112,7 +1112,7 @@ abstract class MnemosL10n {
   /// No description provided for @sBackupEnabled.
   ///
   /// In ru, this message translates to:
-  /// **'Бэкап фото и видео'**
+  /// **'Бэкап фото и видео'**
   String get sBackupEnabled;
 
   /// No description provided for @sBackupFolders.
@@ -1130,7 +1130,7 @@ abstract class MnemosL10n {
   /// No description provided for @sBackupMobileLimit.
   ///
   /// In ru, this message translates to:
-  /// **'Лимит мобильного трафика в месяц'**
+  /// **'Лимит мобильного трафика в месяц'**
   String get sBackupMobileLimit;
 
   /// No description provided for @sBackupChargingOnly.
@@ -1166,13 +1166,13 @@ abstract class MnemosL10n {
   /// No description provided for @dSyncNow.
   ///
   /// In ru, this message translates to:
-  /// **'В обход ограничений сети и зарядки'**
+  /// **'В обход ограничений сети и зарядки'**
   String get dSyncNow;
 
   /// No description provided for @sOfferTile.
   ///
   /// In ru, this message translates to:
-  /// **'Добавить плитку в шторку'**
+  /// **'Добавить плитку в шторку'**
   String get sOfferTile;
 
   /// No description provided for @sDeviceBackupContacts.
@@ -1238,7 +1238,7 @@ abstract class MnemosL10n {
   /// No description provided for @sSendToMenu.
   ///
   /// In ru, this message translates to:
-  /// **'Пункт «Отправить в Mnemos»'**
+  /// **'Пункт «Отправить в Mnemos»'**
   String get sSendToMenu;
 
   /// No description provided for @sParallelTransfers.
@@ -1250,7 +1250,7 @@ abstract class MnemosL10n {
   /// No description provided for @dParallelTransfers.
   ///
   /// In ru, this message translates to:
-  /// **'Больше — быстрее, но выше риск ограничений Telegram'**
+  /// **'Больше — быстрее, но выше риск ограничений Telegram'**
   String get dParallelTransfers;
 
   /// No description provided for @sUploadSpeedLimit.
@@ -1280,7 +1280,7 @@ abstract class MnemosL10n {
   /// No description provided for @dCautionMode.
   ///
   /// In ru, this message translates to:
-  /// **'Щадящий — одна передача и паузы между запросами'**
+  /// **'Щадящий — одна передача и паузы между запросами'**
   String get dCautionMode;
 
   /// No description provided for @sRetries.
@@ -1370,7 +1370,7 @@ abstract class MnemosL10n {
   /// No description provided for @sWarnSharedFolderAdd.
   ///
   /// In ru, this message translates to:
-  /// **'Предупреждать при добавлении в общую папку'**
+  /// **'Предупреждать при добавлении в общую папку'**
   String get sWarnSharedFolderAdd;
 
   /// No description provided for @sShowSenderName.
@@ -1412,7 +1412,7 @@ abstract class MnemosL10n {
   /// No description provided for @sReceivedExcludeFolders.
   ///
   /// In ru, this message translates to:
-  /// **'Полученные ссылки: исключать из папок с непрочитанными'**
+  /// **'Полученные ссылки: исключать из папок с непрочитанными'**
   String get sReceivedExcludeFolders;
 
   /// No description provided for @sLeaveAfterDownload.
@@ -1430,7 +1430,7 @@ abstract class MnemosL10n {
   /// No description provided for @sTrashDays.
   ///
   /// In ru, this message translates to:
-  /// **'Срок хранения в корзине'**
+  /// **'Срок хранения в корзине'**
   String get sTrashDays;
 
   /// No description provided for @dTrashDays.
@@ -1472,7 +1472,7 @@ abstract class MnemosL10n {
   /// No description provided for @dProfileLock.
   ///
   /// In ru, this message translates to:
-  /// **'В том числе строгий режим по паролю хранилища'**
+  /// **'В том числе строгий режим по паролю хранилища'**
   String get dProfileLock;
 
   /// No description provided for @sAutoLock.
@@ -1496,7 +1496,7 @@ abstract class MnemosL10n {
   /// No description provided for @dWipeAfterFailures.
   ///
   /// In ru, this message translates to:
-  /// **'На ПК не защищает от того, кто заранее скопировал папку приложения. Данные в Telegram не затрагиваются'**
+  /// **'На ПК не защищает от того, кто заранее скопировал папку приложения. Данные в Telegram не затрагиваются'**
   String get dWipeAfterFailures;
 
   /// No description provided for @sWipeAttempts.
@@ -1508,7 +1508,7 @@ abstract class MnemosL10n {
   /// No description provided for @sHideNamesWhenLocked.
   ///
   /// In ru, this message translates to:
-  /// **'Скрывать имена файлов в уведомлениях, пока заблокировано'**
+  /// **'Скрывать имена файлов в уведомлениях, пока заблокировано'**
   String get sHideNamesWhenLocked;
 
   /// No description provided for @sSecureScreen.
@@ -1520,7 +1520,7 @@ abstract class MnemosL10n {
   /// No description provided for @dSecureScreen.
   ///
   /// In ru, this message translates to:
-  /// **'И скрытие содержимого в «Недавних»'**
+  /// **'И скрытие содержимого в «Недавних»'**
   String get dSecureScreen;
 
   /// No description provided for @sHiddenFolder.
@@ -1568,7 +1568,7 @@ abstract class MnemosL10n {
   /// No description provided for @dRotateMainKey.
   ///
   /// In ru, this message translates to:
-  /// **'С полной перешифровкой; завершается не раньше чем через ~30 дней'**
+  /// **'С полной перешифровкой; завершается не раньше чем через ~30 дней'**
   String get dRotateMainKey;
 
   /// No description provided for @sEndOtherSessions.
@@ -1598,7 +1598,7 @@ abstract class MnemosL10n {
   /// No description provided for @sAccountAndChannel.
   ///
   /// In ru, this message translates to:
-  /// **'Аккаунт и канал'**
+  /// **'Аккаунт и канал'**
   String get sAccountAndChannel;
 
   /// No description provided for @sCustomApiId.
@@ -1616,7 +1616,7 @@ abstract class MnemosL10n {
   /// No description provided for @dAccountTtl.
   ///
   /// In ru, this message translates to:
-  /// **'Telegram удаляет аккаунт, если в него долго не входить'**
+  /// **'Telegram удаляет аккаунт, если в него долго не входить'**
   String get dAccountTtl;
 
   /// No description provided for @sMirrorAccount.
@@ -1694,7 +1694,7 @@ abstract class MnemosL10n {
   /// No description provided for @dSyncSettings.
   ///
   /// In ru, this message translates to:
-  /// **'Тема, язык и настройки профиля на всех устройствах'**
+  /// **'Тема, язык и настройки профиля на всех устройствах'**
   String get dSyncSettings;
 
   /// No description provided for @sNotifyBackupProgress.
@@ -1742,7 +1742,7 @@ abstract class MnemosL10n {
   /// No description provided for @sCloseToTray.
   ///
   /// In ru, this message translates to:
-  /// **'Закрывать в трей'**
+  /// **'Закрывать в трей'**
   String get sCloseToTray;
 
   /// No description provided for @sAutostart.
@@ -1820,7 +1820,7 @@ abstract class MnemosL10n {
   /// No description provided for @dIntegrityEvery.
   ///
   /// In ru, this message translates to:
-  /// **'Выборочная, в окне обслуживания (зарядка и Wi-Fi)'**
+  /// **'Выборочная, в окне обслуживания (зарядка и Wi-Fi)'**
   String get dIntegrityEvery;
 
   /// No description provided for @sIntegritySample.
@@ -1832,7 +1832,7 @@ abstract class MnemosL10n {
   /// No description provided for @sRecoveryKeyReminder.
   ///
   /// In ru, this message translates to:
-  /// **'Напоминание о ключе восстановления'**
+  /// **'Напоминание о ключе восстановления'**
   String get sRecoveryKeyReminder;
 
   /// No description provided for @sRebuildIndex.
@@ -1844,7 +1844,7 @@ abstract class MnemosL10n {
   /// No description provided for @sCompactYearly.
   ///
   /// In ru, this message translates to:
-  /// **'Сжимать историю раз в год'**
+  /// **'Сжимать историю раз в год'**
   String get sCompactYearly;
 
   /// No description provided for @dCompactYearly.
@@ -1868,7 +1868,7 @@ abstract class MnemosL10n {
   /// No description provided for @dDiskMirror.
   ///
   /// In ru, this message translates to:
-  /// **'Зашифрованная копия хранилища в папке'**
+  /// **'Зашифрованная копия хранилища в папке'**
   String get dDiskMirror;
 
   /// No description provided for @sImportTakeout.
@@ -1946,13 +1946,13 @@ abstract class MnemosL10n {
   /// No description provided for @sRoamingPause.
   ///
   /// In ru, this message translates to:
-  /// **'Пауза в роуминге'**
+  /// **'Пауза в роуминге'**
   String get sRoamingPause;
 
   /// No description provided for @sHeavyOnChargerWifi.
   ///
   /// In ru, this message translates to:
-  /// **'Тяжёлое обслуживание только на зарядке и по Wi-Fi'**
+  /// **'Тяжёлое обслуживание только на зарядке и по Wi-Fi'**
   String get sHeavyOnChargerWifi;
 
   /// No description provided for @dHeavyOnChargerWifi.
@@ -1964,7 +1964,7 @@ abstract class MnemosL10n {
   /// No description provided for @sCostWarnings.
   ///
   /// In ru, this message translates to:
-  /// **'Предупреждать о расходе батареи и трафика'**
+  /// **'Предупреждать о расходе батареи и трафика'**
   String get sCostWarnings;
 
   /// No description provided for @sResetDontAsk.
@@ -2006,7 +2006,7 @@ abstract class MnemosL10n {
   /// No description provided for @dCheckUpdates.
   ///
   /// In ru, this message translates to:
-  /// **'Запрос к GitHub раскрывает ваш IP-адрес GitHub'**
+  /// **'Запрос к GitHub раскрывает ваш IP-адрес GitHub'**
   String get dCheckUpdates;
 
   /// No description provided for @sUpdateChannel.
@@ -2162,7 +2162,7 @@ abstract class MnemosL10n {
   /// No description provided for @settingsResetBody.
   ///
   /// In ru, this message translates to:
-  /// **'Настройки этого устройства вернутся к значениям по умолчанию. Синхронизируемые настройки изменятся и на других устройствах.'**
+  /// **'Настройки этого устройства вернутся к значениям по умолчанию. Синхронизируемые настройки изменятся и на других устройствах.'**
   String get settingsResetBody;
 
   /// No description provided for @settingsResetDone.
@@ -2192,7 +2192,7 @@ abstract class MnemosL10n {
   /// No description provided for @soonMessage.
   ///
   /// In ru, this message translates to:
-  /// **'Появится в следующих версиях'**
+  /// **'Появится в следующих версиях'**
   String get soonMessage;
 
   /// No description provided for @themePickerTitle.
@@ -2228,31 +2228,31 @@ abstract class MnemosL10n {
   /// No description provided for @hotkeysNote.
   ///
   /// In ru, this message translates to:
-  /// **'Сочетания работают при любой раскладке клавиатуры. Изменить их можно будет в следующих версиях.'**
+  /// **'Сочетания работают при любой раскладке клавиатуры. Изменить их можно будет в следующих версиях.'**
   String get hotkeysNote;
 
   /// No description provided for @hkGoPhotos.
   ///
   /// In ru, this message translates to:
-  /// **'Перейти в «Фото»'**
+  /// **'Перейти в «Фото»'**
   String get hkGoPhotos;
 
   /// No description provided for @hkGoFiles.
   ///
   /// In ru, this message translates to:
-  /// **'Перейти в «Файлы»'**
+  /// **'Перейти в «Файлы»'**
   String get hkGoFiles;
 
   /// No description provided for @hkGoTransfers.
   ///
   /// In ru, this message translates to:
-  /// **'Перейти в «Загрузки»'**
+  /// **'Перейти в «Загрузки»'**
   String get hkGoTransfers;
 
   /// No description provided for @hkGoShared.
   ///
   /// In ru, this message translates to:
-  /// **'Перейти в «Общие»'**
+  /// **'Перейти в «Общие»'**
   String get hkGoShared;
 
   /// No description provided for @hkSettings.
@@ -2312,7 +2312,7 @@ abstract class MnemosL10n {
   /// No description provided for @aboutTagline.
   ///
   /// In ru, this message translates to:
-  /// **'Зашифрованные файлы и фото в вашем канале Telegram'**
+  /// **'Зашифрованные файлы и фото в вашем канале Telegram'**
   String get aboutTagline;
 
   /// No description provided for @aboutTelegramApi.
@@ -2324,7 +2324,7 @@ abstract class MnemosL10n {
   /// No description provided for @aboutNotOfficial.
   ///
   /// In ru, this message translates to:
-  /// **'Неофициальное приложение, не связанное с Telegram'**
+  /// **'Неофициальное приложение, не связанное с Telegram'**
   String get aboutNotOfficial;
 
   /// No description provided for @aboutComponents.
@@ -2396,7 +2396,7 @@ abstract class MnemosL10n {
   /// No description provided for @dRestrictionRecheck.
   ///
   /// In ru, this message translates to:
-  /// **'Если Telegram ограничил аккаунт, Mnemos проверяет, снято ли ограничение, не чаще этого и только когда и так на связи'**
+  /// **'Если Telegram ограничил аккаунт, Mnemos проверяет, снято ли ограничение, не чаще этого и только когда и так на связи'**
   String get dRestrictionRecheck;
 
   /// No description provided for @accSpamTitle.
@@ -2408,7 +2408,7 @@ abstract class MnemosL10n {
   /// No description provided for @accSpamWhat.
   ///
   /// In ru, this message translates to:
-  /// **'Telegram посчитал аккаунт подозрительным и запретил ему публиковать. Новые файлы и изменения ждут на этом устройстве и не потеряются.'**
+  /// **'Telegram посчитал аккаунт подозрительным и запретил ему публиковать. Новые файлы и изменения ждут на этом устройстве и не потеряются.'**
   String get accSpamWhat;
 
   /// No description provided for @accFrozenTitle.
@@ -2420,7 +2420,7 @@ abstract class MnemosL10n {
   /// No description provided for @accFrozenWhat.
   ///
   /// In ru, this message translates to:
-  /// **'В замороженном аккаунте можно только смотреть. Новые файлы и изменения ждут на этом устройстве и не потеряются.'**
+  /// **'В замороженном аккаунте можно только смотреть. Новые файлы и изменения ждут на этом устройстве и не потеряются.'**
   String get accFrozenWhat;
 
   /// No description provided for @accGoneTitle.
@@ -2432,7 +2432,7 @@ abstract class MnemosL10n {
   /// No description provided for @accGoneWhat.
   ///
   /// In ru, this message translates to:
-  /// **'Telegram заблокировал или удалил аккаунт. Хранилище в нём больше не открыть.'**
+  /// **'Telegram заблокировал или удалил аккаунт. Хранилище в нём больше не открыть.'**
   String get accGoneWhat;
 
   /// No description provided for @accSessionTitle.
@@ -2444,7 +2444,7 @@ abstract class MnemosL10n {
   /// No description provided for @accSessionWhat.
   ///
   /// In ru, this message translates to:
-  /// **'Сеанс Mnemos в Telegram закрыт — например, его завершили на другом устройстве.'**
+  /// **'Сеанс Mnemos в Telegram закрыт — например, его завершили на другом устройстве.'**
   String get accSessionWhat;
 
   /// No description provided for @accWorksLabel.
@@ -2456,13 +2456,13 @@ abstract class MnemosL10n {
   /// No description provided for @accSpamWorks.
   ///
   /// In ru, this message translates to:
-  /// **'Просмотр и скачивание. Раз в {hours} Mnemos осторожно проверяет, снято ли ограничение, и сам отправит всё, что ждёт.'**
+  /// **'Просмотр и скачивание. Раз в {hours} Mnemos осторожно проверяет, снято ли ограничение, и сам отправит всё, что ждёт.'**
   String accSpamWorks(String hours);
 
   /// No description provided for @accFrozenWorks.
   ///
   /// In ru, this message translates to:
-  /// **'Просмотр и скачивание, пока Telegram их разрешает. Когда заморозку снимут, Mnemos сам отправит всё, что ждёт.'**
+  /// **'Просмотр и скачивание, пока Telegram их разрешает. Когда заморозку снимут, Mnemos сам отправит всё, что ждёт.'**
   String get accFrozenWorks;
 
   /// No description provided for @accGoneWorks.
@@ -2474,7 +2474,7 @@ abstract class MnemosL10n {
   /// No description provided for @accSessionWorks.
   ///
   /// In ru, this message translates to:
-  /// **'Данные на устройстве и в канале не пострадали.'**
+  /// **'Данные на устройстве и в канале не пострадали.'**
   String get accSessionWorks;
 
   /// No description provided for @accTodoLabel.
@@ -2486,25 +2486,25 @@ abstract class MnemosL10n {
   /// No description provided for @accSpamTodo.
   ///
   /// In ru, this message translates to:
-  /// **'Узнайте статус у официального бота @SpamBot в Telegram. Если ограничение ошибочное, подайте там апелляцию. Часто оно снимается само через несколько дней. Не создавайте новые аккаунты и не повторяйте действия — это продлевает ограничение.'**
+  /// **'Узнайте статус у официального бота @SpamBot в Telegram. Если ограничение ошибочное, подайте там апелляцию. Часто оно снимается само через несколько дней. Не создавайте новые аккаунты и не повторяйте действия — это продлевает ограничение.'**
   String get accSpamTodo;
 
   /// No description provided for @accFrozenTodo.
   ///
   /// In ru, this message translates to:
-  /// **'Подайте апелляцию в Telegram — по ссылке ниже или через бота @SpamBot. Без апелляции Telegram может удалить аккаунт: сохраните важное на диск (экспорт или зеркало на диске).'**
+  /// **'Подайте апелляцию в Telegram — по ссылке ниже или через бота @SpamBot. Без апелляции Telegram может удалить аккаунт: сохраните важное на диск (экспорт или зеркало на диске).'**
   String get accFrozenTodo;
 
   /// No description provided for @accGoneTodo.
   ///
   /// In ru, this message translates to:
-  /// **'Восстановите хранилище из зеркала, если оно настроено. Причину можно узнать в поддержке Telegram.'**
+  /// **'Восстановите хранилище из зеркала, если оно настроено. Причину можно узнать в поддержке Telegram.'**
   String get accGoneTodo;
 
   /// No description provided for @accSessionTodo.
   ///
   /// In ru, this message translates to:
-  /// **'Войдите в Telegram заново. Хранилище откроется с того же места.'**
+  /// **'Войдите в Telegram заново. Хранилище откроется с того же места.'**
   String get accSessionTodo;
 
   /// No description provided for @accCopyAppeal.
@@ -2534,13 +2534,13 @@ abstract class MnemosL10n {
   /// No description provided for @sMouseBackForward.
   ///
   /// In ru, this message translates to:
-  /// **'Боковые кнопки мыши «назад» и «вперёд»'**
+  /// **'Боковые кнопки мыши «назад» и «вперёд»'**
   String get sMouseBackForward;
 
   /// No description provided for @dMouseBackForward.
   ///
   /// In ru, this message translates to:
-  /// **'Переходят назад и вперёд по истории, как в браузере'**
+  /// **'Переходят назад и вперёд по истории, как в браузере'**
   String get dMouseBackForward;
 
   /// No description provided for @accOpenSpamBot.
@@ -2558,7 +2558,7 @@ abstract class MnemosL10n {
   /// No description provided for @accOpenFailed.
   ///
   /// In ru, this message translates to:
-  /// **'Не удалось открыть ссылку — она скопирована'**
+  /// **'Не удалось открыть ссылку — она скопирована'**
   String get accOpenFailed;
 
   /// No description provided for @accBannerOfProfile.
@@ -2570,19 +2570,19 @@ abstract class MnemosL10n {
   /// No description provided for @frNoTelegram.
   ///
   /// In ru, this message translates to:
-  /// **'В этой сборке нет ключей Telegram, вход невозможен.'**
+  /// **'В этой сборке нет ключей Telegram, вход невозможен.'**
   String get frNoTelegram;
 
   /// No description provided for @frWelcomeTitle.
   ///
   /// In ru, this message translates to:
-  /// **'Добро пожаловать в Mnemos'**
+  /// **'Добро пожаловать в Mnemos'**
   String get frWelcomeTitle;
 
   /// No description provided for @frWelcomeText.
   ///
   /// In ru, this message translates to:
-  /// **'Mnemos хранит ваши файлы и фото в приватном канале вашего аккаунта Telegram, зашифрованными. Ключ есть только у вас: ни Telegram, ни мы не можем их прочитать.'**
+  /// **'Mnemos хранит ваши файлы и фото в приватном канале вашего аккаунта Telegram, зашифрованными. Ключ есть только у вас: ни Telegram, ни мы не можем их прочитать.'**
   String get frWelcomeText;
 
   /// No description provided for @frStart.
@@ -2618,7 +2618,7 @@ abstract class MnemosL10n {
   /// No description provided for @frCancelText.
   ///
   /// In ru, this message translates to:
-  /// **'Mnemos выйдет из аккаунта на этом устройстве, всё начатое будет удалено. Хранилище, уже созданное в Telegram, останется.'**
+  /// **'Mnemos выйдет из аккаунта на этом устройстве, всё начатое будет удалено. Хранилище, уже созданное в Telegram, останется.'**
   String get frCancelText;
 
   /// No description provided for @frStay.
@@ -2630,13 +2630,13 @@ abstract class MnemosL10n {
   /// No description provided for @frPhoneTitle.
   ///
   /// In ru, this message translates to:
-  /// **'Вход в Telegram'**
+  /// **'Вход в Telegram'**
   String get frPhoneTitle;
 
   /// No description provided for @frPhoneText.
   ///
   /// In ru, this message translates to:
-  /// **'Введите номер телефона аккаунта Telegram в международном формате. Код придёт в Telegram или по SMS.'**
+  /// **'Введите номер телефона аккаунта Telegram в международном формате. Код придёт в Telegram или по SMS.'**
   String get frPhoneText;
 
   /// No description provided for @frPhone.
@@ -2660,7 +2660,7 @@ abstract class MnemosL10n {
   /// No description provided for @frCodeInTelegram.
   ///
   /// In ru, this message translates to:
-  /// **'Код отправлен в Telegram на другом вашем устройстве.'**
+  /// **'Код отправлен в Telegram на другом вашем устройстве.'**
   String get frCodeInTelegram;
 
   /// No description provided for @frCodeBySms.
@@ -2672,7 +2672,7 @@ abstract class MnemosL10n {
   /// No description provided for @frCodeByCall.
   ///
   /// In ru, this message translates to:
-  /// **'Код продиктуют в звонке.'**
+  /// **'Код продиктуют в звонке.'**
   String get frCodeByCall;
 
   /// No description provided for @frCodeOther.
@@ -2702,7 +2702,7 @@ abstract class MnemosL10n {
   /// No description provided for @frTwoFaText.
   ///
   /// In ru, this message translates to:
-  /// **'У аккаунта включена двухэтапная проверка. Введите облачный пароль Telegram (это не пароль Mnemos).'**
+  /// **'У аккаунта включена двухэтапная проверка. Введите облачный пароль Telegram (это не пароль Mnemos).'**
   String get frTwoFaText;
 
   /// No description provided for @frTwoFa.
@@ -2726,13 +2726,13 @@ abstract class MnemosL10n {
   /// No description provided for @frQrText.
   ///
   /// In ru, this message translates to:
-  /// **'Откройте Telegram на телефоне: Настройки → Устройства → Подключить устройство, и наведите камеру на код.'**
+  /// **'Откройте Telegram на телефоне: Настройки → Устройства → Подключить устройство, и наведите камеру на код.'**
   String get frQrText;
 
   /// No description provided for @frQrLabel.
   ///
   /// In ru, this message translates to:
-  /// **'QR-код для входа в Telegram'**
+  /// **'QR-код для входа в Telegram'**
   String get frQrLabel;
 
   /// No description provided for @frNoAccountTitle.
@@ -2744,7 +2744,7 @@ abstract class MnemosL10n {
   /// No description provided for @frNoAccountText.
   ///
   /// In ru, this message translates to:
-  /// **'С этим номером нет аккаунта Telegram. Зарегистрируйтесь в официальном приложении Telegram и вернитесь.'**
+  /// **'С этим номером нет аккаунта Telegram. Зарегистрируйтесь в официальном приложении Telegram и вернитесь.'**
   String get frNoAccountText;
 
   /// No description provided for @frOfficialTitle.
@@ -2756,13 +2756,13 @@ abstract class MnemosL10n {
   /// No description provided for @frOfficialText.
   ///
   /// In ru, this message translates to:
-  /// **'Telegram просит подтвердить почту. Сделайте это в официальном приложении Telegram и начните вход снова.'**
+  /// **'Telegram просит подтвердить почту. Сделайте это в официальном приложении Telegram и начните вход снова.'**
   String get frOfficialText;
 
   /// No description provided for @frCheckFailedTitle.
   ///
   /// In ru, this message translates to:
-  /// **'Нет связи с Telegram'**
+  /// **'Нет связи с Telegram'**
   String get frCheckFailedTitle;
 
   /// No description provided for @frRetry.
@@ -2780,7 +2780,7 @@ abstract class MnemosL10n {
   /// No description provided for @frRefusedText.
   ///
   /// In ru, this message translates to:
-  /// **'Эта сборка не работает с этим аккаунтом. Сеанс на устройстве удалён.'**
+  /// **'Эта сборка не работает с этим аккаунтом. Сеанс на устройстве удалён.'**
   String get frRefusedText;
 
   /// No description provided for @frBadPhone.
@@ -2810,13 +2810,13 @@ abstract class MnemosL10n {
   /// No description provided for @frPhoneBanned.
   ///
   /// In ru, this message translates to:
-  /// **'Этот номер заблокирован в Telegram.'**
+  /// **'Этот номер заблокирован в Telegram.'**
   String get frPhoneBanned;
 
   /// No description provided for @frNetwork.
   ///
   /// In ru, this message translates to:
-  /// **'Нет связи с Telegram. Проверьте сеть и повторите.'**
+  /// **'Нет связи с Telegram. Проверьте сеть и повторите.'**
   String get frNetwork;
 
   /// No description provided for @frOther.
@@ -2834,7 +2834,7 @@ abstract class MnemosL10n {
   /// No description provided for @frTtlText.
   ///
   /// In ru, this message translates to:
-  /// **'Telegram удалит аккаунт, если в него не заходить {days} дн. Вместе с аккаунтом исчезнет и хранилище.'**
+  /// **'Telegram удалит аккаунт, если в него не заходить {days} дн. Вместе с аккаунтом исчезнет и хранилище.'**
   String frTtlText(int days);
 
   /// No description provided for @frTtlLengthen.
@@ -2852,7 +2852,7 @@ abstract class MnemosL10n {
   /// No description provided for @frTwoFaOff.
   ///
   /// In ru, this message translates to:
-  /// **'Облачный пароль не включён. Советуем включить его в Telegram: Настройки → Конфиденциальность → Облачный пароль.'**
+  /// **'Облачный пароль не включён. Советуем включить его в Telegram: Настройки → Конфиденциальность → Облачный пароль.'**
   String get frTwoFaOff;
 
   /// No description provided for @frStoragesTitle.
@@ -2864,7 +2864,7 @@ abstract class MnemosL10n {
   /// No description provided for @frStoragesNone.
   ///
   /// In ru, this message translates to:
-  /// **'В аккаунте нет хранилищ Mnemos. Создадим новое.'**
+  /// **'В аккаунте нет хранилищ Mnemos. Создадим новое.'**
   String get frStoragesNone;
 
   /// No description provided for @frStorageFound.
@@ -2906,7 +2906,7 @@ abstract class MnemosL10n {
   /// No description provided for @frDeleteText.
   ///
   /// In ru, this message translates to:
-  /// **'Канал «{title}» будет удалён из Telegram. В нём нет файлов, только пояснение Mnemos.'**
+  /// **'Канал «{title}» будет удалён из Telegram. В нём нет файлов, только пояснение Mnemos.'**
   String frDeleteText(String title);
 
   /// No description provided for @frCreateNew.
@@ -2918,7 +2918,7 @@ abstract class MnemosL10n {
   /// No description provided for @frCannotCreate.
   ///
   /// In ru, this message translates to:
-  /// **'Telegram не даёт этому аккаунту создать канал. Создайте пустой приватный канал в официальном приложении Telegram и выберите его ниже.'**
+  /// **'Telegram не даёт этому аккаунту создать канал. Создайте пустой приватный канал в официальном приложении Telegram и выберите его ниже.'**
   String get frCannotCreate;
 
   /// No description provided for @frRestrictedText.
@@ -2930,13 +2930,13 @@ abstract class MnemosL10n {
   /// No description provided for @frChannelUnfit.
   ///
   /// In ru, this message translates to:
-  /// **'Канал не подходит: выключите автоудаление и запрет пересылки, дайте право публиковать, редактировать и удалять.'**
+  /// **'Канал не подходит: выключите автоудаление и запрет пересылки, дайте право публиковать, редактировать и удалять.'**
   String get frChannelUnfit;
 
   /// No description provided for @frChannelNotEmpty.
   ///
   /// In ru, this message translates to:
-  /// **'В канале уже есть сообщения. Нужен пустой канал.'**
+  /// **'В канале уже есть сообщения. Нужен пустой канал.'**
   String get frChannelNotEmpty;
 
   /// No description provided for @frChannelEmpty.
@@ -2948,7 +2948,7 @@ abstract class MnemosL10n {
   /// No description provided for @frNotOwner.
   ///
   /// In ru, this message translates to:
-  /// **'Подходит, но владелец — другой аккаунт: он сможет удалить канал.'**
+  /// **'Подходит, но владелец — другой аккаунт: он сможет удалить канал.'**
   String get frNotOwner;
 
   /// No description provided for @frUse.
@@ -3020,31 +3020,31 @@ abstract class MnemosL10n {
   /// No description provided for @frStrength0.
   ///
   /// In ru, this message translates to:
-  /// **'очень слабый'**
+  /// **'очень низкая'**
   String get frStrength0;
 
   /// No description provided for @frStrength1.
   ///
   /// In ru, this message translates to:
-  /// **'слабый'**
+  /// **'низкая'**
   String get frStrength1;
 
   /// No description provided for @frStrength2.
   ///
   /// In ru, this message translates to:
-  /// **'средний'**
+  /// **'средняя'**
   String get frStrength2;
 
   /// No description provided for @frStrength3.
   ///
   /// In ru, this message translates to:
-  /// **'хороший'**
+  /// **'хорошая'**
   String get frStrength3;
 
   /// No description provided for @frStrength4.
   ///
   /// In ru, this message translates to:
-  /// **'отличный'**
+  /// **'отличная'**
   String get frStrength4;
 
   /// No description provided for @frKeyTitle.
@@ -3056,7 +3056,7 @@ abstract class MnemosL10n {
   /// No description provided for @frKeyText.
   ///
   /// In ru, this message translates to:
-  /// **'Если забудете пароль, открыть хранилище можно только этими 24 словами. Запишите их на бумаге или сохраните в надёжном месте. Больше они показаны не будут.'**
+  /// **'Если забудете пароль, открыть хранилище можно только этими 24 словами. Запишите их на бумаге или сохраните в надёжном месте. Больше они показаны не будут.'**
   String get frKeyText;
 
   /// No description provided for @frKeyQrLabel.
@@ -3068,7 +3068,7 @@ abstract class MnemosL10n {
   /// No description provided for @frKeySave.
   ///
   /// In ru, this message translates to:
-  /// **'Сохранить в файл'**
+  /// **'Сохранить в файл'**
   String get frKeySave;
 
   /// No description provided for @frKeyCopy.
@@ -3080,13 +3080,13 @@ abstract class MnemosL10n {
   /// No description provided for @frKeyWritten.
   ///
   /// In ru, this message translates to:
-  /// **'Я записал ключ'**
+  /// **'Ключ записан'**
   String get frKeyWritten;
 
   /// No description provided for @frKeyFileHeader.
   ///
   /// In ru, this message translates to:
-  /// **'Ключ восстановления Mnemos. Храните в тайне.'**
+  /// **'Ключ восстановления Mnemos. Храните в тайне.'**
   String get frKeyFileHeader;
 
   /// No description provided for @frVerifyTitle.
@@ -3122,7 +3122,7 @@ abstract class MnemosL10n {
   /// No description provided for @frUnlockTitle.
   ///
   /// In ru, this message translates to:
-  /// **'Подключение к хранилищу'**
+  /// **'Подключение к хранилищу'**
   String get frUnlockTitle;
 
   /// No description provided for @frKeyWords.
@@ -3134,7 +3134,7 @@ abstract class MnemosL10n {
   /// No description provided for @frKeyWordsHint.
   ///
   /// In ru, this message translates to:
-  /// **'24 слова через пробел'**
+  /// **'24 слова через пробел'**
   String get frKeyWordsHint;
 
   /// No description provided for @frWrongPassword.
@@ -3164,7 +3164,7 @@ abstract class MnemosL10n {
   /// No description provided for @frBackupText.
   ///
   /// In ru, this message translates to:
-  /// **'Сохранять фото и видео с этого устройства в хранилище? Настроить папки и сеть можно будет в настройках.'**
+  /// **'Сохранять фото и видео с этого устройства в хранилище? Настроить папки и сеть можно будет в настройках.'**
   String get frBackupText;
 
   /// No description provided for @frMirrorTitle.
@@ -3176,7 +3176,7 @@ abstract class MnemosL10n {
   /// No description provided for @frMirrorText.
   ///
   /// In ru, this message translates to:
-  /// **'Зеркало — вторая копия хранилища на диске или во втором аккаунте Telegram, на случай если аккаунт пропадёт. Настроить зеркало?'**
+  /// **'Зеркало — вторая копия хранилища на диске или во втором аккаунте Telegram, на случай если аккаунт пропадёт. Настроить зеркало?'**
   String get frMirrorText;
 
   /// No description provided for @frYes.
@@ -3236,13 +3236,13 @@ abstract class MnemosL10n {
   /// No description provided for @frWelcomeRisks.
   ///
   /// In ru, this message translates to:
-  /// **'Mnemos использует Telegram API и входит в ваш аккаунт как ещё одно устройство. Telegram может ограничить или удалить аккаунт, поэтому:\n• лучше завести для Mnemos отдельный аккаунт;\n• Mnemos не должен быть единственной копией важных данных.'**
+  /// **'Mnemos использует Telegram API и входит в ваш аккаунт как ещё одно устройство. Telegram может ограничить или удалить аккаунт, поэтому:\n• лучше завести для Mnemos отдельный аккаунт;\n• Mnemos не должен быть единственной копией важных данных.'**
   String get frWelcomeRisks;
 
   /// No description provided for @frKeyFileWarning.
   ///
   /// In ru, this message translates to:
-  /// **'Если сохраните ключ в файл, перенесите его на флешку или в другое надёжное место и удалите с этого устройства.'**
+  /// **'Если сохраните ключ в файл, перенесите его на флешку или в другое надёжное место и удалите с этого устройства.'**
   String get frKeyFileWarning;
 
   /// No description provided for @frKeySaveFailed.
@@ -3266,7 +3266,7 @@ abstract class MnemosL10n {
   /// No description provided for @frKeyPrintWarning.
   ///
   /// In ru, this message translates to:
-  /// **'Если сохраните ключ в PDF, перенесите файл на флешку или в другое надёжное место и удалите с телефона.'**
+  /// **'Если сохраните ключ в PDF, перенесите файл на флешку или в другое надёжное место и удалите с телефона.'**
   String get frKeyPrintWarning;
 
   /// No description provided for @lkTitle.
@@ -3314,7 +3314,7 @@ abstract class MnemosL10n {
   /// No description provided for @lkWiped.
   ///
   /// In ru, this message translates to:
-  /// **'После неверных попыток данные на этом устройстве стёрты. Данные в Telegram целы: войдите заново с паролем хранилища.'**
+  /// **'После неверных попыток данные на этом устройстве стёрты. Данные в Telegram целы: войдите заново с паролем хранилища.'**
   String get lkWiped;
 
   /// No description provided for @lkForgot.
@@ -3332,7 +3332,7 @@ abstract class MnemosL10n {
   /// No description provided for @lkForgotText.
   ///
   /// In ru, this message translates to:
-  /// **'Введите пароль хранилища профиля «{name}». Забытый PIN или пароль будет удалён, и вы сразу сможете задать новый.'**
+  /// **'Введите пароль хранилища профиля «{name}». Забытый PIN или пароль будет удалён, и вы сразу сможете задать новый.'**
   String lkForgotText(String name);
 
   /// No description provided for @lkStoragePassword.
@@ -3350,7 +3350,7 @@ abstract class MnemosL10n {
   /// No description provided for @lkForgotUnavailable.
   ///
   /// In ru, this message translates to:
-  /// **'Профиль ещё не открыт: нужна связь с Telegram. Попробуйте чуть позже.'**
+  /// **'Профиль ещё не открыт: нужна связь с Telegram. Попробуйте чуть позже.'**
   String get lkForgotUnavailable;
 
   /// No description provided for @lkChecking.
@@ -3422,13 +3422,13 @@ abstract class MnemosL10n {
   /// No description provided for @alPinRule.
   ///
   /// In ru, this message translates to:
-  /// **'6–12 цифр'**
+  /// **'6–12 цифр'**
   String get alPinRule;
 
   /// No description provided for @alPasswordRule.
   ///
   /// In ru, this message translates to:
-  /// **'Не короче 8 символов'**
+  /// **'Не короче 8 символов'**
   String get alPasswordRule;
 
   /// No description provided for @alRepeat.
@@ -3446,7 +3446,7 @@ abstract class MnemosL10n {
   /// No description provided for @alBackgroundNote.
   ///
   /// In ru, this message translates to:
-  /// **'Замок закрывает интерфейс. Ключи остаются в системном хранилище, поэтому фоновый бэкап работает и при заблокированном приложении.'**
+  /// **'Замок закрывает интерфейс. Ключи остаются в системном хранилище, поэтому фоновый бэкап работает и при заблокированном приложении.'**
   String get alBackgroundNote;
 
   /// No description provided for @alSaving.
@@ -3464,7 +3464,7 @@ abstract class MnemosL10n {
   /// No description provided for @wpBody.
   ///
   /// In ru, this message translates to:
-  /// **'После {count} неверных попыток подряд Mnemos выйдет из Telegram и сотрёт с этого устройства базы, кэш, ключи и сессии всех профилей. Данные в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища.\n\nНа ПК это не защищает от того, кто заранее скопировал папку приложения.'**
+  /// **'После {count} неверных попыток подряд Mnemos выйдет из Telegram и сотрёт с этого устройства базы, кэш, ключи и сессии всех профилей. Данные в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища.\n\nНа ПК это не защищает от того, кто заранее скопировал папку приложения.'**
   String wpBody(int count);
 
   /// No description provided for @wpConfirm.
@@ -3500,7 +3500,7 @@ abstract class MnemosL10n {
   /// No description provided for @frProtectText.
   ///
   /// In ru, this message translates to:
-  /// **'PIN-код или пароль приложения закрывает Mnemos от того, кто возьмёт ваш разблокированный телефон или ПК. Фоновый бэкап при этом работает. Это можно сделать и позже в настройках.'**
+  /// **'PIN-код или пароль приложения закрывает Mnemos от того, кто возьмёт ваш разблокированный телефон или ПК. Фоновый бэкап при этом работает. Это можно сделать и позже в настройках.'**
   String get frProtectText;
 
   /// No description provided for @frProtectSkip.
@@ -3518,7 +3518,7 @@ abstract class MnemosL10n {
   /// No description provided for @frCodeSentTo.
   ///
   /// In ru, this message translates to:
-  /// **'Номер: {phone}. Если он неверный, закройте вход («✕») и начните заново.'**
+  /// **'Номер: {phone}. Если он неверный, закройте вход («✕») и начните заново.'**
   String frCodeSentTo(String phone);
 
   /// No description provided for @lkResetDone.
@@ -3530,7 +3530,7 @@ abstract class MnemosL10n {
   /// No description provided for @lkResetLater.
   ///
   /// In ru, this message translates to:
-  /// **'Позже, в настройках'**
+  /// **'Позже, в настройках'**
   String get lkResetLater;
 
   /// No description provided for @alBio.
@@ -3554,19 +3554,19 @@ abstract class MnemosL10n {
   /// No description provided for @alBioNone.
   ///
   /// In ru, this message translates to:
-  /// **'Добавьте отпечаток или лицо в настройках Android.'**
+  /// **'Добавьте отпечаток или лицо в настройках Android.'**
   String get alBioNone;
 
   /// No description provided for @alBioUnsupported.
   ///
   /// In ru, this message translates to:
-  /// **'На этом устройстве нет надёжной биометрии (класс 3): с более простой Mnemos ключ не защитит, поэтому её не использует.'**
+  /// **'На этом устройстве нет надёжной биометрии (класс 3): с более простой Mnemos ключ не защитит, поэтому её не использует.'**
   String get alBioUnsupported;
 
   /// No description provided for @alBioConfirm.
   ///
   /// In ru, this message translates to:
-  /// **'Введите PIN или пароль, затем приложите палец или посмотрите в камеру.'**
+  /// **'Введите PIN или пароль, затем приложите палец или посмотрите в камеру.'**
   String get alBioConfirm;
 
   /// No description provided for @alBioPrompt.
@@ -3602,7 +3602,7 @@ abstract class MnemosL10n {
   /// No description provided for @lkBioInvalidated.
   ///
   /// In ru, this message translates to:
-  /// **'Биометрия выключена: в системе изменились отпечатки или лица. Введите PIN или пароль и включите её снова в настройках.'**
+  /// **'Биометрия выключена: в системе изменились отпечатки или лица. Введите PIN или пароль и включите её снова в настройках.'**
   String get lkBioInvalidated;
 
   /// No description provided for @lkBioFailed.

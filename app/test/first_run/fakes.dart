@@ -44,8 +44,17 @@ class FakeSession implements TelegramSession {
     emit(LoginCode(delivery: CodeDelivery.sms, length: 5, phone: phone));
   }
 
+  /// The next [submitCode] is refused so.
+  LoginProblem? codeProblem;
+
   @override
-  Future<void> submitCode(String code) async => emit(const LoginReady(777));
+  Future<void> submitCode(String code) async {
+    final p = codeProblem;
+    codeProblem = null;
+    if (p != null) throw p;
+    emit(const LoginReady(777));
+  }
+
   @override
   Future<void> submitPassword(String password) async {}
   @override

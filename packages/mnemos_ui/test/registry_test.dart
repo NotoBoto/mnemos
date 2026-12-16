@@ -85,8 +85,8 @@ void main() {
     expect(d.defaultValue, 30);
     expect(d.options!.toSet(), {7, 30, 60, 90, 0});
     expect(d.labelOf(ru, 0), 'Не очищать');
-    expect(d.labelOf(ru, 30), '30 дней');
-    expect(d.labelOf(en, 7), '7 days');
+    expect(d.labelOf(ru, 30), '30\u00a0дней');
+    expect(d.labelOf(en, 7), '7\u00a0days');
   });
 
   test('conflict setting matches what the core reads (5.4)', () {

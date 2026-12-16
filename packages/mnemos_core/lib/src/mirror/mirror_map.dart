@@ -16,6 +16,7 @@ import '../crypto/primitives.dart';
 import '../format/cbor.dart';
 import '../format/part_header.dart';
 import '../sync/object_io.dart';
+import 'documents_only_channel.dart';
 
 /// Kind of a copied message (SYNC-12.2-a).
 enum MirrorKind {
@@ -234,7 +235,7 @@ Future<MirrorMapBatch?> openMapObject({
 }
 
 /// Collects the documents [uploadObject] sends.
-final class _CollectingChannel implements StorageChannel {
+final class _CollectingChannel extends DocumentsOnlyChannel {
   final List<PartFile> files = [];
 
   @override
@@ -246,52 +247,13 @@ final class _CollectingChannel implements StorageChannel {
     files.add(PartFile(fileName, bytes, caption!));
     return files.length;
   }
-
-  @override
-  Future<Uint8List> downloadDocument(int msgId) => throw UnsupportedError('');
-  @override
-  Future<void> editCaption(int msgId, String caption) =>
-      throw UnsupportedError('');
-  @override
-  Future<void> setPinned(int msgId, {required bool pinned}) =>
-      throw UnsupportedError('');
-  @override
-  Future<List<int>> pinnedMessages() => throw UnsupportedError('');
-  @override
-  Future<List<ChannelEntry?>> getMessages(List<int> ids) =>
-      throw UnsupportedError('');
-  @override
-  Future<List<ChannelEntry>> history({int afterId = 0, int limit = 100}) =>
-      throw UnsupportedError('');
-  @override
-  Future<void> deleteMessages(List<int> ids) => throw UnsupportedError('');
 }
 
 /// Serves part files by index to [downloadObject].
-final class _LoadingChannel implements StorageChannel {
+final class _LoadingChannel extends DocumentsOnlyChannel {
   _LoadingChannel(this.loads);
   final List<Future<Uint8List> Function()> loads;
 
   @override
   Future<Uint8List> downloadDocument(int msgId) => loads[msgId]();
-
-  @override
-  Future<int> sendDocument(String n, Uint8List b, {String? caption}) =>
-      throw UnsupportedError('');
-  @override
-  Future<void> editCaption(int msgId, String caption) =>
-      throw UnsupportedError('');
-  @override
-  Future<void> setPinned(int msgId, {required bool pinned}) =>
-      throw UnsupportedError('');
-  @override
-  Future<List<int>> pinnedMessages() => throw UnsupportedError('');
-  @override
-  Future<List<ChannelEntry?>> getMessages(List<int> ids) =>
-      throw UnsupportedError('');
-  @override
-  Future<List<ChannelEntry>> history({int afterId = 0, int limit = 100}) =>
-      throw UnsupportedError('');
-  @override
-  Future<void> deleteMessages(List<int> ids) => throw UnsupportedError('');
 }

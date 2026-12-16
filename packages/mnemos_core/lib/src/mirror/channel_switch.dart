@@ -24,6 +24,7 @@ import '../sync/journal_record.dart';
 import '../sync/object_io.dart';
 import '../sync/ops.dart';
 import '../sync/snapshots.dart';
+import 'documents_only_channel.dart';
 import 'mirror_map.dart';
 import 'mirror_view.dart';
 
@@ -434,7 +435,7 @@ final class ChannelSwitch {
 }
 
 /// Serves the parts of one object from the mirror by their number.
-final class _PartsByIndex implements StorageChannel {
+final class _PartsByIndex extends DocumentsOnlyChannel {
   _PartsByIndex(this.view, this.objectHex);
   final MirrorView view;
   final String objectHex;
@@ -442,24 +443,4 @@ final class _PartsByIndex implements StorageChannel {
   @override
   Future<Uint8List> downloadDocument(int msgId) =>
       view.partBytes(objectHex, msgId);
-
-  @override
-  Future<int> sendDocument(String n, Uint8List b, {String? caption}) =>
-      throw UnsupportedError('');
-  @override
-  Future<void> editCaption(int msgId, String caption) =>
-      throw UnsupportedError('');
-  @override
-  Future<void> setPinned(int msgId, {required bool pinned}) =>
-      throw UnsupportedError('');
-  @override
-  Future<List<int>> pinnedMessages() => throw UnsupportedError('');
-  @override
-  Future<List<ChannelEntry?>> getMessages(List<int> ids) =>
-      throw UnsupportedError('');
-  @override
-  Future<List<ChannelEntry>> history({int afterId = 0, int limit = 100}) =>
-      throw UnsupportedError('');
-  @override
-  Future<void> deleteMessages(List<int> ids) => throw UnsupportedError('');
 }
