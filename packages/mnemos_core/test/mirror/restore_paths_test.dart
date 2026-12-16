@@ -925,8 +925,10 @@ void main() {
         'current content, no conflict (SYNC-12.6-g)', () async {
       final (_, fs) = await before();
       await upload(a, 'late', 'Фото/версии.jpg', patternBytes(5200, 7));
+      // The version comes from another local file: the source of the
+      // final object is uploaded, not the first one.
       final v2 = patternBytes(5300, 8);
-      await upload(a, 'late', 'Фото/версии.jpg', v2);
+      await upload(a, 'late2', 'Фото/версии.jpg', v2);
       final (fresh, rp) = await switchTo(fs);
       final report = await previewRelocation(
         engine: a.engine,
@@ -935,6 +937,7 @@ void main() {
       );
       expect(report.files, hasLength(1));
       expect(report.files.single.isVersion, isFalse);
+      expect(report.files.single.assetKey, 'late2');
       final a2 = await moveA(fresh);
       expect(await a2.runTransfers(), 1);
       await rp.sync();
@@ -961,7 +964,14 @@ void main() {
           'album_id': album,
           'node_ids': [node, old],
         }),
-        KnownOp('node.set', {'node_id': node, 'starred': true}),
+        KnownOp('node.set', {
+          'node_id': node,
+          'starred': true,
+          'color': 0xff2196f3,
+          'description': 'море',
+          'hidden': true,
+          'archived': true,
+        }),
       ]);
       final (fresh, rp) = await switchTo(fs);
       final a2 = await moveA(fresh);
@@ -976,10 +986,15 @@ void main() {
       };
       expect(members, {hexOf(node), hexOf(old)});
       expect(
-        rp.engine.sql.one('SELECT starred FROM nodes WHERE node_id = ?', [
-          node,
-        ])!['starred'],
-        1,
+        rp.engine.sql
+            .one(
+              'SELECT starred, color, description, hidden, archived '
+              'FROM nodes WHERE node_id = ?',
+              [node],
+            )!
+            .values
+            .toList(),
+        [1, 0xff2196f3, 'море', 1, 1],
       );
       expect(a2.engine.stateHash(), rp.engine.stateHash());
     });
@@ -1054,6 +1069,97 @@ void main() {
       expect(await a3.runTransfers(), 1);
       expect(a3.stat('Фото/обрыв.jpg', includeTrashed: true), isNull);
       expect(await fetchTrashed(a3, 'Фото/после обрыва.jpg'), data);
+    });
+
+    test('operations never confirmed by the old channel count too: the final '
+        'state is the optimistic view (SYNC-12.6-g)', () async {
+      final (_, fs) = await before();
+      final data = patternBytes(5700, 12);
+      await upload(a, 'late', 'Фото/черновик.jpg', data);
+      channel.online = false; // queued, never sent
+      a.rename('Фото/черновик.jpg', 'чистовик.jpg');
+      a.trash('Фото/чистовик.jpg');
+      await pumpEventQueue();
+      expect(a.engine.pendingOps(), hasLength(2));
+      final (fresh, rp) = await switchTo(fs);
+      final report = await previewRelocation(
+        engine: a.engine,
+        channel: fresh,
+        sqlite: sqlite3,
+      );
+      expect(report.files.single.name, 'чистовик.jpg');
+      expect(report.files.single.after.map((o) => o.type), ['node.trash']);
+      // Back online only to read keys.bin for the new profile; A itself
+      // is closed before it could send anything.
+      channel.online = true;
+      final a2 = await moveA(fresh);
+      expect(await a2.runTransfers(), 1);
+      await rp.sync();
+      expect(rp.stat('Фото/черновик.jpg', includeTrashed: true), isNull);
+      expect(await fetchTrashed(rp, 'Фото/чистовик.jpg'), data);
+    });
+
+    test('a moved file without its local source is listed under its final '
+        'name and folder (SYNC-12.6-g)', () async {
+      final (_, fs) = await before();
+      await upload(a, 'gone', 'Фото/исходник.jpg', patternBytes(5800, 13));
+      a.mkdirs('Отобрано');
+      a.rename('Фото/исходник.jpg', 'лучший.jpg');
+      a.move('Фото/лучший.jpg', 'Отобрано');
+      await a.flush();
+      files.remove('gone');
+      final folder = a.stat('Отобрано')!.nodeId;
+      final (fresh, rp) = await switchTo(fs);
+      final listed = await a.previewChannelMove(fresh);
+      expect(listed.single.name, 'лучший.jpg');
+      expect(hexOf(listed.single.parentId!), hexOf(folder));
+      final a2 = await moveA(fresh);
+      final lost = events.whereType<ChannelMoved>().single.notMoved;
+      expect(lost.single.name, 'лучший.jpg');
+      expect(await a2.runTransfers(), 0);
+      await rp.sync();
+      expect(rp.stat('Отобрано'), isNotNull, reason: 'the folder is re-sent');
+      expect(rp.list('Отобрано'), isEmpty);
+    });
+
+    test('a node of S\': a new version then the trash ends in the trash with '
+        'the new content; a new version then purge uploads nothing '
+        '(SYNC-12.6-g)', () async {
+      final (_, fs) = await before();
+      final v2 = patternBytes(5900, 14);
+      await upload(a, 'doc2', 'Документы/отчёт.txt', v2);
+      a.trash('Документы/отчёт.txt');
+      await a.flush();
+      final (fresh, rp) = await switchTo(fs);
+      final report = await previewRelocation(
+        engine: a.engine,
+        channel: fresh,
+        sqlite: sqlite3,
+      );
+      expect(report.files.single.isVersion, isTrue);
+      expect(report.files.single.after.map((o) => o.type), ['node.trash']);
+      final a2 = await moveA(fresh);
+      expect(await a2.runTransfers(), 1);
+      await rp.sync();
+      expect(await fetchTrashed(rp, 'Документы/отчёт.txt'), v2);
+      expect(rp.engine.sql.select('SELECT 1 FROM conflicts'), isEmpty);
+    });
+
+    test('a node of S\' with a new version, then purged: nothing is uploaded '
+        'and the purge reaches the new channel (SYNC-12.6-g)', () async {
+      final (_, fs) = await before();
+      await upload(a, 'doc2', 'Документы/отчёт.txt', patternBytes(6000, 15));
+      a.trash('Документы/отчёт.txt');
+      await a.flush();
+      a.purge('Документы/отчёт.txt');
+      await a.flush();
+      final (fresh, rp) = await switchTo(fs);
+      expect(rp.stat('Документы/отчёт.txt'), isNotNull);
+      final a2 = await moveA(fresh);
+      expect(events.whereType<ChannelMoved>().single.notMoved, isEmpty);
+      expect(await a2.runTransfers(), 0);
+      await rp.sync();
+      expect(rp.stat('Документы/отчёт.txt', includeTrashed: true), isNull);
     });
 
     test('a channel without a newer epoch is not a new home: the preview '

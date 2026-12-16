@@ -281,11 +281,7 @@ Future<RelocationReport> relocate({
       files: [
         for (final f in files)
           f._withAsset(
-            sql.one(
-                  'SELECT asset_key FROM local_assets WHERE node_id = ?',
-                  [f.nodeId],
-                )?['asset_key']
-                as String?,
+            _assetOf(sql, f.nodeId, finalStates[hexOf(f.nodeId)]?.cid),
           ),
       ],
     );
@@ -341,7 +337,25 @@ void _collectIds(Object? v, Set<String> out) {
   }
 }
 
-/// Fields that name one node (SYNC-12.6-g).
+/// The local source of [node]: the one whose `cid` is that of the node's
+/// current object, else the one registered last (a node may have several,
+/// one per uploaded version).
+String? _assetOf(Sql sql, Uint8List node, Uint8List? cid) {
+  final rows = sql.select(
+    'SELECT asset_key, cid FROM local_assets WHERE node_id = ? '
+    'ORDER BY rowid DESC',
+    [node],
+  );
+  for (final r in rows) {
+    final c = r['cid'] as Uint8List?;
+    if (cid != null && c != null && bytesEqual(c, cid)) {
+      return r['asset_key']! as String;
+    }
+  }
+  return rows.isEmpty ? null : rows.first['asset_key']! as String;
+}
+
+/// Operations whose `node_id` names one node (SYNC-12.6-g).
 const Set<String> _nodeOps = {
   'node.rename',
   'node.move',
@@ -375,13 +389,21 @@ KnownOp? _withoutNodes(KnownOp o, Set<String> moved) {
 
 /// The final local state of a node before the move (SYNC-12.6-g).
 final class _FinalState {
-  _FinalState(this.row, this.albums);
+  _FinalState(this.row, this.albums, this.cid);
   final Map<String, Object?> row;
   final List<Uint8List> albums;
+
+  /// `cid` of the node's current object: which local source holds it.
+  final Uint8List? cid;
 
   static _FinalState? read(Sql q, Uint8List node) {
     final r = q.one('SELECT * FROM nodes WHERE node_id = ?', [node]);
     if (r == null) return null;
+    final object = r['object_id'] as Uint8List?;
+    final cid = object == null
+        ? null
+        : q.one('SELECT cid FROM objects WHERE object_id = ?', [object])?['cid']
+              as Uint8List?;
     return _FinalState(r, [
       for (final a in q.select(
         'SELECT i.album_id FROM album_items i JOIN albums a '
@@ -390,7 +412,7 @@ final class _FinalState {
         [node],
       ))
         a['album_id']! as Uint8List,
-    ]);
+    ], cid);
   }
 
   bool get purged => row['purged'] != 0;
