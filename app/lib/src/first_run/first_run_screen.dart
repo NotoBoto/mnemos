@@ -1263,11 +1263,36 @@ class _PasswordState extends ConsumerState<_Password> {
   final _b = TextEditingController();
   bool _show = false;
 
+  /// The phrase put in the fields (requirements 4: a generated phrase of
+  /// English words is offered by default; one's own password can replace
+  /// it).
+  String? _phrase;
+
   @override
   void initState() {
     super.initState();
-    _a.addListener(() => setState(() {}));
+    _a.addListener(() {
+      // Typing one's own password: the phrase leaves the second field too,
+      // so it is typed again, not left different.
+      final p = _phrase;
+      if (p != null && _a.text != p && _b.text == p) _b.clear();
+      setState(() {});
+    });
     _b.addListener(() => setState(() {}));
+    unawaited(_suggest(onlyIfEmpty: true));
+  }
+
+  Future<void> _suggest({bool onlyIfEmpty = false}) async {
+    final crypto = await ref.read(firstRunCryptoProvider.future);
+    if (!mounted) return;
+    if (onlyIfEmpty && (_a.text.isNotEmpty || _b.text.isNotEmpty)) return;
+    final p = generatePassphrase(crypto.random);
+    setState(() {
+      _phrase = p;
+      _a.text = p;
+      _b.text = p;
+      _show = true;
+    });
   }
 
   @override
@@ -1291,71 +1316,72 @@ class _PasswordState extends ConsumerState<_Password> {
       l.frStrength3,
       l.frStrength4,
     ];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _title(context, l.frPasswordTitle),
-        Text(l.frPasswordText(minPasswordLength)),
-        const SizedBox(height: 16),
-        TextField(
-          key: const ValueKey('fr-pw'),
-          controller: _a,
-          obscureText: !_show,
-          autofillHints: const [AutofillHints.newPassword],
-          decoration: InputDecoration(
-            labelText: l.frPassword,
-            suffixIcon: IconButton(
-              tooltip: _show ? l.frHide : l.frShow,
-              icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
-              onPressed: () => setState(() => _show = !_show),
+    // One group: a password manager sees the new password and its repeat.
+    return AutofillGroup(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _title(context, l.frPasswordTitle),
+          Text(l.frPasswordText(minPasswordLength)),
+          const SizedBox(height: 16),
+          TextField(
+            key: const ValueKey('fr-pw'),
+            controller: _a,
+            obscureText: !_show,
+            autofillHints: const [AutofillHints.newPassword],
+            decoration: InputDecoration(
+              labelText: l.frPassword,
+              suffixIcon: IconButton(
+                tooltip: _show ? l.frHide : l.frShow,
+                icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
+                onPressed: () => setState(() => _show = !_show),
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 8),
-        Semantics(
-          label: l.frStrength(labels[score]),
-          child: LinearProgressIndicator(
-            value: text.isEmpty ? 0 : (score + 1) / 5,
+          const SizedBox(height: 8),
+          Semantics(
+            label: l.frStrength(labels[score]),
+            child: LinearProgressIndicator(
+              value: text.isEmpty ? 0 : (score + 1) / 5,
+            ),
           ),
-        ),
-        Text(l.frStrength(labels[score])),
-        TextField(
-          key: const ValueKey('fr-pw2'),
-          controller: _b,
-          obscureText: !_show,
-          decoration: InputDecoration(
-            labelText: l.frPasswordAgain,
-            errorText: _b.text.isNotEmpty && !same ? l.frPasswordsDiffer : null,
+          Text(l.frStrength(labels[score])),
+          TextField(
+            key: const ValueKey('fr-pw2'),
+            controller: _b,
+            obscureText: !_show,
+            autofillHints: const [AutofillHints.newPassword],
+            decoration: InputDecoration(
+              labelText: l.frPasswordAgain,
+              errorText: _b.text.isNotEmpty && !same
+                  ? l.frPasswordsDiffer
+                  : null,
+            ),
           ),
-        ),
-        Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: TextButton(
-            key: const ValueKey('fr-suggest'),
-            onPressed: () async {
-              final crypto = await ref.read(firstRunCryptoProvider.future);
-              final p = generatePassphrase(crypto.random);
-              setState(() {
-                _a.text = p;
-                _b.text = p;
-                _show = true;
-              });
-            },
-            child: Text(l.frSuggest),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              key: const ValueKey('fr-suggest'),
+              onPressed: _suggest,
+              child: Text(l.frSuggest),
+            ),
           ),
-        ),
-        _next(
-          l.frNext,
-          long && same
-              ? () {
-                  final bytes = Uint8List.fromList(utf8.encode(_a.text));
-                  _a.clear();
-                  _b.clear();
-                  widget.w.setPassword(bytes);
-                }
-              : null,
-        ),
-      ],
+          _next(
+            l.frNext,
+            long && same
+                ? () {
+                    final bytes = Uint8List.fromList(utf8.encode(_a.text));
+                    // A password manager may keep the new password now.
+                    TextInput.finishAutofillContext();
+                    _phrase = null;
+                    _a.clear();
+                    _b.clear();
+                    widget.w.setPassword(bytes);
+                  }
+                : null,
+          ),
+        ],
+      ),
     );
   }
 }

@@ -239,10 +239,34 @@ void main() {
     // Passwords are not kept out of captures; the key is (8.5).
     expect(SecureWindow.instance.held, isFalse);
 
-    await type(const ValueKey('fr-pw'), 'short');
-    await type(const ValueKey('fr-pw2'), 'short');
+    // A generated phrase of English words is there by default (plan 3b,
+    // requirements 4), shown, in both fields.
+    String text(String k) =>
+        tester.widget<TextField>(find.byKey(ValueKey(k))).controller!.text;
     FilledButton next() =>
         tester.widget<FilledButton>(find.byKey(const ValueKey('fr-next')));
+    await waitFor(find.byKey(const ValueKey('fr-pw')));
+    for (var i = 0; i < 100 && text('fr-pw').isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pump();
+    }
+    await tester.pump();
+    expect(text('fr-pw'), isNotEmpty, reason: 'the phrase is filled in');
+    final phrase = text('fr-pw');
+    expect(phrase.split(' ').length, inInclusiveRange(5, 6));
+    expect(RegExp(r'^[a-z ]+$').hasMatch(phrase), isTrue);
+    expect(text('fr-pw2'), phrase);
+    expect(
+      tester.widget<TextField>(find.byKey(const ValueKey('fr-pw'))).obscureText,
+      isFalse,
+    );
+    expect(next().onPressed, isNotNull);
+    // One's own password: the phrase leaves the second field as well.
+    await type(const ValueKey('fr-pw'), 'short');
+    expect(text('fr-pw2'), isEmpty);
+    await type(const ValueKey('fr-pw2'), 'short');
     expect(next().onPressed, isNull, reason: 'under 12 characters');
     await tap(const ValueKey('fr-suggest'));
     expect(next().onPressed, isNotNull);
