@@ -685,4 +685,7 @@ final class _LockReadFails implements KeyVault {
 
   @override
   Future<void> deletePrefix(String prefix) => _inner.deletePrefix(prefix);
+
+  @override
+  Future<List<String>> names() => _inner.names();
 }

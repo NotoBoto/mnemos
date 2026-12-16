@@ -348,6 +348,151 @@ void main() {
     expect(() => lock.setSecret(LockKind.pin, _b('135790')), throwsStateError);
   });
 
+  test('B1: a wipe cut by a killed process is finished at the next start '
+      'before any try; the right PIN no longer opens', () async {
+    // The first run: the wipe hangs (the process is killed in the logout).
+    final hung = Completer<void>();
+    final a = make(wipeOn: true, wipe: () => hung.future);
+    await a.load();
+    await a.setSecret(LockKind.pin, _b('246810'));
+    expect(await a.armWipe(_b('246810'), 5), isTrue);
+    a.lock();
+    for (var i = 0; i < 4; i++) {
+      clock.now += const Duration(hours: 2);
+      await a.unlock(_b('111111'));
+    }
+    clock.now += const Duration(hours: 2);
+    unawaited(a.unlock(_b('111111')));
+    await pumpEventQueue();
+    expect(a.wipePending, isTrue);
+    // Already gone: what opens the lock; still there: the mark and the
+    // count.
+    expect(vault.values.containsKey(AppLock.wipingName), isTrue);
+    expect(vault.values.containsKey(AppLock.hashName), isFalse);
+    expect(vault.values.containsKey(AppLock.kindName), isFalse);
+    // A try meanwhile is not checked.
+    final calls = hasher.calls;
+    expect(await a.unlock(_b('246810')), isA<WrongSecret>());
+    expect(hasher.calls, calls);
+
+    // Restart: load finishes the wipe first.
+    var wiped = 0;
+    final b = make(wipeOn: true, wipe: () async => wiped++);
+    await b.load();
+    expect(wiped, 1);
+    expect(b.wiped, isTrue, reason: 'the user is told');
+    expect(b.wipePending, isFalse);
+    expect(b.locked, isFalse);
+    expect(b.enabled, isFalse);
+    expect(vault.values, isEmpty);
+  });
+
+  test('B1: a wipe that fails leaves the mark: the lock stays closed, takes '
+      'no try, and the next start tries again', () async {
+    vault.values[AppLock.wipingName] = Uint8List.fromList([1]);
+    vault.values[AppLock.failuresName] = Uint8List(8);
+    final a = make(wipeOn: true, wipe: () async => throw StateError('x'));
+    await expectLater(a.load(), throwsStateError);
+    expect(a.locked, isTrue);
+    expect(a.wipePending, isTrue);
+    expect(vault.values.containsKey(AppLock.wipingName), isTrue);
+    await expectLater(
+      a.unlockByStoragePassword(() async => true),
+      throwsStateError,
+    );
+    expect(a.locked, isTrue);
+    var wiped = 0;
+    final b = make(wipeOn: true, wipe: () async => wiped++);
+    await b.load();
+    expect(wiped, 1);
+    expect(vault.values, isEmpty);
+  });
+
+  test('B1: the pause a try earns is stored before the check', () async {
+    final a = make();
+    await a.load();
+    await a.setSecret(LockKind.pin, _b('246810'));
+    a.lock();
+    for (var i = 0; i < 4; i++) {
+      await a.unlock(_b('111111'));
+    }
+    expect(vault.values.containsKey(AppLock.pauseName), isFalse);
+    final slow = _BlockingHasher(hasher);
+    final b = AppLock(
+      vault: vault,
+      hasher: slow,
+      random: (n) => Uint8List(n),
+      stopwatch: clock.make,
+    );
+    await b.load();
+    final pending = b.unlock(_b('111111'));
+    await slow.started.future;
+    // Killed here: the next start waits 30 s.
+    final c = make();
+    await c.load();
+    expect(c.failures, 5);
+    expect(c.remainingPause, const Duration(seconds: 30));
+    slow.release();
+    expect(await pending, isA<WrongSecret>());
+    // A right one removes it.
+    clock.now += const Duration(seconds: 30);
+    final d = make();
+    await d.load();
+    clock.now += const Duration(seconds: 30);
+    expect(await d.unlock(_b('246810')), isA<Unlocked>());
+    expect(vault.values.containsKey(AppLock.pauseName), isFalse);
+  });
+
+  test('V1: tries made while one is checked are turned away uncounted, '
+      'also right after a pause', () async {
+    final a = make();
+    await a.load();
+    await a.setSecret(LockKind.pin, _b('246810'));
+    a.lock();
+    for (var i = 0; i < 5; i++) {
+      await a.unlock(_b('111111'));
+    }
+    expect(a.failures, 5);
+    clock.now += const Duration(seconds: 30);
+    final slow = _CountingGate(hasher);
+    final b = AppLock(
+      vault: vault,
+      hasher: slow,
+      random: (n) => Uint8List(n),
+      stopwatch: clock.make,
+    );
+    await b.load();
+    clock.now += const Duration(seconds: 30);
+    // Three quick tries in a row (a USB keyboard), not awaited.
+    final first = b.unlock(_b('111111'));
+    final second = b.unlock(_b('222222'));
+    final third = b.unlock(_b('333333'));
+    expect(await second, isA<WrongSecret>());
+    expect(await third, isA<WrongSecret>());
+    await pumpEventQueue();
+    expect(slow.calls, 1, reason: 'one check at a time');
+    slow.release();
+    expect(await first, isA<WrongSecret>());
+    expect(b.failures, 6);
+    expect(b.remainingPause, const Duration(minutes: 1));
+    // The same for «Забыли PIN?».
+    clock.now += const Duration(minutes: 1);
+    final gate = Completer<bool>();
+    var checks = 0;
+    final x = b.unlockByStoragePassword(() {
+      checks++;
+      return gate.future;
+    });
+    final y = b.unlockByStoragePassword(() async {
+      checks++;
+      return true;
+    });
+    expect(await y, isA<WrongSecret>());
+    gate.complete(false);
+    expect(await x, isA<WrongSecret>());
+    expect(checks, 1);
+  });
+
   test('Argon2id 64 MiB / 3 runs in another isolate and gives the same '
       'hash for the same secret and salt', () async {
     final crypto = CryptoPrimitives(await SodiumSumoInit.init());
@@ -539,5 +684,22 @@ abstract final class AppLockTestPeek {
   static int failures(MemoryKeyVault v) {
     final b = v.values[AppLock.failuresName];
     return b == null ? 0 : b.buffer.asByteData().getInt64(0);
+  }
+}
+
+/// Holds every hash until [release]; counts the calls.
+final class _CountingGate implements LockHasher {
+  _CountingGate(this.inner);
+  final LockHasher inner;
+  int calls = 0;
+  final _gate = Completer<void>();
+  void release() => _gate.complete();
+
+  @override
+  Future<Uint8List> hash(Uint8List secret, Uint8List salt) async {
+    calls++;
+    final copy = Uint8List.fromList(secret);
+    await _gate.future;
+    return inner.hash(copy, salt);
   }
 }

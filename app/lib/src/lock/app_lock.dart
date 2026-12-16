@@ -139,6 +139,11 @@ final class AppLock extends ChangeNotifier {
   /// wiping on.
   static const wipeName = 'lock.wipe_armed';
 
+  /// Written before a wipe starts and deleted last, after it finished
+  /// (stage 3 review, B1): a wipe cut by a killed process is finished by
+  /// the next [load], and no try is taken meanwhile.
+  static const wipingName = 'lock.wiping';
+
   /// Biometrics (Android): the encrypted bio secret and its hash
   /// (CRYPTO_SPEC.md 10). The secret itself is never stored.
   static const bioIvName = 'lock.bio_iv';
@@ -156,7 +161,13 @@ final class AppLock extends ChangeNotifier {
     pauseName,
     wipeName,
     ..._bioNames,
+    // Last: deleted only once everything else is gone.
+    wipingName,
   ];
+
+  /// What opens the lock: gone before the wipe's slow work starts, so a
+  /// right PIN typed after a killed wipe opens nothing.
+  static const _secretNames = [kindName, saltName, hashName, ..._bioNames];
 
   final KeyVault vault;
   final LockHasher hasher;
@@ -183,6 +194,7 @@ final class AppLock extends ChangeNotifier {
   int? _armedLimit;
   bool _loaded = false;
   bool _checking = false;
+  bool _wipePending = false;
   Stopwatch? _awayClock;
   DateTime? _awayWall;
 
@@ -251,8 +263,20 @@ final class AppLock extends ChangeNotifier {
     return left.isNegative ? Duration.zero : left;
   }
 
-  /// Reads the state; a set lock starts locked.
+  /// A wipe was started and is not finished: the lock takes no try.
+  bool get wipePending => _wipePending;
+
+  /// Reads the state; a set lock starts locked. A wipe that a killed
+  /// process left unfinished is finished here, before any try is taken
+  /// (B1); if it fails, this throws and the lock stays closed.
   Future<void> load() async {
+    if (await vault.read(wipingName) != null) {
+      _wipePending = true;
+      _locked = true;
+      _loaded = true;
+      await _finishWipe();
+      return;
+    }
     final k = await vault.read(kindName);
     _kind = k == null || k.isEmpty || k.first >= LockKind.values.length
         ? null
@@ -331,7 +355,7 @@ final class AppLock extends ChangeNotifier {
   Future<UnlockResult> unlockByBio(BioTexts texts) async {
     final b = bio;
     if (!_locked) return const Unlocked();
-    if (b == null || !bioEnabled || _checking || _bioPending) {
+    if (b == null || !bioEnabled || _checking || _bioPending || _wipePending) {
       throw const BioFailure(BioFailureKind.unavailable);
     }
     final iv = await vault.read(bioIvName);
@@ -455,6 +479,7 @@ final class AppLock extends ChangeNotifier {
   Future<UnlockResult> unlockByStoragePassword(
     Future<bool> Function() check,
   ) async {
+    if (_wipePending) return _finishWipe();
     if (_kind == null || !_locked) return const Unlocked();
     return _counted(check, () async {
       // The forgotten PIN goes with the lock; a new one is offered.
@@ -485,22 +510,22 @@ final class AppLock extends ChangeNotifier {
     Future<bool> Function() check,
     Future<void> Function() onOk,
   ) async {
+    // Busy is set before the first await (stage 3 review, V1): a second call
+    // made meanwhile is turned away, never checked alongside.
     if (_checking) return WrongSecret(_failures);
+    if (_wipePending) return _finishWipe();
     final left = remainingPause;
     if (left > Duration.zero) return WaitBeforeTry(left);
-    await _forgetPause();
     _checking = true;
     notifyListeners();
     try {
-      _failures++;
-      await vault.write(failuresName, _bytes(_failures));
+      await _countTry();
       final bool ok;
       try {
         ok = await check();
       } on Object {
         // Not checked (no network): the try is not held against the user.
-        _failures--;
-        await vault.write(failuresName, _bytes(_failures));
+        await _uncountTry();
         rethrow;
       }
       if (!ok) return await _wrong();
@@ -513,11 +538,27 @@ final class AppLock extends ChangeNotifier {
     }
   }
 
-  Future<void> _forgetPause() async {
-    if (_pauseClock == null) return;
-    // The pause is over: forget it (the count stays).
+  /// Counts a try before it is checked, with the pause it earns if it is
+  /// wrong (B1): a process killed during the check, or during the wipe it
+  /// starts, comes back with both.
+  Future<void> _countTry() async {
+    // The last pause is over (the count stays).
     _pauseClock = null;
     _pause = Duration.zero;
+    _failures++;
+    await vault.write(failuresName, _bytes(_failures));
+    final pause = pauseAfter(_failures);
+    if (pause > Duration.zero) {
+      await vault.write(pauseName, _bytes(pause.inMilliseconds));
+    } else {
+      await vault.delete(pauseName);
+    }
+  }
+
+  /// The try was not checked after all (no network).
+  Future<void> _uncountTry() async {
+    _failures--;
+    await vault.write(failuresName, _bytes(_failures));
     await vault.delete(pauseName);
   }
 
@@ -525,16 +566,29 @@ final class AppLock extends ChangeNotifier {
   /// counted and stored BEFORE the hash is checked, so stopping the app in
   /// the middle of a check does not avoid the count.
   Future<UnlockResult> unlock(Uint8List secret) async {
+    // Everything up to `_checking = true` is synchronous (V1): a second
+    // call made while this one awaits is turned away, uncounted.
+    if (_checking) {
+      secret.fillRange(0, secret.length, 0);
+      return WrongSecret(_failures);
+    }
+    if (_wipePending) {
+      secret.fillRange(0, secret.length, 0);
+      return _finishWipe();
+    }
+    if (_kind == null) {
+      secret.fillRange(0, secret.length, 0);
+      return const Unlocked();
+    }
+    final left = remainingPause;
+    if (left > Duration.zero) {
+      secret.fillRange(0, secret.length, 0);
+      return WaitBeforeTry(left);
+    }
+    _checking = true;
+    notifyListeners();
     try {
-      if (_kind == null) return const Unlocked();
-      if (_checking) return WrongSecret(_failures);
-      final left = remainingPause;
-      if (left > Duration.zero) return WaitBeforeTry(left);
-      await _forgetPause();
-      _checking = true;
-      notifyListeners();
-      _failures++;
-      await vault.write(failuresName, _bytes(_failures));
+      await _countTry();
       final salt = await vault.read(saltName);
       final stored = await vault.read(hashName);
       if (salt == null || stored == null) {
@@ -560,12 +614,40 @@ final class AppLock extends ChangeNotifier {
   Future<UnlockResult> _wrong() async {
     final limit = _wipeLimit;
     if (limit != null && _failures >= limit && wipe != null) {
-      await wipe!();
-      for (final n in _names) {
+      return _finishWipe();
+    }
+    // Stored before the check (_countTry); started now.
+    final pause = pauseAfter(_failures);
+    if (pause > Duration.zero) {
+      _pause = pause;
+      _pauseClock = _stopwatch()..start();
+    }
+    return WrongSecret(_failures);
+  }
+
+  /// Wipes the local data (B1): the mark first, then what opens the lock,
+  /// then the slow wipe, the mark last. Throws if the wipe did not finish:
+  /// the mark stays, the lock stays closed and takes no try, and the next
+  /// call (or start) goes on with it.
+  Future<UnlockResult> _finishWipe() async {
+    final w = wipe;
+    _wipePending = true;
+    _locked = true;
+    final wasChecking = _checking;
+    _checking = true;
+    notifyListeners();
+    try {
+      await vault.write(wipingName, Uint8List.fromList([1]));
+      for (final n in _secretNames) {
         await vault.delete(n);
       }
       _bioEnabled = false;
       await _forgetBioKey();
+      if (w != null) await w();
+      for (final n in _names) {
+        await vault.delete(n);
+      }
+      _wipePending = false;
       _armedLimit = null;
       _wiped = true;
       _kind = null;
@@ -574,14 +656,10 @@ final class AppLock extends ChangeNotifier {
       _pauseClock = null;
       _locked = false;
       return const DataWiped();
+    } finally {
+      if (!wasChecking) _checking = false;
+      notifyListeners();
     }
-    final pause = pauseAfter(_failures);
-    if (pause > Duration.zero) {
-      await vault.write(pauseName, _bytes(pause.inMilliseconds));
-      _pause = pause;
-      _pauseClock = _stopwatch()..start();
-    }
-    return WrongSecret(_failures);
   }
 
   Future<void> _resetFailures() async {

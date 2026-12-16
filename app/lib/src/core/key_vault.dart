@@ -16,6 +16,11 @@ abstract interface class KeyVault {
 
   /// Every name that starts with [prefix] (a profile's keys).
   Future<void> deletePrefix(String prefix);
+
+  /// Every name in the store (the wipe looks for keys of profiles that
+  /// `profiles.json` does not list). May throw when the store cannot be
+  /// listed; callers then fall back to the names they know.
+  Future<List<String>> names();
 }
 
 /// For tests and for the strict mode's «nothing on disk» checks.
@@ -38,6 +43,9 @@ final class MemoryKeyVault implements KeyVault {
   @override
   Future<void> deletePrefix(String prefix) async =>
       values.removeWhere((k, _) => k.startsWith(prefix));
+
+  @override
+  Future<List<String>> names() async => values.keys.toList();
 }
 
 /// `flutter_secure_storage`: Android Keystore, iOS/macOS Keychain, Windows
@@ -81,4 +89,7 @@ final class SecureKeyVault implements KeyVault {
       if (k.startsWith(prefix)) await _s.delete(key: k);
     }
   }
+
+  @override
+  Future<List<String>> names() async => (await _s.readAll()).keys.toList();
 }

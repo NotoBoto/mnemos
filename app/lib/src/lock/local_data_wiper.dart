@@ -1,14 +1,17 @@
 // «Стереть локальные данные после N неверных попыток» (requirements 8.5;
 // off by default). The most dangerous action of the app, so its reach is
 // narrow and checked:
-// - only the folders of the profiles in `profiles.json`, each by its exact
-//   path `<app data>/profiles/<id>` with an id of the app's own form
-//   (`p-` and 8 hex digits); never a mask, a parent folder or a link's
-//   target, never anything outside the app's data folder;
-// - the profiles' keys in the system key store;
-// - first, a logout from Telegram of every profile (its data in Telegram
-//   stay: the user gets them back by logging in with the storage
+// - only profile folders `<app data>/profiles/<id>` with an id of the
+//   app's own form (`p-` and 8 hex digits): those in `profiles.json` and
+//   those found in the folder (stage 3 review, V2: an unreadable list or a
+//   half-made profile must not survive); never a mask, a parent folder or a
+//   link's target, never anything outside the app's data folder;
+// - the profiles' keys in the system key store: every `mnemos.*` name;
+// - a logout from Telegram of every profile in between (its data in
+//   Telegram stay: the user gets them back by logging in with the storage
 //   password).
+// Order (B1): keys but TDLib's → close → logout → TDLib keys → folders →
+// an empty list; «стёрто» only when no `mnemos.*` key is left.
 
 import 'dart:async';
 import 'dart:io';
@@ -16,6 +19,15 @@ import 'dart:io';
 import '../core/profile_keys.dart';
 import '../core/profiles.dart';
 import '../first_run/first_run.dart' show FirstRun;
+
+/// The wipe did not finish: keys are left in the store or the list could
+/// not be written. The caller keeps its «wiping» mark and tries again.
+final class WipeIncomplete implements Exception {
+  const WipeIncomplete(this.what);
+  final String what;
+  @override
+  String toString() => 'WipeIncomplete: $what';
+}
 
 final class LocalDataWiper {
   LocalDataWiper({
@@ -35,10 +47,10 @@ final class LocalDataWiper {
   /// Closes the open profiles (their databases and TDLib clients).
   final Future<void> Function() closeAll;
 
-  /// Logs the profile out of Telegram, its folder being [dir] (checked by
+  /// Logs profile [id] out of Telegram, its folder being [dir] (checked by
   /// [profileDir]); errors and timeouts are ignored (the local data are
   /// wiped anyway).
-  final Future<void> Function(ProfileRecord p, String dir) logOut;
+  final Future<void> Function(String id, String dir) logOut;
   final Duration logOutTimeout;
 
   static final _id = RegExp(r'^p-[0-9a-f]{8}$');
@@ -79,44 +91,148 @@ final class LocalDataWiper {
     return Platform.isWindows ? t.toLowerCase() : t;
   }
 
+  /// The prefix of every profile key (`ProfileKeyStore.prefix`).
+  static const _keyPrefix = 'mnemos.';
+
   Future<void> wipe() async {
-    ProfileList list;
+    final ids = <String>{};
     try {
-      list = await profiles.read();
+      ids.addAll((await profiles.read()).profiles.map((p) => p.id));
     } on Object {
-      list = ProfileList.empty;
+      // Unreadable: the folders and the store still name them.
     }
+    ids.addAll(_foundFolders());
+    ids.addAll(await _foundInStore());
+    // Only ids of the app's form: a planted one is never followed.
+    ids.retainWhere(_id.hasMatch);
+
+    // The keys first, but TDLib's: what is left cannot be read, and a
+    // profile opening meanwhile fails for want of its key.
+    await _deleteKeys(ids, tdlib: false);
     try {
       await closeAll();
     } on Object {
       // Wiping anyway.
     }
-    for (final p in list.profiles) {
-      final dir = profileDir(p.id);
+    for (final id in ids) {
+      final dir = profileDir(id);
       if (dir == null) continue;
       try {
-        await logOut(p, dir).timeout(logOutTimeout);
+        await logOut(id, dir).timeout(logOutTimeout);
       } on Object {
         // Offline or refused: the data are wiped anyway.
       }
     }
-    // Each profile on its own: one failure does not stop the others. The
-    // keys go first: without them, what is left cannot be read.
-    for (final p in list.profiles) {
+    await _deleteKeys(ids, tdlib: true);
+    // Each profile on its own: one failure does not stop the others.
+    for (final id in ids) {
       try {
-        await keys.deleteAll(p.id);
-      } on Object {
-        // The folder still goes.
-      }
-      try {
-        await _deleteFolder(p.id);
+        await _deleteFolder(id);
       } on Object {
         // A file still open (Windows): the folder is marked unfinished, so
         // the next first run removes it (`cleanupOrphans`).
-        _markUnfinished(p.id);
+        _markUnfinished(id);
       }
     }
-    await profiles.write(ProfileList.empty);
+    try {
+      await profiles.write(ProfileList.empty);
+    } on Object catch (e) {
+      throw WipeIncomplete('profiles.json: ${e.runtimeType}');
+    }
+    // «Стёрто» only when it is so (V2).
+    final List<String> left;
+    try {
+      left = (await keys.vault.names())
+          .where((n) => n.startsWith(_keyPrefix))
+          .toList();
+    } on Object {
+      // Not listable: the known names were deleted one by one above.
+      return;
+    }
+    if (left.isNotEmpty) throw WipeIncomplete('${left.length} keys left');
+  }
+
+  /// Ids of the app's form among the folders in `<data>/profiles`.
+  Iterable<String> _foundFolders() {
+    final root = Directory('$supportDir${Platform.pathSeparator}profiles')
+        .absolute
+        .path;
+    if (FileSystemEntity.typeSync(root, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return const [];
+    }
+    try {
+      return [
+        for (final e in Directory(root).listSync(followLinks: false))
+          if (_id.hasMatch(e.uri.pathSegments.lastWhere((x) => x.isNotEmpty)))
+            e.uri.pathSegments.lastWhere((x) => x.isNotEmpty),
+      ];
+    } on FileSystemException {
+      return const [];
+    }
+  }
+
+  /// Ids named by `mnemos.<id>.*` keys in the store.
+  Future<Iterable<String>> _foundInStore() async {
+    try {
+      final found = <String>{};
+      for (final n in await keys.vault.names()) {
+        if (!n.startsWith(_keyPrefix)) continue;
+        final rest = n.substring(_keyPrefix.length);
+        final dot = rest.indexOf('.');
+        if (dot > 0) found.add(rest.substring(0, dot));
+      }
+      return found;
+    } on Object {
+      return const [];
+    }
+  }
+
+  /// Deletes the keys of [ids] and any other `mnemos.*` key: TDLib's only
+  /// when [tdlib], all others only when not. Errors are left for the final
+  /// check, which tells whether anything stayed.
+  Future<void> _deleteKeys(Set<String> ids, {required bool tdlib}) async {
+    bool isTdlib(String n) => n.endsWith('.tdlib');
+    List<String>? all;
+    try {
+      all = await keys.vault.names();
+    } on Object {
+      all = null;
+    }
+    final names = all == null
+        ? [for (final id in ids) ...await _knownNames(id)]
+        : all.where((n) => n.startsWith(_keyPrefix)).toList();
+    for (final n in names) {
+      if (isTdlib(n) != tdlib) continue;
+      try {
+        await keys.vault.delete(n);
+      } on Object {
+        // Left for the final check.
+      }
+    }
+  }
+
+  /// The names a profile may hold (CRYPTO-10-a; profile_keys.dart,
+  /// profile_lock.dart), for a store that cannot be listed.
+  Future<List<String>> _knownNames(String id) async {
+    final p = ProfileKeyStore.prefix(id);
+    var current = 0;
+    try {
+      final cur = await keys.vault.read('${p}mk.current');
+      if (cur != null) current = int.tryParse(String.fromCharCodes(cur)) ?? 0;
+    } on Object {
+      // Guessed generously below.
+    }
+    return [
+      for (var v = 1; v <= current + 16; v++) '${p}mk.$v',
+      '${p}mk.current',
+      '${p}db',
+      '${p}cache',
+      '${p}tdlib',
+      '${p}lock.kind',
+      '${p}lock.salt',
+      '${p}lock.hash',
+    ];
   }
 
   void _markUnfinished(String id) {
