@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -29,7 +31,7 @@ Future<void> main() async {
         supportDirProvider.overrideWithValue(dir.path),
         // Windows: one DPAPI file per key, written atomically (stage 3
         // review, B5); the plugin's single file is moved over once.
-        if (defaultTargetPlatform == TargetPlatform.windows)
+        if (Platform.isWindows)
           keyVaultProvider.overrideWithValue(
             FileKeyVault(
               '${dir.path}${_sep}keys',

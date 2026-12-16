@@ -3,11 +3,14 @@
 // single file moved over once. The file logic runs everywhere with a stand-in
 // sealer; DPAPI itself only on Windows.
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:ffi/ffi.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mnemos/src/core/windows_key_vault.dart';
+import 'package:win32/win32.dart';
 
 /// Not encryption: XOR with a byte of the name and a checksum, so damage and
 /// a file under another name are both noticed.
@@ -118,7 +121,7 @@ void main() {
   });
 
   test('a write cut at any point leaves the old or the new value, never '
-      'none', () async {
+      'none; a whole .tmp whose rename was lost is the newest', () async {
     final good = make();
     await good.write('k', _v(1));
     // Killed after the old file became .bak, before the new one took its
@@ -134,18 +137,69 @@ void main() {
       cut.write('k', _v(2)),
       throwsA(isA<FileSystemException>()),
     );
-    expect(await make().read('k'), _v(1));
+    expect(await make().read('k'), _v(2), reason: 'the whole .tmp');
     expect(await make().names(), ['k'], reason: 'a .tmp is not a key');
-    // Killed before any replace: the .tmp is ignored.
+    // Killed before any replace, with a main file there: the main file.
+    await make().write('k', _v(3));
     final early = make(replace: (_, _) => throw const FileSystemException('x'));
     await expectLater(
-      early.write('k', _v(3)),
+      early.write('k', _v(9)),
       throwsA(isA<FileSystemException>()),
     );
-    expect(await make().read('k'), _v(1));
+    expect(await make().read('k'), _v(3));
     // The next write goes through.
     await make().write('k', _v(4));
     expect(await make().read('k'), _v(4));
+  });
+
+  test(
+    'a power cut that lost the first rename: the key is read from its '
+    '.tmp; a torn .tmp falls back to .bak; the wipe sees a lone .tmp',
+    () async {
+      final v = make();
+      await v.write('db', _v(1));
+      final f = '$dir$sep${_hex('db')}.key';
+      File(f).renameSync('$f.tmp');
+      expect(await make().read('db'), _v(1));
+      expect(await make().names(), ['db']);
+      await make().deletePrefix('d');
+      expect(files(), isEmpty);
+      // A torn .tmp next to a .bak: the .bak.
+      await v.write('k', _v(1));
+      await v.write('k', _v(2));
+      final k = '$dir$sep${_hex('k')}.key';
+      File(k).deleteSync();
+      File('$k.tmp').writeAsBytesSync([1, 2]);
+      expect(await make().read('k'), _v(1));
+    },
+  );
+
+  test('a file held by another program is reported, never replaced by the '
+      'older .bak', () async {
+    final v = make();
+    await v.write('k', _v(1));
+    await v.write('k', _v(2));
+    final held = File(
+      '$dir$sep${_hex('k')}.key',
+    ).openSync(mode: FileMode.append)..lockSync();
+    try {
+      await expectLater(make().read('k'), throwsA(isA<KeyFileBusy>()));
+    } finally {
+      held
+        ..unlockSync()
+        ..closeSync();
+    }
+    expect(await make().read('k'), _v(2));
+  }, skip: !Platform.isWindows);
+
+  test('deleting cut short never brings an older value back', () async {
+    final v = make();
+    await v.write('k', _v(1));
+    await v.write('k', _v(2));
+    final k = '$dir$sep${_hex('k')}.key';
+    // Killed after the first deletions: only the main file is left.
+    File('$k.bak').deleteSync();
+    expect(await make().read('k'), _v(2));
   });
 
   test('a file put under another key\'s name does not open', () async {
@@ -208,6 +262,39 @@ void main() {
       expect(first, isNotNull);
     });
 
+    test(
+      'a plugin file left by a run cut after the move is deleted at the '
+      'next start; a key that does not move keeps the plugin\'s file',
+      () async {
+        final legacy = File('${root.path}${sep}flutter_secure_storage.dat')
+          ..writeAsStringSync('x');
+        Directory(dir).createSync(recursive: true);
+        File('$dir${sep}migrated').writeAsStringSync('');
+        final v = make(legacy: legacy.path, readLegacy: (_) => {});
+        expect(await v.read('k'), isNull);
+        expect(legacy.existsSync(), isFalse);
+
+        File('$dir${sep}migrated').deleteSync();
+        legacy.writeAsStringSync('x');
+        var calls = 0;
+        final stuck = make(
+          legacy: legacy.path,
+          readLegacy: (_) => {
+            'a': base64Encode(_v(1)),
+            'b': base64Encode(_v(2)),
+          },
+          replace: (from, to) {
+            if (++calls == 1) throw const FileSystemException('full');
+            File(from).renameSync(to);
+          },
+        );
+        // One key failed: the other moved, the store works, the file stays.
+        expect(await stuck.read('b'), _v(2));
+        expect(legacy.existsSync(), isTrue);
+        expect(File('$dir${sep}migrated').existsSync(), isFalse);
+      },
+    );
+
     test('a plugin file that cannot be read is left as it is', () async {
       final legacy = File('${root.path}${sep}flutter_secure_storage.dat')
         ..writeAsStringSync('damaged');
@@ -220,6 +307,18 @@ void main() {
       expect(legacy.readAsStringSync(), 'damaged');
     });
   });
+
+  test('the plugin\'s own file format (DPAPI without entropy, JSON of '
+      'base64) is read', () async {
+    final path = '${root.path}${sep}flutter_secure_storage.dat';
+    File(path).writeAsBytesSync(
+      _pluginSeal(utf8.encode(jsonEncode({'lock.hash': base64Encode(_v(5))}))),
+    );
+    expect(readPluginFile(path), {'lock.hash': base64Encode(_v(5))});
+    final v = FileKeyVault(dir, legacyFile: path, readLegacy: readPluginFile);
+    expect(await v.read('lock.hash'), _v(5));
+    expect(File(path).existsSync(), isFalse);
+  }, skip: !Platform.isWindows);
 
   test('DPAPI: the file holds no plain bytes, opens back, and not under '
       'another name', () async {
@@ -242,3 +341,21 @@ void main() {
 
 String _hex(String s) =>
     utf8.encode(s).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+
+/// What the plugin wrote: CryptProtectData without entropy.
+Uint8List _pluginSeal(List<int> plain) => using((arena) {
+  final p = arena<Uint8>(plain.length);
+  p.asTypedList(plain.length).setAll(0, plain);
+  final input = arena<CRYPT_INTEGER_BLOB>();
+  input.ref
+    ..cbData = plain.length
+    ..pbData = p;
+  final output = arena<CRYPT_INTEGER_BLOB>();
+  final r = CryptProtectData(input, null, null, null, 0, output);
+  if (!r.value) throw StateError('CryptProtectData');
+  final out = Uint8List.fromList(
+    output.ref.pbData.asTypedList(output.ref.cbData),
+  );
+  LocalFree(HLOCAL(output.ref.pbData.cast()));
+  return out;
+});

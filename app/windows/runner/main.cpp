@@ -29,8 +29,11 @@ void ShowFirstInstance() {
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   HANDLE single = ::CreateMutexW(nullptr, TRUE, kSingleInstanceMutex);
-  if (single != nullptr && ::GetLastError() == ERROR_ALREADY_EXISTS) {
-    ::CloseHandle(single);
+  const DWORD mutex_error = ::GetLastError();
+  // ACCESS_DENIED: the first instance runs elevated and holds it.
+  if (mutex_error == ERROR_ALREADY_EXISTS ||
+      (single == nullptr && mutex_error == ERROR_ACCESS_DENIED)) {
+    if (single != nullptr) ::CloseHandle(single);
     ShowFirstInstance();
     return EXIT_SUCCESS;
   }

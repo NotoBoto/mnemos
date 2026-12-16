@@ -7,8 +7,10 @@
 //   touches one key only;
 // - a write goes to `.tmp`, is flushed, the old file becomes `.bak`, and
 //   the new one replaces it (`MoveFileEx` with REPLACE_EXISTING and
-//   WRITE_THROUGH); a reader that finds no file or a damaged one falls back
-//   to `.bak`;
+//   WRITE_THROUGH); a reader that finds no file, or one DPAPI does not
+//   open, tries `.tmp` (a rename lost to a power cut) and then `.bak`; a
+//   file that cannot be read for now (held by an antivirus) is retried and
+//   then reported, never replaced by an older value;
 // - a file is never deleted because it could not be read;
 // - DPAPI (CurrentUser) with the name as extra entropy: a file renamed to
 //   another key's name does not open;
@@ -92,6 +94,15 @@ final class KeyFileDamaged implements Exception {
   String toString() => 'KeyFileDamaged: $what';
 }
 
+/// A key file that exists but cannot be read now (held by another
+/// program). Only the OS error code: no path (INVARIANTS.md #25).
+final class KeyFileBusy implements Exception {
+  const KeyFileBusy(this.code);
+  final int? code;
+  @override
+  String toString() => 'KeyFileBusy: $code';
+}
+
 /// Every name has its own file under [dir]; see the file header.
 final class FileKeyVault implements KeyVault {
   FileKeyVault(
@@ -126,8 +137,13 @@ final class FileKeyVault implements KeyVault {
   Future<T> _serial<T>(FutureOr<T> Function() fn) {
     final next = _last.then((_) async {
       if (!_ready) {
-        _migrate();
+        // Once per run; what failed is tried again at the next start.
         _ready = true;
+        try {
+          _migrate();
+        } on Object {
+          // The plugin's file stays; the keys here still work.
+        }
       }
       return fn();
     });
@@ -165,19 +181,37 @@ final class FileKeyVault implements KeyVault {
 
   Uint8List? _read(String name) {
     final path = _path(name);
-    Object? damage;
-    for (final p in [path, '$path.bak']) {
+    var damaged = false;
+    // The newest whole value first: the file, a .tmp whose rename was lost,
+    // the value before the last write.
+    for (final p in [path, '$path.tmp', '$path.bak']) {
       final f = File(p);
       if (!f.existsSync()) continue;
+      final bytes = _readBytes(f);
       try {
-        return _unpack(name, f.readAsBytesSync());
-      } on Object catch (e) {
-        // Never deleted: the next file, or an error the caller shows.
-        damage = e;
+        return _unpack(name, bytes);
+      } on KeyFileDamaged {
+        // Damaged or cut short (DPAPI checks its own integrity): never
+        // deleted; the next one is tried.
+        damaged = true;
       }
     }
-    if (damage != null) throw KeyFileDamaged('$name: $damage');
+    if (damaged) throw const KeyFileDamaged('no copy opens');
     return null;
+  }
+
+  /// Reads [f]; a file held by another program (an antivirus scanning it)
+  /// is retried, then the error is thrown: never an older copy instead
+  /// (review of PR 66).
+  static Uint8List _readBytes(File f) {
+    for (var i = 0; ; i++) {
+      try {
+        return f.readAsBytesSync();
+      } on FileSystemException catch (e) {
+        if (i >= 4) throw KeyFileBusy(e.osError?.errorCode);
+        sleep(Duration(milliseconds: 50 << i));
+      }
+    }
   }
 
   Uint8List _unpack(String name, Uint8List sealed) {
@@ -228,7 +262,9 @@ final class FileKeyVault implements KeyVault {
 
   void _delete(String name) {
     final path = _path(name);
-    for (final p in [path, '$path.bak', '$path.tmp']) {
+    // The main file last: a delete cut short never brings back an older
+    // value.
+    for (final p in ['$path.tmp', '$path.bak', path]) {
       final f = File(p);
       if (f.existsSync()) f.deleteSync();
     }
@@ -250,7 +286,10 @@ final class FileKeyVault implements KeyVault {
     final found = <String>{};
     for (final e in d.listSync(followLinks: false)) {
       var file = e.uri.pathSegments.last;
-      if (file.endsWith('.bak')) file = file.substring(0, file.length - 4);
+      // A .bak or .tmp holds a key too (the wipe must see it).
+      if (file.endsWith('.bak') || file.endsWith('.tmp')) {
+        file = file.substring(0, file.length - 4);
+      }
       final n = _nameOf(file);
       if (n != null) found.add(n);
     }
@@ -265,7 +304,12 @@ final class FileKeyVault implements KeyVault {
     final reader = readLegacy;
     if (legacy == null || reader == null) return;
     final marker = File('$dir${Platform.pathSeparator}$_migrated');
-    if (marker.existsSync()) return;
+    if (marker.existsSync()) {
+      // Moved over before, but its file was not deleted then (killed, or
+      // held): it still holds old copies of the keys.
+      if (File(legacy).existsSync()) File(legacy).deleteSync();
+      return;
+    }
     if (!File(legacy).existsSync()) {
       Directory(dir).createSync(recursive: true);
       marker.writeAsStringSync('');
@@ -277,6 +321,7 @@ final class FileKeyVault implements KeyVault {
     } on Object {
       return;
     }
+    var all = true;
     for (final e in old.entries) {
       final Uint8List value;
       try {
@@ -284,14 +329,19 @@ final class FileKeyVault implements KeyVault {
       } on FormatException {
         continue;
       }
-      // A key written here since wins over the plugin's copy.
-      if (File(_path(e.key)).existsSync()) continue;
-      _write(e.key, value);
-      final back = _read(e.key);
-      if (back == null || !_same(back, value)) {
-        throw KeyFileDamaged('migration of ${e.key.length}-char name');
+      try {
+        // A key written here since wins over the plugin's copy.
+        if (_read(e.key) != null) continue;
+        _write(e.key, value);
+        final back = _read(e.key);
+        if (back == null || !_same(back, value)) all = false;
+      } on Object {
+        // This key next time; the others go on.
+        all = false;
       }
     }
+    // The plugin's file goes only when every key is here.
+    if (!all) return;
     marker.writeAsStringSync('');
     File(legacy).deleteSync();
   }
@@ -316,7 +366,8 @@ final class FileKeyVault implements KeyVault {
         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
       );
       if (!r.value) {
-        throw FileSystemException('MoveFileEx ${r.error}', from);
+        // The code only: the path names the user and the profile (#25).
+        throw FileSystemException('MoveFileEx ${r.error}');
       }
     });
   }
