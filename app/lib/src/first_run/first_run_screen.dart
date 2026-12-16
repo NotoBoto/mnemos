@@ -264,7 +264,7 @@ class _PhaseBar extends StatelessWidget {
         place.step,
         place.of,
       ),
-      WizardPhase.storage => l.frPhaseStorage(1, 4).split(' ·').first,
+      WizardPhase.storage => l.frPhaseStorageOnly,
       WizardPhase.setup => l.frPhaseSetup,
     };
     double fill(int i) => i < p
@@ -641,13 +641,15 @@ class _Security extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
-    final s = w.security!;
+    // Unknown when Telegram did not answer: the step goes on without it
+    // (review).
+    final s = w.security;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _title(context, l.frSecurityTitle),
-        Text(l.frTtlText(s.ttlDays)),
-        if (s.ttlDays < 365)
+        if (s != null) Text(l.frTtlText(s.ttlDays)),
+        if (s != null && s.ttlDays < 365)
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: TextButton(
@@ -657,7 +659,7 @@ class _Security extends StatelessWidget {
             ),
           ),
         const SizedBox(height: 16),
-        Text(s.hasPassword ? l.frTwoFaOn : l.frTwoFaOff),
+        if (s != null) Text(s.hasPassword ? l.frTwoFaOn : l.frTwoFaOff),
         _next(l.frNext, w.busy ? null : w.afterSecurity),
       ],
     );
@@ -1262,13 +1264,17 @@ class _SignedIn extends StatelessWidget {
 
 /// «Хранилище готово» (or «подключено»): what is done and what is left for
 /// later; required (designer's review of package 1).
-class _Ready extends StatelessWidget {
+class _Ready extends ConsumerWidget {
   const _Ready(this.w);
   final FirstRun w;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l = MnemosL10n.of(context);
+    // The lock as it is now (a step back and «Пропустить» does not undo a
+    // PIN set before; review).
+    final lockOn =
+        ref.watch(appLockProvider).value?.enabled ?? w.lockOn == true;
     final s = Theme.of(context).colorScheme;
     Widget row(String text, {required bool done}) => ListTile(
       contentPadding: EdgeInsets.zero,
@@ -1292,7 +1298,7 @@ class _Ready extends StatelessWidget {
           Text(l.frReadyBackup),
         const SizedBox(height: 8),
         if (w.createdHere) row(l.frDoneKeys, done: true),
-        row(l.frDoneLock, done: w.lockOn == true),
+        row(l.frDoneLock, done: lockOn),
         if (w.askBackup) row(l.frDoneBackup, done: w.backupOn == true),
         row(l.frDoneMirror, done: w.mirrorOn == true),
         _next(l.frOpenApp, w.done, key: const ValueKey('fr-open')),

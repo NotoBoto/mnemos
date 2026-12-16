@@ -2070,4 +2070,7 @@ class MnemosL10nEn extends MnemosL10n {
   @override
   String get frCancelChannel =>
       'The channel already created in Telegram stays: it can be finished on the next login.';
+
+  @override
+  String get frPhaseStorageOnly => 'Storage';
 }

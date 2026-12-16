@@ -885,5 +885,6 @@
   "frOpenApp": "Открыть Mnemos",
   "frEnableBackup": "Включить бэкап",
   "frCoinPlaceholder": "Mnemos",
-  "frCancelChannel": "Канал, уже созданный в Telegram, останется: его можно достроить при следующем входе."
+  "frCancelChannel": "Канал, уже созданный в Telegram, останется: его можно достроить при следующем входе.",
+  "frPhaseStorageOnly": "Хранилище"
 }

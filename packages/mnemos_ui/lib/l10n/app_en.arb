@@ -621,5 +621,6 @@
   "frOpenApp": "Open Mnemos",
   "frEnableBackup": "Turn on backup",
   "frCoinPlaceholder": "Mnemos",
-  "frCancelChannel": "The channel already created in Telegram stays: it can be finished on the next login."
+  "frCancelChannel": "The channel already created in Telegram stays: it can be finished on the next login.",
+  "frPhaseStorageOnly": "Storage"
 }

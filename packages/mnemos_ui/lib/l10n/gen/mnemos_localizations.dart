@@ -3826,6 +3826,12 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Канал, уже созданный в Telegram, останется: его можно достроить при следующем входе.'**
   String get frCancelChannel;
+
+  /// No description provided for @frPhaseStorageOnly.
+  ///
+  /// In ru, this message translates to:
+  /// **'Хранилище'**
+  String get frPhaseStorageOnly;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

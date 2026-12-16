@@ -178,11 +178,8 @@ final class FirstRun extends ChangeNotifier {
       FirstRunStage.welcome => (phase: WizardPhase.intro, step: 0, of: 0),
       FirstRunStage.login ||
       FirstRunStage.signedIn => (phase: WizardPhase.login, step: 0, of: 0),
-      FirstRunStage.storages => (
-        phase: WizardPhase.storage,
-        step: 1,
-        of: createdHere ? 4 : 2,
-      ),
+      // The list comes before the choice: no step number yet (review).
+      FirstRunStage.storages => (phase: WizardPhase.storage, step: 0, of: 0),
       FirstRunStage.password => (phase: WizardPhase.storage, step: 1, of: 4),
       FirstRunStage.recoveryKey => (phase: WizardPhase.storage, step: 2, of: 4),
       FirstRunStage.verifyKey => (phase: WizardPhase.storage, step: 3, of: 4),
@@ -297,12 +294,21 @@ final class FirstRun extends ChangeNotifier {
   /// «Вход выполнен» for a moment, then the storages of the account: none
   /// found — a new one at once.
   Future<void> _afterLogin() async {
+    final session = _session;
     _go(FirstRunStage.signedIn);
     await Future<void>.delayed(signedInPause);
-    if (_session == null || stage != FirstRunStage.signedIn) return;
+    // Left meanwhile («Прервать»): nothing more (review).
+    bool gone() => _session != session || session == null;
+    if (gone() || stage != FirstRunStage.signedIn) return;
     await _run(() async {
-      security = await _session!.security();
-      channels = await _session!.findChannels();
+      try {
+        security = await session!.security();
+      } on Object {
+        // Asked again when the storage is there.
+      }
+      final found = await session!.findChannels();
+      if (gone()) return;
+      channels = found;
       if (channels.isEmpty) {
         _listSkipped = true;
         createNew();
@@ -311,7 +317,7 @@ final class FirstRun extends ChangeNotifier {
       }
     });
     // A failed search: the list with «Обновить список».
-    if (stage == FirstRunStage.signedIn) {
+    if (!gone() && stage == FirstRunStage.signedIn) {
       stage = FirstRunStage.storages;
       notifyListeners();
     }
@@ -476,41 +482,70 @@ final class FirstRun extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    _hold(opened.$1, opened.$2);
+    await _hold(opened.$1, opened.$2);
   }
 
-  /// The storage is there: «Безопасность аккаунта» next, while the wizard's
-  /// session is still open.
-  void _hold(OpenedStorage s, int chatId) {
+  /// The storage is there: the profile is written at once (keys, then
+  /// `profiles.json`; a killed app opens it at the next start), the
+  /// wizard's session stays open for «Безопасность аккаунта» (review).
+  Future<void> _hold(OpenedStorage s, int chatId) async {
     _opened = s;
     _openedChat = chatId;
+    // The recovery key is not needed any more (review).
+    _dropDraft(keepRing: true);
+    if (security == null) {
+      try {
+        security = await _session?.security();
+      } on Object {
+        // The step shows what it has.
+      }
+    }
+    final ok = await _persist();
     _go(FirstRunStage.security);
+    if (!ok) {
+      problem = FirstRunProblem.other;
+      notifyListeners();
+    }
   }
 
-  /// «Безопасность аккаунта» left: the profile is written, then the rest
-  /// of «Настройка».
-  Future<void> afterSecurity() => _writeProfile(FirstRunStage.protect);
+  /// The profile is in `profiles.json`: the storage is this device's.
+  bool get profileWritten => _written;
+  bool _written = false;
+
+  /// «Безопасность аккаунта» left: the wizard's session is closed (the
+  /// profile opens its own client), then the rest of «Настройка».
+  Future<void> afterSecurity() => _leaveSecurity(FirstRunStage.protect);
 
   /// «Закончить позже»: what is skipped stays for the settings; the final
   /// screen next.
   Future<void> finishLater() async {
-    if (_opened != null) return _writeProfile(FirstRunStage.ready);
+    if (stage == FirstRunStage.security) {
+      return _leaveSecurity(FirstRunStage.ready);
+    }
     _go(FirstRunStage.ready);
   }
 
-  Future<void> _writeProfile(FirstRunStage next) async {
-    final s = _opened;
-    if (s == null || busy) return;
-    final ok = await _finish(
-      s,
-      _openedChat!,
-      newStorage: createdHere,
-      back: FirstRunStage.security,
-    );
-    if (!ok) return;
-    _opened = null;
-    _openedChat = null;
+  Future<void> _leaveSecurity(FirstRunStage next) async {
+    if (busy) return;
+    if (!_written && !await _persist()) {
+      problem = FirstRunProblem.other;
+      notifyListeners();
+      return;
+    }
+    await _closeSession();
     _go(next);
+  }
+
+  Future<void> _closeSession() async {
+    await _steps?.cancel();
+    _steps = null;
+    final session = _session;
+    _session = null;
+    try {
+      await session?.close();
+    } on Object {
+      // The profile's own client takes over the folder anyway.
+    }
   }
 
   /// Opens an existing storage with the password or the 24 words.
@@ -553,20 +588,18 @@ final class FirstRun extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    _hold(opened, t.chatId);
+    await _hold(opened, t.chatId);
   }
 
   /// ARCHITECTURE.md 10: keys to the system store first, `profiles.json`
   /// last; a crash before that leaves an orphan [cleanupOrphans] removes.
-  /// The profile is opened by the app afterwards (the start-up path).
-  Future<bool> _finish(
-    OpenedStorage s,
-    int chatId, {
-    required bool newStorage,
-    required FirstRunStage back,
-  }) async {
-    final id = _profileId!;
-    final session = _session!;
+  /// The profile is opened by the app when the wizard is left (the
+  /// start-up path); the wizard's session is closed before that.
+  Future<bool> _persist() async {
+    final s = _opened;
+    final session = _session;
+    final id = _profileId;
+    if (s == null || session == null || id == null) return false;
     busy = true;
     notifyListeners();
     try {
@@ -575,31 +608,25 @@ final class FirstRun extends ChangeNotifier {
       final record = ProfileRecord(
         id: id,
         name: 'Mnemos',
-        chatId: chatId,
+        chatId: _openedChat!,
         storageId: s.storageId,
         deviceId: crypto.randomBytes(16),
         userId: session.userId,
         testDc: session.testDc,
       );
-      // One TDLib client per folder: the profile opens its own.
-      await _steps?.cancel();
-      _steps = null;
-      await session.close();
-      _session = null;
-      await finish(record, s, newStorage: newStorage);
+      await finish(record, s, newStorage: createdHere);
     } on Object {
-      // Not listed: the profile does not exist yet. A closed session
-      // cannot go on; [abandon] cleans up.
+      // Not listed: the profile does not exist yet; a retry writes it.
       busy = false;
-      stage = back;
-      problem = FirstRunProblem.other;
       notifyListeners();
       return false;
     }
     busy = false;
+    _written = true;
     _profileId = null;
     _createdChat = null;
-    _dropDraft(keepRing: true);
+    _opened = null;
+    _openedChat = null;
     s.keys.dispose();
     try {
       await File('${_dir(id)}${Platform.pathSeparator}$unfinishedMarker')
@@ -607,6 +634,7 @@ final class FirstRun extends ChangeNotifier {
     } on FileSystemException {
       // Gone already.
     }
+    notifyListeners();
     return true;
   }
 
@@ -680,12 +708,29 @@ final class FirstRun extends ChangeNotifier {
   /// The wizard is left before the end: the session is logged out and
   /// everything of the unfinished profile removed.
   Future<void> abandon() async {
+    // A written profile is the user's storage: never logged out or removed
+    // here; only the wizard's session is closed.
+    if (_written) {
+      await _closeSession();
+      return;
+    }
     final s = _session;
     final id = _profileId;
     await _steps?.cancel();
     _session = null;
     if (s != null) await s.close(logOut: s.step is LoginReady);
     _dropDraft();
+    _opened?.keys.dispose();
+    _opened = null;
+    _openedChat = null;
+    _createdChat = null;
+    createdHere = true;
+    restricted = false;
+    _listSkipped = false;
+    target = null;
+    channels = const [];
+    security = null;
+    checkWords = const [];
     if (id != null) {
       await keys.deleteAll(id);
       final d = Directory(_dir(id));

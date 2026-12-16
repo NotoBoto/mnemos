@@ -2079,4 +2079,7 @@ class MnemosL10nRu extends MnemosL10n {
   @override
   String get frCancelChannel =>
       'Канал, уже созданный в Telegram, останется: его можно достроить при следующем входе.';
+
+  @override
+  String get frPhaseStorageOnly => 'Хранилище';
 }

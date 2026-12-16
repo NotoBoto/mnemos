@@ -98,12 +98,17 @@ void main() {
       words[w.checkWords[0]],
       ' ${words[w.checkWords[1]].toUpperCase()} ',
     );
-    expect(finished, isEmpty, reason: 'written when security is left');
+    // Written at once (a killed app opens it), the session stays open
+    // for the account security step (review).
+    expect(finished, hasLength(1));
+    expect(w.profileWritten, isTrue);
+    expect(tg.closed, isFalse);
     // The account security step uses the wizard's session still.
     expect(w.security!.ttlDays, 180);
     await w.lengthenTtl();
     expect(w.security!.ttlDays, 730);
     await leaveSecurity(w);
+    expect(tg.closed, isTrue, reason: 'closed when the step is left');
     expect(finished.single.$2, isTrue);
     final r = finished.single.$1;
     expect(r.chatId, -200);
@@ -271,7 +276,7 @@ void main() {
     tg.failChannel = null;
     await w.verifyAndCreate(words[w.checkWords[0]], words[w.checkWords[1]]);
     expect(w.stage, FirstRunStage.security);
-    expect(w.leavesChannel, isTrue);
+    expect(w.leavesChannel, isFalse, reason: 'the profile is written');
     expect(tg.created, 1, reason: 'one channel «Mnemos», not three');
   });
 
@@ -288,6 +293,36 @@ void main() {
     expect(finished, hasLength(1));
     expect((w.lockOn, w.backupOn, w.mirrorOn), (null, null, null));
     expect(w.leavesChannel, isFalse, reason: 'finished: nothing to leave');
+  });
+
+  test('Telegram did not tell the account security at the login: asked '
+      'again when the storage is there; the step works without it', () async {
+    tg.failSecurity = true;
+    final w = await loggedIn();
+    expect(w.security, isNull);
+    tg.failSecurity = false;
+    await w.setPassword(pw('correct horse battery'));
+    final words = w.recoveryWords;
+    w.toVerify();
+    await w.verifyAndCreate(words[w.checkWords[0]], words[w.checkWords[1]]);
+    expect(w.stage, FirstRunStage.security);
+    expect(w.security, isNotNull);
+  });
+
+  test('a written profile survives leaving the wizard: only its session '
+      'is closed, nothing logged out or removed', () async {
+    final w = await loggedIn();
+    final id = profileDirId(support);
+    await w.setPassword(pw('correct horse battery'));
+    final words = w.recoveryWords;
+    w.toVerify();
+    await w.verifyAndCreate(words[w.checkWords[0]], words[w.checkWords[1]]);
+    expect(w.profileWritten, isTrue);
+    await w.abandon();
+    expect(tg.closed, isTrue);
+    expect(tg.loggedOut, isFalse);
+    expect(Directory('${support.path}/profiles/$id').existsSync(), isTrue);
+    expect(await keys.loadMasters(id!), isNotNull);
   });
 
   test('a second tap on «Connect» while connecting does nothing', () async {
