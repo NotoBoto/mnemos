@@ -133,13 +133,34 @@ void main() {
     expect(find.byType(FirstRunScreen), findsNothing);
   });
 
-  testWidgets('no profile: the wizard; login, security, password strength, '
-      'the recovery key with its QR, two words; the profile is listed', (
+  testWidgets('no profile: the wizard in four phases; login, «Вход '
+      'выполнен», password strength, the recovery key with its QR, two '
+      'words, account security; the profile is listed; the final screen', (
     tester,
   ) async {
     final (:tg, :opener, :profiles) = await startWizard(tester);
     final l = await MnemosL10n.delegate.load(const Locale('ru'));
     expect(find.text(l.frWelcomeTitle), findsOneWidget);
+    expect(find.byKey(const ValueKey('fr-phase')), findsNothing);
+    expect(find.byKey(const ValueKey('fr-cancel')), findsNothing);
+
+    Future<void> waitFor(Finder f) async {
+      for (var i = 0; i < 100 && f.evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(f, findsOneWidget);
+    }
+
+    // «Как это устроено и чем рискую»: a bottom sheet.
+    await tester.tap(find.byKey(const ValueKey('fr-how')));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.text(l.frTrustChannel), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('help-close')));
+    await tester.pumpAndSettle();
 
     Future<void> tap(Key k) async {
       await tester.ensureVisible(find.byKey(k));
@@ -157,20 +178,17 @@ void main() {
     }
 
     await tap(const ValueKey('fr-next'));
-    expect(find.text(l.frPhoneTitle), findsOneWidget);
+    expect(find.text(l.frPhoneTitle), findsWidgets);
     await type(const ValueKey('fr-field'), '+99966');
     await tap(const ValueKey('fr-next'));
     expect(find.text(l.frCodeTitle), findsOneWidget);
     await type(const ValueKey('fr-field'), '22222');
     await tap(const ValueKey('fr-next'));
-    expect(find.text(l.frSecurityTitle), findsOneWidget);
-    expect(find.text(l.frTwoFaOff), findsOneWidget);
-    await tap(const ValueKey('fr-ttl'));
-    expect(tg.ttl, 730, reason: 'only on the tap (rule 23)');
-    await tap(const ValueKey('fr-next'));
-    expect(find.text(l.frStoragesNone), findsOneWidget);
-    await tap(const ValueKey('fr-create'));
-    expect(find.text(l.frPasswordTitle), findsOneWidget);
+    expect(find.text(l.frSignedIn), findsOneWidget);
+    // Nothing found in the account: a new storage at once.
+    await waitFor(find.text(l.frPasswordTitle));
+    expect(find.text(l.frPhaseStorage(1, 4)), findsOneWidget);
+    expect(find.byKey(const ValueKey('fr-cancel')), findsOneWidget);
     // Passwords are not kept out of captures; the key is (8.5).
     expect(SecureWindow.instance.held, isFalse);
 
@@ -213,32 +231,38 @@ void main() {
     await type(const ValueKey('fr-w1'), wordFor(const ValueKey('fr-w1')));
     await type(const ValueKey('fr-w2'), wordFor(const ValueKey('fr-w2')));
     await tester.tap(find.byKey(const ValueKey('fr-next')));
-    // Real work (keys, the channel, the profile) under a spinner.
-    for (
-      var i = 0;
-      i < 100 && find.text(l.frBackupTitle).evaluate().isEmpty;
-      i++
-    ) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pump(const Duration(milliseconds: 50));
-    }
-    expect(find.text(l.frBackupTitle), findsOneWidget);
+    // Real work (keys, the channel) under a spinner, then «Настройка».
+    await waitFor(find.text(l.frSecurityTitle));
+    expect(find.text(l.frPhaseSetup), findsOneWidget);
+    expect(find.byKey(const ValueKey('fr-cancel')), findsNothing);
+    expect(find.byKey(const ValueKey('fr-finish-later')), findsOneWidget);
+    expect(find.text(l.frTwoFaOff), findsOneWidget);
+    await tap(const ValueKey('fr-ttl'));
+    expect(tg.ttl, 730, reason: 'only on the tap (rule 23)');
+    // The profile is written now (a spinner runs: no settling).
+    await tester.tap(find.byKey(const ValueKey('fr-next')));
+    await waitFor(find.text(l.frProtectTitle));
+    await tester.pumpAndSettle();
     final list = await profiles.read();
     expect(list.profiles.single.chatId, -200);
     expect(list.defaultId, list.profiles.single.id);
     expect(opener.opened, isEmpty, reason: 'opened by the start-up path');
+    await tap(const ValueKey('fr-protect-skip'));
+    expect(find.text(l.frBackupTitle), findsOneWidget);
     await tap(const ValueKey('fr-yes'));
     expect(find.text(l.frMirrorTitle), findsOneWidget);
-    await tap(const ValueKey('fr-later'));
-    expect(find.text(l.frProtectTitle), findsOneWidget);
     // The system «Назад» goes one step back inside the wizard.
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(find.text(l.frMirrorTitle), findsOneWidget);
+    expect(find.text(l.frBackupTitle), findsOneWidget);
+    await tap(const ValueKey('fr-yes'));
     await tap(const ValueKey('fr-later'));
-    await tap(const ValueKey('fr-protect-skip'));
+    // The final screen: what is done and what is left.
+    expect(find.text(l.frReadyTitle), findsOneWidget);
+    expect(find.text(l.frReadyBackup), findsOneWidget);
+    expect(find.text(l.frDoneLater(l.frDoneMirror)), findsOneWidget);
+    expect(find.text(l.frDoneLater(l.frDoneLock)), findsOneWidget);
+    await tap(const ValueKey('fr-open'));
     expect(find.byType(FirstRunScreen), findsNothing);
     for (var i = 0; i < 40 && opener.opened.isEmpty; i++) {
       await tester.runAsync(
@@ -389,7 +413,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     });
     await tester.pumpAndSettle();
-    expect(find.text(l.frPhoneTitle), findsOneWidget);
+    expect(find.text(l.frPhoneTitle), findsWidgets);
     expect(tester.takeException(), isNull);
     await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
     await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));

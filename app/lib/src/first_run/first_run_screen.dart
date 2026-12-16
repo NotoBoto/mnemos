@@ -72,6 +72,7 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
     // The recovery key (shown, checked or typed) is always out of
     // captures; the code and passwords are not (requirements 8.5).
     FirstRunStage.login => _Login(w),
+    FirstRunStage.signedIn => const _SignedIn(),
     FirstRunStage.security => _Security(w),
     FirstRunStage.storages => _Storages(w),
     FirstRunStage.password => _Password(w),
@@ -79,21 +80,23 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
     FirstRunStage.verifyKey => SecretScreen(child: _VerifyKey(w)),
     FirstRunStage.unlock => SecretScreen(child: _Unlock(w)),
     FirstRunStage.working || FirstRunStage.done => const _Working(),
+    FirstRunStage.protect => _Protect(w),
     FirstRunStage.backup => _Question(
       w,
       setting: 'first_run_backup',
       title: (l) => l.frBackupTitle,
       text: (l) => l.frBackupText,
-      next: w.toMirror,
+      yes: (l) => l.frEnableBackup,
+      next: (on) => w.afterBackup(on: on),
     ),
     FirstRunStage.mirror => _Question(
       w,
       setting: 'first_run_mirror',
       title: (l) => l.frMirrorTitle,
       text: (l) => l.frMirrorText,
-      next: w.toProtect,
+      next: (on) => w.afterMirror(on: on),
     ),
-    FirstRunStage.protect => _Protect(w),
+    FirstRunStage.ready => _Ready(w),
   };
 }
 
@@ -112,6 +115,10 @@ class _Frame extends StatelessWidget {
         w.stage != FirstRunStage.welcome &&
         w.stage.index < FirstRunStage.working.index &&
         !w.busy;
+    final later =
+        w.place.phase == WizardPhase.setup &&
+        w.stage != FirstRunStage.ready &&
+        !w.busy;
     final problem = w.problem;
     // The system «Назад» goes one step back (dispatcher 16.12.2026); on
     // the first step it is the system's. A route that cannot pop tells
@@ -122,7 +129,7 @@ class _Frame extends StatelessWidget {
         if (didPop) return;
         if (w.back() == WizardBack.confirmLeave) _confirmLeave(context, w);
       },
-      child: _scaffold(context, l, w, canLeave, problem),
+      child: _scaffold(context, l, w, canLeave, later, problem),
     );
   }
 
@@ -131,21 +138,35 @@ class _Frame extends StatelessWidget {
     MnemosL10n l,
     FirstRun w,
     bool canLeave,
+    bool later,
     FirstRunProblem? problem,
   ) {
+    // The welcome and the final screen have no header: nothing to leave.
+    final header =
+        w.stage != FirstRunStage.welcome && w.stage != FirstRunStage.ready;
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Mnemos'),
-        automaticallyImplyLeading: false,
-        leading: canLeave
-            ? IconButton(
-                key: const ValueKey('fr-cancel'),
-                tooltip: l.frCancel,
-                icon: const Icon(Icons.close),
-                onPressed: () => _confirmLeave(context, w),
-              )
-            : null,
-      ),
+      appBar: !header
+          ? null
+          : AppBar(
+              automaticallyImplyLeading: false,
+              titleSpacing: 24,
+              title: _PhaseBar(place: w.place),
+              actions: [
+                if (canLeave)
+                  TextButton(
+                    key: const ValueKey('fr-cancel'),
+                    onPressed: () => _confirmLeave(context, w),
+                    child: Text(l.frCancel),
+                  ),
+                if (later)
+                  TextButton(
+                    key: const ValueKey('fr-finish-later'),
+                    onPressed: () => _confirmLater(context, w),
+                    child: Text(l.frFinishLater),
+                  ),
+                const SizedBox(width: 8),
+              ],
+            ),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -178,7 +199,13 @@ class _Frame extends StatelessWidget {
       context: context,
       builder: (c) => AlertDialog(
         title: Text(l.frCancelTitle),
-        content: Text(l.frCancelText),
+        // The channel sentence only when a channel was made and not
+        // finished (designer's package check).
+        content: Text(
+          w.leavesChannel
+              ? '${l.frCancelText} ${l.frCancelChannel}'
+              : l.frCancelText,
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(c, false),
@@ -193,6 +220,114 @@ class _Frame extends StatelessWidget {
       ),
     );
     if (ok == true) await w.abandon();
+  }
+
+  /// «Закончить позже»: no threat of a logout, the storage exists.
+  Future<void> _confirmLater(BuildContext context, FirstRun w) async {
+    final l = MnemosL10n.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(l.frLaterTitle),
+        content: Text(l.frLaterText),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: Text(l.frLaterContinue),
+          ),
+          TextButton(
+            key: const ValueKey('fr-later-yes'),
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(l.frLaterFinish),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await w.finishLater();
+  }
+}
+
+/// Four segments filled inside, and the phase with its step under them.
+class _PhaseBar extends StatelessWidget {
+  const _PhaseBar({required this.place});
+  final WizardPlace place;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final s = Theme.of(context).colorScheme;
+    final p = place.phase.index;
+    final label = switch (place.phase) {
+      WizardPhase.intro => l.frPhaseIntro,
+      WizardPhase.login => l.frPhaseLogin,
+      WizardPhase.storage when place.of > 0 => l.frPhaseStorage(
+        place.step,
+        place.of,
+      ),
+      WizardPhase.storage => l.frPhaseStorageOnly,
+      WizardPhase.setup => l.frPhaseSetup,
+    };
+    double fill(int i) => i < p
+        ? 1
+        : i > p
+        ? 0
+        : place.of > 0
+        ? place.step / place.of
+        : 0.5;
+    return Semantics(
+      key: const ValueKey('fr-phase'),
+      label: label,
+      excludeSemantics: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              for (var i = 0; i < WizardPhase.values.length; i++) ...[
+                if (i > 0) const SizedBox(width: 4),
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(2),
+                    child: LinearProgressIndicator(
+                      value: fill(i),
+                      minHeight: 4,
+                      backgroundColor: s.surfaceContainerHighest,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(label, style: Theme.of(context).textTheme.labelMedium),
+        ],
+      ),
+    );
+  }
+}
+
+/// The place of the coin until the identity is in the app (the user has
+/// not allowed it yet): a plain circle.
+class _CoinPlaceholder extends StatelessWidget {
+  const _CoinPlaceholder({this.size = 96});
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Theme.of(context).colorScheme;
+    return Center(
+      child: Container(
+        key: const ValueKey('fr-coin'),
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: s.primaryContainer,
+          border: Border.all(color: s.primary, width: 2),
+        ),
+      ),
+    );
   }
 }
 
@@ -237,10 +372,32 @@ class _Welcome extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        const SizedBox(height: 24),
+        const _CoinPlaceholder(size: 120),
+        const SizedBox(height: 32),
         _title(context, l.frWelcomeTitle),
         Text(l.frWelcomeText),
-        const SizedBox(height: 16),
-        Text(l.frWelcomeRisks),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton(
+            key: const ValueKey('fr-how'),
+            style: TextButton.styleFrom(padding: EdgeInsets.zero),
+            onPressed: () => showHelpSheet(
+              context,
+              title: l.frHowItWorksTitle,
+              paragraphs: [
+                l.frTrustCode,
+                l.frTrustSession,
+                l.frTrustDevices,
+                l.frTrustChannel,
+                l.frWelcomeRisks,
+              ],
+            ),
+            // Long links wrap (designer's package check).
+            child: Text(l.frHowItWorks, softWrap: true),
+          ),
+        ),
+        Text(l.frUsesApi, style: Theme.of(context).textTheme.bodySmall),
         _next(l.frStart, w.busy ? null : w.begin),
       ],
     );
@@ -484,13 +641,15 @@ class _Security extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
-    final s = w.security!;
+    // Unknown when Telegram did not answer: the step goes on without it
+    // (review).
+    final s = w.security;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _title(context, l.frSecurityTitle),
-        Text(l.frTtlText(s.ttlDays)),
-        if (s.ttlDays < 365)
+        if (s != null) Text(l.frTtlText(s.ttlDays)),
+        if (s != null && s.ttlDays < 365)
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: TextButton(
@@ -500,8 +659,8 @@ class _Security extends StatelessWidget {
             ),
           ),
         const SizedBox(height: 16),
-        Text(s.hasPassword ? l.frTwoFaOn : l.frTwoFaOff),
-        _next(l.frNext, w.busy ? null : w.findStorages),
+        if (s != null) Text(s.hasPassword ? l.frTwoFaOn : l.frTwoFaOff),
+        _next(l.frNext, w.busy ? null : w.afterSecurity),
       ],
     );
   }
@@ -988,19 +1147,21 @@ class _Question extends ConsumerWidget {
     required this.title,
     required this.text,
     required this.next,
+    this.yes,
   });
   final FirstRun w;
   final String setting;
   final String Function(MnemosL10n) title;
   final String Function(MnemosL10n) text;
-  final VoidCallback next;
+  final String Function(MnemosL10n)? yes;
+  final void Function(bool on) next;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l = MnemosL10n.of(context);
     Future<void> answer(String v) async {
       await ref.read(settingsStoreProvider).set(setting, v);
-      next();
+      next(v == 'yes');
     }
 
     return Column(
@@ -1021,7 +1182,7 @@ class _Question extends ConsumerWidget {
             FilledButton(
               key: const ValueKey('fr-yes'),
               onPressed: () => answer('yes'),
-              child: Text(l.frYes),
+              child: Text(yes?.call(l) ?? l.frYes),
             ),
           ],
         ),
@@ -1042,7 +1203,7 @@ class _Protect extends ConsumerWidget {
     final lock = ref.watch(appLockProvider).value;
     Future<void> set(LockKind kind) async {
       if (lock == null) return;
-      if (await setLockSecret(context, lock, kind)) w.done();
+      if (await setLockSecret(context, lock, kind)) w.afterProtect(on: true);
     }
 
     return Column(
@@ -1058,7 +1219,7 @@ class _Protect extends ConsumerWidget {
           children: [
             TextButton(
               key: const ValueKey('fr-protect-skip'),
-              onPressed: w.done,
+              onPressed: () => w.afterProtect(on: false),
               child: Text(l.frProtectSkip),
             ),
             OutlinedButton(
@@ -1073,6 +1234,74 @@ class _Protect extends ConsumerWidget {
             ),
           ],
         ),
+      ],
+    );
+  }
+}
+
+/// «Вход выполнен»: a check mark for a moment, no buttons.
+class _SignedIn extends StatelessWidget {
+  const _SignedIn();
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final s = Theme.of(context).colorScheme;
+    return Semantics(
+      liveRegion: true,
+      child: Column(
+        key: const ValueKey('fr-signed-in'),
+        children: [
+          const SizedBox(height: 64),
+          Icon(Icons.check_circle_outline, size: 72, color: s.primary),
+          const SizedBox(height: 16),
+          Text(l.frSignedIn, style: Theme.of(context).textTheme.titleLarge),
+        ],
+      ),
+    );
+  }
+}
+
+/// «Хранилище готово» (or «подключено»): what is done and what is left for
+/// later; required (designer's review of package 1).
+class _Ready extends ConsumerWidget {
+  const _Ready(this.w);
+  final FirstRun w;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = MnemosL10n.of(context);
+    // The lock as it is now (a step back and «Пропустить» does not undo a
+    // PIN set before; review).
+    final lockOn =
+        ref.watch(appLockProvider).value?.enabled ?? w.lockOn == true;
+    final s = Theme.of(context).colorScheme;
+    Widget row(String text, {required bool done}) => ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(
+        done ? Icons.check_circle_outline : Icons.schedule,
+        color: done ? s.primary : s.onSurfaceVariant,
+      ),
+      title: Text(done ? text : l.frDoneLater(text)),
+    );
+    return Column(
+      key: const ValueKey('fr-ready'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 24),
+        const _CoinPlaceholder(size: 104),
+        const SizedBox(height: 24),
+        _title(context, w.createdHere ? l.frReadyTitle : l.frConnectedTitle),
+        if (!w.createdHere)
+          Text(l.frConnectedText)
+        else if (w.backupOn == true)
+          Text(l.frReadyBackup),
+        const SizedBox(height: 8),
+        if (w.createdHere) row(l.frDoneKeys, done: true),
+        row(l.frDoneLock, done: lockOn),
+        if (w.askBackup) row(l.frDoneBackup, done: w.backupOn == true),
+        row(l.frDoneMirror, done: w.mirrorOn == true),
+        _next(l.frOpenApp, w.done, key: const ValueKey('fr-open')),
       ],
     );
   }

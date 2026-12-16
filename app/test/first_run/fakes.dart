@@ -67,9 +67,16 @@ class FakeSession implements TelegramSession {
   int get userId => 777;
   @override
   bool get testDc => true;
+
+  /// [security] fails (Telegram did not answer).
+  bool failSecurity = false;
+
   @override
-  Future<AccountSecurity> security() async =>
-      AccountSecurity(ttlDays: ttl, hasPassword: false);
+  Future<AccountSecurity> security() async {
+    if (failSecurity) throw const NetworkError('offline');
+    return AccountSecurity(ttlDays: ttl, hasPassword: false);
+  }
+
   @override
   Future<int> lengthenTtl() async => ttl = 730;
   @override

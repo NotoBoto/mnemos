@@ -67,13 +67,9 @@ final firstRunProvider = FutureProvider.autoDispose<FirstRun>((ref) async {
     finish: (record, storage, {required newStorage}) =>
         openNewProfile(ref, record, storage, newStorage: newStorage),
   );
-  ref.onDispose(() {
-    if (w.stage.index < FirstRunStage.backup.index) {
-      unawaited(w.abandon().whenComplete(w.dispose));
-    } else {
-      w.dispose();
-    }
-  });
+  // An unfinished profile is removed; a written one only loses the
+  // wizard's session (FirstRun.abandon).
+  ref.onDispose(() => unawaited(w.abandon().whenComplete(w.dispose)));
   return w;
 });
 

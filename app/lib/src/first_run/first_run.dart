@@ -16,23 +16,42 @@ import '../core/profile_keys.dart';
 import '../core/profiles.dart';
 import 'telegram_session.dart';
 
+/// The steps in the order of the four phases (requirements 8.4, designer's
+/// review of package 1): «Знакомство», «Вход в Telegram», «Хранилище»,
+/// «Настройка · можно пропустить», then the final screen.
 enum FirstRunStage {
   welcome,
   login,
-  security,
+
+  /// «Вход выполнен»: a check mark for a moment, then on by itself.
+  signedIn,
   storages,
   password,
   recoveryKey,
   verifyKey,
   unlock,
   working,
-  backup,
-  mirror,
+
+  /// «Безопасность аккаунта»: the first step of «Настройка»; the storage
+  /// exists already, the profile is written when it is left.
+  security,
 
   /// «Защитите приложение»: a PIN or app password, or skip.
   protect,
+  backup,
+  mirror,
+
+  /// «Хранилище готово»: what is done and what is left for later.
+  ready,
   done,
 }
+
+/// The four phases of the wizard.
+enum WizardPhase { intro, login, storage, setup }
+
+/// Where the wizard is: the phase and, inside it, the step of [of] (0: the
+/// phase has no numbered steps).
+typedef WizardPlace = ({WizardPhase phase, int step, int of});
 
 /// What the system «Назад» did in the wizard.
 enum WizardBack {
@@ -87,8 +106,12 @@ final class FirstRun extends ChangeNotifier {
     required this.finish,
     this.keysService,
     this.askBackup = true,
+    this.signedInPause = const Duration(milliseconds: 1200),
     Random? random,
   }) : _random = random ?? Random.secure();
+
+  /// How long «Вход выполнен» stays (designer: 1–1.5 s).
+  final Duration signedInPause;
 
   final TelegramSessions telegram;
   final ProfileKeyStore keys;
@@ -133,6 +156,63 @@ final class FirstRun extends ChangeNotifier {
 
   /// The two words the user must type back (indexes into 0..23).
   List<int> checkWords = const [];
+
+  /// The storage made or opened, waiting for «Безопасность аккаунта» to be
+  /// left before the profile is written (the wizard's session is still
+  /// needed there).
+  OpenedStorage? _opened;
+  int? _openedChat;
+
+  /// The storage was created here (not connected).
+  bool createdHere = true;
+
+  /// What the «Настройка» steps chose, for the final screen.
+  bool? backupOn;
+  bool? mirrorOn;
+  bool? lockOn;
+
+  /// Where the wizard is, for the header.
+  WizardPlace get place {
+    final setupSteps = askBackup ? 4 : 3;
+    return switch (stage) {
+      FirstRunStage.welcome => (phase: WizardPhase.intro, step: 0, of: 0),
+      FirstRunStage.login ||
+      FirstRunStage.signedIn => (phase: WizardPhase.login, step: 0, of: 0),
+      // The list comes before the choice: no step number yet (review).
+      FirstRunStage.storages => (phase: WizardPhase.storage, step: 0, of: 0),
+      FirstRunStage.password => (phase: WizardPhase.storage, step: 1, of: 4),
+      FirstRunStage.recoveryKey => (phase: WizardPhase.storage, step: 2, of: 4),
+      FirstRunStage.verifyKey => (phase: WizardPhase.storage, step: 3, of: 4),
+      FirstRunStage.unlock => (phase: WizardPhase.storage, step: 2, of: 2),
+      FirstRunStage.working => (
+        phase: WizardPhase.storage,
+        step: createdHere ? 4 : 2,
+        of: createdHere ? 4 : 2,
+      ),
+      FirstRunStage.security => (
+        phase: WizardPhase.setup,
+        step: 1,
+        of: setupSteps,
+      ),
+      FirstRunStage.protect => (
+        phase: WizardPhase.setup,
+        step: 2,
+        of: setupSteps,
+      ),
+      FirstRunStage.backup => (phase: WizardPhase.setup, step: 3, of: 4),
+      FirstRunStage.mirror => (
+        phase: WizardPhase.setup,
+        step: setupSteps,
+        of: setupSteps,
+      ),
+      FirstRunStage.ready ||
+      FirstRunStage.done => (phase: WizardPhase.setup, step: 0, of: 0),
+    };
+  }
+
+  /// A channel was made here but its storage is not finished: leaving
+  /// says it stays in Telegram (designer's package check).
+  bool get leavesChannel => _createdChat != null;
 
   LoginStep? get loginStep => _session?.step;
   TelegramSession? get session => _session;
@@ -211,11 +291,36 @@ final class FirstRun extends ChangeNotifier {
     });
   }
 
+  /// «Вход выполнен» for a moment, then the storages of the account: none
+  /// found — a new one at once.
   Future<void> _afterLogin() async {
+    final session = _session;
+    _go(FirstRunStage.signedIn);
+    await Future<void>.delayed(signedInPause);
+    // Left meanwhile («Прервать»): nothing more (review).
+    bool gone() => _session != session || session == null;
+    if (gone() || stage != FirstRunStage.signedIn) return;
     await _run(() async {
-      security = await _session!.security();
-      _go(FirstRunStage.security);
+      try {
+        security = await session!.security();
+      } on Object {
+        // Asked again when the storage is there.
+      }
+      final found = await session!.findChannels();
+      if (gone()) return;
+      channels = found;
+      if (channels.isEmpty) {
+        _listSkipped = true;
+        createNew();
+      } else {
+        _go(FirstRunStage.storages);
+      }
     });
+    // A failed search: the list with «Обновить список».
+    if (!gone() && stage == FirstRunStage.signedIn) {
+      stage = FirstRunStage.storages;
+      notifyListeners();
+    }
   }
 
   /// Sets the longest account TTL (only on the user's tap, rule 23).
@@ -229,9 +334,13 @@ final class FirstRun extends ChangeNotifier {
     });
   }
 
-  /// Security → the storages of the account.
+  /// Nothing was found after the login: the list was not shown.
+  bool _listSkipped = false;
+
+  /// The storages of the account again («Обновить список»).
   Future<void> findStorages() async {
     await _run(() async {
+      _listSkipped = false;
       channels = await _session!.findChannels();
       _go(FirstRunStage.storages);
     });
@@ -240,6 +349,7 @@ final class FirstRun extends ChangeNotifier {
   /// A new storage in a new channel.
   void createNew() {
     target = null;
+    createdHere = true;
     _go(FirstRunStage.password);
   }
 
@@ -260,6 +370,7 @@ final class FirstRun extends ChangeNotifier {
   /// An existing storage: the password or the recovery key next.
   void connect(FoundChannel c) {
     target = c;
+    createdHere = false;
     _go(FirstRunStage.unlock);
   }
 
@@ -371,7 +482,70 @@ final class FirstRun extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    await _finish(opened.$1, opened.$2, newStorage: true, back: back);
+    await _hold(opened.$1, opened.$2);
+  }
+
+  /// The storage is there: the profile is written at once (keys, then
+  /// `profiles.json`; a killed app opens it at the next start), the
+  /// wizard's session stays open for «Безопасность аккаунта» (review).
+  Future<void> _hold(OpenedStorage s, int chatId) async {
+    _opened = s;
+    _openedChat = chatId;
+    // The recovery key is not needed any more (review).
+    _dropDraft(keepRing: true);
+    if (security == null) {
+      try {
+        security = await _session?.security();
+      } on Object {
+        // The step shows what it has.
+      }
+    }
+    final ok = await _persist();
+    _go(FirstRunStage.security);
+    if (!ok) {
+      problem = FirstRunProblem.other;
+      notifyListeners();
+    }
+  }
+
+  /// The profile is in `profiles.json`: the storage is this device's.
+  bool get profileWritten => _written;
+  bool _written = false;
+
+  /// «Безопасность аккаунта» left: the wizard's session is closed (the
+  /// profile opens its own client), then the rest of «Настройка».
+  Future<void> afterSecurity() => _leaveSecurity(FirstRunStage.protect);
+
+  /// «Закончить позже»: what is skipped stays for the settings; the final
+  /// screen next.
+  Future<void> finishLater() async {
+    if (stage == FirstRunStage.security) {
+      return _leaveSecurity(FirstRunStage.ready);
+    }
+    _go(FirstRunStage.ready);
+  }
+
+  Future<void> _leaveSecurity(FirstRunStage next) async {
+    if (busy) return;
+    if (!_written && !await _persist()) {
+      problem = FirstRunProblem.other;
+      notifyListeners();
+      return;
+    }
+    await _closeSession();
+    _go(next);
+  }
+
+  Future<void> _closeSession() async {
+    await _steps?.cancel();
+    _steps = null;
+    final session = _session;
+    _session = null;
+    try {
+      await session?.close();
+    } on Object {
+      // The profile's own client takes over the folder anyway.
+    }
   }
 
   /// Opens an existing storage with the password or the 24 words.
@@ -414,25 +588,18 @@ final class FirstRun extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    await _finish(
-      opened,
-      t.chatId,
-      newStorage: false,
-      back: FirstRunStage.unlock,
-    );
+    await _hold(opened, t.chatId);
   }
 
   /// ARCHITECTURE.md 10: keys to the system store first, `profiles.json`
   /// last; a crash before that leaves an orphan [cleanupOrphans] removes.
-  /// The profile is opened by the app afterwards (the start-up path).
-  Future<void> _finish(
-    OpenedStorage s,
-    int chatId, {
-    required bool newStorage,
-    required FirstRunStage back,
-  }) async {
-    final id = _profileId!;
-    final session = _session!;
+  /// The profile is opened by the app when the wizard is left (the
+  /// start-up path); the wizard's session is closed before that.
+  Future<bool> _persist() async {
+    final s = _opened;
+    final session = _session;
+    final id = _profileId;
+    if (s == null || session == null || id == null) return false;
     busy = true;
     notifyListeners();
     try {
@@ -441,32 +608,25 @@ final class FirstRun extends ChangeNotifier {
       final record = ProfileRecord(
         id: id,
         name: 'Mnemos',
-        chatId: chatId,
+        chatId: _openedChat!,
         storageId: s.storageId,
         deviceId: crypto.randomBytes(16),
         userId: session.userId,
         testDc: session.testDc,
       );
-      // One TDLib client per folder: the profile opens its own.
-      await _steps?.cancel();
-      _steps = null;
-      await session.close();
-      _session = null;
-      await finish(record, s, newStorage: newStorage);
+      await finish(record, s, newStorage: createdHere);
     } on Object {
-      // Not listed: the profile does not exist yet. A closed session
-      // cannot go on; [abandon] cleans up.
+      // Not listed: the profile does not exist yet; a retry writes it.
       busy = false;
-      stage = back;
-      problem = FirstRunProblem.other;
       notifyListeners();
-      s.keys.dispose();
-      return;
+      return false;
     }
     busy = false;
+    _written = true;
     _profileId = null;
     _createdChat = null;
-    _dropDraft(keepRing: true);
+    _opened = null;
+    _openedChat = null;
     s.keys.dispose();
     try {
       await File('${_dir(id)}${Platform.pathSeparator}$unfinishedMarker')
@@ -474,7 +634,8 @@ final class FirstRun extends ChangeNotifier {
     } on FileSystemException {
       // Gone already.
     }
-    _go(askBackup ? FirstRunStage.backup : FirstRunStage.mirror);
+    notifyListeners();
+    return true;
   }
 
   /// Wipes the prepared keys. [keepRing]: the ring became the opened
@@ -487,8 +648,23 @@ final class FirstRun extends ChangeNotifier {
     if (!keepRing) d.keyRing.dispose();
   }
 
-  void toMirror() => _go(FirstRunStage.mirror);
-  void toProtect() => _go(FirstRunStage.protect);
+  /// «Защитите приложение» left ([on]: a lock was set).
+  void afterProtect({required bool on}) {
+    lockOn = on;
+    _go(askBackup ? FirstRunStage.backup : FirstRunStage.mirror);
+  }
+
+  void afterBackup({required bool on}) {
+    backupOn = on;
+    _go(FirstRunStage.mirror);
+  }
+
+  void afterMirror({required bool on}) {
+    mirrorOn = on;
+    _go(FirstRunStage.ready);
+  }
+
+  /// «Открыть Mnemos» on the final screen.
   void done() => _go(FirstRunStage.done);
 
   /// The system «Назад»: one step back. While the profile or the channel
@@ -500,14 +676,13 @@ final class FirstRun extends ChangeNotifier {
       case FirstRunStage.welcome:
         return WizardBack.exitApp;
       case FirstRunStage.login:
-      case FirstRunStage.security:
-        return WizardBack.confirmLeave;
+      case FirstRunStage.signedIn:
       case FirstRunStage.storages:
-        // After «cannot create» the key is made already: only leaving.
-        if (_draft != null) return WizardBack.confirmLeave;
-        _go(FirstRunStage.security);
+        return WizardBack.confirmLeave;
       case FirstRunStage.password:
       case FirstRunStage.unlock:
+        // Nothing found: the password was the first step after the login.
+        if (_listSkipped) return WizardBack.confirmLeave;
         _go(FirstRunStage.storages);
       case FirstRunStage.recoveryKey:
         // The key was shown once: going back means a new one.
@@ -517,12 +692,13 @@ final class FirstRun extends ChangeNotifier {
       case FirstRunStage.verifyKey:
         _go(FirstRunStage.recoveryKey);
       case FirstRunStage.mirror:
-        if (!askBackup) return WizardBack.ignored;
-        _go(FirstRunStage.backup);
-      case FirstRunStage.protect:
-        _go(FirstRunStage.mirror);
-      case FirstRunStage.working:
+        _go(askBackup ? FirstRunStage.backup : FirstRunStage.protect);
       case FirstRunStage.backup:
+        _go(FirstRunStage.protect);
+      case FirstRunStage.working:
+      case FirstRunStage.security:
+      case FirstRunStage.protect:
+      case FirstRunStage.ready:
       case FirstRunStage.done:
         return WizardBack.ignored;
     }
@@ -532,12 +708,29 @@ final class FirstRun extends ChangeNotifier {
   /// The wizard is left before the end: the session is logged out and
   /// everything of the unfinished profile removed.
   Future<void> abandon() async {
+    // A written profile is the user's storage: never logged out or removed
+    // here; only the wizard's session is closed.
+    if (_written) {
+      await _closeSession();
+      return;
+    }
     final s = _session;
     final id = _profileId;
     await _steps?.cancel();
     _session = null;
     if (s != null) await s.close(logOut: s.step is LoginReady);
     _dropDraft();
+    _opened?.keys.dispose();
+    _opened = null;
+    _openedChat = null;
+    _createdChat = null;
+    createdHere = true;
+    restricted = false;
+    _listSkipped = false;
+    target = null;
+    channels = const [];
+    security = null;
+    checkWords = const [];
     if (id != null) {
       await keys.deleteAll(id);
       final d = Directory(_dir(id));
@@ -551,6 +744,8 @@ final class FirstRun extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     unawaited(_steps?.cancel());
+    _opened?.keys.dispose();
+    _opened = null;
     _dropDraft();
     super.dispose();
   }
