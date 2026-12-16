@@ -12,6 +12,7 @@ import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/key_vault.dart';
 import 'package:mnemos/src/core/profiles.dart';
 import 'package:mnemos/src/lock/app_lock.dart';
+import 'package:mnemos/src/lock/biometric.dart';
 import 'package:mnemos/src/lock/lock_providers.dart';
 import 'package:mnemos/src/lock/lock_screen.dart';
 import 'package:mnemos/src/shell/shell.dart';
@@ -20,6 +21,7 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:sodium/sodium_sumo.dart';
 
 import '../support.dart';
+import 'fake_bio.dart';
 import 'fake_hasher.dart';
 
 void main() {
@@ -38,9 +40,14 @@ void main() {
 
   Uint8List b(String s) => Uint8List.fromList(utf8.encode(s));
 
+  /// How the lock screen's first prompt ends (see [pump]).
+  BioFailureKind? bioNextAfterEnroll;
+
   Future<({MemoryKeyVault vault, SettingsStore store})> pump(
     WidgetTester tester, {
     String? pin,
+    FakeBio? bio,
+    bool bioOn = false,
   }) async {
     final vault = MemoryKeyVault();
     if (pin != null) {
@@ -48,19 +55,28 @@ void main() {
         vault: vault,
         hasher: FakeHasher(),
         random: crypto.randomBytes,
+        bio: bio,
       );
       await lock.load();
       await lock.setSecret(LockKind.pin, b(pin));
+      if (bioOn) {
+        await lock.enableBio(b(pin), (title: 't', cancel: 'c'));
+        bio!
+          ..prompts = 0
+          ..next = bioNextAfterEnroll;
+        bioNextAfterEnroll = null;
+      }
     }
     final store = await pumpApp(
       tester,
-      size: desktop,
-      platform: UiPlatform.windows,
+      size: bio == null ? desktop : phone,
+      platform: bio == null ? UiPlatform.windows : UiPlatform.android,
       vault: vault,
       profiles: MemoryProfilesFile(ProfileList([record], defaultId: record.id)),
       overrides: [
         cryptoProvider.overrideWith((ref) async => crypto),
         lockHasherProvider.overrideWith((ref) async => FakeHasher()),
+        if (bio != null) biometricProvider.overrideWithValue(bio),
       ],
     );
     for (var i = 0; i < 5; i++) {
@@ -260,6 +276,77 @@ void main() {
     await settle(tester);
     expect(lock.enabled, isFalse);
     expect(find.byType(AppShell), findsOneWidget);
+  });
+
+  testWidgets('biometrics on the lock screen: one prompt by itself; after '
+      '«Отмена» the PIN, and the prompt only by the button', (tester) async {
+    final bio = FakeBio();
+    // The prompt is set to be cancelled before the lock screen shows it.
+    bioNextAfterEnroll = BioFailureKind.cancel;
+    await pump(tester, pin: '246810', bio: bio, bioOn: true);
+    await settle(tester);
+    expect(bio.prompts, 1, reason: 'one prompt when the lock screen comes');
+    expect(find.byKey(const ValueKey('lock-screen')), findsOneWidget);
+    await settle(tester);
+    expect(bio.prompts, 1, reason: 'no prompt in a loop');
+    await tester.tap(find.byKey(const ValueKey('lock-bio')));
+    await settle(tester);
+    expect(bio.prompts, 2);
+    expect(find.byKey(const ValueKey('lock-screen')), findsNothing);
+    expect(find.byType(AppShell), findsOneWidget);
+  });
+
+  testWidgets('a new fingerprint in the system: the lock screen says '
+      'biometrics is off and asks the PIN', (tester) async {
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    final bio = FakeBio();
+    await pump(tester, pin: '246810', bio: bio, bioOn: true);
+    // The pump's first prompt already opened it; lock again with a new
+    // fingerprint in the system.
+    final lock = lockOf(tester);
+    bio.key = null;
+    lock.lock();
+    await settle(tester);
+    expect(find.text(l.lkBioInvalidated), findsOneWidget);
+    expect(lock.bioEnabled, isFalse);
+    expect(find.byKey(const ValueKey('lock-bio')), findsNothing);
+  });
+
+  testWidgets('no strong biometrics on the device: the setting cannot be '
+      'turned on and says why', (tester) async {
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    final bio = FakeBio()..state = BioStatus.unsupported;
+    await pump(tester, pin: '246810', bio: bio);
+    await tester.enterText(find.byKey(const ValueKey('lock-field')), '246810');
+    await tester.tap(find.byKey(const ValueKey('lock-unlock')));
+    await settle(tester);
+    router(tester).go('/more/settings/app-lock');
+    await settle(tester);
+    final tile = tester.widget<SwitchListTile>(
+      find.byKey(const ValueKey('al-bio')),
+    );
+    expect(tile.onChanged, isNull);
+    expect(find.text(l.alBioUnsupported), findsOneWidget);
+  });
+
+  testWidgets('turning biometrics on asks the PIN first, then the prompt', (
+    tester,
+  ) async {
+    final bio = FakeBio();
+    await pump(tester, pin: '246810', bio: bio);
+    await tester.enterText(find.byKey(const ValueKey('lock-field')), '246810');
+    await tester.tap(find.byKey(const ValueKey('lock-unlock')));
+    await settle(tester);
+    router(tester).go('/more/settings/app-lock');
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('al-bio')));
+    await settle(tester);
+    expect(bio.prompts, 0);
+    await tester.enterText(find.byKey(const ValueKey('bio-secret')), '246810');
+    await tester.tap(find.byKey(const ValueKey('bio-confirm')));
+    await settle(tester);
+    expect(bio.prompts, 1);
+    expect(lockOf(tester).bioEnabled, isTrue);
   });
 
   testWidgets('while locked: the system Back does not reach the hidden '

@@ -3532,6 +3532,84 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Позже, в настройках'**
   String get lkResetLater;
+
+  /// No description provided for @alBio.
+  ///
+  /// In ru, this message translates to:
+  /// **'Отпечаток или лицо'**
+  String get alBio;
+
+  /// No description provided for @alBioText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Быстрый способ открыть Mnemos. PIN или пароль остаются запасным способом.'**
+  String get alBioText;
+
+  /// No description provided for @alBioNeedsLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сначала задайте PIN-код или пароль приложения.'**
+  String get alBioNeedsLock;
+
+  /// No description provided for @alBioNone.
+  ///
+  /// In ru, this message translates to:
+  /// **'Добавьте отпечаток или лицо в настройках Android.'**
+  String get alBioNone;
+
+  /// No description provided for @alBioUnsupported.
+  ///
+  /// In ru, this message translates to:
+  /// **'На этом устройстве нет надёжной биометрии (класс 3): с более простой Mnemos ключ не защитит, поэтому её не использует.'**
+  String get alBioUnsupported;
+
+  /// No description provided for @alBioConfirm.
+  ///
+  /// In ru, this message translates to:
+  /// **'Введите PIN или пароль, затем приложите палец или посмотрите в камеру.'**
+  String get alBioConfirm;
+
+  /// No description provided for @alBioPrompt.
+  ///
+  /// In ru, this message translates to:
+  /// **'Включить вход по биометрии'**
+  String get alBioPrompt;
+
+  /// No description provided for @lkBio.
+  ///
+  /// In ru, this message translates to:
+  /// **'Отпечаток или лицо'**
+  String get lkBio;
+
+  /// No description provided for @lkBioPrompt.
+  ///
+  /// In ru, this message translates to:
+  /// **'Открыть Mnemos'**
+  String get lkBioPrompt;
+
+  /// No description provided for @lkBioUsePin.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ввести PIN'**
+  String get lkBioUsePin;
+
+  /// No description provided for @lkBioLockout.
+  ///
+  /// In ru, this message translates to:
+  /// **'Слишком много попыток: система временно отключила датчик. Введите PIN или пароль.'**
+  String get lkBioLockout;
+
+  /// No description provided for @lkBioInvalidated.
+  ///
+  /// In ru, this message translates to:
+  /// **'Биометрия выключена: в системе изменились отпечатки или лица. Введите PIN или пароль и включите её снова в настройках.'**
+  String get lkBioInvalidated;
+
+  /// No description provided for @lkBioFailed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Биометрия сейчас не сработала. Введите PIN или пароль.'**
+  String get lkBioFailed;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

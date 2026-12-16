@@ -14,6 +14,7 @@ import 'package:mnemos_core/mnemos_core.dart';
 import 'package:sodium/sodium_sumo.dart';
 
 import '../core/key_vault.dart';
+import 'biometric.dart';
 
 /// How the app is unlocked.
 enum LockKind { pin, password }
@@ -121,6 +122,7 @@ final class AppLock extends ChangeNotifier {
     required this.random,
     this.wipeOn,
     this.wipe,
+    this.bio,
     Stopwatch Function()? stopwatch,
     DateTime Function()? now,
   }) : _stopwatch = stopwatch ?? Stopwatch.new,
@@ -137,6 +139,15 @@ final class AppLock extends ChangeNotifier {
   /// wiping on.
   static const wipeName = 'lock.wipe_armed';
 
+  /// Biometrics (Android): the encrypted bio secret and its hash
+  /// (CRYPTO_SPEC.md 10). The secret itself is never stored.
+  static const bioIvName = 'lock.bio_iv';
+  static const bioCtName = 'lock.bio_ct';
+  static const bioSaltName = 'lock.bio_salt';
+  static const bioHashName = 'lock.bio_hash';
+
+  static const _bioNames = [bioIvName, bioCtName, bioSaltName, bioHashName];
+
   static const _names = [
     kindName,
     saltName,
@@ -144,6 +155,7 @@ final class AppLock extends ChangeNotifier {
     failuresName,
     pauseName,
     wipeName,
+    ..._bioNames,
   ];
 
   final KeyVault vault;
@@ -156,6 +168,9 @@ final class AppLock extends ChangeNotifier {
 
   /// Wipes the local data (`LocalDataWiper.wipe`).
   final Future<void> Function()? wipe;
+
+  /// Android's biometric key; null elsewhere.
+  final BiometricBackend? bio;
 
   final Stopwatch Function() _stopwatch;
   final DateTime Function() _now;
@@ -177,6 +192,10 @@ final class AppLock extends ChangeNotifier {
   bool get locked => _locked;
   int get failures => _failures;
   bool get checking => _checking;
+
+  /// Biometrics opens the lock too (a quick way; the PIN stays).
+  bool get bioEnabled => _bioEnabled && _kind != null;
+  bool _bioEnabled = false;
 
   /// Wiping after wrong tries was confirmed (see [wipeName]).
   bool get wipeArmed => _armedLimit != null;
@@ -248,9 +267,112 @@ final class AppLock extends ChangeNotifier {
       _pause = Duration(milliseconds: pause);
       _pauseClock = _stopwatch()..start();
     }
+    _bioEnabled =
+        bio != null &&
+        await vault.read(bioHashName) != null &&
+        await vault.read(bioCtName) != null;
     _locked = _kind != null;
     _loaded = true;
     notifyListeners();
+  }
+
+  /// Turns biometrics on: [secret] (the PIN or app password) confirms it,
+  /// then the prompt encrypts a new random bio secret. False: a wrong
+  /// secret. Throws [BioFailure] from the prompt.
+  Future<bool> enableBio(Uint8List secret, BioTexts texts) async {
+    _requireOpen();
+    final b = bio;
+    if (b == null || _kind == null) {
+      secret.fillRange(0, secret.length, 0);
+      return false;
+    }
+    if (!await _matches(secret)) return false;
+    final bioSecret = random(32);
+    final salt = random(16);
+    try {
+      final hash = await hasher.hash(Uint8List.fromList(bioSecret), salt);
+      final sealed = await b.enroll(Uint8List.fromList(bioSecret), texts);
+      await vault.write(bioIvName, sealed.iv);
+      await vault.write(bioCtName, sealed.ct);
+      await vault.write(bioSaltName, salt);
+      await vault.write(bioHashName, hash);
+      hash.fillRange(0, hash.length, 0);
+      _bioEnabled = true;
+      notifyListeners();
+      return true;
+    } finally {
+      bioSecret.fillRange(0, bioSecret.length, 0);
+    }
+  }
+
+  /// Turns biometrics off and deletes its key.
+  Future<void> disableBio() async {
+    for (final n in _bioNames) {
+      await vault.delete(n);
+    }
+    _bioEnabled = false;
+    await bio?.forget();
+    notifyListeners();
+  }
+
+  /// Opens the lock by biometrics. Not counted as a wrong try: the system
+  /// limits the tries itself. Throws [BioFailure]; on
+  /// [BioFailureKind.invalidated] biometrics is turned off first.
+  Future<UnlockResult> unlockByBio(BioTexts texts) async {
+    final b = bio;
+    if (!_locked) return const Unlocked();
+    if (b == null || !bioEnabled || _checking) {
+      throw const BioFailure(BioFailureKind.unavailable);
+    }
+    final iv = await vault.read(bioIvName);
+    final ct = await vault.read(bioCtName);
+    final salt = await vault.read(bioSaltName);
+    final stored = await vault.read(bioHashName);
+    if (iv == null || ct == null || salt == null || stored == null) {
+      await disableBio();
+      throw const BioFailure(BioFailureKind.invalidated);
+    }
+    _checking = true;
+    notifyListeners();
+    try {
+      final Uint8List secret;
+      try {
+        secret = await b.open(iv, ct, texts);
+      } on BioFailure catch (e) {
+        if (e.kind == BioFailureKind.invalidated) await disableBio();
+        rethrow;
+      }
+      final got = await hasher.hash(secret, salt);
+      secret.fillRange(0, secret.length, 0);
+      final ok = _equal(got, stored);
+      got.fillRange(0, got.length, 0);
+      if (!ok) {
+        // Not the secret we sealed: the key no longer matches.
+        await disableBio();
+        throw const BioFailure(BioFailureKind.invalidated);
+      }
+      await _resetFailures();
+      _locked = false;
+      return const Unlocked();
+    } finally {
+      _checking = false;
+      notifyListeners();
+    }
+  }
+
+  /// [secret] is the PIN or password now set; it is zeroed.
+  Future<bool> _matches(Uint8List secret) async {
+    try {
+      final salt = await vault.read(saltName);
+      final stored = await vault.read(hashName);
+      if (salt == null || stored == null) return false;
+      final got = await hasher.hash(secret, salt);
+      final ok = _equal(got, stored);
+      got.fillRange(0, got.length, 0);
+      return ok;
+    } finally {
+      secret.fillRange(0, secret.length, 0);
+    }
   }
 
   /// Sets (or replaces) the secret. Allowed only while unlocked.
@@ -280,6 +402,8 @@ final class AppLock extends ChangeNotifier {
     for (final n in _names) {
       await vault.delete(n);
     }
+    _bioEnabled = false;
+    await _forgetBioKey();
     _armedLimit = null;
     _kind = null;
     _failures = 0;
@@ -327,6 +451,8 @@ final class AppLock extends ChangeNotifier {
       for (final n in _names) {
         await vault.delete(n);
       }
+      _bioEnabled = false;
+      await _forgetBioKey();
       _armedLimit = null;
       _kind = null;
       _pause = Duration.zero;
@@ -391,6 +517,8 @@ final class AppLock extends ChangeNotifier {
       for (final n in _names) {
         await vault.delete(n);
       }
+      _bioEnabled = false;
+      await _forgetBioKey();
       _armedLimit = null;
       _wiped = true;
       _kind = null;
@@ -470,6 +598,14 @@ final class AppLock extends ChangeNotifier {
       if (w > away) away = w;
     }
     if (away >= after) lock();
+  }
+
+  Future<void> _forgetBioKey() async {
+    try {
+      await bio?.forget();
+    } on Object {
+      // The Keystore key is useless without the names just deleted.
+    }
   }
 
   void _requireOpen() {

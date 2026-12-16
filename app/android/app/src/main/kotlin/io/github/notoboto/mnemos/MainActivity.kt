@@ -6,11 +6,12 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.view.WindowManager
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
-class MainActivity : FlutterActivity() {
+// A FragmentActivity: BiometricPrompt needs one.
+class MainActivity : FlutterFragmentActivity() {
     private var screen: MethodChannel? = null
     private var secureSetting = false
 
@@ -36,6 +37,8 @@ class MainActivity : FlutterActivity() {
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         MethodChannel(messenger, KeyPrinter.CHANNEL)
             .setMethodCallHandler(KeyPrinter(this))
+        MethodChannel(messenger, BiometricLock.CHANNEL)
+            .setMethodCallHandler(BiometricLock(this))
         screen = MethodChannel(messenger, "io.github.notoboto.mnemos/screen")
         // FLAG_SECURE by the setting «Запретить снимки экрана»: no
         // screenshots, and a blank picture in the app switcher.

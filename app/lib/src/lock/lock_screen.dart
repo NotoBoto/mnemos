@@ -13,6 +13,7 @@ import '../core/core_providers.dart';
 import '../providers.dart';
 import 'app_lock.dart';
 import 'app_lock_screen.dart';
+import 'biometric.dart';
 import 'lock_providers.dart';
 import 'secret_screen.dart';
 
@@ -368,6 +369,35 @@ class _LockScreenState extends ConsumerState<LockScreen> {
   void initState() {
     super.initState();
     _startTick();
+    // One automatic prompt when the lock screen comes; after «Отмена» or
+    // an error the PIN is asked, and the prompt only comes back by the
+    // button (no prompt in a loop).
+    if (lock.bioEnabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _bio();
+      });
+    }
+  }
+
+  Future<void> _bio() async {
+    final l = MnemosL10n.of(context);
+    if (!lock.bioEnabled || lock.checking) return;
+    try {
+      await lock.unlockByBio((title: l.lkBioPrompt, cancel: l.lkBioUsePin));
+    } on BioFailure catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = switch (e.kind) {
+          BioFailureKind.cancel => _error,
+          BioFailureKind.lockout => l.lkBioLockout,
+          BioFailureKind.invalidated => l.lkBioInvalidated,
+          BioFailureKind.unavailable || BioFailureKind.failed => l.lkBioFailed,
+        };
+      });
+      _focus.requestFocus();
+    } on Object {
+      if (mounted) setState(() => _error = l.lkBioFailed);
+    }
   }
 
   @override
@@ -492,6 +522,15 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                         ? Text(l.lkChecking)
                         : Text(l.lkUnlock),
                   ),
+                  if (lock.bioEnabled) ...[
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      key: const ValueKey('lock-bio'),
+                      onPressed: lock.checking ? null : _bio,
+                      icon: const Icon(Icons.fingerprint),
+                      label: Text(l.lkBio),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   TextButton(
                     key: const ValueKey('lock-forgot'),
