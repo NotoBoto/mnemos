@@ -10,7 +10,10 @@
 //
 // MNEMOS_CONVERGENCE_RUNS sets the number of seeds (default 150; the stage
 // criterion is 1000: `MNEMOS_CONVERGENCE_RUNS=1000 dart test …`).
-// MNEMOS_CONVERGENCE_SEED runs one seed. A failing seed is printed.
+// MNEMOS_CONVERGENCE_FROM sets the first seed (default 1), so that the
+// 1000 seeds can be split between parallel jobs (.github/workflows/
+// convergence.yml). MNEMOS_CONVERGENCE_SEED runs one seed. A failing seed is
+// printed.
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -32,26 +35,27 @@ void main() {
   final runs =
       int.tryParse(Platform.environment['MNEMOS_CONVERGENCE_RUNS'] ?? '') ??
       150;
-  final seeds = one != null ? [one] : [for (var s = 1; s <= runs; s++) s];
+  final from =
+      int.tryParse(Platform.environment['MNEMOS_CONVERGENCE_FROM'] ?? '') ?? 1;
+  final seeds = one != null
+      ? [one]
+      : [for (var s = from; s < from + runs; s++) s];
 
-  test(
-    'random multi-device histories converge (${seeds.length} seeds)',
-    () async {
-      for (final seed in seeds) {
-        try {
-          await _run(seed);
-        } catch (e) {
-          // ignore: avoid_print
-          print(
-            'convergence failed for seed $seed '
-            '(rerun: MNEMOS_CONVERGENCE_SEED=$seed)',
-          );
-          rethrow;
-        }
+  test('random multi-device histories converge (${seeds.length} seeds'
+      '${seeds.isEmpty ? '' : ', ${seeds.first}..${seeds.last}'})', () async {
+    for (final seed in seeds) {
+      try {
+        await _run(seed);
+      } catch (e) {
+        // ignore: avoid_print
+        print(
+          'convergence failed for seed $seed '
+          '(rerun: MNEMOS_CONVERGENCE_SEED=$seed)',
+        );
+        rethrow;
       }
-    },
-    timeout: const Timeout(Duration(minutes: 60)),
-  );
+    }
+  }, timeout: const Timeout(Duration(minutes: 60)));
 }
 
 final class _Sim {
