@@ -14,6 +14,7 @@ import '../crypto/bytes.dart';
 import '../crypto/primitives.dart';
 import '../db/sql.dart';
 import '../format/cbor.dart';
+import 'ids.dart';
 import 'names.dart';
 import 'ops.dart';
 
@@ -273,18 +274,7 @@ final class RulesV1 implements Rules {
 
   /// SYNC-5.2-n: id of a node created by apply itself.
   Uint8List _derivedId(String label, Uint8List nodeId, Uint8List objectId) =>
-      Uint8List.sublistView(
-        _crypto.blake2b(
-          concatBytes([
-            utf8Label('mnemos-node'),
-            utf8Label(label),
-            nodeId,
-            objectId,
-          ]),
-        ),
-        0,
-        16,
-      );
+      derivedNodeId(_crypto, label, nodeId, objectId);
 
   static Uint8List utf8Label(String s) => label(s);
 
@@ -1092,7 +1082,7 @@ final class RulesV1 implements Rules {
       op.id('manifest_object'),
       id,
     ]);
-    const cols = ['expires_at', 'note', 'owner', 'allow_save'];
+    const cols = ['expires_at', 'title', 'note', 'owner', 'allow_save'];
     for (final col in cols) {
       if (!op.has(col)) continue;
       final v = op[col];

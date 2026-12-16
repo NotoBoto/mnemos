@@ -2560,6 +2560,60 @@ class MnemosL10nEn extends MnemosL10n {
       'The main key cannot be changed in strict mode: the new key would be kept on the device until the change is decided. Turn strict mode off in App lock, change the key, then turn it on again.';
 
   @override
+  String get pfLock => 'Profile lock';
+
+  @override
+  String get pfLockOffText => 'Off. The profile opens with the app.';
+
+  @override
+  String get pfLockOnPin => 'On: the profile PIN';
+
+  @override
+  String get pfLockOnPassword => 'On: the profile password';
+
+  @override
+  String get pfLockStrict =>
+      'In strict mode the profile is opened by the storage password anyway.';
+
+  @override
+  String pfLockChoose(String name) {
+    return 'How to lock the profile «$name»?';
+  }
+
+  @override
+  String get pfLockText =>
+      'Asked when switching to the profile, at start and after the app is locked. The keys stay on the device, background backup goes on. Wrong tries count with the app lock\'s.';
+
+  @override
+  String get pfLockSetPassword => 'Set a profile password';
+
+  @override
+  String get pfLockPinField => 'Profile PIN';
+
+  @override
+  String get pfLockPasswordField => 'Profile password';
+
+  @override
+  String get pfLockScreenText =>
+      'The profile has its own lock. Enter its PIN or password.';
+
+  @override
+  String get pfLockForgotText =>
+      'Enter this profile\'s storage password: the profile lock is removed, a new one can be set in App lock.';
+
+  @override
+  String get pfLockUseOwn => 'Enter the profile PIN or password';
+
+  @override
+  String get pfLockOffTitle => 'Turn the profile lock off?';
+
+  @override
+  String get pfLockOff => 'Turn off';
+
+  @override
+  String get pfLockFailed => 'Could not save the profile lock. Try again.';
+
+  @override
   String get frSuggestedHint =>
       'We suggested a phrase. Write it down or type your own password.';
 }
