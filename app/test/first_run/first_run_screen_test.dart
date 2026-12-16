@@ -975,6 +975,8 @@ void main() {
       await tapIt(tester, find.text(l.frStay));
       expect(tg.deleted, isEmpty, reason: '«Остаться» deletes nothing');
       await tapIt(tester, inRow(-500, l.frDelete));
+      // The search after the delete no longer finds it.
+      tg.found = [tg.found[1]];
       await tapIt(
         tester,
         find.descendant(
@@ -983,6 +985,7 @@ void main() {
         ),
       );
       expect(tg.deleted, [-500]);
+      expect(find.byKey(const ValueKey('fr-ch--500')), findsNothing);
 
       await tapIt(tester, inRow(-501, l.frFinish));
       await waitFor(tester, find.text(l.frPasswordTitle));
@@ -1075,7 +1078,11 @@ void main() {
       await login(tester);
       final words = await toKey(tester);
       await tapIt(tester, find.byKey(const ValueKey('fr-key-save')));
-      for (var i = 0; i < 40 && !File(target).existsSync(); i++) {
+      // The whole file, not only its creation (review: slow CI).
+      bool written() =>
+          File(target).existsSync() &&
+          File(target).readAsStringSync().contains('24. ${words[23]}');
+      for (var i = 0; i < 100 && !written(); i++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
