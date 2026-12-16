@@ -546,13 +546,13 @@
   },
   "frNoTelegram": "В этой сборке нет ключей Telegram, вход невозможен.",
   "frWelcomeTitle": "Добро пожаловать в Mnemos",
-  "frWelcomeText": "Mnemos хранит ваши файлы и фото в приватном канале вашего аккаунта Telegram, зашифрованными. Ключ есть только у вас: ни Telegram, ни мы не можем их прочитать.",
+  "frWelcomeText": "Mnemos хранит ваши файлы и фото в приватном канале вашего аккаунта Telegram, зашифрованными. Ключ есть только у вас.",
   "frStart": "Начать",
   "frNext": "Далее",
   "frBack": "Назад",
   "frCancel": "Прервать",
   "frCancelTitle": "Прервать настройку?",
-  "frCancelText": "Mnemos выйдет из аккаунта на этом устройстве, всё начатое будет удалено. Хранилище, уже созданное в Telegram, останется.",
+  "frCancelText": "Mnemos выйдет из аккаунта на этом устройстве, всё начатое будет удалено.",
   "frStay": "Остаться",
   "frPhoneTitle": "Вход в Telegram",
   "frPhoneText": "Введите номер телефона аккаунта Telegram в международном формате. Код придёт в Telegram или по SMS.",
@@ -838,5 +838,52 @@
       }
     }
   },
-  "wpRisk": "Файлы в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища. Без пароля хранилища или ключа восстановления их не вернуть никак."
+  "wpRisk": "Файлы в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища. Без пароля хранилища или ключа восстановления их не вернуть никак.",
+  "frPhaseIntro": "Знакомство",
+  "frPhaseLogin": "Вход в Telegram",
+  "frPhaseStorage": "Хранилище · {step} из {count}",
+  "@frPhaseStorage": {
+    "placeholders": {
+      "step": {
+        "type": "int"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "frPhaseSetup": "Настройка · можно пропустить",
+  "frFinishLater": "Закончить позже",
+  "frLaterTitle": "Закончить позже?",
+  "frLaterText": "Хранилище уже создано и работает. Пропущенное — замок, бэкап, зеркало — можно настроить в настройках; о зеркале Mnemos напомнит.",
+  "frLaterContinue": "Продолжить настройку",
+  "frLaterFinish": "Закончить",
+  "frSignedIn": "Вход выполнен",
+  "frHowItWorks": "Как это устроено и чем рискую",
+  "frHowItWorksTitle": "Как это устроено",
+  "frUsesApi": "Mnemos использует Telegram API.",
+  "frTrustCode": "Код Mnemos открыт — его можно проверить: github.com/NotoBoto/mnemos.",
+  "frTrustSession": "Сеанс хранится только на этом устройстве. Своих серверов у Mnemos нет.",
+  "frTrustDevices": "Сеанс виден в Telegram: «Настройки → Устройства». Там же он завершается.",
+  "frTrustChannel": "Mnemos создаёт один канал и пишет только в него.",
+  "frReadyTitle": "Хранилище готово",
+  "frConnectedTitle": "Хранилище подключено",
+  "frReadyBackup": "Фото с камеры начнут сохраняться по Wi-Fi и на зарядке.",
+  "frConnectedText": "Файлы уже можно открывать; список догружается в фоне.",
+  "frDoneKeys": "Пароль и ключ восстановления",
+  "frDoneLock": "Замок приложения",
+  "frDoneBackup": "Бэкап фото",
+  "frDoneMirror": "Зеркало",
+  "frDoneLater": "{what} — позже",
+  "@frDoneLater": {
+    "placeholders": {
+      "what": {
+        "type": "String"
+      }
+    }
+  },
+  "frOpenApp": "Открыть Mnemos",
+  "frEnableBackup": "Включить бэкап",
+  "frCoinPlaceholder": "Mnemos",
+  "frCancelChannel": "Канал, уже созданный в Telegram, останется: его можно достроить при следующем входе."
 }

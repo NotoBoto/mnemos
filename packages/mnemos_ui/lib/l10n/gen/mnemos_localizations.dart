@@ -2582,7 +2582,7 @@ abstract class MnemosL10n {
   /// No description provided for @frWelcomeText.
   ///
   /// In ru, this message translates to:
-  /// **'Mnemos хранит ваши файлы и фото в приватном канале вашего аккаунта Telegram, зашифрованными. Ключ есть только у вас: ни Telegram, ни мы не можем их прочитать.'**
+  /// **'Mnemos хранит ваши файлы и фото в приватном канале вашего аккаунта Telegram, зашифрованными. Ключ есть только у вас.'**
   String get frWelcomeText;
 
   /// No description provided for @frStart.
@@ -2618,7 +2618,7 @@ abstract class MnemosL10n {
   /// No description provided for @frCancelText.
   ///
   /// In ru, this message translates to:
-  /// **'Mnemos выйдет из аккаунта на этом устройстве, всё начатое будет удалено. Хранилище, уже созданное в Telegram, останется.'**
+  /// **'Mnemos выйдет из аккаунта на этом устройстве, всё начатое будет удалено.'**
   String get frCancelText;
 
   /// No description provided for @frStay.
@@ -3646,6 +3646,186 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Файлы в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища. Без пароля хранилища или ключа восстановления их не вернуть никак.'**
   String get wpRisk;
+
+  /// No description provided for @frPhaseIntro.
+  ///
+  /// In ru, this message translates to:
+  /// **'Знакомство'**
+  String get frPhaseIntro;
+
+  /// No description provided for @frPhaseLogin.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вход в Telegram'**
+  String get frPhaseLogin;
+
+  /// No description provided for @frPhaseStorage.
+  ///
+  /// In ru, this message translates to:
+  /// **'Хранилище · {step} из {count}'**
+  String frPhaseStorage(int step, int count);
+
+  /// No description provided for @frPhaseSetup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Настройка · можно пропустить'**
+  String get frPhaseSetup;
+
+  /// No description provided for @frFinishLater.
+  ///
+  /// In ru, this message translates to:
+  /// **'Закончить позже'**
+  String get frFinishLater;
+
+  /// No description provided for @frLaterTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Закончить позже?'**
+  String get frLaterTitle;
+
+  /// No description provided for @frLaterText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Хранилище уже создано и работает. Пропущенное — замок, бэкап, зеркало — можно настроить в настройках; о зеркале Mnemos напомнит.'**
+  String get frLaterText;
+
+  /// No description provided for @frLaterContinue.
+  ///
+  /// In ru, this message translates to:
+  /// **'Продолжить настройку'**
+  String get frLaterContinue;
+
+  /// No description provided for @frLaterFinish.
+  ///
+  /// In ru, this message translates to:
+  /// **'Закончить'**
+  String get frLaterFinish;
+
+  /// No description provided for @frSignedIn.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вход выполнен'**
+  String get frSignedIn;
+
+  /// No description provided for @frHowItWorks.
+  ///
+  /// In ru, this message translates to:
+  /// **'Как это устроено и чем рискую'**
+  String get frHowItWorks;
+
+  /// No description provided for @frHowItWorksTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Как это устроено'**
+  String get frHowItWorksTitle;
+
+  /// No description provided for @frUsesApi.
+  ///
+  /// In ru, this message translates to:
+  /// **'Mnemos использует Telegram API.'**
+  String get frUsesApi;
+
+  /// No description provided for @frTrustCode.
+  ///
+  /// In ru, this message translates to:
+  /// **'Код Mnemos открыт — его можно проверить: github.com/NotoBoto/mnemos.'**
+  String get frTrustCode;
+
+  /// No description provided for @frTrustSession.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сеанс хранится только на этом устройстве. Своих серверов у Mnemos нет.'**
+  String get frTrustSession;
+
+  /// No description provided for @frTrustDevices.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сеанс виден в Telegram: «Настройки → Устройства». Там же он завершается.'**
+  String get frTrustDevices;
+
+  /// No description provided for @frTrustChannel.
+  ///
+  /// In ru, this message translates to:
+  /// **'Mnemos создаёт один канал и пишет только в него.'**
+  String get frTrustChannel;
+
+  /// No description provided for @frReadyTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Хранилище готово'**
+  String get frReadyTitle;
+
+  /// No description provided for @frConnectedTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Хранилище подключено'**
+  String get frConnectedTitle;
+
+  /// No description provided for @frReadyBackup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Фото с камеры начнут сохраняться по Wi-Fi и на зарядке.'**
+  String get frReadyBackup;
+
+  /// No description provided for @frConnectedText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Файлы уже можно открывать; список догружается в фоне.'**
+  String get frConnectedText;
+
+  /// No description provided for @frDoneKeys.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль и ключ восстановления'**
+  String get frDoneKeys;
+
+  /// No description provided for @frDoneLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Замок приложения'**
+  String get frDoneLock;
+
+  /// No description provided for @frDoneBackup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Бэкап фото'**
+  String get frDoneBackup;
+
+  /// No description provided for @frDoneMirror.
+  ///
+  /// In ru, this message translates to:
+  /// **'Зеркало'**
+  String get frDoneMirror;
+
+  /// No description provided for @frDoneLater.
+  ///
+  /// In ru, this message translates to:
+  /// **'{what} — позже'**
+  String frDoneLater(String what);
+
+  /// No description provided for @frOpenApp.
+  ///
+  /// In ru, this message translates to:
+  /// **'Открыть Mnemos'**
+  String get frOpenApp;
+
+  /// No description provided for @frEnableBackup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Включить бэкап'**
+  String get frEnableBackup;
+
+  /// No description provided for @frCoinPlaceholder.
+  ///
+  /// In ru, this message translates to:
+  /// **'Mnemos'**
+  String get frCoinPlaceholder;
+
+  /// No description provided for @frCancelChannel.
+  ///
+  /// In ru, this message translates to:
+  /// **'Канал, уже созданный в Telegram, останется: его можно достроить при следующем входе.'**
+  String get frCancelChannel;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

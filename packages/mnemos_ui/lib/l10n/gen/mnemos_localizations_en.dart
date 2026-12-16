@@ -1361,7 +1361,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get frWelcomeText =>
-      'Mnemos keeps your files and photos encrypted in a private channel of your own Telegram account. Only you hold the key: neither Telegram nor we can read them.';
+      'Mnemos keeps your files and photos in a private channel of your Telegram account, encrypted. Only you have the key.';
 
   @override
   String get frStart => 'Start';
@@ -1380,7 +1380,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get frCancelText =>
-      'Mnemos logs out on this device and removes what was started. A storage already created in Telegram stays.';
+      'Mnemos logs out of the account on this device and removes everything started.';
 
   @override
   String get frStay => 'Stay';
@@ -1968,4 +1968,106 @@ class MnemosL10nEn extends MnemosL10n {
   @override
   String get wpRisk =>
       'Your files in Telegram are not affected: log in again with the storage password to get them back. Without the storage password or the recovery key there is no way to get them back.';
+
+  @override
+  String get frPhaseIntro => 'Getting started';
+
+  @override
+  String get frPhaseLogin => 'Telegram login';
+
+  @override
+  String frPhaseStorage(int step, int count) {
+    return 'Storage · $step of $count';
+  }
+
+  @override
+  String get frPhaseSetup => 'Setup · can be skipped';
+
+  @override
+  String get frFinishLater => 'Finish later';
+
+  @override
+  String get frLaterTitle => 'Finish later?';
+
+  @override
+  String get frLaterText =>
+      'The storage is created and works. What you skip — the lock, backup, the mirror — can be set up in the settings; Mnemos will remind you about the mirror.';
+
+  @override
+  String get frLaterContinue => 'Continue setup';
+
+  @override
+  String get frLaterFinish => 'Finish';
+
+  @override
+  String get frSignedIn => 'Signed in';
+
+  @override
+  String get frHowItWorks => 'How it works and what I risk';
+
+  @override
+  String get frHowItWorksTitle => 'How it works';
+
+  @override
+  String get frUsesApi => 'Mnemos uses the Telegram API.';
+
+  @override
+  String get frTrustCode =>
+      'The code of Mnemos is open, so it can be checked: github.com/NotoBoto/mnemos.';
+
+  @override
+  String get frTrustSession =>
+      'The session is kept on this device only. Mnemos has no servers of its own.';
+
+  @override
+  String get frTrustDevices =>
+      'The session is shown in Telegram: «Settings → Devices». It is ended there too.';
+
+  @override
+  String get frTrustChannel =>
+      'Mnemos creates one channel and writes only to it.';
+
+  @override
+  String get frReadyTitle => 'The storage is ready';
+
+  @override
+  String get frConnectedTitle => 'The storage is connected';
+
+  @override
+  String get frReadyBackup =>
+      'Camera photos will be saved on Wi-Fi while charging.';
+
+  @override
+  String get frConnectedText =>
+      'Files can be opened now; the list keeps loading in the background.';
+
+  @override
+  String get frDoneKeys => 'Password and recovery key';
+
+  @override
+  String get frDoneLock => 'App lock';
+
+  @override
+  String get frDoneBackup => 'Photo backup';
+
+  @override
+  String get frDoneMirror => 'Mirror';
+
+  @override
+  String frDoneLater(String what) {
+    return '$what — later';
+  }
+
+  @override
+  String get frOpenApp => 'Open Mnemos';
+
+  @override
+  String get frEnableBackup => 'Turn on backup';
+
+  @override
+  String get frCoinPlaceholder => 'Mnemos';
+
+  @override
+  String get frCancelChannel =>
+      'The channel already created in Telegram stays: it can be finished on the next login.';
 }

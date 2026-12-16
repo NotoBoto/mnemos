@@ -1368,7 +1368,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frWelcomeText =>
-      'Mnemos хранит ваши файлы и фото в приватном канале вашего аккаунта Telegram, зашифрованными. Ключ есть только у вас: ни Telegram, ни мы не можем их прочитать.';
+      'Mnemos хранит ваши файлы и фото в приватном канале вашего аккаунта Telegram, зашифрованными. Ключ есть только у вас.';
 
   @override
   String get frStart => 'Начать';
@@ -1387,7 +1387,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frCancelText =>
-      'Mnemos выйдет из аккаунта на этом устройстве, всё начатое будет удалено. Хранилище, уже созданное в Telegram, останется.';
+      'Mnemos выйдет из аккаунта на этом устройстве, всё начатое будет удалено.';
 
   @override
   String get frStay => 'Остаться';
@@ -1977,4 +1977,106 @@ class MnemosL10nRu extends MnemosL10n {
   @override
   String get wpRisk =>
       'Файлы в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища. Без пароля хранилища или ключа восстановления их не вернуть никак.';
+
+  @override
+  String get frPhaseIntro => 'Знакомство';
+
+  @override
+  String get frPhaseLogin => 'Вход в Telegram';
+
+  @override
+  String frPhaseStorage(int step, int count) {
+    return 'Хранилище · $step из $count';
+  }
+
+  @override
+  String get frPhaseSetup => 'Настройка · можно пропустить';
+
+  @override
+  String get frFinishLater => 'Закончить позже';
+
+  @override
+  String get frLaterTitle => 'Закончить позже?';
+
+  @override
+  String get frLaterText =>
+      'Хранилище уже создано и работает. Пропущенное — замок, бэкап, зеркало — можно настроить в настройках; о зеркале Mnemos напомнит.';
+
+  @override
+  String get frLaterContinue => 'Продолжить настройку';
+
+  @override
+  String get frLaterFinish => 'Закончить';
+
+  @override
+  String get frSignedIn => 'Вход выполнен';
+
+  @override
+  String get frHowItWorks => 'Как это устроено и чем рискую';
+
+  @override
+  String get frHowItWorksTitle => 'Как это устроено';
+
+  @override
+  String get frUsesApi => 'Mnemos использует Telegram API.';
+
+  @override
+  String get frTrustCode =>
+      'Код Mnemos открыт — его можно проверить: github.com/NotoBoto/mnemos.';
+
+  @override
+  String get frTrustSession =>
+      'Сеанс хранится только на этом устройстве. Своих серверов у Mnemos нет.';
+
+  @override
+  String get frTrustDevices =>
+      'Сеанс виден в Telegram: «Настройки → Устройства». Там же он завершается.';
+
+  @override
+  String get frTrustChannel =>
+      'Mnemos создаёт один канал и пишет только в него.';
+
+  @override
+  String get frReadyTitle => 'Хранилище готово';
+
+  @override
+  String get frConnectedTitle => 'Хранилище подключено';
+
+  @override
+  String get frReadyBackup =>
+      'Фото с камеры начнут сохраняться по Wi-Fi и на зарядке.';
+
+  @override
+  String get frConnectedText =>
+      'Файлы уже можно открывать; список догружается в фоне.';
+
+  @override
+  String get frDoneKeys => 'Пароль и ключ восстановления';
+
+  @override
+  String get frDoneLock => 'Замок приложения';
+
+  @override
+  String get frDoneBackup => 'Бэкап фото';
+
+  @override
+  String get frDoneMirror => 'Зеркало';
+
+  @override
+  String frDoneLater(String what) {
+    return '$what — позже';
+  }
+
+  @override
+  String get frOpenApp => 'Открыть Mnemos';
+
+  @override
+  String get frEnableBackup => 'Включить бэкап';
+
+  @override
+  String get frCoinPlaceholder => 'Mnemos';
+
+  @override
+  String get frCancelChannel =>
+      'Канал, уже созданный в Telegram, останется: его можно достроить при следующем входе.';
 }
