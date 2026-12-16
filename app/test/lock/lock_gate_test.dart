@@ -244,6 +244,42 @@ void main() {
     expect(field.decoration?.errorText, isNull);
   });
 
+  testWidgets('the screen going off (the Android «off» event of the screen '
+      'channel) locks only with the setting on; another event does not', (
+    tester,
+  ) async {
+    final env = await pump(tester, pin: '246810');
+    await tester.enterText(find.byKey(const ValueKey('lock-field')), '246810');
+    await tester.tap(find.byKey(const ValueKey('lock-unlock')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('lock-screen')), findsNothing);
+
+    Future<void> screenOff() async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'io.github.notoboto.mnemos/screen',
+        const StandardMethodCodec().encodeMethodCall(const MethodCall('off')),
+        (_) {},
+      );
+      await settle(tester);
+    }
+
+    await env.store.set('lock_on_screen_off', false);
+    await screenOff();
+    expect(find.byKey(const ValueKey('lock-screen')), findsNothing);
+    await env.store.set('lock_on_screen_off', true);
+    // Another call on the channel is not «off» (review: with the setting
+    // on, so the method name is what keeps it open).
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      'io.github.notoboto.mnemos/screen',
+      const StandardMethodCodec().encodeMethodCall(const MethodCall('on')),
+      (_) {},
+    );
+    await settle(tester);
+    expect(find.byKey(const ValueKey('lock-screen')), findsNothing);
+    await screenOff();
+    expect(find.byKey(const ValueKey('lock-screen')), findsOneWidget);
+  });
+
   testWidgets('a set lock: the app starts hidden behind the lock screen; a '
       'wrong PIN is counted; the right one opens; Ctrl+L locks again', (
     tester,
