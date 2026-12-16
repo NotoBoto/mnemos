@@ -105,7 +105,8 @@ class FakeSession implements TelegramSession {
   }
 
   @override
-  Future<int> lengthenTtl() async => ttl = lengthenTo;
+  Future<int> lengthenTtl({int current = 0}) async =>
+      ttl = lengthenTo < current ? current : lengthenTo;
 
   /// What Telegram accepts (365 when it refuses 730).
   int lengthenTo = 730;

@@ -213,7 +213,10 @@ final class AccountSecurity {
 
   /// Worth offering a longer TTL: under the longest Telegram allows
   /// (requirements, 6: «предлагаем выставить максимум»).
-  bool get shortTtl => ttlDays < maxAccountTtlDays;
+  bool get canLengthen => ttlDays < maxAccountTtlDays;
+
+  /// Under 12 months: «Здоровье хранилища» warns (requirements, 6 and 7.6).
+  bool get shortTtl => ttlDays < fallbackAccountTtlDays;
 
   static Future<AccountSecurity> read(TdClient client) async {
     try {
@@ -229,10 +232,12 @@ final class AccountSecurity {
   }
 
   /// Sets the longest TTL Telegram accepts: [maxAccountTtlDays], else
-  /// [fallbackAccountTtlDays]. Only on the user's tap (INVARIANTS.md #23).
-  /// Returns the days set.
-  static Future<int> lengthenTtl(TdClient client) async {
+  /// [fallbackAccountTtlDays] — but never shorter than [current] (a tap on
+  /// «Увеличить» at 548 days must not leave 365; review). Only on the
+  /// user's tap (INVARIANTS.md #23). Returns the days the account has.
+  static Future<int> lengthenTtl(TdClient client, {int current = 0}) async {
     for (final days in const [maxAccountTtlDays, fallbackAccountTtlDays]) {
+      if (days == fallbackAccountTtlDays && current >= days) return current;
       try {
         await client.send({
           '@type': 'setAccountTtl',

@@ -1122,7 +1122,7 @@ class _Security extends StatelessWidget {
         _title(context, l.frSecurityTitle),
         if (s != null) Text(l.frTtlText(s.ttlDays)),
         // Up to the longest Telegram allows (requirements, 6), once.
-        if (s != null && s.shortTtl && !w.ttlLengthened)
+        if (s != null && s.canLengthen && !w.ttlLengthened)
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: TextButton(
