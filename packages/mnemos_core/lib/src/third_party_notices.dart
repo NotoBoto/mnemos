@@ -61,4 +61,20 @@ const thirdPartyDataNotices = <ThirdPartyNotice>[
     licence: 'CC-BY-SA-4.0',
     licenceFile: 'FREQUENCYWORDS-CC-BY-SA-4.0.txt',
   ),
+  ThirdPartyNotice(
+    name: 'Unicode CLDR 46.0.0 territory names (ru, en)',
+    usedFor: 'Country names in the phone number field',
+    source: 'github.com/unicode-org/cldr-json @ 46.0.0',
+    licence: 'Unicode-3.0',
+    licenceFile: 'UNICODE-LICENSE-V3.txt',
+  ),
+  ThirdPartyNotice(
+    name: 'libphonenumber metadata',
+    usedFor: 'Calling codes in the phone number field',
+    source:
+        'github.com/google/libphonenumber @ v8.13.52, '
+        'resources/PhoneNumberMetadata.xml',
+    licence: 'Apache-2.0',
+    licenceFile: 'LIBPHONENUMBER-APACHE-2.0.txt',
+  ),
 ];

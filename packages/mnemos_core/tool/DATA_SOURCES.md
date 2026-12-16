@@ -14,6 +14,9 @@ generator checks the SHA-256 below before doing anything.
 | UCD 15.1.0 `NormalizationTest.txt` (tests only) | https://www.unicode.org/Public/15.1.0/ucd/NormalizationTest.txt | `871238e37e3be0696ec2bd0891119a041b052da1a84485eda05a5438724b223e` | Unicode License v3 | `test/crypto/password_test.dart` with `MNEMOS_NORMALIZATION_TEST=<path>` |
 | zxcvbn frequency lists | `dropbox/zxcvbn` @ `67c4ece9efc40c9d0a1d7d995b2b22a91be500c2`, `src/frequency_lists.coffee` | `664d32190713e42b7726072a5cf7533bd4a469e5588c7c1bd2ff9485cdf83276` | MIT | `gen_password_dicts.dart` → `lib/src/crypto/password_dicts.g.dart` |
 | FrequencyWords Russian | `hermitdave/FrequencyWords` @ `525f9b560de45753a5ea01069454e72e9aa541c6`, `content/2018/ru/ru_50k.txt` | `6095f507cc167488ec66ada5a85ac50433503a08ad24a07c6eabdf54352c4e7f` | CC BY-SA 4.0 | same |
+| CLDR 46.0.0 territory names, Russian | `unicode-org/cldr-json` @ `46.0.0`, `cldr-json/cldr-localenames-full/main/ru/territories.json` | `46221e1b3671e9b1c81f53fc64cb067c212a89378805e85afeae9917f6f7a436` | Unicode License v3 | `gen_countries.dart` → `lib/src/text/countries.g.dart` (pass it as `ru.json`) |
+| CLDR 46.0.0 territory names, English | same, `main/en/territories.json` | `1680061bdad3a8a6591550e70f66d5bb375a1d10473236ceeeee5243cb51b028` | Unicode License v3 | same (as `en.json`) |
+| libphonenumber metadata | `google/libphonenumber` @ `v8.13.52`, `resources/PhoneNumberMetadata.xml` | `ea4ced6d5b86f6f55310ab0b59bb921f7f96b1c8b15416293681715bca56c5aa` | Apache-2.0 (`LICENSE` of the same tag; the repository has no `NOTICE`) | same; only region codes, calling codes and the main region of a shared code are taken |
 
 Licence texts and attributions: `assets/licenses/`. The list for the app's
 licences screen (MNEMOS_REQUIREMENTS.md §9) is `thirdPartyDataNotices` in
@@ -25,4 +28,5 @@ Regenerate (from the repository root):
 bash tools/gen_bip39.sh
 bash tools/gen_unicode_tables.sh <ucd-folder>
 bash tools/gen_password_dicts.sh <frequency_lists.coffee> <ru_50k.txt>
+bash tools/gen_countries.sh <folder with ru.json, en.json, PhoneNumberMetadata.xml>
 ```

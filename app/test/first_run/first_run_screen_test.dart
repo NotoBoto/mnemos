@@ -481,6 +481,74 @@ void main() {
       await tapKey(tester, 'fr-next');
     }
 
+    testWidgets('8.4 «Страна»: a bottom sheet with a search by name or '
+        'code; picking replaces only the code; typing a code shows its '
+        'country; +7 keeps the one picked', (tester) async {
+      final tg = await toLogin(tester);
+      await tapKey(tester, 'fr-method-phone');
+      expect(find.text(l.frCountryNone), findsOneWidget);
+      // A button for a screen reader (review).
+      expect(
+        find.ancestor(
+          of: find.byKey(const ValueKey('fr-country')),
+          matching: find.byWidgetPredicate(
+            (w) => w is Semantics && (w.properties.button ?? false),
+          ),
+        ),
+        findsWidgets,
+      );
+      String field() => tester
+          .widget<TextField>(find.byKey(const ValueKey('fr-field')))
+          .controller!
+          .text;
+
+      await tapKey(tester, 'fr-country');
+      expect(find.byKey(const ValueKey('fr-country-search')), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('fr-country-search')),
+        'герм',
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('fr-country-DE')), findsOneWidget);
+      expect(find.byKey(const ValueKey('fr-country-RU')), findsNothing);
+      await tapKey(tester, 'fr-country-DE');
+      expect(field(), '+49 ');
+      expect(find.text('Германия   +49'), findsOneWidget);
+
+      // Typing another code shows its country.
+      await tester.enterText(find.byKey(const ValueKey('fr-field')), '+7 900');
+      await tester.pump();
+      expect(find.text('Россия   +7'), findsOneWidget);
+
+      // A shared code: the one picked stays.
+      await tapKey(tester, 'fr-country');
+      await tester.enterText(
+        find.byKey(const ValueKey('fr-country-search')),
+        'kazakh',
+      );
+      await tester.pumpAndSettle();
+      await tapKey(tester, 'fr-country-KZ');
+      expect(field(), '+7 900');
+      expect(find.text('Казахстан   +7'), findsOneWidget);
+
+      // Nothing found; closing the sheet changes nothing.
+      await tapKey(tester, 'fr-country');
+      await tester.enterText(
+        find.byKey(const ValueKey('fr-country-search')),
+        'zzzz',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(l.frCountryEmpty), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(field(), '+7 900');
+
+      // The test servers' numbers have no country and still go.
+      await phone(tester, '+99966 1234');
+      expect(find.text(l.frCountryNone), findsNothing);
+      expect(tg.lastPhone, '+99966 1234');
+    });
+
     testWidgets('the cards are the buttons; «Назад» from the number goes '
         'back to the cards', (tester) async {
       await toLogin(tester);

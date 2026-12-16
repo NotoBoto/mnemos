@@ -422,6 +422,31 @@ class _LoginState extends ConsumerState<_Login> {
   LoginProblem? _problem;
   bool _show = false;
 
+  /// The country picked in the list; a shared code (+7) keeps it while the
+  /// number still starts with that code.
+  Country? _country;
+  final _countryFocus = FocusNode();
+
+  Future<void> _pickCountry() async {
+    final c = await showModalBottomSheet<Country>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (_) => const _CountrySheet(),
+    );
+    if (c == null || !mounted) return;
+    final text = withCountryCode(_field.text, c);
+    setState(() {
+      _country = c;
+      _field.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+    });
+    _focus.requestFocus();
+  }
+
   /// The QR code was on screen before the cloud password (8.4 mockup:
   /// «Код отсканирован»).
   bool _afterQr = false;
@@ -445,6 +470,7 @@ class _LoginState extends ConsumerState<_Login> {
   @override
   void dispose() {
     _tick?.cancel();
+    _countryFocus.dispose();
     _field.dispose();
     _focus.dispose();
     super.dispose();
@@ -538,6 +564,37 @@ class _LoginState extends ConsumerState<_Login> {
     _field.clear();
     _show = false;
     if (_waitLeft <= 0) _problem = null;
+  }
+
+  /// «Страна»: shows the country of the typed code; a tap opens the list
+  /// (8.4 mockup: a bottom sheet with a search).
+  Widget _countryField(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final lang = Localizations.localeOf(context).languageCode;
+    final c = countryOfNumber(_field.text, preferred: _country);
+    return Semantics(
+      button: true,
+      child: InkWell(
+        key: const ValueKey('fr-country'),
+        focusNode: _countryFocus,
+        onTap: _busy ? null : _pickCountry,
+        child: ListenableBuilder(
+          listenable: _countryFocus,
+          builder: (context, _) => InputDecorator(
+            isFocused: _countryFocus.hasFocus,
+            decoration: InputDecoration(
+              enabled: !_busy,
+              labelText: l.frCountry,
+              suffixIcon: const Icon(Icons.arrow_drop_down),
+            ),
+            child: Text(
+              c == null ? l.frCountryNone : '${c.name(lang)}   +${c.code}',
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -654,6 +711,8 @@ class _LoginState extends ConsumerState<_Login> {
         ..add(_title(context, l.frPhoneTitle))
         ..add(Text(l.frPhoneText))
         ..add(const SizedBox(height: 16))
+        ..add(_countryField(context))
+        ..add(const SizedBox(height: 12))
         ..add(field(l.frPhone, type: TextInputType.phone))
         ..add(line(l.frPhoneHint));
       if (problem?.kind == LoginProblemKind.phoneBanned) {
@@ -1865,6 +1924,65 @@ class _Ready extends ConsumerWidget {
         row(l.frDoneMirror, done: w.mirrorOn == true),
         _next(l.frOpenApp, w.done, key: const ValueKey('fr-open')),
       ],
+    );
+  }
+}
+
+/// The list of countries with a search by name or code (8.4 mockup).
+class _CountrySheet extends StatefulWidget {
+  const _CountrySheet();
+
+  @override
+  State<_CountrySheet> createState() => _CountrySheetState();
+}
+
+class _CountrySheetState extends State<_CountrySheet> {
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final lang = Localizations.localeOf(context).languageCode;
+    final found = searchCountries(_query, lang);
+    // The keyboard of the search must not hide the list (review).
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.8,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: TextField(
+                key: const ValueKey('fr-country-search'),
+                autofocus: true,
+                autocorrect: false,
+                decoration: InputDecoration(
+                  labelText: l.frCountrySearch,
+                  prefixIcon: const Icon(Icons.search),
+                ),
+                onChanged: (v) => setState(() => _query = v),
+              ),
+            ),
+            Expanded(
+              child: found.isEmpty
+                  ? Center(child: Text(l.frCountryEmpty))
+                  : ListView.builder(
+                      itemCount: found.length,
+                      itemBuilder: (context, i) {
+                        final c = found[i];
+                        return ListTile(
+                          key: ValueKey('fr-country-${c.iso}'),
+                          title: Text(c.name(lang)),
+                          trailing: Text('+${c.code}'),
+                          onTap: () => Navigator.pop(context, c),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

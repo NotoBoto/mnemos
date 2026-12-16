@@ -4078,6 +4078,30 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Все слова из словаря, но ключ не сходится. Проверьте порядок слов и что ни одно не пропущено и не заменено похожим.'**
   String get frWordsChecksum;
+
+  /// No description provided for @frCountry.
+  ///
+  /// In ru, this message translates to:
+  /// **'Страна'**
+  String get frCountry;
+
+  /// No description provided for @frCountryNone.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выберите страну'**
+  String get frCountryNone;
+
+  /// No description provided for @frCountrySearch.
+  ///
+  /// In ru, this message translates to:
+  /// **'Название или код'**
+  String get frCountrySearch;
+
+  /// No description provided for @frCountryEmpty.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ничего не найдено'**
+  String get frCountryEmpty;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {
