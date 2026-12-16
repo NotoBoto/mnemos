@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import 'about/about_screen.dart';
+import 'lock/app_lock_screen.dart';
 import 'app_shortcuts.dart';
 import 'core/core_providers.dart';
 import 'core/profiles.dart';
@@ -130,6 +131,10 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
                       GoRoute(
                         path: 'hotkeys',
                         pageBuilder: (c, s) => page(s, const _Hotkeys()),
+                      ),
+                      GoRoute(
+                        path: 'app-lock',
+                        pageBuilder: (c, s) => page(s, const AppLockScreen()),
                       ),
                       GoRoute(
                         path: ':category',

@@ -4,6 +4,7 @@
 import 'dart:convert';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -12,8 +13,12 @@ import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_tdlib/mnemos_tdlib.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
+import '../lock/secret_screen.dart';
 import '../providers.dart';
 import '../shell/destinations.dart';
+import '../lock/app_lock.dart' show LockKind;
+import '../lock/app_lock_screen.dart';
+import '../lock/lock_providers.dart';
 import 'first_run.dart';
 import 'first_run_providers.dart';
 import 'key_printer.dart';
@@ -63,13 +68,14 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
 
   Widget _step(BuildContext context, FirstRun w) => switch (w.stage) {
     FirstRunStage.welcome => _Welcome(w),
-    FirstRunStage.login => _Login(w),
+    // Screens with secrets: always out of captures (requirements 8.5).
+    FirstRunStage.login => SecretScreen(child: _Login(w)),
     FirstRunStage.security => _Security(w),
     FirstRunStage.storages => _Storages(w),
-    FirstRunStage.password => _Password(w),
-    FirstRunStage.recoveryKey => _RecoveryKey(w),
-    FirstRunStage.verifyKey => _VerifyKey(w),
-    FirstRunStage.unlock => _Unlock(w),
+    FirstRunStage.password => SecretScreen(child: _Password(w)),
+    FirstRunStage.recoveryKey => SecretScreen(child: _RecoveryKey(w)),
+    FirstRunStage.verifyKey => SecretScreen(child: _VerifyKey(w)),
+    FirstRunStage.unlock => SecretScreen(child: _Unlock(w)),
     FirstRunStage.working || FirstRunStage.done => const _Working(),
     FirstRunStage.backup => _Question(
       w,
@@ -83,8 +89,9 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
       setting: 'first_run_mirror',
       title: (l) => l.frMirrorTitle,
       text: (l) => l.frMirrorText,
-      next: w.done,
+      next: w.toProtect,
     ),
+    FirstRunStage.protect => _Protect(w),
   };
 }
 
@@ -104,6 +111,26 @@ class _Frame extends StatelessWidget {
         w.stage.index < FirstRunStage.working.index &&
         !w.busy;
     final problem = w.problem;
+    // The system «Назад» goes one step back (dispatcher 16.12.2026); on
+    // the first step it is the system's. A route that cannot pop tells
+    // Android 16's predictive back that the app handles it.
+    return PopScope(
+      canPop: w.stage == FirstRunStage.welcome,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (w.back() == WizardBack.confirmLeave) _confirmLeave(context, w);
+      },
+      child: _scaffold(context, l, w, canLeave, problem),
+    );
+  }
+
+  Widget _scaffold(
+    BuildContext context,
+    MnemosL10n l,
+    FirstRun w,
+    bool canLeave,
+    FirstRunProblem? problem,
+  ) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Mnemos'),
@@ -250,13 +277,29 @@ class _LoginState extends State<_Login> {
     await _try(() => f(v));
   }
 
-  /// A refused answer stays on the same step with its reason.
+  /// A request is on its way: a second tap or the keyboard's «OK» after
+  /// «Далее» is not sent again (live run 16.12.2026: the second phone
+  /// number, refused by TDLib after the first was accepted, showed «Что-то
+  /// пошло не так» over the code step).
+  bool _busy = false;
+
+  /// A refused answer stays on the same step with its reason. An answer to a
+  /// step that is already gone is dropped.
   Future<void> _try(Future<void> Function() f) async {
-    setState(() => _problem = null);
+    if (_busy) return;
+    final s = widget.w.session!;
+    final asked = s.step;
+    setState(() {
+      _busy = true;
+      _problem = null;
+    });
     try {
       await f();
     } on LoginProblem catch (p) {
-      if (mounted) setState(() => _problem = p);
+      _debugLog('${asked.runtimeType} refused: ${p.code} (${p.kind.name})');
+      if (mounted && identical(s.step, asked)) setState(() => _problem = p);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -267,6 +310,9 @@ class _LoginState extends State<_Login> {
     final step = s.step;
     if (step.runtimeType != _shown.runtimeType) {
       _shown = step;
+      if (step is LoginCode) {
+        _debugLog('code: ${step.delivery.name}, next: ${step.next?.name}');
+      }
       _field.clear();
       _problem = null;
     }
@@ -309,8 +355,16 @@ class _LoginState extends State<_Login> {
       case LoginCode():
         children
           ..add(_title(context, l.frCodeTitle))
-          ..add(Text(_delivery(l, step.delivery)))
-          ..add(field(l.frCode, type: TextInputType.number));
+          ..add(Text(_delivery(l, step.delivery)));
+        if (step.phone.isNotEmpty) {
+          final shown = step.phone.startsWith('+')
+              ? step.phone
+              : '+${step.phone}';
+          children.add(
+            Text(key: const ValueKey('fr-code-phone'), l.frCodeSentTo(shown)),
+          );
+        }
+        children.add(field(l.frCode, type: TextInputType.number));
         if (step.next != null) {
           children.add(
             Align(
@@ -380,6 +434,13 @@ class _LoginState extends State<_Login> {
       default:
     }
   }
+}
+
+/// Login answers in a debug build's console, for live runs: the Telegram
+/// error code and how the code went, never the number or the code itself.
+/// The diagnostic log of the app is not connected yet.
+void _debugLog(String line) {
+  if (kDebugMode) debugPrint('mnemos.login $line');
 }
 
 String _delivery(MnemosL10n l, CodeDelivery d) => switch (d) {
@@ -945,6 +1006,54 @@ class _Question extends ConsumerWidget {
               key: const ValueKey('fr-yes'),
               onPressed: () => answer('yes'),
               child: Text(l.frYes),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// «Защитите приложение» (requirements 8.4): a PIN or app password now,
+/// or later in the settings.
+class _Protect extends ConsumerWidget {
+  const _Protect(this.w);
+  final FirstRun w;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = MnemosL10n.of(context);
+    final lock = ref.watch(appLockProvider).value;
+    Future<void> set(LockKind kind) async {
+      if (lock == null) return;
+      if (await setLockSecret(context, lock, kind)) w.done();
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _title(context, l.frProtectTitle),
+        Text(l.frProtectText),
+        const SizedBox(height: 24),
+        Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            TextButton(
+              key: const ValueKey('fr-protect-skip'),
+              onPressed: w.done,
+              child: Text(l.frProtectSkip),
+            ),
+            OutlinedButton(
+              key: const ValueKey('fr-protect-password'),
+              onPressed: lock == null ? null : () => set(LockKind.password),
+              child: Text(l.alSetPassword),
+            ),
+            FilledButton(
+              key: const ValueKey('fr-protect-pin'),
+              onPressed: lock == null ? null : () => set(LockKind.pin),
+              child: Text(l.alSetPin),
             ),
           ],
         ),

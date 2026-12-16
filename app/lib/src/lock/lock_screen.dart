@@ -1,0 +1,640 @@
+// The lock over the whole app (requirements 8.5): while locked, the app's
+// own screens are kept but offstage (out of view, input and semantics).
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+
+import '../core/core_providers.dart';
+import '../providers.dart';
+import 'app_lock.dart';
+import 'app_lock_screen.dart';
+import 'lock_providers.dart';
+import 'secret_screen.dart';
+
+/// Android: the screen went off (MainActivity's receiver).
+const screenChannel = MethodChannel('io.github.notoboto.mnemos/screen');
+
+/// Android: FLAG_SECURE (no screenshots, a blank app switcher picture);
+/// Windows: the window left out of captures (setSecure only).
+const windowChannel = MethodChannel('io.github.notoboto.mnemos/window');
+
+/// The system «Назад» while locked: it must not reach the hidden app's
+/// router (review). Registered before the router's own back dispatcher
+/// ([ensure] from `MnemosApp.build`), so it is asked first.
+final class LockBackGuard with WidgetsBindingObserver {
+  LockBackGuard._();
+  static final instance = LockBackGuard._();
+  static bool _added = false;
+
+  static void ensure() {
+    if (_added) return;
+    _added = true;
+    WidgetsBinding.instance.addObserver(instance);
+  }
+
+  AppLock? lock;
+  final navigatorKey = GlobalKey<NavigatorState>();
+
+  @override
+  Future<bool> didPopRoute() async {
+    if (lock?.locked != true) return false;
+    // A dialog of the lock screen closes; nothing else happens.
+    await navigatorKey.currentState?.maybePop();
+    return true;
+  }
+}
+
+class LockGate extends ConsumerStatefulWidget {
+  const LockGate({super.key, required this.child});
+  final Widget child;
+
+  @override
+  ConsumerState<LockGate> createState() => _LockGateState();
+}
+
+class _LockGateState extends ConsumerState<LockGate> {
+  late final AppLifecycleListener _life;
+  AppLock? _lock;
+  Object? _recentsHidden;
+
+  /// The app is leaving the screen while the lock is on: a plain cover is
+  /// drawn, so the app switcher's picture shows it (requirements 8.5).
+  bool _covered = false;
+
+  void _cover(bool on) {
+    if (_covered == on) return;
+    if (on && _lock?.enabled != true) return;
+    setState(() => _covered = on);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final platform = ref.read(platformProvider);
+    if (platform == UiPlatform.android || platform == UiPlatform.windows) {
+      SecureWindow.instance.sink = (on) => unawaited(
+        windowChannel
+            .invokeMethod<void>('setSecure', on)
+            .catchError((Object _) {}),
+      );
+    }
+    _life = AppLifecycleListener(
+      onInactive: () => _cover(true),
+      onResume: () => _cover(false),
+      onHide: () {
+        _cover(true);
+        _lock?.wentAway();
+      },
+      onShow: () {
+        final m = ref.read(settingsStoreProvider).value('auto_lock_minutes');
+        _lock?.cameBack(Duration(minutes: (m as int?) ?? 5));
+      },
+    );
+    screenChannel.setMethodCallHandler((call) async {
+      if (call.method == 'off' &&
+          ref.read(settingsStoreProvider).value('lock_on_screen_off') == true) {
+        _lock?.lock();
+      }
+      return null;
+    });
+  }
+
+  /// The wipe needs both the setting and the confirmed N: turning the
+  /// setting off or changing N drops the confirmation (review: a later
+  /// import must not turn it back on, nor lower N).
+  void _checkWipe(SettingsStore store, AppLock lock) {
+    final n = lock.wipeArmedLimit;
+    if (n == null) return;
+    if (store.value('wipe_after_failures') == true &&
+        store.value('wipe_attempts') == n) {
+      return;
+    }
+    // Not during the build: the lock and the store notify.
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (lock.wipeArmedLimit == null) return;
+      await lock.disarmWipe();
+      if (store.value('wipe_after_failures') == true) {
+        await store.set('wipe_after_failures', false).catchError((Object _) {});
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _life.dispose();
+    screenChannel.setMethodCallHandler(null);
+    SecureWindow.instance.sink = null;
+    if (LockBackGuard.instance.lock == _lock) {
+      LockBackGuard.instance.lock = null;
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = ref.watch(settingsStoreProvider);
+    final async = ref.watch(appLockProvider);
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        // «Защита экрана» is a phone setting; screens with secrets are
+        // protected on every platform (secret_screen.dart).
+        SecureWindow.instance.setting =
+            ref.read(platformProvider) == UiPlatform.android &&
+            store.value('secure_screen') == true;
+        return switch (async) {
+          AsyncData(value: final lock) => _gate(store, lock),
+          AsyncError() => _LockFailed(
+            onRetry: () => ref.invalidate(appLockProvider),
+          ),
+          // Nothing shown until the lock's state is known.
+          _ => ColoredBox(color: Theme.of(context).colorScheme.surface),
+        };
+      },
+    );
+  }
+
+  void _applyRecents(bool hidden) {
+    if (_recentsHidden == hidden) return;
+    _recentsHidden = hidden;
+    if (ref.read(platformProvider) != UiPlatform.android) return;
+    unawaited(
+      windowChannel
+          .invokeMethod<void>('setRecentsHidden', hidden)
+          .catchError((Object _) {}),
+    );
+  }
+
+  Widget _gate(SettingsStore store, AppLock lock) {
+    _lock = lock;
+    LockBackGuard.instance.lock = lock;
+    _checkWipe(store, lock);
+    return ListenableBuilder(
+      listenable: lock,
+      builder: (context, _) {
+        _applyRecents(lock.enabled);
+        return _stack(lock);
+      },
+    );
+  }
+
+  Widget _stack(AppLock lock) {
+    final cover = lock.locked || lock.wiped || lock.reset;
+    return Stack(
+      children: [
+        Offstage(
+          offstage: cover,
+          child: TickerMode(
+            enabled: !cover,
+            // No focus may stay in the hidden app (keys, shortcuts).
+            child: ExcludeFocus(excluding: cover, child: widget.child),
+          ),
+        ),
+        // Its own navigator (the lock screen's dialogs and text selection
+        // need one) and its own messenger: the hidden app's snack bars do
+        // not show over the lock (review).
+        if (_covered && !cover)
+          Positioned.fill(
+            child: ColoredBox(
+              key: const ValueKey('lock-cover'),
+              color: Theme.of(context).colorScheme.surface,
+              child: Center(
+                child: Icon(
+                  Icons.lock_outline,
+                  size: 48,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+              ),
+            ),
+          ),
+        if (cover)
+          ScaffoldMessenger(
+            child: Navigator(
+              key: LockBackGuard.instance.navigatorKey,
+              onGenerateRoute: (_) => MaterialPageRoute<void>(
+                builder: (_) => lock.wiped
+                    ? _WipedNotice(lock: lock)
+                    : lock.reset
+                    ? _ResetNotice(lock: lock)
+                    : SecretScreen(child: LockScreen(lock: lock)),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// After «Забыли PIN?»: the lock is off; a new PIN or password now, or
+/// later in the settings.
+class _ResetNotice extends StatelessWidget {
+  const _ResetNotice({required this.lock});
+  final AppLock lock;
+
+  Future<void> _set(BuildContext context, LockKind kind) async {
+    if (await setLockSecret(context, lock, kind)) lock.resetSeen();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    return Scaffold(
+      key: const ValueKey('lock-reset'),
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Icon(
+                    Icons.lock_open,
+                    size: 48,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  const SizedBox(height: 16),
+                  Text(l.lkResetDone, textAlign: TextAlign.center),
+                  const SizedBox(height: 24),
+                  FilledButton(
+                    key: const ValueKey('lock-reset-pin'),
+                    onPressed: () => _set(context, LockKind.pin),
+                    child: Text(l.alSetPin),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton(
+                    key: const ValueKey('lock-reset-password'),
+                    onPressed: () => _set(context, LockKind.password),
+                    child: Text(l.alSetPassword),
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton(
+                    key: const ValueKey('lock-reset-later'),
+                    onPressed: lock.resetSeen,
+                    child: Text(l.lkResetLater),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// After a wipe: what happened and what is left (requirements 8.5).
+class _WipedNotice extends StatelessWidget {
+  const _WipedNotice({required this.lock});
+  final AppLock lock;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    return Scaffold(
+      key: const ValueKey('lock-wiped'),
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(l.lkWiped, textAlign: TextAlign.center),
+                  const SizedBox(height: 24),
+                  FilledButton(
+                    key: const ValueKey('lock-wiped-ok'),
+                    onPressed: lock.wipeSeen,
+                    child: Text(l.frNext),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LockFailed extends StatelessWidget {
+  const _LockFailed({required this.onRetry});
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    return Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(l.lkTitle, style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 16),
+            FilledButton(onPressed: onRetry, child: Text(l.frRetry)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class LockScreen extends ConsumerStatefulWidget {
+  const LockScreen({super.key, required this.lock});
+  final AppLock lock;
+
+  @override
+  ConsumerState<LockScreen> createState() => _LockScreenState();
+}
+
+class _LockScreenState extends ConsumerState<LockScreen> {
+  final _field = TextEditingController();
+  final _focus = FocusNode();
+  String? _error;
+  Timer? _tick;
+
+  AppLock get lock => widget.lock;
+
+  @override
+  void initState() {
+    super.initState();
+    _startTick();
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    _field.clear();
+    _field.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  /// Redraws the pause countdown each second while one runs.
+  void _startTick() {
+    _tick?.cancel();
+    if (lock.remainingPause == Duration.zero) return;
+    _tick = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) return t.cancel();
+      setState(() {});
+      if (lock.remainingPause == Duration.zero) {
+        t.cancel();
+        _error = null;
+      }
+    });
+  }
+
+  Future<void> _submit() async {
+    final l = MnemosL10n.of(context);
+    if (_field.text.isEmpty || lock.checking) return;
+    final secret = Uint8List.fromList(utf8.encode(_field.text));
+    _field.clear();
+    UnlockResult r;
+    try {
+      r = await lock.unlock(secret);
+    } on Object {
+      // A store or wipe failure: the lock stays closed, and says so.
+      if (!mounted) return;
+      setState(() => _error = l.frOther);
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _error = switch (r) {
+        Unlocked() => null,
+        WrongSecret(:final failures) => l.lkWrong(failures),
+        WaitBeforeTry() => null,
+        DataWiped() => l.lkWiped,
+      };
+    });
+    _startTick();
+    _focus.requestFocus();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final theme = Theme.of(context);
+    final pin = lock.kind == LockKind.pin;
+    final pause = lock.remainingPause;
+    final left = lock.triesBeforeWipe;
+    final waiting = pause > Duration.zero;
+    return Scaffold(
+      key: const ValueKey('lock-screen'),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 360),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Icon(
+                    Icons.lock_outline,
+                    size: 48,
+                    color: theme.colorScheme.primary,
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    l.lkTitle,
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 24),
+                  TextField(
+                    key: const ValueKey('lock-field'),
+                    controller: _field,
+                    focusNode: _focus,
+                    autofocus: true,
+                    obscureText: true,
+                    enabled: !waiting && !lock.checking,
+                    keyboardType: pin
+                        ? TextInputType.number
+                        : TextInputType.visiblePassword,
+                    inputFormatters: pin
+                        ? [FilteringTextInputFormatter.digitsOnly]
+                        : null,
+                    enableSuggestions: false,
+                    autocorrect: false,
+                    decoration: InputDecoration(
+                      labelText: pin ? l.lkPin : l.lkPassword,
+                      border: const OutlineInputBorder(),
+                      errorText: waiting
+                          ? l.lkWait(_duration(l, pause))
+                          : _error,
+                      errorMaxLines: 4,
+                    ),
+                    onSubmitted: (_) => _submit(),
+                  ),
+                  if (left != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      l.lkWipeWarning(left),
+                      style: TextStyle(color: theme.colorScheme.error),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  FilledButton(
+                    key: const ValueKey('lock-unlock'),
+                    onPressed: waiting || lock.checking ? null : _submit,
+                    child: lock.checking
+                        ? Text(l.lkChecking)
+                        : Text(l.lkUnlock),
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton(
+                    key: const ValueKey('lock-forgot'),
+                    onPressed: () => _forgot(context),
+                    child: Text(l.lkForgot),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _forgot(BuildContext context) async {
+    await showDialog<bool>(
+      context: context,
+      builder: (_) => SecretScreen(child: _ForgotDialog(lock: lock)),
+    );
+    if (mounted) setState(_startTick);
+  }
+
+  static String _duration(MnemosL10n l, Duration d) {
+    final m = d.inMinutes;
+    final s = d.inSeconds % 60;
+    return m > 0 ? '$m:${s.toString().padLeft(2, '0')}' : l.lkSeconds(s);
+  }
+}
+
+/// «Забыли PIN?»: the storage password of the default profile, checked
+/// against its current `keys.bin`.
+class _ForgotDialog extends ConsumerStatefulWidget {
+  const _ForgotDialog({required this.lock});
+  final AppLock lock;
+
+  @override
+  ConsumerState<_ForgotDialog> createState() => _ForgotDialogState();
+}
+
+class _ForgotDialogState extends ConsumerState<_ForgotDialog> {
+  final _field = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _field.clear();
+    _field.dispose();
+    super.dispose();
+  }
+
+  Future<void> _check() async {
+    final l = MnemosL10n.of(context);
+    if (_field.text.isEmpty || _busy) return;
+    final pw = Uint8List.fromList(utf8.encode(_field.text));
+    _field.clear();
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    String? error;
+    try {
+      final list = await ref.read(profilesProvider.future);
+      final id = list.defaultId;
+      final sessions = await ref.read(sessionsProvider.future);
+      final open = id == null ? null : sessions[id];
+      if (open == null) {
+        error = l.lkForgotUnavailable;
+      } else {
+        // Counted like a wrong PIN: the same pauses and wipe (review).
+        final r = await widget.lock.unlockByStoragePassword(
+          () => open.profile
+              .checkPassword(pw)
+              .timeout(const Duration(seconds: 30)),
+        );
+        error = switch (r) {
+          Unlocked() || DataWiped() => null,
+          WrongSecret() => l.lkForgotWrong,
+          WaitBeforeTry(:final remaining) => l.lkWait(
+            _LockScreenState._duration(l, remaining),
+          ),
+        };
+      }
+    } on Object {
+      error = l.lkForgotUnavailable;
+    } finally {
+      pw.fillRange(0, pw.length, 0);
+    }
+    if (!mounted) return;
+    if (error == null) {
+      Navigator.pop(context, true);
+      return;
+    }
+    setState(() {
+      _busy = false;
+      _error = error;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final list = ref.watch(profilesProvider).value;
+    final name = list?.byId(list.defaultId ?? '')?.name ?? '';
+    return AlertDialog(
+      title: Text(l.lkForgotTitle),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(l.lkForgotText(name)),
+          const SizedBox(height: 16),
+          TextField(
+            key: const ValueKey('forgot-field'),
+            controller: _field,
+            obscureText: true,
+            autofocus: true,
+            enabled: !_busy,
+            enableSuggestions: false,
+            autocorrect: false,
+            decoration: InputDecoration(
+              labelText: l.lkStoragePassword,
+              border: const OutlineInputBorder(),
+              errorText: _error,
+              errorMaxLines: 3,
+            ),
+            onSubmitted: (_) => _check(),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          // Always: a check without a network may take its time.
+          onPressed: () => Navigator.pop(context, false),
+          child: Text(l.cancel),
+        ),
+        FilledButton(
+          key: const ValueKey('forgot-reset'),
+          onPressed: _busy ? null : _check,
+          child: Text(_busy ? l.lkChecking : l.lkReset),
+        ),
+      ],
+    );
+  }
+}

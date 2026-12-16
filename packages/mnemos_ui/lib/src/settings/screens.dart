@@ -296,9 +296,13 @@ class SettingTile extends StatelessWidget {
         title: title,
         subtitle: subtitle,
         value: store.value(def.key) == true,
-        onChanged: enabled
-            ? (v) => changeSetting(context, store, def.key, v)
-            : null,
+        // A toggle with an editor (wiping after wrong tries) is changed by
+        // the app, which asks first.
+        onChanged: !enabled
+            ? null
+            : def.editor != null
+            ? (_) => onEditor(context, def)
+            : (v) => changeSetting(context, store, def.key, v),
       );
     }
     return ListTile(

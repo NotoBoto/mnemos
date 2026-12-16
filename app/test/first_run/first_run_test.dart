@@ -103,6 +103,62 @@ void main() {
     expect(await channels[-200]!.pinnedMessages(), isNotEmpty);
   });
 
+  test(
+    'the system «Назад» goes one step back; leaving after the login is '
+    'asked; nothing while a write runs or once the storage is ready',
+    () async {
+      final w = wizard();
+      expect(w.back(), WizardBack.exitApp);
+      await w.begin();
+      expect(w.back(), WizardBack.confirmLeave);
+      expect(w.stage, FirstRunStage.login);
+      await tg.submitPhone('+99966');
+      await tg.submitCode('22222');
+      await pumpUntil(() => w.stage == FirstRunStage.security);
+      expect(w.back(), WizardBack.confirmLeave);
+      await w.findStorages();
+      expect(w.back(), WizardBack.stepped);
+      expect(w.stage, FirstRunStage.security);
+      await w.findStorages();
+      w.createNew();
+      expect(w.back(), WizardBack.stepped);
+      expect(w.stage, FirstRunStage.storages);
+      w.createNew();
+      await w.setPassword(pw('correct horse battery'));
+      final first = w.recoveryWords;
+      w.toVerify();
+      expect(w.back(), WizardBack.stepped);
+      expect(w.stage, FirstRunStage.recoveryKey);
+      // Back from the key: it is dropped, the next password makes a new one.
+      expect(w.back(), WizardBack.stepped);
+      expect(w.stage, FirstRunStage.password);
+      await w.setPassword(pw('correct horse battery'));
+      expect(w.recoveryWords, isNot(first));
+      w.toVerify();
+      final words = w.recoveryWords;
+      // While the storage is written («Работаю…»), «Назад» does nothing.
+      final creating = w.verifyAndCreate(
+        words[w.checkWords[0]],
+        words[w.checkWords[1]],
+      );
+      expect(w.busy, isTrue);
+      expect(w.back(), WizardBack.ignored);
+      expect(w.stage, isNot(FirstRunStage.verifyKey));
+      await creating;
+      expect(w.stage, FirstRunStage.backup);
+      expect(w.back(), WizardBack.ignored, reason: 'the storage is ready');
+      w.toMirror();
+      expect(w.back(), WizardBack.stepped);
+      expect(w.stage, FirstRunStage.backup);
+      w
+        ..toMirror()
+        ..toProtect();
+      expect(w.back(), WizardBack.stepped);
+      expect(w.stage, FirstRunStage.mirror);
+      expect(finished, hasLength(1));
+    },
+  );
+
   test('Telegram refuses a channel: the user picks one made by hand, '
       'an unfit one is refused', () async {
     tg.restricted = true;

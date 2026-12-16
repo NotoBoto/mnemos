@@ -1741,4 +1741,156 @@ class MnemosL10nEn extends MnemosL10n {
   @override
   String get frKeyPrintWarning =>
       'If you save the key as a PDF, move the file to a USB drive or another safe place and delete it from the phone.';
+
+  @override
+  String get lkTitle => 'Mnemos is locked';
+
+  @override
+  String get lkPin => 'PIN';
+
+  @override
+  String get lkPassword => 'App password';
+
+  @override
+  String get lkUnlock => 'Unlock';
+
+  @override
+  String lkWrong(int count) {
+    return 'Wrong. Wrong tries in a row: $count';
+  }
+
+  @override
+  String lkWait(String time) {
+    return 'Too many wrong tries. Next try in $time';
+  }
+
+  @override
+  String lkWipeWarning(int count) {
+    return 'Wrong tries left before the data on this device are wiped: $count';
+  }
+
+  @override
+  String get lkWiped =>
+      'After the wrong tries, the data on this device were wiped. The data in Telegram are intact: log in again with the storage password.';
+
+  @override
+  String get lkForgot => 'Forgot the PIN or password?';
+
+  @override
+  String get lkForgotTitle => 'Reset with the storage password';
+
+  @override
+  String lkForgotText(String name) {
+    return 'Enter the storage password of the profile «$name». The forgotten PIN or password is removed, and you can set a new one at once.';
+  }
+
+  @override
+  String get lkStoragePassword => 'Storage password';
+
+  @override
+  String get lkForgotWrong => 'The storage password is wrong.';
+
+  @override
+  String get lkForgotUnavailable =>
+      'The profile is not open yet: it needs a connection to Telegram. Try again a bit later.';
+
+  @override
+  String get lkChecking => 'Checking…';
+
+  @override
+  String get lkReset => 'Reset';
+
+  @override
+  String get hkLock => 'Lock';
+
+  @override
+  String get alOff => 'The lock is off. Mnemos opens without a PIN.';
+
+  @override
+  String get alOnPin => 'On: PIN';
+
+  @override
+  String get alOnPassword => 'On: app password';
+
+  @override
+  String get alSetPin => 'Set a PIN';
+
+  @override
+  String get alSetPassword => 'Set an app password';
+
+  @override
+  String get alChange => 'Change';
+
+  @override
+  String get alRemove => 'Turn the lock off';
+
+  @override
+  String get alLockNow => 'Lock now';
+
+  @override
+  String get alPinRule => '6–12 digits';
+
+  @override
+  String get alPasswordRule => 'At least 8 characters';
+
+  @override
+  String get alRepeat => 'Again';
+
+  @override
+  String get alMismatch => 'Does not match';
+
+  @override
+  String get alBackgroundNote =>
+      'The lock closes the interface. The keys stay in the system key store, so background backup goes on while the app is locked.';
+
+  @override
+  String get alSaving => 'Saving…';
+
+  @override
+  String get wpTitle => 'Wipe the data after wrong tries?';
+
+  @override
+  String wpBody(int count) {
+    return 'After $count wrong tries in a row, Mnemos logs out of Telegram and wipes the databases, cache, keys and sessions of all profiles from this device. The data in Telegram are not affected: log in again with the storage password to get them back.\n\nOn a PC this does not protect against someone who copied the app folder beforehand.';
+  }
+
+  @override
+  String get wpConfirm => 'To turn it on, enter the PIN or app password';
+
+  @override
+  String get wpTurnOn => 'Turn wiping on';
+
+  @override
+  String get wpWrong => 'Wrong.';
+
+  @override
+  String get wpNeedsLock =>
+      'Turn the app lock on first: wiping works only on a wrong PIN or password.';
+
+  @override
+  String get frProtectTitle => 'Protect the app';
+
+  @override
+  String get frProtectText =>
+      'A PIN or app password keeps Mnemos closed to anyone who picks up your unlocked phone or PC. Background backup keeps working. You can also do it later in the settings.';
+
+  @override
+  String get frProtectSkip => 'Skip';
+
+  @override
+  String lkSeconds(int count) {
+    return '$count s';
+  }
+
+  @override
+  String frCodeSentTo(String phone) {
+    return 'Number: $phone. If it is wrong, close the login («✕») and start again.';
+  }
+
+  @override
+  String get lkResetDone =>
+      'The lock is off: the forgotten PIN or password is gone. Set a new one to keep Mnemos closed.';
+
+  @override
+  String get lkResetLater => 'Later, in the settings';
 }

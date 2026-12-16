@@ -28,7 +28,25 @@ enum FirstRunStage {
   working,
   backup,
   mirror,
+
+  /// «Защитите приложение»: a PIN or app password, or skip.
+  protect,
   done,
+}
+
+/// What the system «Назад» did in the wizard.
+enum WizardBack {
+  /// Nothing behind: the system takes it (the app closes).
+  exitApp,
+
+  /// Leaving undoes the login: the screen asks first.
+  confirmLeave,
+
+  /// Went one step back.
+  stepped,
+
+  /// Nothing happens: a write runs, or the storage is ready already.
+  ignored,
 }
 
 /// Why the wizard is showing an error (the screens word it).
@@ -470,7 +488,46 @@ final class FirstRun extends ChangeNotifier {
   }
 
   void toMirror() => _go(FirstRunStage.mirror);
+  void toProtect() => _go(FirstRunStage.protect);
   void done() => _go(FirstRunStage.done);
+
+  /// The system «Назад»: one step back. While the profile or the channel
+  /// is being written (busy, «Работаю…») it does nothing, like the hidden
+  /// «Прервать» button; once the storage is ready there is no way back.
+  WizardBack back() {
+    if (busy) return WizardBack.ignored;
+    switch (stage) {
+      case FirstRunStage.welcome:
+        return WizardBack.exitApp;
+      case FirstRunStage.login:
+      case FirstRunStage.security:
+        return WizardBack.confirmLeave;
+      case FirstRunStage.storages:
+        // After «cannot create» the key is made already: only leaving.
+        if (_draft != null) return WizardBack.confirmLeave;
+        _go(FirstRunStage.security);
+      case FirstRunStage.password:
+      case FirstRunStage.unlock:
+        _go(FirstRunStage.storages);
+      case FirstRunStage.recoveryKey:
+        // The key was shown once: going back means a new one.
+        _dropDraft();
+        checkWords = const [];
+        _go(FirstRunStage.password);
+      case FirstRunStage.verifyKey:
+        _go(FirstRunStage.recoveryKey);
+      case FirstRunStage.mirror:
+        if (!askBackup) return WizardBack.ignored;
+        _go(FirstRunStage.backup);
+      case FirstRunStage.protect:
+        _go(FirstRunStage.mirror);
+      case FirstRunStage.working:
+      case FirstRunStage.backup:
+      case FirstRunStage.done:
+        return WizardBack.ignored;
+    }
+    return WizardBack.stepped;
+  }
 
   /// The wizard is left before the end: the session is logged out and
   /// everything of the unfinished profile removed.

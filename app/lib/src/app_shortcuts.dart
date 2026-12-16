@@ -24,6 +24,11 @@ final class SearchIntent extends Intent {
   const SearchIntent();
 }
 
+/// Lock the app now (Ctrl+L; requirements 8.5).
+final class LockAppIntent extends Intent {
+  const LockAppIntent();
+}
+
 final Map<KeyCombo, Intent> appBindings = {
   const KeyCombo(PhysicalKeyboardKey.digit1, primary: true):
       const GoToSectionIntent(Section.photos),
@@ -36,6 +41,8 @@ final Map<KeyCombo, Intent> appBindings = {
   const KeyCombo(PhysicalKeyboardKey.comma, primary: true):
       const OpenSettingsIntent(),
   const KeyCombo(PhysicalKeyboardKey.keyF, primary: true): const SearchIntent(),
+  const KeyCombo(PhysicalKeyboardKey.keyL, primary: true):
+      const LockAppIntent(),
 };
 
 /// Rows of «Горячие клавиши» (category 15).
@@ -47,6 +54,7 @@ List<(String, String)> hotkeyRows(MnemosL10n l, UiPlatform p) {
     GoToSectionIntent() => l.hkGoShared,
     OpenSettingsIntent() => l.hkSettings,
     SearchIntent() => l.hkSearch,
+    LockAppIntent() => l.hkLock,
     CopySelectionTextIntent(collapseSelection: true) => l.hkCut,
     CopySelectionTextIntent() => l.hkCopy,
     PasteTextIntent() => l.hkPaste,

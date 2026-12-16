@@ -982,6 +982,24 @@ void main() {
     const oldPw = 'correct horse battery';
     const newPw = 'another long storage password';
 
+    test('checkPassword: the storage password of the current keys.bin '
+        'opens it, another does not; after a change only the new one; '
+        'nothing changes; the password is zeroed', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      await a.flush();
+      final before = channel.messages.length;
+      final right = pw(oldPw);
+      expect(await a.checkPassword(right), isTrue);
+      expect(right.every((b) => b == 0), isTrue);
+      expect(await a.checkPassword(pw('not the password')), isFalse);
+      expect(channel.messages.length, before, reason: 'read only');
+      await a.changePassword(pw(newPw), keysService: fastKeys());
+      expect(await a.checkPassword(pw(oldPw)), isFalse);
+      expect(await a.checkPassword(pw(newPw)), isTrue);
+    });
+
     test('CRYPTO-4.4-b: a password change is announced, read back, old '
         'copies go; the other device accepts it; the old password no longer '
         'opens', () async {

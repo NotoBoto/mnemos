@@ -894,6 +894,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
   // 11. Security (stage 3b) --------------------------------------------------
   SettingDef(
     key: 'app_lock',
+    ready: true,
     category: _C.security,
     kind: _K.screen,
     title: (l) => l.sAppLock,
@@ -908,6 +909,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
   ),
   SettingDef(
     key: 'auto_lock_minutes',
+    ready: true,
     category: _C.security,
     kind: _K.choice,
     title: (l) => l.sAutoLock,
@@ -917,6 +919,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
   ),
   SettingDef(
     key: 'lock_on_screen_off',
+    ready: true,
     category: _C.security,
     kind: _K.toggle,
     title: (l) => l.sLockOnScreenOff,
@@ -924,6 +927,8 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
   ),
   SettingDef(
     key: 'wipe_after_failures',
+    ready: true,
+    editor: 'wipe_after_failures',
     category: _C.security,
     kind: _K.toggle,
     title: (l) => l.sWipeAfterFailures,
@@ -932,6 +937,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
   ),
   SettingDef(
     key: 'wipe_attempts',
+    ready: true,
     category: _C.security,
     kind: _K.number,
     title: (l) => l.sWipeAttempts,
@@ -950,6 +956,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
   ),
   SettingDef(
     key: 'secure_screen',
+    ready: true,
     category: _C.security,
     kind: _K.toggle,
     title: (l) => l.sSecureScreen,

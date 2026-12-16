@@ -1,0 +1,82 @@
+// The app lock in the app (docs/ARCHITECTURE.md 10): one [AppLock] per
+// process, its settings from the store, the wipe wired to the profiles.
+
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mnemos_tdlib/mnemos_tdlib.dart';
+
+import '../core/core_providers.dart';
+import '../core/profiles.dart';
+import '../first_run/first_run_providers.dart';
+import '../providers.dart';
+import 'app_lock.dart';
+import 'local_data_wiper.dart';
+
+/// Argon2id of the PIN; tests use a fast stand-in.
+final lockHasherProvider = FutureProvider<LockHasher>(
+  (ref) async => SodiumLockHasher(await ref.watch(cryptoProvider.future)),
+);
+
+/// The lock, loaded. A set lock starts locked.
+final appLockProvider = FutureProvider<AppLock>((ref) async {
+  final crypto = await ref.watch(cryptoProvider.future);
+  final store = ref.read(settingsStoreProvider);
+  final lock = AppLock(
+    vault: ref.watch(keyVaultProvider),
+    hasher: await ref.watch(lockHasherProvider.future),
+    random: crypto.randomBytes,
+    wipeOn: () => store.value('wipe_after_failures') == true,
+    wipe: () => ref.read(localDataWiperProvider.future).then((w) async {
+      await w.wipe();
+      ref.invalidate(profilesProvider);
+    }),
+  );
+  await lock.load();
+  ref.onDispose(lock.dispose);
+  return lock;
+});
+
+final localDataWiperProvider = FutureProvider<LocalDataWiper>((ref) async {
+  final keys = await ref.watch(profileKeysProvider.future);
+  final support = ref.watch(supportDirProvider);
+  return LocalDataWiper(
+    supportDir: support,
+    profiles: ref.watch(profilesFileProvider),
+    keys: keys,
+    closeAll: () async {
+      final s = await ref.read(sessionsProvider.future);
+      await s.closeAll();
+    },
+    logOut: (p, dir) => _logOut(ref, keys.tdlibKey, dir, p),
+  );
+});
+
+/// Logs [p] out of Telegram: a client on its TDLib folder, `logOut` once
+/// it is known to be logged in.
+Future<void> _logOut(
+  Ref ref,
+  Future<Uint8List> Function(String, {bool create}) tdlibKey,
+  String profileDir,
+  ProfileRecord p,
+) async {
+  final sessions = ref.read(telegramSessionsProvider);
+  if (sessions == null) return;
+  final dir = '$profileDir${Platform.pathSeparator}tdlib';
+  if (!Directory(dir).existsSync()) return;
+  final s = await sessions.start(dir, await tdlibKey(p.id));
+  try {
+    if (s.step is LoginStarting) {
+      await s.steps
+          .firstWhere((x) => x is! LoginStarting)
+          .timeout(const Duration(seconds: 10));
+    }
+  } on Object {
+    // Not known: closed without a logout.
+  } finally {
+    // `close` limits the logout itself and always closes the client, so
+    // the files are free for deleting.
+    await s.close(logOut: s.step is LoginReady);
+  }
+}

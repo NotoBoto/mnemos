@@ -1,5 +1,6 @@
 // The wizard's screens: the router gate, login, the storage, the answers.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -225,6 +226,13 @@ void main() {
     await tap(const ValueKey('fr-yes'));
     expect(find.text(l.frMirrorTitle), findsOneWidget);
     await tap(const ValueKey('fr-later'));
+    expect(find.text(l.frProtectTitle), findsOneWidget);
+    // The system «Назад» goes one step back inside the wizard.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text(l.frMirrorTitle), findsOneWidget);
+    await tap(const ValueKey('fr-later'));
+    await tap(const ValueKey('fr-protect-skip'));
     expect(find.byType(FirstRunScreen), findsNothing);
     for (var i = 0; i < 40 && opener.opened.isEmpty; i++) {
       await tester.runAsync(
@@ -273,6 +281,37 @@ void main() {
     for (final d in opener.dbs) {
       d.close();
     }
+  });
+
+  testWidgets('the phone number goes once: «OK» on the keyboard and '
+      '«Далее» while it is on its way; a late refusal is not shown on the '
+      'code step', (tester) async {
+    final (:tg, :opener, :profiles) = await startWizard(tester);
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('fr-next')));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+    final gate = tg.phoneGate = Completer<void>();
+    await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('fr-next')));
+    await tester.pump();
+    expect(tg.phoneCalls, 1);
+    await tester.runAsync(() async {
+      gate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+    expect(find.text(l.frCodeTitle), findsOneWidget);
+    expect(find.text(l.frOther), findsNothing);
+    expect(
+      find.text(l.frCodeSentTo('+99966')),
+      findsOneWidget,
+      reason: 'the number Telegram sent the code to',
+    );
   });
 
   testWidgets('while the wizard is open, settings and «О программе» lead '

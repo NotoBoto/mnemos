@@ -1748,4 +1748,157 @@ class MnemosL10nRu extends MnemosL10n {
   @override
   String get frKeyPrintWarning =>
       'Если сохраните ключ в PDF, перенесите файл на флешку или в другое надёжное место и удалите с телефона.';
+
+  @override
+  String get lkTitle => 'Mnemos заблокирован';
+
+  @override
+  String get lkPin => 'PIN-код';
+
+  @override
+  String get lkPassword => 'Пароль приложения';
+
+  @override
+  String get lkUnlock => 'Открыть';
+
+  @override
+  String lkWrong(int count) {
+    return 'Неверно. Ошибок подряд: $count';
+  }
+
+  @override
+  String lkWait(String time) {
+    return 'Слишком много ошибок. Следующая попытка через $time';
+  }
+
+  @override
+  String lkWipeWarning(int count) {
+    return 'Ещё неверных попыток до стирания данных на этом устройстве: $count';
+  }
+
+  @override
+  String get lkWiped =>
+      'После неверных попыток данные на этом устройстве стёрты. Данные в Telegram целы: войдите заново с паролем хранилища.';
+
+  @override
+  String get lkForgot => 'Забыли PIN или пароль?';
+
+  @override
+  String get lkForgotTitle => 'Сброс по паролю хранилища';
+
+  @override
+  String lkForgotText(String name) {
+    return 'Введите пароль хранилища профиля «$name». Забытый PIN или пароль будет удалён, и вы сразу сможете задать новый.';
+  }
+
+  @override
+  String get lkStoragePassword => 'Пароль хранилища';
+
+  @override
+  String get lkForgotWrong => 'Пароль хранилища не подошёл.';
+
+  @override
+  String get lkForgotUnavailable =>
+      'Профиль ещё не открыт: нужна связь с Telegram. Попробуйте чуть позже.';
+
+  @override
+  String get lkChecking => 'Проверяю…';
+
+  @override
+  String get lkReset => 'Сбросить';
+
+  @override
+  String get hkLock => 'Заблокировать';
+
+  @override
+  String get alOff => 'Замок выключен. Mnemos открывается без PIN-кода.';
+
+  @override
+  String get alOnPin => 'Включён: PIN-код';
+
+  @override
+  String get alOnPassword => 'Включён: пароль приложения';
+
+  @override
+  String get alSetPin => 'Задать PIN-код';
+
+  @override
+  String get alSetPassword => 'Задать пароль приложения';
+
+  @override
+  String get alChange => 'Сменить';
+
+  @override
+  String get alRemove => 'Выключить замок';
+
+  @override
+  String get alLockNow => 'Заблокировать сейчас';
+
+  @override
+  String get alPinRule => '6–12 цифр';
+
+  @override
+  String get alPasswordRule => 'Не короче 8 символов';
+
+  @override
+  String get alRepeat => 'Ещё раз';
+
+  @override
+  String get alMismatch => 'Не совпадает';
+
+  @override
+  String get alBackgroundNote =>
+      'Замок закрывает интерфейс. Ключи остаются в системном хранилище, поэтому фоновый бэкап работает и при заблокированном приложении.';
+
+  @override
+  String get alSaving => 'Сохраняю…';
+
+  @override
+  String get wpTitle => 'Стирать данные после неверных попыток?';
+
+  @override
+  String wpBody(int count) {
+    return 'После $count неверных попыток подряд Mnemos выйдет из Telegram и сотрёт с этого устройства базы, кэш, ключи и сессии всех профилей. Данные в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища.\n\nНа ПК это не защищает от того, кто заранее скопировал папку приложения.';
+  }
+
+  @override
+  String get wpConfirm =>
+      'Чтобы включить, введите PIN-код или пароль приложения';
+
+  @override
+  String get wpTurnOn => 'Включить стирание';
+
+  @override
+  String get wpWrong => 'Неверно.';
+
+  @override
+  String get wpNeedsLock =>
+      'Сначала включите замок приложения: стирание срабатывает только на неверный PIN-код или пароль.';
+
+  @override
+  String get frProtectTitle => 'Защитите приложение';
+
+  @override
+  String get frProtectText =>
+      'PIN-код или пароль приложения закрывает Mnemos от того, кто возьмёт ваш разблокированный телефон или ПК. Фоновый бэкап при этом работает. Это можно сделать и позже в настройках.';
+
+  @override
+  String get frProtectSkip => 'Пропустить';
+
+  @override
+  String lkSeconds(int count) {
+    return '$count с';
+  }
+
+  @override
+  String frCodeSentTo(String phone) {
+    return 'Номер: $phone. Если он неверный, закройте вход («✕») и начните заново.';
+  }
+
+  @override
+  String get lkResetDone =>
+      'Замок снят: забытый PIN или пароль удалён. Задайте новый, чтобы Mnemos снова был закрыт.';
+
+  @override
+  String get lkResetLater => 'Позже, в настройках';
 }
