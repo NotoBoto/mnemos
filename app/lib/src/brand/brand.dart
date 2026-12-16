@@ -16,7 +16,10 @@ enum BrandArt {
   lockup('lockup', 200, 49.26),
 
   /// The coin alone.
-  coin('coin', 120, 120);
+  coin('coin', 120, 120),
+
+  /// The meander strip at the bottom of the PC wizard panel.
+  meander('meander', 360, 17.7);
 
   const BrandArt(this.file, this.width, this.height);
   final String file;

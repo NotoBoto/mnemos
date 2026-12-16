@@ -77,4 +77,47 @@ void main() {
       expect(image.excludeFromSemantics, isTrue);
     }
   });
+
+  test('Android: the adaptive icon and its layers at every density, no old '
+      'icon left, the system splash in both themes, the launch window a '
+      'plain colour after the system splash', () {
+    const res = 'android/app/src/main/res';
+    final xml = File('$res/mipmap-anydpi-v26/ic_launcher.xml')
+        .readAsStringSync();
+    expect(xml, contains('@color/ic_launcher_background'));
+    expect(xml, contains('@mipmap/ic_launcher_foreground'));
+    expect(xml, contains('@mipmap/ic_launcher_monochrome'));
+    expect(
+      File('$res/values/colors.xml').readAsStringSync(),
+      contains('<color name="ic_launcher_background">#1E1B24</color>'),
+    );
+    int width(String file) =>
+        ByteData.sublistView(File(file).readAsBytesSync()).getUint32(16);
+    const densities = {
+      'mdpi': 108,
+      'hdpi': 162,
+      'xhdpi': 216,
+      'xxhdpi': 324,
+      'xxxhdpi': 432,
+    };
+    for (final MapEntry(key: d, value: px) in densities.entries) {
+      for (final layer in ['foreground', 'monochrome']) {
+        expect(width('$res/mipmap-$d/ic_launcher_$layer.png'), px);
+      }
+      expect(File('$res/mipmap-$d/ic_launcher.png').existsSync(), isFalse);
+    }
+    // 288 dp at xxxhdpi (windowSplashScreenAnimatedIcon).
+    for (final d in ['drawable-xxxhdpi', 'drawable-night-xxxhdpi']) {
+      expect(width('$res/$d/splash_icon.png'), 1152);
+    }
+    for (final v in ['values-v31', 'values-night-v31']) {
+      final styles = File('$res/$v/styles.xml').readAsStringSync();
+      expect(styles, contains('windowSplashScreenAnimatedIcon'));
+      expect(styles, isNot(contains('@drawable/launch_background')));
+    }
+    expect(
+      File('$res/values-night/colors.xml').readAsStringSync(),
+      contains('#1E1B24'),
+    );
+  });
 }

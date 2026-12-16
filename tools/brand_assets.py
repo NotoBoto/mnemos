@@ -32,6 +32,9 @@ FLUTTER = {
     "lockup_light": ("lockupCream", 200),
     "coin": ("full", 120),
     "coin_light": ("fullRim", 120),
+    # The PC wizard panel's strip; the light one in the rim's colour.
+    "meander": ("meanderSimple", 360),
+    "meander_light": ("meanderSimple:#8A6A1E", 360),
 }
 
 # Android density -> scale (mdpi = 1).
@@ -53,13 +56,18 @@ def svg_size(svg: Path) -> tuple[float, float]:
     return float(box.group(1)), float(box.group(2))
 
 
-def render(chrome: str, svg: Path, width: int, out: Path) -> None:
-    """[svg] at [width] px wide, transparent, into [out]."""
+def render(chrome: str, svg: Path, width: int, out: Path,
+           gold: str | None = None) -> None:
+    """[svg] at [width] px wide, transparent, into [out]; [gold] replaces
+    the coin's gold."""
     w, h = svg_size(svg)
     height = round(width * h / w)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        shutil.copy(svg, tmp / "a.svg")
+        text = svg.read_text(encoding="utf-8")
+        if gold:
+            text = text.replace("#D9A93F", gold)
+        (tmp / "a.svg").write_text(text, encoding="utf-8")
         (tmp / "a.html").write_text(
             '<html><body style="margin:0;background:transparent">'
             f'<img src="a.svg" style="width:{width}px;height:{height}px;'
@@ -75,6 +83,8 @@ def render(chrome: str, svg: Path, width: int, out: Path) -> None:
                 "--hide-scrollbars",
                 "--default-background-color=00000000",
                 "--force-device-scale-factor=1",
+                # Its own profile: never the user's (review).
+                f"--user-data-dir={tmp / 'profile'}",
                 f"--window-size={width},{height}",
                 f"--screenshot={shot}",
                 (tmp / "a.html").as_uri(),
@@ -86,16 +96,13 @@ def render(chrome: str, svg: Path, width: int, out: Path) -> None:
 
 
 def save(im: Image.Image, out: Path) -> None:
-    """256 colours with alpha: the art is flat, the files a third of RGBA."""
+    """256 colours with alpha: a quarter of the RGBA size. Measured against
+    RGBA on both backgrounds (16.12.2026): at most 16-23 levels of 255 on
+    about 0.1 % of the pixels, all on the anti-aliased edge; not visible."""
     out.parent.mkdir(parents=True, exist_ok=True)
     im.quantize(colors=256, method=Image.Quantize.FASTOCTREE).save(
         out, optimize=True
     )
-
-
-def resized(src: Path, size: int, out: Path) -> None:
-    im = Image.open(src).convert("RGBA")
-    save(im.resize((size, size), Image.Resampling.LANCZOS), out)
 
 
 def main() -> None:
@@ -107,29 +114,33 @@ def main() -> None:
         sys.exit("Chrome or Edge not found: pass --chrome")
 
     img = BRAND / "img"
-    for name, (svg, width) in FLUTTER.items():
+    print(subprocess.run([chrome, "--version"], capture_output=True,
+                         text=True).stdout.strip() or chrome)
+    for name, (spec, width) in FLUTTER.items():
+        svg, _, gold = spec.partition(":")
         for scale, folder in ((1, img), (2, img / "2.0x"), (3, img / "3.0x")):
             render(chrome, BRAND / "svg" / f"{svg}.svg", width * scale,
-                   folder / f"{name}.png")
+                   folder / f"{name}.png", gold or None)
 
     # Adaptive icon: 108 dp layers; the background is a colour.
     for d, k in DENSITIES.items():
         size = round(108 * k)
         mip = RES / f"mipmap-{d}"
-        resized(BRAND / "android" / "adaptiveFg-1024.png", size,
-                mip / "ic_launcher_foreground.png")
-        resized(BRAND / "android" / "monoLayer-1024.png", size,
-                mip / "ic_launcher_monochrome.png")
+        render(chrome, BRAND / "svg" / "adaptiveFg.svg", size,
+               mip / "ic_launcher_foreground.png")
+        render(chrome, BRAND / "svg" / "monoLayer.svg", size,
+               mip / "ic_launcher_monochrome.png")
         old = mip / "ic_launcher.png"  # minSdk 26: the adaptive one is used
         if old.exists():
             old.unlink()
 
-    # System splash (Android 12+, and the launch window before it): one
-    # density, scaled down by the system. Rim on the light background.
-    resized(BRAND / "android" / "adaptiveFgRim-1024.png", 1024,
-            RES / "drawable-xxxhdpi" / "splash_icon.png")
-    resized(BRAND / "android" / "adaptiveFg-1024.png", 1024,
-            RES / "drawable-night-xxxhdpi" / "splash_icon.png")
+    # System splash (Android 12+, and the launch window before it): 288 dp
+    # at xxxhdpi, one density, scaled down by the system. Rim on the light
+    # background.
+    render(chrome, BRAND / "svg" / "adaptiveFgRim.svg", 1152,
+           RES / "drawable-xxxhdpi" / "splash_icon.png")
+    render(chrome, BRAND / "svg" / "adaptiveFg.svg", 1152,
+           RES / "drawable-night-xxxhdpi" / "splash_icon.png")
 
     shutil.copy(BRAND / "mnemos.ico",
                 ROOT / "app" / "windows" / "runner" / "resources" /

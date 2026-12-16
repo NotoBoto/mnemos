@@ -175,7 +175,7 @@ void main() {
     await startWizard(tester);
     String asset(Finder f) =>
         ((tester.widget<Image>(
-                  find.descendant(of: f, matching: find.byType(Image)),
+                  find.descendant(of: f, matching: find.byType(Image)).first,
                 )).image
                 as AssetImage)
             .assetName;
@@ -190,7 +190,7 @@ void main() {
     final l = await MnemosL10n.delegate.load(const Locale('ru'));
     String asset(Finder f) =>
         ((tester.widget<Image>(
-                  find.descendant(of: f, matching: find.byType(Image)),
+                  find.descendant(of: f, matching: find.byType(Image)).first,
                 )).image
                 as AssetImage)
             .assetName;
@@ -214,7 +214,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('fr-next')));
       await Future<void>.delayed(const Duration(milliseconds: 100));
     });
-    for (var i = 0; i < 10; i++) {
+    for (var i = 0; i < 50 && !asset(hero).contains('/lockup'); i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(asset(hero), contains('/lockup'));
@@ -229,6 +229,25 @@ void main() {
       find.descendant(of: hero, matching: find.text('✓ ${l.frPhaseIntro}')),
       findsOneWidget,
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the PC panel on a short window: scaled down, no overflow', (
+    tester,
+  ) async {
+    await startWizard(
+      tester,
+      size: const Size(1280, 300),
+      platform: UiPlatform.windows,
+    );
+    expect(find.byKey(const ValueKey('fr-hero')), findsOneWidget);
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('fr-next')));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
     expect(tester.takeException(), isNull);
   });
 

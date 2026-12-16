@@ -400,7 +400,29 @@ class _WizardHero extends StatelessWidget {
     return ColoredBox(
       key: const ValueKey('fr-hero'),
       color: s.surfaceContainerLow,
-      child: Center(child: content),
+      child: Stack(
+        children: [
+          // A short window: the panel scales down, never overflows.
+          Positioned.fill(
+            bottom: 64,
+            child: Center(
+              child: FittedBox(fit: BoxFit.scaleDown, child: content),
+            ),
+          ),
+          const Positioned(
+            left: 40,
+            right: 40,
+            bottom: 28,
+            child: Opacity(
+              opacity: .35,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: BrandImage(BrandArt.meander),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

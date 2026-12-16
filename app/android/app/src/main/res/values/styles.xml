@@ -13,6 +13,8 @@
 
          This Theme is only used starting with V2 of Flutter's Android embedding. -->
     <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
-        <item name="android:windowBackground">?android:colorBackground</item>
+        <!-- The splash's colour until Flutter draws: no white or black
+             flash between them. -->
+        <item name="android:windowBackground">@color/launch_background</item>
     </style>
 </resources>
