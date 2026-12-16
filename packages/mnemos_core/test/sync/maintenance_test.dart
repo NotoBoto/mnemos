@@ -203,7 +203,10 @@ void main() {
           'password': false,
           'share_msg_ids': <int>[],
           'node_ids': <Uint8List>[],
+          // Unix seconds, like the clock (SYNC-5.3-s, SHARE-7-a).
           'expires_at': net.clock + 10,
+          'title': 'a.txt',
+          'allow_save': false,
         }),
       ]);
       trust(a);

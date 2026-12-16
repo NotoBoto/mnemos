@@ -55,8 +55,15 @@ void main() {
         rethrow;
       }
     }
+    if (seeds.length >= 20) {
+      expect(_sharesPublished, greaterThan(0), reason: 'SYNC-5.3-s reached');
+    }
   }, timeout: const Timeout(Duration(minutes: 60)));
 }
+
+/// Shares whose manifest change applied under a claimed revision, over all
+/// seeds: the generator must reach SYNC-5.3-s, not only its empty cases.
+var _sharesPublished = 0;
 
 final class _Sim {
   _Sim(this.seed) : net = SimNet(seed: seed), r = Random(seed * 7919);
@@ -231,7 +238,7 @@ void _queueRandomOps(_Sim s, int i) {
     } else {
       final target = s.pick(nodes);
       final id = target['node_id']! as Uint8List;
-      switch (s.r.nextInt(12)) {
+      switch (s.r.nextInt(13)) {
         case 0 || 1:
           ops.add(op('node.rename', {'node_id': id, 'name': _name(s)}));
         case 2 || 3:
@@ -300,6 +307,8 @@ void _queueRandomOps(_Sim s, int i) {
               'upto_msg': sql.metaInt('applied_upto_msg', 0),
             }),
           });
+        case 12 when s.chance(0.5):
+          ops.addAll(_shareOps(s, sql, id, d.deviceId));
         default:
           final album = s.net.id();
           ops
@@ -323,6 +332,88 @@ void _queueRandomOps(_Sim s, int i) {
     }
   }
   if (ops.isNotEmpty) d.enqueue(ops);
+}
+
+/// Share operations (SYNC-5.3-s) on a few fixed shares, so devices race on
+/// the same one: create, revision claims, manifest changes under the claimed
+/// revision (and sometimes under a stale or foreign one, which are empty),
+/// revoke.
+List<KnownOp> _shareOps(_Sim s, Sql sql, Uint8List node, Uint8List me) {
+  final sid = Uint8List(16)
+    ..[0] = 0x5a
+    ..[1] = s.r.nextInt(3);
+  final row = sql.one(
+    'SELECT revision, revision_owner FROM shares WHERE share_id = ?',
+    [sid],
+  );
+  List<int> msgs() => List.generate(s.r.nextInt(4), (k) => 1 + k);
+  if (row == null || s.chance(0.1)) {
+    return [
+      op('share.create', {
+        'share_id': sid,
+        'kind': 'folder',
+        'live': s.chance(0.7),
+        'mfk': s.net.bytes(32),
+        'password': s.chance(0.3),
+        'share_msg_ids': msgs(),
+        'node_ids': [node],
+        if (s.chance(0.5)) 'expires_at': s.net.clock + s.r.nextInt(100000),
+        'title': _name(s),
+        'allow_save': s.chance(0.5),
+      }),
+    ];
+  }
+  final current = row['revision']! as int;
+  final owner = row['revision_owner'] as Uint8List?;
+  final mine = current > 0 && owner != null && _bytesEq(owner, me);
+  if (s.chance(0.1)) {
+    return [
+      op('share.revoke', {'share_id': sid}),
+    ];
+  }
+  final claim = !mine && s.chance(0.7);
+  // A writer claims the next revision and changes the manifest under it in
+  // one batch (it may lose the race); otherwise the own current revision,
+  // or a stale or foreign one.
+  final revision = claim
+      ? current + 1
+      : mine || s.chance(0.5)
+      ? (current > 0 ? current : 1)
+      : 1 + s.r.nextInt(current + 1);
+  final change = switch (s.r.nextInt(3)) {
+    0 => op('share.set', {
+      'share_id': sid,
+      'revision': revision,
+      'manifest_object': s.net.id(),
+      if (s.chance(0.5)) 'note': s.chance(0.3) ? null : _name(s),
+      if (s.chance(0.5))
+        'expires_at': s.chance(0.3)
+            ? null
+            : s.net.clock - 50000 + s.r.nextInt(100000),
+      if (s.chance(0.3)) 'allow_save': s.chance(0.5),
+      if (s.chance(0.2)) 'owner': s.chance(0.3) ? null : _name(s),
+    }),
+    1 => op('share.rekey', {
+      'share_id': sid,
+      'revision': revision,
+      'mfk': s.net.bytes(32),
+      'password': s.chance(0.5),
+      if (s.chance(0.5)) 'link_key': 'k.${s.r.nextInt(99)}',
+      'manifest_object': s.net.id(),
+      'manifest_msg_id': 1 + s.r.nextInt(500),
+      'share_msg_ids': msgs(),
+    }),
+    _ => op('share.publish', {
+      'share_id': sid,
+      'revision': revision,
+      'manifest_object': s.net.id(),
+      'share_msg_ids': msgs(),
+    }),
+  };
+  return [
+    if (claim) op('share.update', {'share_id': sid, 'revision': revision}),
+    if (!claim || s.chance(0.8)) change,
+  ];
 }
 
 /// Names that collide on purpose (case, Unicode forms, suffixes).
@@ -446,6 +537,13 @@ void _check(_Sim s) {
     }
   }
   final sql = ref.engine.sql;
+  _sharesPublished +=
+      sql
+              .select(
+                'SELECT count(*) AS n FROM shares WHERE published_revision > 0',
+              )
+              .first['n']!
+          as int;
   if (Platform.environment['MNEMOS_CONVERGENCE_STATS'] != null) {
     int q(String x) => sql.select(x).first.values.first! as int;
     // ignore: avoid_print
@@ -457,7 +555,7 @@ void _check(_Sim s) {
       'tomb=${q('SELECT count(*) FROM nodes WHERE purged = 1')} '
       'mirrors=${q('SELECT count(*) FROM mirrors')} '
       'lost=${q('SELECT count(*) FROM nodes WHERE parent_id = x\'4c4f5354000000000000000000000000\'')} '
-      'kv=${ref.engine.keyVersion} ro=${ref.engine.readOnly} raced=${s.racedRecords} '
+      'shares=$_sharesPublished kv=${ref.engine.keyVersion} ro=${ref.engine.readOnly} raced=${s.racedRecords} '
       'warn=${s.devices.map((d) => d.engine.integrityWarnings).reduce((a, b) => a + b)}',
     );
   }

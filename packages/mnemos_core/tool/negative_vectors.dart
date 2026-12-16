@@ -892,6 +892,8 @@ void _ops(_Add add) {
     'password': false,
     'share_msg_ids': [5],
     'node_ids': [id],
+    'title': 'a',
+    'allow_save': false,
   };
   op('op-share-kind', {...share, 'kind': 'photos'});
   op('op-share-live-int', {...share, 'live': 0}, 'flags are CBOR booleans');
@@ -1017,6 +1019,40 @@ void _ops(_Add add) {
     'share_id': id,
     'revision': 0,
   });
+  // SYNC-5.3-s: share changes (added 16.12.2026).
+  op('op-share-create-no-title', {...share}..remove('title'));
+  op('op-share-create-expires-beyond', {
+    ...share,
+    'expires_at': maxUserDateSeconds + 1,
+  }, 'share expiry: signed Unix seconds');
+  final set = {
+    't': 'share.set',
+    'share_id': id,
+    'revision': 1,
+    'manifest_object': id,
+  };
+  op('op-share-set-expires-beyond', {
+    ...set,
+    'expires_at': -maxUserDateSeconds - 1,
+  });
+  op('op-share-set-no-revision', {...set}..remove('revision'));
+  op('op-share-set-title', {...set, 'title': 'a'}, 'no renaming');
+  op('op-share-set-allow-save-null', {...set, 'allow_save': null});
+  op('op-share-rekey-msg-0', {
+    't': 'share.rekey',
+    'share_id': id,
+    'revision': 1,
+    'mfk': key,
+    'password': false,
+    'manifest_object': id,
+    'manifest_msg_id': 0,
+    'share_msg_ids': <Object?>[],
+  });
+  op('op-share-publish-no-result', {
+    't': 'share.publish',
+    'share_id': id,
+    'revision': 1,
+  });
   op('op-rules-upgrade-1', {'t': 'rules.upgrade', 'rules_version': 1});
 }
 
@@ -1139,6 +1175,11 @@ Future<void> _manifest(_Add add, CryptoPrimitives c, Uint8List mfk) async {
   });
   mut('mf-created-beyond', (m, e) => m['created'] = maxUserDateMs + 1);
   mut('mf-expires-null', (m, e) => m['expires'] = null, note: 'never null');
+  mut(
+    'mf-expires-beyond',
+    (m, e) => m['expires'] = maxUserDateSeconds + 1,
+    note: 'expiry is in Unix seconds within ±8.64e12 (16.12.2026)',
+  );
   mut('mf-no-live', (m, e) => m.remove('live'));
   mut('mf-allow-save-int', (m, e) => m['allow_save'] = 1);
   mut('mf-thumbs-and-packs', (m, e) => m['thumb_packs'] = <Object?>[]);

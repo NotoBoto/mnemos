@@ -58,8 +58,8 @@ describe('corpus journal-v1-rules1-all-ops', () => {
   });
   it('every record opens and every operation is understood', () => {
     const errors = res.filter((r) => r.error).map((r) => `${r.id}: ${r.error!.message}`);
-    // msg 58: written with the old key version after keys.rotate{2} at msg 55 (CRYPTO-4.5-e)
-    expect(errors).toEqual(['58: unauthentic: env-old-key-version']);
+    // msg 63: written with the old key version after keys.rotate{2} (CRYPTO-4.5-e)
+    expect(errors).toEqual(['63: unauthentic: env-old-key-version']);
   });
   it('covers every operation type of v1 except rules.upgrade', () => {
     const types = new Set<string>();
