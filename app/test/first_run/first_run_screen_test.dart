@@ -1,5 +1,6 @@
 // The wizard's screens: the router gate, login, the storage, the answers.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -280,6 +281,32 @@ void main() {
     for (final d in opener.dbs) {
       d.close();
     }
+  });
+
+  testWidgets('the phone number goes once: «OK» on the keyboard and '
+      '«Далее» while it is on its way; a late refusal is not shown on the '
+      'code step', (tester) async {
+    final (:tg, :opener, :profiles) = await startWizard(tester);
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('fr-next')));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+    final gate = tg.phoneGate = Completer<void>();
+    await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('fr-next')));
+    await tester.pump();
+    expect(tg.phoneCalls, 1);
+    await tester.runAsync(() async {
+      gate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+    expect(find.text(l.frCodeTitle), findsOneWidget);
+    expect(find.text(l.frOther), findsNothing);
   });
 
   testWidgets('while the wizard is open, settings and «О программе» lead '

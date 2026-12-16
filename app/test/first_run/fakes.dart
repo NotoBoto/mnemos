@@ -29,9 +29,21 @@ class FakeSession implements TelegramSession {
 
   @override
   Stream<LoginStep> get steps => _steps.stream;
+  int phoneCalls = 0;
+
+  /// Holds the answer to [submitPhone] until completed.
+  Completer<void>? phoneGate;
+
   @override
-  Future<void> submitPhone(String phone) async =>
-      emit(const LoginCode(delivery: CodeDelivery.sms, length: 5));
+  Future<void> submitPhone(String phone) async {
+    phoneCalls++;
+    if (step is! LoginPhone) {
+      throw const LoginProblem(LoginProblemKind.other, code: '400');
+    }
+    await phoneGate?.future;
+    emit(const LoginCode(delivery: CodeDelivery.sms, length: 5));
+  }
+
   @override
   Future<void> submitCode(String code) async => emit(const LoginReady(777));
   @override

@@ -274,13 +274,28 @@ class _LoginState extends State<_Login> {
     await _try(() => f(v));
   }
 
-  /// A refused answer stays on the same step with its reason.
+  /// A request is on its way: a second tap or the keyboard's «OK» after
+  /// «Далее» is not sent again (live run 16.12.2026: the second phone
+  /// number, refused by TDLib after the first was accepted, showed «Что-то
+  /// пошло не так» over the code step).
+  bool _busy = false;
+
+  /// A refused answer stays on the same step with its reason. An answer to a
+  /// step that is already gone is dropped.
   Future<void> _try(Future<void> Function() f) async {
-    setState(() => _problem = null);
+    if (_busy) return;
+    final s = widget.w.session!;
+    final asked = s.step;
+    setState(() {
+      _busy = true;
+      _problem = null;
+    });
     try {
       await f();
     } on LoginProblem catch (p) {
-      if (mounted) setState(() => _problem = p);
+      if (mounted && identical(s.step, asked)) setState(() => _problem = p);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
