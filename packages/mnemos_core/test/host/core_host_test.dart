@@ -1110,49 +1110,53 @@ void main() {
       },
     );
 
-    test(
-      'CRYPTO-4.5: a rotation wins, the other device asks for the new '
-      'password and goes on; objects are re-encrypted; states converge',
-      () async {
-        final s = await create();
-        s.recoveryKey!.dispose();
-        final a = await open('A', s);
-        final b = await open('B', await login(oldPw));
-        files['f'] = MemorySource(patternBytes(5000, 7));
-        a.putFile('f', 'Документы/f.bin');
-        await a.runTransfers();
-        await b.flush();
-        events.clear();
-        final r = await a.rotate(pw(newPw), keysService: fastKeys());
-        expect(r.won, isTrue);
-        expect(r.verified, isTrue);
-        r.recoveryKey!.dispose();
-        expect(a.engine.keyVersion, 2);
-        expect(keysCopies(), hasLength(1));
-        await b.flush();
-        expect(b.needsPassword, isTrue);
-        expect(events.whereType<PasswordNeeded>().map((e) => e.profile), ['B']);
-        b.mkdirs('во время ротации');
-        await expectLater(
-          b.unlock(password: pw(oldPw), keysService: fastKeys()),
-          throwsA(isA<WrongPasswordException>()),
-        );
-        await b.unlock(password: pw(newPw), keysService: fastKeys());
-        expect(b.needsPassword, isFalse);
-        expect(await a.reencrypt(), 1);
-        expect(a.rotationStatus().remaining, 0);
-        await b.flush();
-        await a.flush();
-        expect(hexOf(a.engine.stateHash()), hexOf(b.engine.stateHash()));
-        expect(a.children(null).map((n) => n.name).toSet(), {
-          'Документы',
-          'во время ротации',
-        });
-        b.download('Документы/f.bin', 'out');
-        await b.runTransfers();
-        expect(sinks['out']!.bytes, patternBytes(5000, 7));
-      },
-    );
+    test('CRYPTO-4.5, CRYPTO-10-a: a rotation wins (KeysChanged: the app '
+        'stores the ring), the other device asks for the new password and '
+        'goes on (KeysChanged after it); objects are re-encrypted; states '
+        'converge', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      final b = await open('B', await login(oldPw));
+      files['f'] = MemorySource(patternBytes(5000, 7));
+      a.putFile('f', 'Документы/f.bin');
+      await a.runTransfers();
+      await b.flush();
+      events.clear();
+      final r = await a.rotate(pw(newPw), keysService: fastKeys());
+      expect(r.won, isTrue);
+      expect(r.verified, isTrue);
+      r.recoveryKey!.dispose();
+      expect(events.whereType<KeysChanged>().map((e) => e.profile), ['A']);
+      expect(a.engine.keyVersion, 2);
+      expect(keysCopies(), hasLength(1));
+      await b.flush();
+      expect(b.needsPassword, isTrue);
+      expect(events.whereType<PasswordNeeded>().map((e) => e.profile), ['B']);
+      b.mkdirs('во время ротации');
+      await expectLater(
+        b.unlock(password: pw(oldPw), keysService: fastKeys()),
+        throwsA(isA<WrongPasswordException>()),
+      );
+      expect(events.whereType<KeysChanged>().map((e) => e.profile), [
+        'A',
+      ], reason: 'not on the wrong password, not while asked');
+      await b.unlock(password: pw(newPw), keysService: fastKeys());
+      expect(b.needsPassword, isFalse);
+      expect(events.whereType<KeysChanged>().map((e) => e.profile), ['A', 'B']);
+      expect(await a.reencrypt(), 1);
+      expect(a.rotationStatus().remaining, 0);
+      await b.flush();
+      await a.flush();
+      expect(hexOf(a.engine.stateHash()), hexOf(b.engine.stateHash()));
+      expect(a.children(null).map((n) => n.name).toSet(), {
+        'Документы',
+        'во время ротации',
+      });
+      b.download('Документы/f.bin', 'out');
+      await b.runTransfers();
+      expect(sinks['out']!.bytes, patternBytes(5000, 7));
+    });
 
     test('CRYPTO-4.5-d: two rotations at once: the first wins, the loser '
         'drops its file and key and enters the winner password', () async {
@@ -1175,7 +1179,13 @@ void main() {
       await loser.flush();
       expect(loser.needsPassword, isTrue);
       expect(keysCopies(), hasLength(1), reason: 'loser file deleted');
+      // CRYPTO-10-a: the winner once; the loser only after the password.
+      Iterable<String> changed() =>
+          events.whereType<KeysChanged>().map((e) => e.profile);
+      await winner.flush();
+      expect(changed(), [winner.id]);
       await loser.unlock(password: pw(winPw), keysService: fastKeys());
+      expect(changed(), [winner.id, loser.id]);
       loser.mkdirs('после гонки');
       await loser.flush();
       await winner.flush();
@@ -1184,9 +1194,9 @@ void main() {
       expect(loser.engine.keyVersion, 2);
     });
 
-    test('CRYPTO-4.5-d: a rotation interrupted after it was queued is '
-        'decided after a restart; the new key is not lost (review of PR 3, '
-        'H1)', () async {
+    test('CRYPTO-4.5-d, CRYPTO-10-a: a rotation interrupted after it was '
+        'queued is decided after a restart; the new key is not lost (review '
+        'of PR 3, H1); KeysChanged only once decided', () async {
       final s = await create();
       s.recoveryKey!.dispose();
       final a = await open('A', s);
@@ -1199,6 +1209,7 @@ void main() {
       final r = await a.rotate(pw(newPw), keysService: fastKeys());
       expect(r.pending, isTrue);
       r.recoveryKey!.dispose();
+      expect(events.whereType<KeysChanged>(), isEmpty, reason: 'undecided');
       expect(a.rotationPending, isTrue);
       expect(a.engine.keyVersion, 1);
       final config = a.config;
@@ -1215,6 +1226,7 @@ void main() {
       );
       await a2.flush();
       expect(a2.rotationPending, isFalse);
+      expect(events.whereType<KeysChanged>().map((e) => e.profile), ['A']);
       expect(a2.engine.keyVersion, 2);
       expect(a2.engine.keys.hasVersion(2), isTrue);
       expect(a2.needsPassword, isFalse);

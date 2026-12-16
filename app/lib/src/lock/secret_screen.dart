@@ -85,3 +85,56 @@ class _SecretScreenState extends State<SecretScreen> {
   @override
   Widget build(BuildContext context) => widget.child;
 }
+
+/// Keeps the window out of captures while [active]: a password shown in
+/// clear text, the suggested phrase above all (the user's decision of
+/// 17.12.2026, notes question 8). The same widget whether active or not,
+/// so the fields below keep their state and focus.
+class SecretWhen extends StatefulWidget {
+  const SecretWhen({
+    super.key,
+    required this.active,
+    required this.child,
+    this.window,
+  });
+  final bool active;
+  final Widget child;
+
+  /// For tests; [SecureWindow.instance] by default.
+  final SecureWindow? window;
+
+  @override
+  State<SecretWhen> createState() => _SecretWhenState();
+}
+
+class _SecretWhenState extends State<SecretWhen> {
+  late final SecureWindow _window = widget.window ?? SecureWindow.instance;
+  bool _held = false;
+
+  void _sync() {
+    if (widget.active == _held) return;
+    _held = widget.active;
+    _held ? _window.hold() : _window.release();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(SecretWhen old) {
+    super.didUpdateWidget(old);
+    _sync();
+  }
+
+  @override
+  void dispose() {
+    if (_held) _window.release();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}

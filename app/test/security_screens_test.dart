@@ -257,6 +257,28 @@ void main() {
     expect(find.text(l.secRotateWhat), findsOneWidget);
   });
 
+  testWidgets('password: the suggested phrase shown is out of captures, '
+      'with its line; the repeat field counts too (question 8)', (
+    tester,
+  ) async {
+    await open(tester, FakeKeys(), '/more/settings/change-password');
+    expect(SecureWindow.instance.held, isFalse);
+    await tap(tester, 'sec-suggest');
+    expect(SecureWindow.instance.held, isTrue);
+    expect(find.text(l.frSuggestedHint), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('sec-pw')), '');
+    await tester.pump();
+    expect(find.text(l.frSuggestedHint), findsNothing);
+    expect(
+      SecureWindow.instance.held,
+      isTrue,
+      reason: 'the phrase is still shown in the repeat field',
+    );
+    await tester.tap(find.byTooltip(l.frHide));
+    await tester.pumpAndSettle();
+    expect(SecureWindow.instance.held, isFalse);
+  });
+
   testWidgets('password: each result has its banner', (tester) async {
     final keys = FakeKeys();
     await open(tester, keys, '/more/settings/change-password');

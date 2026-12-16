@@ -2558,4 +2558,8 @@ class MnemosL10nEn extends MnemosL10n {
   @override
   String get secRotateStrict =>
       'The main key cannot be changed in strict mode: the new key would be kept on the device until the change is decided. Turn strict mode off in App lock, change the key, then turn it on again.';
+
+  @override
+  String get frSuggestedHint =>
+      'We suggested a phrase. Write it down or type your own password.';
 }

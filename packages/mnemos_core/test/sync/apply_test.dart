@@ -765,7 +765,11 @@ void main() {
         expect(r['manifest_object'], ma, reason: 'same message, new manifest');
         expect(r['manifest_msg_id'], 10);
         expect(r['published_revision'], 1);
-        expect(r['title'], 'Отпуск', reason: 'b lost the race: its title is not applied');
+        expect(
+          r['title'],
+          'Отпуск',
+          reason: 'b lost the race: its title is not applied',
+        );
         // b claims the next revision and retries: null clears, signed seconds.
         await b.run([
           claim(2),

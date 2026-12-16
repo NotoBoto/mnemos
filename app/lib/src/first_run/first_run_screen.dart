@@ -1419,71 +1419,78 @@ class _PasswordState extends ConsumerState<_Password> {
       l.frStrength3,
       l.frStrength4,
     ];
+    final suggested = _phrase != null && text == _phrase;
     // One group: a password manager sees the new password and its repeat.
-    return AutofillGroup(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _title(context, l.frPasswordTitle),
-          Text(l.frPasswordText(minPasswordLength)),
-          const SizedBox(height: 16),
-          TextField(
-            key: const ValueKey('fr-pw'),
-            controller: _a,
-            obscureText: !_show,
-            autofillHints: const [AutofillHints.newPassword],
-            decoration: InputDecoration(
-              labelText: l.frPassword,
-              suffixIcon: IconButton(
-                tooltip: _show ? l.frHide : l.frShow,
-                icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
-                onPressed: () => setState(() => _show = !_show),
+    // Shown in clear text (the phrase by default): out of captures.
+    return SecretWhen(
+      active: _show && (text.isNotEmpty || _b.text.isNotEmpty),
+      child: AutofillGroup(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _title(context, l.frPasswordTitle),
+            Text(l.frPasswordText(minPasswordLength)),
+            const SizedBox(height: 16),
+            TextField(
+              key: const ValueKey('fr-pw'),
+              controller: _a,
+              obscureText: !_show,
+              autofillHints: const [AutofillHints.newPassword],
+              decoration: InputDecoration(
+                labelText: l.frPassword,
+                suffixIcon: IconButton(
+                  tooltip: _show ? l.frHide : l.frShow,
+                  icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
+                  onPressed: () => setState(() => _show = !_show),
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: 8),
-          Semantics(
-            label: l.frStrength(labels[score]),
-            child: LinearProgressIndicator(
-              value: text.isEmpty ? 0 : (score + 1) / 5,
+            const SizedBox(height: 8),
+            Semantics(
+              label: l.frStrength(labels[score]),
+              child: LinearProgressIndicator(
+                value: text.isEmpty ? 0 : (score + 1) / 5,
+              ),
             ),
-          ),
-          Text(l.frStrength(labels[score])),
-          TextField(
-            key: const ValueKey('fr-pw2'),
-            controller: _b,
-            obscureText: !_show,
-            autofillHints: const [AutofillHints.newPassword],
-            decoration: InputDecoration(
-              labelText: l.frPasswordAgain,
-              errorText: _b.text.isNotEmpty && !same
-                  ? l.frPasswordsDiffer
+            Text(l.frStrength(labels[score])),
+            if (suggested)
+              Text(key: const ValueKey('fr-suggested-hint'), l.frSuggestedHint),
+            TextField(
+              key: const ValueKey('fr-pw2'),
+              controller: _b,
+              obscureText: !_show,
+              autofillHints: const [AutofillHints.newPassword],
+              decoration: InputDecoration(
+                labelText: l.frPasswordAgain,
+                errorText: _b.text.isNotEmpty && !same
+                    ? l.frPasswordsDiffer
+                    : null,
+              ),
+            ),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton(
+                key: const ValueKey('fr-suggest'),
+                onPressed: _suggest,
+                child: Text(l.frSuggest),
+              ),
+            ),
+            _next(
+              l.frNext,
+              long && same
+                  ? () {
+                      final bytes = Uint8List.fromList(utf8.encode(_a.text));
+                      // A password manager may keep the new password now.
+                      TextInput.finishAutofillContext();
+                      _phrase = null;
+                      _a.clear();
+                      _b.clear();
+                      widget.w.setPassword(bytes);
+                    }
                   : null,
             ),
-          ),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: TextButton(
-              key: const ValueKey('fr-suggest'),
-              onPressed: _suggest,
-              child: Text(l.frSuggest),
-            ),
-          ),
-          _next(
-            l.frNext,
-            long && same
-                ? () {
-                    final bytes = Uint8List.fromList(utf8.encode(_a.text));
-                    // A password manager may keep the new password now.
-                    TextInput.finishAutofillContext();
-                    _phrase = null;
-                    _a.clear();
-                    _b.clear();
-                    widget.w.setPassword(bytes);
-                  }
-                : null,
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
