@@ -64,6 +64,7 @@ export 'src/sync/reencrypt.dart';
 export 'src/sync/snapshots.dart';
 export 'src/sync/state_hash.dart';
 export 'src/text/case_folding.dart';
+export 'src/text/countries.dart';
 export 'src/text/unicode_normalization.dart';
 export 'src/third_party_notices.dart';
 export 'src/transfer/file_transfers.dart';

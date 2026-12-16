@@ -2229,4 +2229,16 @@ class MnemosL10nEn extends MnemosL10n {
   @override
   String get frWordsChecksum =>
       'Every word is in the list, but the key does not add up. Check the order and that no word is missing or swapped for a similar one.';
+
+  @override
+  String get frCountry => 'Country';
+
+  @override
+  String get frCountryNone => 'Choose a country';
+
+  @override
+  String get frCountrySearch => 'Name or code';
+
+  @override
+  String get frCountryEmpty => 'Nothing found';
 }

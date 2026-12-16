@@ -2237,4 +2237,16 @@ class MnemosL10nRu extends MnemosL10n {
   @override
   String get frWordsChecksum =>
       'Все слова из словаря, но ключ не сходится. Проверьте порядок слов и что ни одно не пропущено и не заменено похожим.';
+
+  @override
+  String get frCountry => 'Страна';
+
+  @override
+  String get frCountryNone => 'Выберите страну';
+
+  @override
+  String get frCountrySearch => 'Название или код';
+
+  @override
+  String get frCountryEmpty => 'Ничего не найдено';
 }

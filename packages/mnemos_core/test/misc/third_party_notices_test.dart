@@ -5,7 +5,7 @@ import 'package:test/test.dart';
 
 void main() {
   test('every bundled data set has a licence file', () {
-    expect(thirdPartyDataNotices, hasLength(4));
+    expect(thirdPartyDataNotices, hasLength(6));
     for (final n in thirdPartyDataNotices) {
       expect(
         File('assets/licenses/${n.licenceFile}').existsSync(),
