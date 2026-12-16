@@ -148,6 +148,9 @@ final class RulesV1 implements Rules {
     'share.create' => _shareCreate(op, c),
     'share.revoke' => _shareRevoke(op, c),
     'share.update' => _shareUpdate(op, c),
+    'share.set' => _shareSet(op, c),
+    'share.rekey' => _shareRekey(op, c),
+    'share.publish' => _sharePublish(op, c),
     'setting.set' => _settingSet(op),
     'object.gc' => _objectGc(op),
     'keys.update' => _keysUpdate(op),
@@ -1029,6 +1032,7 @@ final class RulesV1 implements Rules {
 
   // ============================================================= shares
 
+  /// SYNC-5.3-s: a repeated `share.create` is empty.
   bool _shareCreate(KnownOp op, ApplyContext c) {
     final id = op.id('share_id');
     if (_sql.exists('SELECT 1 FROM shares WHERE share_id = ?', [id])) {
@@ -1037,7 +1041,8 @@ final class RulesV1 implements Rules {
     _sql.exec(
       'INSERT INTO shares(share_id, kind, live, mfk, password, link_key, '
       'manifest_object, manifest_msg_id, invite_hash, share_msg_ids, node_ids, '
-      'created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'created_at, expires_at, title, note, owner, allow_save) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         id,
         op.text('kind'),
@@ -1052,6 +1057,81 @@ final class RulesV1 implements Rules {
         cborEncode(op['node_ids']),
         c.date,
         op.intOrNull('expires_at'),
+        op.text('title'),
+        op.textOrNull('note'),
+        op.textOrNull('owner'),
+        op.flag('allow_save') ? 1 : 0,
+      ],
+    );
+    return true;
+  }
+
+  /// SYNC-5.3-s: a manifest change applies only under the current, still
+  /// open revision claimed by its author; the first one closes it.
+  bool _shareClaimed(KnownOp op, ApplyContext c) {
+    _sql.exec(
+      'UPDATE shares SET published_revision = revision WHERE share_id = ? '
+      'AND revoked_at IS NULL AND revision = ? AND revision_owner = ? '
+      'AND published_revision < revision',
+      [op.id('share_id'), op.integer('revision'), c.dev],
+    );
+    return _sql.changes > 0;
+  }
+
+  /// SYNC-5.3-s: new manifest in the same message, fields on their own,
+  /// `null` clears.
+  bool _shareSet(KnownOp op, ApplyContext c) {
+    if (!_shareClaimed(op, c)) return false;
+    final id = op.id('share_id');
+    _sql.exec('UPDATE shares SET manifest_object = ? WHERE share_id = ?', [
+      op.id('manifest_object'),
+      id,
+    ]);
+    const cols = ['expires_at', 'note', 'owner', 'allow_save'];
+    for (final col in cols) {
+      if (!op.has(col)) continue;
+      final v = op[col];
+      _sql.exec('UPDATE shares SET $col = ? WHERE share_id = ?', [
+        v is bool ? (v ? 1 : 0) : v,
+        id,
+      ]);
+    }
+    return true;
+  }
+
+  /// SYNC-5.3-s: a password change replaces the whole key group.
+  bool _shareRekey(KnownOp op, ApplyContext c) {
+    if (!_shareClaimed(op, c)) return false;
+    _sql.exec(
+      'UPDATE shares SET mfk = ?, password = ?, link_key = ?, invite_hash = ?, '
+      'manifest_object = ?, manifest_msg_id = ?, share_msg_ids = ? '
+      'WHERE share_id = ?',
+      [
+        op.id('mfk'),
+        op.flag('password') ? 1 : 0,
+        op.textOrNull('link_key'),
+        op.textOrNull('invite_hash'),
+        op.id('manifest_object'),
+        op.integer('manifest_msg_id'),
+        cborEncode(op['share_msg_ids']),
+        op.id('share_id'),
+      ],
+    );
+    return true;
+  }
+
+  /// SYNC-5.3-s: the result of a live-folder update; a taken-over revision
+  /// is empty.
+  bool _sharePublish(KnownOp op, ApplyContext c) {
+    if (!_shareClaimed(op, c)) return false;
+    _sql.exec(
+      'UPDATE shares SET manifest_object = ?, share_msg_ids = ?, '
+      'updated_at = ? WHERE share_id = ?',
+      [
+        op.id('manifest_object'),
+        cborEncode(op['share_msg_ids']),
+        c.date,
+        op.id('share_id'),
       ],
     );
     return true;
@@ -1066,14 +1146,15 @@ final class RulesV1 implements Rules {
     return _sql.changes > 0;
   }
 
-  /// SHARING_SPEC.md 6.1: the first claim of revision N+1 wins.
+  /// SYNC-5.3-s, SHARING_SPEC.md 6.1: the first claim of revision N+1 wins.
   bool _shareUpdate(KnownOp op, ApplyContext c) {
     _sql.exec(
-      'UPDATE shares SET revision = ?, revision_owner = ? WHERE share_id = ? '
-      'AND revoked_at IS NULL AND revision + 1 = ?',
+      'UPDATE shares SET revision = ?, revision_owner = ?, revision_at = ? '
+      'WHERE share_id = ? AND revoked_at IS NULL AND revision + 1 = ?',
       [
         op.integer('revision'),
         c.dev,
+        c.date,
         op.id('share_id'),
         op.integer('revision'),
       ],

@@ -96,7 +96,8 @@ const List<SyncedTable> syncedTables = [
       'share_id', 'kind', 'live', 'mfk', 'password', 'link_key', //
       'manifest_object', 'manifest_msg_id', 'invite_hash', 'share_msg_ids',
       'node_ids', 'revision', 'revision_owner', 'created_at', 'expires_at',
-      'revoked_at', 'lost',
+      'revoked_at', 'lost', 'title', 'note', 'owner', 'allow_save',
+      'updated_at', 'revision_at', 'published_revision',
     ],
     ['share_id'],
   ),
@@ -210,7 +211,9 @@ CREATE TABLE shares (
   manifest_msg_id INTEGER, invite_hash TEXT, share_msg_ids BLOB NOT NULL,
   node_ids BLOB NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
   revision_owner BLOB, created_at INTEGER NOT NULL, expires_at INTEGER,
-  revoked_at INTEGER, lost INTEGER NOT NULL DEFAULT 0
+  revoked_at INTEGER, lost INTEGER NOT NULL DEFAULT 0, title TEXT, note TEXT,
+  owner TEXT, allow_save INTEGER NOT NULL DEFAULT 0, updated_at INTEGER,
+  revision_at INTEGER, published_revision INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE received_shares (
   link TEXT PRIMARY KEY, title TEXT, sender_chat_id INTEGER,

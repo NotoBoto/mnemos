@@ -999,6 +999,89 @@ void main() {
       expect(a2.engine.stateHash(), rp.engine.stateHash());
     });
 
+    test('share operations after the mirror are re-sent in order: node_ids '
+        'naming a moved file stay valid, the revision chain applies '
+        '(SYNC-12.6-g, SYNC-5.3-s)', () async {
+      final (_, fs) = await before();
+      await upload(a, 'late', 'Фото/по ссылке.jpg', patternBytes(4100, 7));
+      final node = a.stat('Фото/по ссылке.jpg')!.nodeId;
+      final old = a.stat('Документы/отчёт.txt')!.nodeId;
+      final share = crypto.randomBytes(16);
+      final m1 = crypto.randomBytes(16), m2 = crypto.randomBytes(16);
+      final k2 = crypto.randomBytes(32);
+      await queueOps(a, [
+        KnownOp('share.create', {
+          'share_id': share,
+          'kind': 'files',
+          'live': false,
+          'mfk': crypto.randomBytes(32),
+          'password': false,
+          'share_msg_ids': [5, 6],
+          'node_ids': [node, old],
+          'expires_at': 1900000000,
+          'title': 'Ссылка',
+          'allow_save': false,
+        }),
+        KnownOp('share.update', {'share_id': share, 'revision': 1}),
+        KnownOp('share.set', {
+          'share_id': share,
+          'revision': 1,
+          'manifest_object': m1,
+          'note': 'Смотрите',
+          'expires_at': null,
+        }),
+        KnownOp('share.update', {'share_id': share, 'revision': 2}),
+        KnownOp('share.rekey', {
+          'share_id': share,
+          'revision': 2,
+          'mfk': k2,
+          'password': true,
+          'link_key': 'p.new',
+          'manifest_object': m2,
+          'manifest_msg_id': 9,
+          'share_msg_ids': [5, 6, 9],
+        }),
+      ]);
+      final local = a.engine.sql.one(
+        'SELECT * FROM shares WHERE share_id = ?',
+        [share],
+      )!;
+      final (fresh, rp) = await switchTo(fs);
+      expect(
+        rp.engine.sql.select('SELECT 1 FROM shares WHERE share_id = ?', [
+          share,
+        ]),
+        isEmpty,
+        reason: 'the share came after the mirror',
+      );
+      final a2 = await moveA(fresh);
+      expect(await a2.runTransfers(), 1);
+      await rp.sync();
+      final r = rp.engine.sql.one('SELECT * FROM shares WHERE share_id = ?', [
+        share,
+      ])!;
+      for (final col in local.keys) {
+        if (col == 'created_at' || col == 'revision_at') continue; // 5.7
+        expect(r[col], local[col], reason: col);
+      }
+      expect(r['mfk'], k2);
+      expect(r['note'], 'Смотрите');
+      expect(r['revision'], 2);
+      expect(r['published_revision'], 2);
+      expect(
+        (cborDecode(r['node_ids']! as Uint8List)! as List)
+            .map((x) => hexOf(x as Uint8List))
+            .toList(),
+        [hexOf(node), hexOf(old)],
+      );
+      expect(
+        rp.engine.sql.one('SELECT 1 FROM nodes WHERE node_id = ?', [node]),
+        isNotNull,
+        reason: 'the moved file came back under the same node_id',
+      );
+      expect(a2.engine.stateHash(), rp.engine.stateHash());
+    });
+
     test('a new file purged after the mirror is not uploaded and not listed '
         '(SYNC-12.6-g)', () async {
       final (_, fs) = await before();

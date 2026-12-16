@@ -138,6 +138,8 @@ final class ShareManifest {
   final String title;
   final int created;
   final int? updated;
+
+  /// Expiry in signed Unix seconds (SHARING_SPEC.md 4.1, 7); null: none.
   final int? expires;
   final bool live;
   final String? owner;
@@ -164,6 +166,11 @@ final class ShareManifest {
       'thumb_packs': [for (final p in thumbPacks!) p.toCbor()],
   };
 
+  /// A recipient refuses to open the share after its expiry, by the clock
+  /// of its own device (SHARE-7-c); the same `>` as the owner's revocation
+  /// of `shares.expires_at` (`expires_at < now`).
+  bool isExpiredAt(int nowSeconds) => expires != null && nowSeconds > expires!;
+
   /// Deterministic CBOR of the manifest (before gzip).
   Uint8List encodeCbor() => cborEncode(toCbor());
 
@@ -174,7 +181,11 @@ final class ShareManifest {
     if (!manifestKinds.contains(kind)) _bad('kind');
     _date(created, 'created');
     if (updated != null) _date(updated!, 'updated');
-    if (expires != null) _date(expires!, 'expires');
+    // Expiry is in signed Unix seconds, unlike the other dates (SHARE-4-a).
+    if (expires != null &&
+        (expires! < -maxUserDateSeconds || expires! > maxUserDateSeconds)) {
+      _bad('expires out of range');
+    }
     if (kind == 'file' && entries.length != 1) _bad('file share entries');
     if (thumbs != null && thumbPacks != null) _bad('thumbs and thumb_packs');
     final paths = <String>{};

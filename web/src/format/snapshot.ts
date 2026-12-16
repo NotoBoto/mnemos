@@ -32,7 +32,7 @@ export const SYNCED_TABLES: { name: string; columns: string[]; pk: string[] }[] 
   { name: 'album_items', columns: ['album_id', 'node_id', 'added_at'], pk: ['album_id', 'node_id'] },
   {
     name: 'shares',
-    columns: ['share_id', 'kind', 'live', 'mfk', 'password', 'link_key', 'manifest_object', 'manifest_msg_id', 'invite_hash', 'share_msg_ids', 'node_ids', 'revision', 'revision_owner', 'created_at', 'expires_at', 'revoked_at', 'lost'],
+    columns: ['share_id', 'kind', 'live', 'mfk', 'password', 'link_key', 'manifest_object', 'manifest_msg_id', 'invite_hash', 'share_msg_ids', 'node_ids', 'revision', 'revision_owner', 'created_at', 'expires_at', 'revoked_at', 'lost', 'title', 'note', 'owner', 'allow_save', 'updated_at', 'revision_at', 'published_revision'],
     pk: ['share_id'],
   },
   { name: 'received_shares', columns: ['link', 'title', 'sender_chat_id', 'opened_at', 'state'], pk: ['link'] },

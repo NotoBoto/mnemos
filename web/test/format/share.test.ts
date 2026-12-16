@@ -5,7 +5,7 @@ import { fromHex, toHex } from '../../src/format/bytes';
 import { encodeCbor, decodeCbor } from '../../src/format/cbor';
 import { initSodium } from '../../src/format/primitives';
 import { unwrapLinkKey } from '../../src/format/link';
-import { linkFragmentText, openManifestObject, parseLinkFragment, parseManifestCbor } from '../../src/format/share';
+import { isManifestExpired, linkFragmentText, openManifestObject, parseLinkFragment, parseManifestCbor } from '../../src/format/share';
 import { V } from './vectors';
 
 beforeAll(initSodium);
@@ -51,5 +51,15 @@ describe('link fragments (SHARE-5.1-a)', () => {
     expect(linkFragmentText(f)).toBe(L.fragment_p);
     const mfk = unwrapLinkKey({ invite: f.invite, msgId: f.msgId, ...p }, fromHex(L.password_utf8));
     expect(toHex(mfk)).toBe(L.mfk);
+  });
+});
+
+describe('expiry in Unix seconds (SHARE-4-a, SHARE-7-c)', () => {
+  it('the vector expiry is seconds; expired only after it, by the device clock', () => {
+    const m = parseManifestCbor(fromHex(V.manifest.full_cbor));
+    expect(m.expires).toBe(1768300000);
+    expect(isManifestExpired(m, 1768300000 * 1000)).toBe(false);
+    expect(isManifestExpired(m, 1768300001 * 1000)).toBe(true);
+    expect(isManifestExpired(parseManifestCbor(fromHex(V.manifest.minimal_cbor)), Date.now())).toBe(false);
   });
 });

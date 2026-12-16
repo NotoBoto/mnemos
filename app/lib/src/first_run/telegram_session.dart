@@ -57,7 +57,9 @@ abstract interface class TelegramSession {
   bool get testDc;
 
   Future<AccountSecurity> security();
-  Future<int> lengthenTtl();
+
+  /// [current]: the TTL now; the result is never shorter.
+  Future<int> lengthenTtl({int current = 0});
   Future<List<FoundChannel>> findChannels();
   Future<void> deleteUnfinished(FoundChannel channel);
 
@@ -161,7 +163,8 @@ final class _TdlibSession implements TelegramSession {
   @override
   Future<AccountSecurity> security() => AccountSecurity.read(client);
   @override
-  Future<int> lengthenTtl() => AccountSecurity.lengthenTtl(client);
+  Future<int> lengthenTtl({int current = 0}) =>
+      AccountSecurity.lengthenTtl(client, current: current);
   @override
   Future<List<FoundChannel>> findChannels() => StorageFinder(client).find();
   @override

@@ -26,6 +26,8 @@ const bool: Check = (v) => typeof v === 'boolean';
 const any: Check = () => true;
 /** User dates: signed ms within ±8.64·10^15 (SYNC-4.4-t). */
 const date = int(-DATE_LIMIT_MS, DATE_LIMIT_MS);
+/** Share expiry: signed Unix seconds within ±8.64·10^12 (SYNC-5.3-s). */
+const seconds = int(-DATE_LIMIT_MS / 1000, DATE_LIMIT_MS / 1000);
 const lat = int(-900_000_000, 900_000_000);
 const lon = int(-1_800_000_000, 1_800_000_000);
 const nullable =
@@ -140,11 +142,22 @@ export const OP_SHAPES: Record<string, Shape> = {
       password: bool,
       share_msg_ids: arrayOf(uint()),
       node_ids: arrayOf(id),
+      title: text,
+      allow_save: bool,
     },
-    opt: { link_key: text, manifest_object: id, manifest_msg_id: uint(), invite_hash: text, expires_at: uint() },
+    opt: { link_key: text, manifest_object: id, manifest_msg_id: uint(), invite_hash: text, expires_at: seconds, note: text, owner: text },
   },
   'share.revoke': { req: { share_id: id } },
   'share.update': { req: { share_id: id, revision: uint(1) } },
+  'share.set': {
+    req: { share_id: id, revision: uint(1), manifest_object: id },
+    opt: { expires_at: nullable(seconds), note: nullable(text), owner: nullable(text), allow_save: bool },
+  },
+  'share.rekey': {
+    req: { share_id: id, revision: uint(1), mfk: key, password: bool, manifest_object: id, manifest_msg_id: uint(1), share_msg_ids: arrayOf(uint()) },
+    opt: { link_key: text, invite_hash: text },
+  },
+  'share.publish': { req: { share_id: id, revision: uint(1), manifest_object: id, share_msg_ids: arrayOf(uint()) } },
   'setting.set': { req: { scope: oneOf('app', 'profile'), key: text }, opt: { value: any } },
   'object.gc': { req: { object_id: id } },
   'keys.update': { req: { key_version: uint(1), keys_hash: key } },

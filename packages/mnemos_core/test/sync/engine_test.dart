@@ -316,6 +316,56 @@ void main() {
       },
     );
 
+    test('an older device that lacks share.set stops, then resumes after '
+        'the update (SYNC-4.2-u, SYNC-5.3-s)', () async {
+      final s = net.id();
+      await a.run([
+        op('share.create', {
+          'share_id': s,
+          'kind': 'file',
+          'live': false,
+          'mfk': net.bytes(32),
+          'password': false,
+          'share_msg_ids': <int>[],
+          'node_ids': <Uint8List>[],
+          'title': 'a.txt',
+          'allow_save': false,
+        }),
+      ]);
+      await b.pull();
+      final before = b.hash;
+      await a.run([
+        op('share.update', {'share_id': s, 'revision': 1}),
+        op('share.set', {
+          'share_id': s,
+          'revision': 1,
+          'manifest_object': net.id(),
+          'note': 'новая заметка',
+        }),
+      ]);
+      // b is an older Mnemos: it does not know share.set. Removing the schema
+      // models that only at the parser; such a device would not know the new
+      // share.create fields or share columns either, which the same stop
+      // covers (SYNC-4.2-u).
+      final schema = opSchemas.remove('share.set')!;
+      try {
+        await b.pull();
+        expect(b.stopped?.reason, StopReason.readOnly);
+        expect(b.hash, before);
+      } finally {
+        opSchemas['share.set'] = schema;
+      }
+      // Updated: apply resumes at the same message.
+      b.engine.resume();
+      await b.pull();
+      expect(b.stopped, isNull);
+      expect(b.hash, a.hash);
+      expect(
+        b.engine.sql.one('SELECT note FROM shares')!['note'],
+        'новая заметка',
+      );
+    });
+
     test('unknown rules_version in rules.upgrade stops (5.8)', () async {
       await a.run([
         op('rules.upgrade', {'rules_version': 9}),

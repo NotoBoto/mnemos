@@ -205,6 +205,13 @@ void main() {
       final s = await AccountSecurity.read(client);
       expect(s.ttlDays, 180);
       expect(s.shortTtl, isTrue);
+      // 365 is not the longest: 730 is still offered; under 12 months is
+      // «short» (the warning of «Здоровье хранилища»).
+      AccountSecurity a(int d) =>
+          AccountSecurity(ttlDays: d, hasPassword: true);
+      expect((a(180).canLengthen, a(180).shortTtl), (true, true));
+      expect((a(365).canLengthen, a(365).shortTtl), (true, false));
+      expect((a(730).canLengthen, a(730).shortTtl), (false, false));
       expect(s.hasPassword, isFalse);
     });
 
@@ -216,6 +223,12 @@ void main() {
         ..maxTtl = 365;
       expect(await AccountSecurity.lengthenTtl(client), 365);
       expect(tg.accountTtl, 365);
+      // 548 days and 730 refused: never shortened to 365 (review).
+      tg
+        ..accountTtl = 548
+        ..maxTtl = 600;
+      expect(await AccountSecurity.lengthenTtl(client, current: 548), 548);
+      expect(tg.accountTtl, 548);
       tg.maxTtl = 100;
       await expectLater(
         AccountSecurity.lengthenTtl(client),

@@ -322,6 +322,10 @@ void main() {
     expect(full.live, isTrue);
     expect(full.entries[1].msgs, [502, 503, 504]);
     expect(full.thumbPacks!.single.msgs, [505]);
+    // Expiry in Unix seconds; expired only after it (SHARE-7-c).
+    expect(full.expires, 1768300000);
+    expect(full.isExpiredAt(1768300000), isFalse);
+    expect(full.isExpiredAt(1768300001), isTrue);
     final mfk = crypto.secureCopy(h(v['mfk']));
     addTearDown(mfk.dispose);
     final opened = await openManifestObject(

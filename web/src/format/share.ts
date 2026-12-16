@@ -48,6 +48,7 @@ export interface Manifest {
   title: string;
   created: number;
   updated?: number;
+  /** Expiry in signed Unix seconds (SHARING_SPEC.md 4.1, 7). */
   expires?: number;
   live: boolean;
   owner?: string;
@@ -147,7 +148,12 @@ export function parseManifestCbor(cbor: Uint8Array): Manifest {
     entries: [],
   };
   if (m.has('updated')) out.updated = date(m, 'updated');
-  if (m.has('expires')) out.expires = date(m, 'expires');
+  if (m.has('expires')) {
+    // Expiry is in signed Unix seconds, unlike the other dates (SHARE-4-a).
+    const x = m.get('expires');
+    if (typeof x !== 'number' || Math.abs(x) > DATE_LIMIT_MS / 1000) bad('expires');
+    out.expires = x as number;
+  }
   if (m.has('owner')) out.owner = text(m, 'owner');
   if (m.has('note')) out.note = text(m, 'note');
   if (m.has('thumbs') && m.has('thumb_packs')) bad('thumbs and thumb_packs');
@@ -222,6 +228,14 @@ export function openManifestObject(part: Uint8Array, mfk: Uint8Array): Manifest 
   const { header, data } = readObject([part], mfk, { type: ObjectType.Manifest });
   if (!header.padded) bad('not padded');
   return parseManifestCbor(gunzipSingle(data, MANIFEST_CBOR_MAX));
+}
+
+/**
+ * The page refuses to open a share after its expiry, by the clock of the recipient's device
+ * (SHARE-7-c): expired when now > expires, the same comparison as the owner's revocation.
+ */
+export function isManifestExpired(m: Manifest, nowMs: number): boolean {
+  return m.expires !== undefined && Math.floor(nowMs / 1000) > m.expires;
 }
 
 /** A parsed link fragment: a plain link carries MfK, a password link the wrapped MfK. */
