@@ -1262,11 +1262,36 @@ class _PasswordState extends ConsumerState<_Password> {
   final _b = TextEditingController();
   bool _show = false;
 
+  /// The phrase put in the fields (requirements 4: a generated phrase of
+  /// English words is offered by default; one's own password can replace
+  /// it).
+  String? _phrase;
+
   @override
   void initState() {
     super.initState();
-    _a.addListener(() => setState(() {}));
+    _a.addListener(() {
+      // Typing one's own password: the phrase leaves the second field too,
+      // so it is typed again, not left different.
+      final p = _phrase;
+      if (p != null && _a.text != p && _b.text == p) _b.clear();
+      setState(() {});
+    });
     _b.addListener(() => setState(() {}));
+    unawaited(_suggest(onlyIfEmpty: true));
+  }
+
+  Future<void> _suggest({bool onlyIfEmpty = false}) async {
+    final crypto = await ref.read(firstRunCryptoProvider.future);
+    if (!mounted) return;
+    if (onlyIfEmpty && (_a.text.isNotEmpty || _b.text.isNotEmpty)) return;
+    final p = generatePassphrase(crypto.random);
+    setState(() {
+      _phrase = p;
+      _a.text = p;
+      _b.text = p;
+      _show = true;
+    });
   }
 
   @override
@@ -1331,15 +1356,7 @@ class _PasswordState extends ConsumerState<_Password> {
           alignment: AlignmentDirectional.centerStart,
           child: TextButton(
             key: const ValueKey('fr-suggest'),
-            onPressed: () async {
-              final crypto = await ref.read(firstRunCryptoProvider.future);
-              final p = generatePassphrase(crypto.random);
-              setState(() {
-                _a.text = p;
-                _b.text = p;
-                _show = true;
-              });
-            },
+            onPressed: _suggest,
             child: Text(l.frSuggest),
           ),
         ),
