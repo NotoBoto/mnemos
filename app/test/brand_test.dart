@@ -120,4 +120,30 @@ void main() {
       contains('#1E1B24'),
     );
   });
+
+  test('Windows: the app icon is the designer\'s mnemos.ico with its nine '
+      'frames (16 to 256, with 20 and 40 for 125 % and 250 %)', () {
+    final ico = File('windows/runner/resources/app_icon.ico').readAsBytesSync();
+    expect(ico, File('assets/brand/mnemos.ico').readAsBytesSync());
+    final d = ByteData.sublistView(ico);
+    final n = d.getUint16(4, Endian.little);
+    expect(
+      [for (var i = 0; i < n; i++) ico[6 + 16 * i]],
+      [
+        16, 20, 24, 32, 40, 48, 64, 128, 0, // 0 is 256
+      ],
+    );
+  });
+
+  test('the tray icons are kept for stage 7, not bundled', () {
+    for (final state in ['idle', 'up', 'down', 'pause', 'error']) {
+      for (final panel in ['light', 'dark']) {
+        expect(
+          File('assets/brand/tray/ico/tray-$state-$panel.ico').existsSync(),
+          isTrue,
+        );
+      }
+    }
+    expect(File('pubspec.yaml').readAsStringSync(), isNot(contains('tray')));
+  });
 }
