@@ -41,6 +41,9 @@ late CryptoPrimitives crypto;
 
 /// Opens the new profile on the fake channel, with a memory database.
 final class FakeOpener implements ProfileOpener {
+  @override
+  Future<bool> checkStrict(ProfileRecord r, Uint8List password) async => false;
+
   FakeOpener(this.channels);
   final Map<int, InMemoryChannelBackend> channels;
   late ProfileKeyStore keys;
@@ -51,6 +54,7 @@ final class FakeOpener implements ProfileOpener {
   Future<ProfileConfig> config(
     ProfileRecord r, {
     AcceptedKeys? loginKeys,
+    StrictSecret? secret,
   }) async {
     opened.add(r.id);
     final db = sqlite3.openInMemory();
@@ -1273,11 +1277,15 @@ void main() {
 }
 
 final class _LostOpener implements ProfileOpener {
+  @override
+  Future<bool> checkStrict(ProfileRecord r, Uint8List password) async => false;
+
   int calls = 0;
   @override
   Future<ProfileConfig> config(
     ProfileRecord r, {
     AcceptedKeys? loginKeys,
+    StrictSecret? secret,
   }) async {
     calls++;
     throw const SessionLost('LoginPhone');

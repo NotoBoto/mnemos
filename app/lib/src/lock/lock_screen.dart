@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../core/core_providers.dart';
+import '../first_run/first_run_providers.dart' show profileOpenerProvider;
 import '../providers.dart';
 import 'app_lock.dart';
 import 'app_lock_screen.dart';
@@ -719,14 +720,22 @@ class _ForgotDialogState extends ConsumerState<_ForgotDialog> {
       final id = list.defaultId;
       final sessions = await ref.read(sessionsProvider.future);
       final open = id == null ? null : sessions[id];
-      if (open == null) {
+      final record = id == null ? null : list.byId(id);
+      // A strict profile is closed under the lock: its password is
+      // checked against the channel's keys.bin (review of 4d-3).
+      final opener = open == null && (record?.strict ?? false)
+          ? await ref.read(profileOpenerProvider.future)
+          : null;
+      if (open == null && opener == null) {
         error = l.lkForgotUnavailable;
       } else {
         // Counted like a wrong PIN: the same pauses and wipe (review).
         final r = await widget.lock.unlockByStoragePassword(
-          () => open.profile
-              .checkPassword(pw)
-              .timeout(const Duration(seconds: 30)),
+          () =>
+              (open != null
+                      ? open.profile.checkPassword(pw)
+                      : opener!.checkStrict(record!, pw))
+                  .timeout(const Duration(seconds: 30)),
         );
         error = switch (r) {
           Unlocked() || DataWiped() => null,

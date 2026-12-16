@@ -35,6 +35,9 @@ ProfileRecord record(String id, String name, int chatId) => ProfileRecord(
 
 /// Opens storages made in memory, one channel per profile.
 final class MemoryOpener implements ProfileOpener {
+  @override
+  Future<bool> checkStrict(ProfileRecord r, Uint8List password) async => false;
+
   final channels = <int, InMemoryChannelBackend>{};
   final storages = <int, OpenedStorage>{};
   final dbs = <Database>[];
@@ -63,6 +66,7 @@ final class MemoryOpener implements ProfileOpener {
   Future<ProfileConfig> config(
     ProfileRecord r, {
     AcceptedKeys? loginKeys,
+    StrictSecret? secret,
   }) async {
     final s = storages[r.chatId]!;
     seen[r.id] = loginKeys;

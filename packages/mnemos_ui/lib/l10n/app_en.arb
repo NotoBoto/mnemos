@@ -733,5 +733,22 @@
   "frExtraLoginTitle": "Log in for “{title}”",
   "frExtraLoginText": "Each storage has a profile and a Telegram session of its own. Log in to the same account once more: Telegram's Devices list gets one more Mnemos entry.",
   "frOtherAccount": "That is another Telegram account. The storage is put off: connect it later with the same account.",
-  "frConnectedManyTitle": "Storages connected"
+  "frConnectedManyTitle": "Storages connected",
+  "pfLockedTitle": "Profile “{name}” is locked",
+  "pfLockedText": "Strict mode: the profile key is not kept on this device. Enter this profile's storage password.",
+  "pfUnlock": "Open",
+  "pfStrictSection": "Profile “{name}”",
+  "pfStrict": "Strict mode",
+  "pfStrictText": "The profile key is not kept on this device: the storage password at every opening. While the app is locked the profile is closed and background backup stops.",
+  "pfStrictOnTitle": "Turn strict mode on?",
+  "pfStrictOnText": "The profile key is removed from this device. At every start and after the app is locked the profile asks for the storage password; it cannot be opened without a network. While the profile is closed its background backup and sync stop. Without an app lock the profile closes only at a restart or with «Lock the profile».",
+  "pfStrictOffTitle": "Turn strict mode off?",
+  "pfStrictOffText": "The profile key is kept in this device's key store again.",
+  "pfStorePassword": "Storage password",
+  "pfLockNow": "Lock the profile",
+  "pfStrictNotOpen": "Open the profile to change strict mode.",
+  "pfUnlockNetwork": "Could not open: Telegram must be reachable. Check the network and try again. This try was not counted.",
+  "pfUnlocking": "Opening the profile",
+  "pfStrictRotating": "Wait until the main key change is decided first.",
+  "secRotateStrict": "The main key cannot be changed in strict mode: the new key would be kept on the device until the change is decided. Turn strict mode off in App lock, change the key, then turn it on again."
 }

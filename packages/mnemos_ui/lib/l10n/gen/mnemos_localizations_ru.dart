@@ -2506,4 +2506,67 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frConnectedManyTitle => 'Хранилища подключены';
+
+  @override
+  String pfLockedTitle(String name) {
+    return 'Профиль «$name» заблокирован';
+  }
+
+  @override
+  String get pfLockedText =>
+      'Строгий режим: ключ профиля не хранится на устройстве. Введите пароль хранилища этого профиля.';
+
+  @override
+  String get pfUnlock => 'Открыть';
+
+  @override
+  String pfStrictSection(String name) {
+    return 'Профиль «$name»';
+  }
+
+  @override
+  String get pfStrict => 'Строгий режим';
+
+  @override
+  String get pfStrictText =>
+      'Ключ профиля не хранится на устройстве: пароль хранилища при каждом открытии. Пока приложение заблокировано, профиль закрыт и фоновый бэкап не работает.';
+
+  @override
+  String get pfStrictOnTitle => 'Включить строгий режим?';
+
+  @override
+  String get pfStrictOnText =>
+      'Ключ профиля удалится с устройства. При каждом запуске и после блокировки приложения профиль попросит пароль хранилища; без сети его не открыть. Пока профиль закрыт, фоновый бэкап и синхронизация этого профиля не работают. Без замка приложения профиль закрывается только при перезапуске или кнопкой «Заблокировать профиль».';
+
+  @override
+  String get pfStrictOffTitle => 'Выключить строгий режим?';
+
+  @override
+  String get pfStrictOffText =>
+      'Ключ профиля снова будет храниться в системном хранилище ключей этого устройства.';
+
+  @override
+  String get pfStorePassword => 'Пароль хранилища';
+
+  @override
+  String get pfLockNow => 'Заблокировать профиль';
+
+  @override
+  String get pfStrictNotOpen =>
+      'Откройте профиль, чтобы изменить строгий режим.';
+
+  @override
+  String get pfUnlockNetwork =>
+      'Не удалось открыть: нужен доступ к Telegram. Проверьте сеть и повторите. Попытка не засчитана.';
+
+  @override
+  String get pfUnlocking => 'Открываю профиль';
+
+  @override
+  String get pfStrictRotating =>
+      'Сначала дождитесь, пока решится смена главного ключа.';
+
+  @override
+  String get secRotateStrict =>
+      'В строгом режиме главный ключ не сменить: новый ключ хранился бы на устройстве, пока смена не решится. Выключите строгий режим в «Замке приложения», смените ключ и включите снова.';
 }
