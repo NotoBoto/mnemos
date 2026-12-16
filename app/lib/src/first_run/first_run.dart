@@ -121,7 +121,6 @@ final class FirstRun extends ChangeNotifier {
     this.askBackup = true,
     this.desktop = false,
     this.signedInPause = const Duration(milliseconds: 1200),
-    this.autoConfirmExtraLogin = false,
     Random? random,
   }) : _random = random ?? Random.secure();
 
@@ -844,17 +843,10 @@ final class FirstRun extends ChangeNotifier {
       connected.add(t);
       return _hold(opened, t.chatId, name: t.title);
     }
-    // A further storage: a profile of its own with its own client.
-    if (!autoConfirmExtraLogin) {
-      return _tracked(_beginExtraLogin(opened, t));
-    }
-    busy = true;
-    notifyListeners();
-    final ok = await _tracked(_addExtraAuto(opened, t));
-    if (_leaving) return;
-    busy = false;
-    (ok ? connected : failed).add(t);
-    _nextStorage();
+    // A further storage: a profile of its own with its own client, logged
+    // in by an ordinary login (never confirmed in code: the user's
+    // decision of 17.12.2026, notes question 10).
+    return _tracked(_beginExtraLogin(opened, t));
   }
 
   /// A further storage's own client: a new profile id, its folder (marked
@@ -929,7 +921,7 @@ final class FirstRun extends ChangeNotifier {
     }
   }
 
-  /// By default (notes, question 10) a further storage logs in by itself:
+  /// A further storage logs in by itself (notes, question 10):
   /// the login screen again, for this storage's own client (a QR code or
   /// the number), with «Подключить позже».
   Future<void> _beginExtraLogin(OpenedStorage s, FoundChannel t) async {
@@ -1007,32 +999,6 @@ final class FirstRun extends ChangeNotifier {
     await _beginExtraLogin(s, t);
   }
 
-  /// Off by default: a further storage's client logged in by a QR link
-  /// the wizard's session confirms by itself (no second login). Confirming
-  /// a login in code is what phishing does with sessions: on only after
-  /// the user's decision (notes, question 10).
-  final bool autoConfirmExtraLogin;
-
-  /// [autoConfirmExtraLogin]: the client is logged in by a QR link the
-  /// wizard's session confirms. Any failure removes what was made: the
-  /// storage is put off and connected later with «Добавить профиль».
-  Future<bool> _addExtraAuto(OpenedStorage s, FoundChannel t) async {
-    final session = _session;
-    try {
-      if (session == null) return false;
-      final extra = await _startExtra();
-      if (extra == null) return false;
-      await _loginExtra(session, extra);
-      await _writeExtra(extra, s, t);
-      return true;
-    } on Object {
-      await _dropExtra();
-      return false;
-    } finally {
-      s.keys.dispose();
-    }
-  }
-
   /// Removes a further storage's unfinished login: its session logs out,
   /// its folder and keys go.
   Future<void> _dropExtra() async {
@@ -1059,57 +1025,6 @@ final class FirstRun extends ChangeNotifier {
       } on Object {
         // An orphan left: cleanupOrphans removes it (it is marked).
       }
-    }
-  }
-
-  /// How long a further automatic login may take in all.
-  static const extraLoginStep = Duration(seconds: 60);
-
-  /// [extra] asks for a QR login, [session] (logged in already) confirms
-  /// the link: the same account, no code. Anything else throws.
-  Future<void> _loginExtra(
-    TelegramSession session,
-    TelegramSession extra,
-  ) async {
-    // One limit for the whole login; an end on the way fails at once
-    // (review of 4d-2).
-    final deadline = DateTime.now().add(extraLoginStep);
-    bool ended(LoginStep s) =>
-        s is LoginClosed ||
-        s is LoginRefused ||
-        s is LoginEnded ||
-        s is LoginPassword ||
-        s is LoginNeedsOfficialApp ||
-        s is LoginCheckFailed;
-    Future<LoginStep> until(bool Function(LoginStep) ok) async {
-      final got = Completer<LoginStep>();
-      void see(LoginStep s) {
-        if (got.isCompleted) return;
-        if (ok(s)) {
-          got.complete(s);
-        } else if (ended(s)) {
-          got.completeError(StateError('the further login ended in $s'));
-        }
-      }
-
-      final sub = extra.steps.listen(see);
-      try {
-        see(extra.step);
-        return await got.future.timeout(deadline.difference(DateTime.now()));
-      } finally {
-        await sub.cancel();
-      }
-    }
-
-    await until((s) => s is LoginPhone);
-    await extra.requestQr();
-    final qr = await until((s) => s is LoginQr) as LoginQr;
-    await session.confirmQr(qr.link);
-    final done = await until(
-      (s) => s is! LoginQr && s is! LoginPhone && s is! LoginStarting,
-    );
-    if (done is! LoginReady || done.userId != _userId) {
-      throw StateError('the further login ended in $done');
     }
   }
 

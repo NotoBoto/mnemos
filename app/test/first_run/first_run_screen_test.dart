@@ -267,9 +267,18 @@ void main() {
       isFalse,
     );
     expect(next().onPressed, isNotNull);
+    // Question 8 (17.12.2026): the phrase shown is out of captures, with
+    // a line under the field.
+    expect(SecureWindow.instance.held, isTrue);
+    expect(find.text(l.frSuggestedHint), findsOneWidget);
     // One's own password: the phrase leaves the second field as well.
     await type(const ValueKey('fr-pw'), 'short');
     expect(text('fr-pw2'), isEmpty);
+    expect(find.text(l.frSuggestedHint), findsNothing);
+    // Hidden by dots: captures allowed again.
+    await tester.tap(find.byTooltip(l.frHide));
+    await tester.pumpAndSettle();
+    expect(SecureWindow.instance.held, isFalse);
     await type(const ValueKey('fr-pw2'), 'short');
     expect(next().onPressed, isNull, reason: 'under 12 characters');
     await tap(const ValueKey('fr-suggest'));

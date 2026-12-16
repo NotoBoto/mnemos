@@ -262,6 +262,7 @@ class _PasswordPairState extends ConsumerState<PasswordPair> {
   final _a = TextEditingController();
   final _b = TextEditingController();
   bool _show = false;
+  String? _phrase;
 
   @override
   void initState() {
@@ -296,65 +297,76 @@ class _PasswordPairState extends ConsumerState<PasswordPair> {
       l.frStrength3,
       l.frStrength4,
     ];
-    return AutofillGroup(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          TextField(
-            key: const ValueKey('sec-pw'),
-            controller: _a,
-            obscureText: !_show,
-            enableSuggestions: false,
-            autocorrect: false,
-            autofillHints: const [AutofillHints.newPassword],
-            decoration: InputDecoration(
-              labelText: l.frPassword,
-              suffixIcon: IconButton(
-                tooltip: _show ? l.frHide : l.frShow,
-                icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
-                onPressed: () => setState(() => _show = !_show),
+    final suggested = _phrase != null && text == _phrase;
+    // Shown in clear text (the phrase): out of captures (question 8).
+    return SecretWhen(
+      active: _show && (text.isNotEmpty || _b.text.isNotEmpty),
+      child: AutofillGroup(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              key: const ValueKey('sec-pw'),
+              controller: _a,
+              obscureText: !_show,
+              enableSuggestions: false,
+              autocorrect: false,
+              autofillHints: const [AutofillHints.newPassword],
+              decoration: InputDecoration(
+                labelText: l.frPassword,
+                suffixIcon: IconButton(
+                  tooltip: _show ? l.frHide : l.frShow,
+                  icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
+                  onPressed: () => setState(() => _show = !_show),
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: 8),
-          Semantics(
-            label: l.frStrength(labels[score]),
-            child: LinearProgressIndicator(
-              value: text.isEmpty ? 0 : (score + 1) / 5,
+            const SizedBox(height: 8),
+            Semantics(
+              label: l.frStrength(labels[score]),
+              child: LinearProgressIndicator(
+                value: text.isEmpty ? 0 : (score + 1) / 5,
+              ),
             ),
-          ),
-          Text(l.frStrength(labels[score])),
-          TextField(
-            key: const ValueKey('sec-pw2'),
-            controller: _b,
-            obscureText: !_show,
-            enableSuggestions: false,
-            autocorrect: false,
-            autofillHints: const [AutofillHints.newPassword],
-            decoration: InputDecoration(
-              labelText: l.frPasswordAgain,
-              errorText: _b.text.isNotEmpty && _b.text != text
-                  ? l.frPasswordsDiffer
-                  : null,
+            Text(l.frStrength(labels[score])),
+            if (suggested)
+              Text(
+                key: const ValueKey('sec-suggested-hint'),
+                l.frSuggestedHint,
+              ),
+            TextField(
+              key: const ValueKey('sec-pw2'),
+              controller: _b,
+              obscureText: !_show,
+              enableSuggestions: false,
+              autocorrect: false,
+              autofillHints: const [AutofillHints.newPassword],
+              decoration: InputDecoration(
+                labelText: l.frPasswordAgain,
+                errorText: _b.text.isNotEmpty && _b.text != text
+                    ? l.frPasswordsDiffer
+                    : null,
+              ),
             ),
-          ),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: TextButton(
-              key: const ValueKey('sec-suggest'),
-              onPressed: () async {
-                final crypto = await ref.read(cryptoProvider.future);
-                final p = generatePassphrase(crypto.random);
-                setState(() {
-                  _a.text = p;
-                  _b.text = p;
-                  _show = true;
-                });
-              },
-              child: Text(l.frSuggest),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton(
+                key: const ValueKey('sec-suggest'),
+                onPressed: () async {
+                  final crypto = await ref.read(cryptoProvider.future);
+                  final p = generatePassphrase(crypto.random);
+                  setState(() {
+                    _phrase = p;
+                    _a.text = p;
+                    _b.text = p;
+                    _show = true;
+                  });
+                },
+                child: Text(l.frSuggest),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
