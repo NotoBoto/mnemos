@@ -107,6 +107,9 @@ class InMemoryChannelBackend
   void injectFailure(ChannelException error, {String? op, int times = 1}) =>
       _faults.add(_Fault(error, op, times));
 
+  /// Drops every failure still waiting (the network is back).
+  void clearFailures() => _faults.clear();
+
   /// Posts a message at once, as another device or the server would.
   /// Delivered to [newMessages] when [online].
   int post(

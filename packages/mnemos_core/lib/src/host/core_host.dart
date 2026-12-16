@@ -1167,14 +1167,47 @@ final class Profile {
     // `keys.update` is applied: the new file is the one announced, and the
     // new secret must reach the caller even if the channel fails below.
     // Read back from the channel: the pinned copy we published.
-    final Uint8List down;
-    try {
-      down = await scheduler.request(() => backend.downloadDocument(sent.id));
-    } on ChannelException {
-      // Not read back yet: the old copies stay until it is.
-      return KeysUpdateResult.pending;
+    // CRYPTO-4.4-a (stage 3 review, V12): a copy that does not open is
+    // published again with the same bytes (the hash announced stays the
+    // same), up to [_republishTries] times; the new secret stays in force
+    // either way and reaches the caller.
+    var copy = sent.id;
+    final failed = <int>[];
+    for (var attempt = 0; ; attempt++) {
+      final Uint8List down;
+      try {
+        down = await scheduler.request(() => backend.downloadDocument(copy));
+      } on ChannelException {
+        // Not read back yet: the old copies stay until it is.
+        return KeysUpdateResult.pending;
+      }
+      if (verify(down)) break;
+      failed.add(copy);
+      if (attempt >= _republishTries) return KeysUpdateResult.verifyFailed;
+      try {
+        final again = await scheduler.request(
+          () => backend.sendDocumentMessage(keysFileName, bytes),
+        );
+        await scheduler.request(
+          () => backend.setPinned(again.id, pinned: true),
+        );
+        copy = again.id;
+      } on ChannelException {
+        return KeysUpdateResult.verifyFailed;
+      }
     }
-    if (!verify(down)) return KeysUpdateResult.verifyFailed;
+    // A verified copy exists: the ones that did not open go.
+    try {
+      for (final id in failed) {
+        await scheduler.request(() => backend.setPinned(id, pinned: false));
+      }
+      if (failed.isNotEmpty) {
+        await scheduler.request(() => backend.deleteMessages(failed));
+      }
+    } on ChannelException {
+      // Unannounced by content they are not: the integrity check sees
+      // copies that do not open.
+    }
     engine.acceptedKeys = AcceptedKeys(
       hash: hash,
       keyVersion: KeysFile.parse(bytes).currentKeyVersion,
@@ -1186,6 +1219,9 @@ final class Profile {
     }
     return KeysUpdateResult.done;
   }
+
+  /// Republications of a `keys.bin` copy that did not open (V12).
+  static const _republishTries = 2;
 
   static bool _announces(KnownOp o, Uint8List hash) =>
       (o.type == 'keys.update' || o.type == 'keys.rotate') &&
@@ -2233,8 +2269,10 @@ enum KeysUpdateResult {
   /// Another device's `keys.update` came later and wins (CRYPTO-4.3-f).
   superseded,
 
-  /// The file read back from the channel did not open: old copies stay and
-  /// the user sees an error (CRYPTO-4.4-a).
+  /// The file read back from the channel did not open, even published
+  /// again: old copies stay and the user sees an error (CRYPTO-4.4-a).
+  /// `keys.update` is applied, so the new password or recovery key IS in
+  /// force: it is shown and kept, never dropped (stage 3 review, V12).
   verifyFailed,
 
   /// `keys.update` is queued but not sent yet (offline); old copies stay.

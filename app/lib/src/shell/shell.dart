@@ -11,6 +11,7 @@ import '../lock/profile_lock.dart';
 import '../lock/profile_lock_ui.dart';
 import '../lock/strict_mode_ui.dart';
 import '../providers.dart';
+import '../security/storage_unlock_screen.dart';
 import '../transfer_settings.dart';
 import 'destinations.dart';
 import 'drop.dart';
@@ -157,17 +158,38 @@ class AccountBannerArea extends ConsumerWidget {
         ],
       );
     }
-    if (notices.isEmpty) return child;
-    final MapEntry(key: profileId, value: n) = notices.entries.first;
+    final keysNotices = ref.watch(keysNoticesProvider);
     // Named when the device has several profiles (review of 3d).
     final profiles = ref.watch(profilesProvider).value;
-    final name = profiles != null && profiles.profiles.length > 1
-        ? profiles.byId(profileId)?.name
+    String? nameOf(String id) =>
+        profiles != null && profiles.profiles.length > 1
+        ? profiles.byId(id)?.name
         : null;
+    // A profile that waits for its storage password (B4): said first, sync
+    // stands still until then.
+    final keysBanner = keysNotices.isEmpty
+        ? null
+        : KeysNoticeBanner(
+            notice: keysNotices.values.first,
+            profileName: nameOf(keysNotices.keys.first),
+            onEnter: () => openStorageUnlock(context, keysNotices.keys.first),
+          );
+    if (notices.isEmpty) {
+      if (keysBanner == null) return child;
+      return Column(
+        children: [
+          keysBanner,
+          Expanded(child: child),
+        ],
+      );
+    }
+    final MapEntry(key: profileId, value: n) = notices.entries.first;
+    final name = nameOf(profileId);
     final hours = restrictionRecheckOf(ref.watch(settingsStoreProvider))
         .inHours;
     return Column(
       children: [
+        ?keysBanner,
         AccountBanner(
           kind: n.kind,
           profileName: name,

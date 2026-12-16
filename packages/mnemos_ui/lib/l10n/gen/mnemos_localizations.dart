@@ -4361,6 +4361,54 @@ abstract class MnemosL10n {
   /// **'Старый ключ восстановления перестанет работать. Новый будет показан один раз.'**
   String get secNewKeyConfirm;
 
+  /// No description provided for @keysBannerNeed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Главный ключ хранилища изменён на другом устройстве. Синхронизация стоит, пока не введён новый пароль хранилища.'**
+  String get keysBannerNeed;
+
+  /// No description provided for @keysBannerHeld.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключи хранилища изменены не этим приложением. Профиль ничего не отправляет, пока не введён текущий пароль хранилища.'**
+  String get keysBannerHeld;
+
+  /// No description provided for @keysBannerAction.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ввести пароль'**
+  String get keysBannerAction;
+
+  /// No description provided for @keysUnlockTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль хранилища'**
+  String get keysUnlockTitle;
+
+  /// No description provided for @keysUnlockNeedText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Главный ключ хранилища изменён на другом устройстве. Введите пароль хранилища, заданный там, или новый ключ восстановления. Пока пароль не введён, файлы этого профиля не синхронизируются и фоновые задачи стоят.'**
+  String get keysUnlockNeedText;
+
+  /// No description provided for @keysUnlockHeldText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключи хранилища изменены не этим приложением. Если пароль меняли вы на другом устройстве, введите новый пароль. Если нет, файл ключей в канале мог подменить кто-то другой: смените пароль хранилища и главный ключ, когда профиль откроется.'**
+  String get keysUnlockHeldText;
+
+  /// No description provided for @keysUnlockDone.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль принят. Синхронизация продолжается.'**
+  String get keysUnlockDone;
+
+  /// No description provided for @keysUnlockNotFound.
+  ///
+  /// In ru, this message translates to:
+  /// **'Текущий файл ключей не найден в канале. Проверьте связь и повторите.'**
+  String get keysUnlockNotFound;
+
   /// No description provided for @pfTitle.
   ///
   /// In ru, this message translates to:

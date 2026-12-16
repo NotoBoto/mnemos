@@ -1038,6 +1038,74 @@ void main() {
       expect(hexOf(a.engine.stateHash()), hexOf(b.engine.stateHash()));
     });
 
+    test('CRYPTO-4.4-a, V12: a new copy that does not open when read back '
+        'is published again with the same bytes; the bad copy goes once one '
+        'opens', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      await a.flush();
+      final first = keysCopies().toSet();
+      final spoiled = <int>{};
+      channel.onDownload = (id, b) {
+        final isKeys = channel.messages.any(
+          (m) => m.id == id && m.fileName == keysFileName,
+        );
+        // The first new copy always reads back damaged; later ones not.
+        if (isKeys && !first.contains(id) && spoiled.isEmpty) spoiled.add(id);
+        if (spoiled.contains(id)) b[b.length ~/ 2] ^= 1;
+        return b;
+      };
+      final r = await a.changePassword(pw(newPw), keysService: fastKeys());
+      channel.onDownload = null;
+      expect(r, KeysUpdateResult.done);
+      expect(keysCopies(), hasLength(1), reason: 'old and bad copies gone');
+      expect(keysCopies().single, isNot(spoiled.single));
+      expect(channel.pinned, contains(keysCopies().single));
+      final c = await login(newPw);
+      expect(hexOf(c.keysHash), hexOf(a.engine.acceptedKeys!.hash));
+      c.keys.dispose();
+    });
+
+    test('CRYPTO-4.4-a, V12: no copy opens even published again: '
+        'verifyFailed, old copies stay, the new recovery key is returned and '
+        'is the one in force', () async {
+      final s = await create();
+      final oldRk = s.recoveryKey!;
+      final a = await open('A', s);
+      await a.flush();
+      final first = keysCopies().toSet();
+      channel.onDownload = (id, b) {
+        if (!first.contains(id) &&
+            channel.messages.any(
+              (m) => m.id == id && m.fileName == keysFileName,
+            )) {
+          b[b.length ~/ 2] ^= 1;
+        }
+        return b;
+      };
+      final (r, rk) = await a.newRecoveryKey(keysService: fastKeys());
+      channel.onDownload = null;
+      expect(r, KeysUpdateResult.verifyFailed);
+      expect(
+        keysCopies().toSet().containsAll(first),
+        isTrue,
+        reason: 'old copies stay',
+      );
+      expect(keysCopies().length, first.length + 3, reason: 'two republished');
+      // The announced file opens with the new key: it must not be lost.
+      final viaNew = await openStorage(
+        crypto: crypto,
+        channel: channel,
+        recoveryKey: rk,
+        keysService: fastKeys(),
+      );
+      expect(hexOf(viaNew.keysHash), hexOf(a.engine.announcedKeysHash!));
+      viaNew.keys.dispose();
+      rk.dispose();
+      oldRk.dispose();
+    });
+
     test('CRYPTO-4.4-c: a new recovery key opens the storage, the old one '
         'does not', () async {
       final s = await create();

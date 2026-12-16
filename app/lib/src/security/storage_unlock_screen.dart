@@ -1,0 +1,310 @@
+// The storage password after the keys changed elsewhere (stage 3 review,
+// B4): CRYPTO-4.5-b (the master key was changed on another device; sync
+// stops until the new password) and CRYPTO-4.3-f («Ключи хранилища
+// изменены не этим приложением»; the profile sends nothing until the
+// current password). The banner above the sections opens this screen; the
+// password (or the recovery key) goes to `Profile.unlock`, and the key ring
+// is stored by `KeysChanged` (CRYPTO-10-a). Built from existing parts: no
+// mockup yet (notes for the designer in the session notes).
+
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+
+import '../core/core_providers.dart';
+import '../core/sessions.dart';
+import '../lock/app_lock.dart';
+import '../lock/lock_providers.dart';
+import '../lock/lock_screen.dart' show pauseText;
+import '../lock/secret_screen.dart';
+
+/// Profiles that wait for their storage password, by id.
+class KeysNotices extends Notifier<Map<String, KeysNotice>> {
+  @override
+  Map<String, KeysNotice> build() => const {};
+
+  void set(String profile, KeysNotice? notice) {
+    if (state[profile] == notice) return;
+    final next = {...state};
+    if (notice == null) {
+      next.remove(profile);
+    } else {
+      next[profile] = notice;
+    }
+    state = next;
+  }
+
+  void clear(String profile) => set(profile, null);
+}
+
+final keysNoticesProvider =
+    NotifierProvider<KeysNotices, Map<String, KeysNotice>>(KeysNotices.new);
+
+/// What the screen needs from the profile; tests give a fake.
+abstract interface class KeysUnlock {
+  /// Throws [WrongPasswordException] / [WrongRecoveryKeyException]; other
+  /// errors (no network, the file not found) are not a wrong try.
+  Future<void> withPassword(Uint8List password);
+  Future<void> withWords(List<String> words);
+}
+
+final class ProfileKeysUnlock implements KeysUnlock {
+  ProfileKeysUnlock(this.profile, this.crypto);
+  final Profile profile;
+  final CryptoPrimitives crypto;
+
+  @override
+  Future<void> withPassword(Uint8List password) async {
+    try {
+      await profile.unlock(password: password);
+    } finally {
+      password.fillRange(0, password.length, 0);
+    }
+  }
+
+  @override
+  Future<void> withWords(List<String> words) async {
+    final RecoveryKey rk;
+    try {
+      rk = RecoveryKey.fromWords(crypto, words);
+    } on Object {
+      throw const WrongRecoveryKeyException();
+    } finally {
+      words.fillRange(0, words.length, '');
+    }
+    try {
+      await profile.unlock(recoveryKey: rk);
+    } finally {
+      rk.dispose();
+    }
+  }
+}
+
+/// The open profile [id], or null.
+final keysUnlockProvider = Provider.family<KeysUnlock?, String>((ref, id) {
+  final sessions = ref.watch(sessionsProvider).value;
+  final crypto = ref.watch(cryptoProvider).value;
+  final open = sessions?[id];
+  if (open == null || crypto == null) return null;
+  return ProfileKeysUnlock(open.profile, crypto);
+});
+
+/// The banner above the sections while a profile waits for its password.
+class KeysNoticeBanner extends StatelessWidget {
+  const KeysNoticeBanner({
+    super.key,
+    required this.notice,
+    required this.onEnter,
+    this.profileName,
+  });
+  final KeysNotice notice;
+  final VoidCallback onEnter;
+
+  /// Said when the device has several profiles.
+  final String? profileName;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final text = switch (notice) {
+      KeysNotice.passwordNeeded => l.keysBannerNeed,
+      KeysNotice.keysNotAccepted => l.keysBannerHeld,
+    };
+    // A key change elsewhere is a wait for the user; keys changed outside
+    // the app are a warning (CRYPTO-4.3-f).
+    return SeverityBanner(
+      key: const ValueKey('keys-notice'),
+      severity: notice == KeysNotice.keysNotAccepted
+          ? Severity.risk
+          : Severity.waiting,
+      text: profileName == null ? text : '$profileName: $text',
+      actions: [
+        TextButton(
+          key: const ValueKey('keys-notice-enter'),
+          onPressed: onEnter,
+          child: Text(l.keysBannerAction),
+        ),
+      ],
+    );
+  }
+}
+
+/// Opens the screen for [profile].
+void openStorageUnlock(BuildContext context, String profile) =>
+    context.push('/more/settings/storage-unlock/$profile');
+
+class StorageUnlockScreen extends ConsumerStatefulWidget {
+  const StorageUnlockScreen({super.key, required this.profile});
+  final String profile;
+
+  @override
+  ConsumerState<StorageUnlockScreen> createState() =>
+      _StorageUnlockScreenState();
+}
+
+class _StorageUnlockScreenState extends ConsumerState<StorageUnlockScreen> {
+  final _field = TextEditingController();
+  bool _usesKey = false;
+  bool _busy = false;
+  bool _done = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _field.clear();
+    _field.dispose();
+    super.dispose();
+  }
+
+  Future<void> _enter(KeysUnlock keys) async {
+    final l = MnemosL10n.of(context);
+    // The password as typed (never trimmed: a space may be part of it);
+    // the words split as the recovery key is entered elsewhere.
+    final text = _field.text;
+    if (text.trim().isEmpty || _busy) return;
+    _field.clear();
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final usesKey = _usesKey;
+    String? error;
+    var done = false;
+    try {
+      final lock = await ref.read(appLockProvider.future);
+      // Counted like a wrong PIN, as every storage password typed into an
+      // open app (requirements 8.5): no free guessing.
+      final r = await lock.checkStorageSecret(() async {
+        try {
+          if (usesKey) {
+            await keys.withWords(_words(text));
+          } else {
+            await keys.withPassword(Uint8List.fromList(utf8.encode(text)));
+          }
+          return true;
+        } on WrongPasswordException {
+          return false;
+        } on WrongRecoveryKeyException {
+          return false;
+        }
+      });
+      switch (r) {
+        case Unlocked():
+          done = true;
+        case WrongSecret():
+          error = l.secGateWrong;
+        case WaitBeforeTry(:final remaining):
+          error = l.lkWait(pauseText(l, remaining));
+        case DataWiped():
+          error = l.lkWiped;
+      }
+    } on StateError {
+      error = l.keysUnlockNotFound;
+    } on Object {
+      error = l.secGateUnavailable;
+    }
+    if (done) ref.read(keysNoticesProvider.notifier).clear(widget.profile);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _done = done;
+      _error = error;
+    });
+  }
+
+  /// The 24 words as typed or pasted: numbers and dots of a numbered list
+  /// dropped.
+  static List<String> _words(String text) => [
+    for (final w in text.toLowerCase().split(RegExp(r'[\s.,;:]+')))
+      if (w.isNotEmpty && !RegExp(r'^[0-9]+$').hasMatch(w)) w,
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final keys = ref.watch(keysUnlockProvider(widget.profile));
+    final notice = ref.watch(keysNoticesProvider)[widget.profile];
+    return Scaffold(
+      appBar: AppBar(title: Text(l.keysUnlockTitle)),
+      body: keys == null
+          ? Center(child: Text(l.secNoProfile))
+          : ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                if (_done)
+                  SeverityBanner(
+                    key: const ValueKey('keys-unlock-done'),
+                    severity: Severity.info,
+                    text: l.keysUnlockDone,
+                  )
+                else ...[
+                  Text(
+                    notice == KeysNotice.keysNotAccepted
+                        ? l.keysUnlockHeldText
+                        : l.keysUnlockNeedText,
+                  ),
+                  const SizedBox(height: 16),
+                  _input(l, keys),
+                ],
+              ],
+            ),
+    );
+  }
+
+  Widget _input(MnemosL10n l, KeysUnlock keys) {
+    final field = TextField(
+      key: const ValueKey('keys-unlock-field'),
+      controller: _field,
+      obscureText: !_usesKey,
+      enabled: !_busy,
+      enableSuggestions: false,
+      autocorrect: false,
+      keyboardType: _usesKey ? TextInputType.visiblePassword : null,
+      minLines: 1,
+      maxLines: _usesKey ? 4 : 1,
+      autofillHints: _usesKey ? null : const [AutofillHints.password],
+      decoration: InputDecoration(
+        labelText: _usesKey ? l.secGateKey : l.lkStoragePassword,
+        border: const OutlineInputBorder(),
+        errorText: _error,
+        errorMaxLines: 3,
+      ),
+      onSubmitted: (_) => _enter(keys),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // The password and the key typed here are out of captures (8.5).
+        SecretScreen(child: field),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton(
+            key: const ValueKey('keys-unlock-mode'),
+            onPressed: _busy
+                ? null
+                : () => setState(() {
+                    _usesKey = !_usesKey;
+                    _field.clear();
+                    _error = null;
+                  }),
+            child: Text(_usesKey ? l.secGateUsePassword : l.secGateUseKey),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: FilledButton(
+            key: const ValueKey('keys-unlock-enter'),
+            onPressed: _busy ? null : () => _enter(keys),
+            child: Text(_busy ? l.lkChecking : l.secGateCheck),
+          ),
+        ),
+      ],
+    );
+  }
+}

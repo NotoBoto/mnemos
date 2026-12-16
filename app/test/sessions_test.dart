@@ -18,6 +18,7 @@ import 'package:mnemos/src/core/key_vault.dart';
 import 'package:mnemos/src/core/profile_keys.dart';
 import 'package:mnemos/src/core/profiles.dart';
 import 'package:mnemos/src/core/sessions.dart';
+import 'package:mnemos/src/security/storage_unlock_screen.dart';
 import 'package:mnemos/src/transfer_settings.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
@@ -45,7 +46,8 @@ void main() {
   late ProfileSessions sessions;
   late List<AccountStateChanged> account;
   final dbs = <Database>[];
-  Future<void> Function(OpenProfile o)? keysHook;
+  Future<void> Function(OpenProfile o, KeyRing ring)? keysHook;
+  late List<(String, KeysNotice?)> keysNotices;
 
   setUp(() async {
     channel = InMemoryChannelBackend();
@@ -57,8 +59,10 @@ void main() {
       host: host,
       settings: store,
       onAccountState: account.add,
-      onKeysChanged: (o) async => keysHook?.call(o),
+      onKeysChanged: (o, ring) async => keysHook?.call(o, ring),
+      onKeysNotice: (id, n) => keysNotices.add((id, n)),
     );
+    keysNotices = [];
     keysHook = null;
   });
 
@@ -448,7 +452,7 @@ void main() {
       final r = r0.copyWith(strict: strict);
       file = MemoryProfilesFile(ProfileList([r], defaultId: r.id));
       if (!strict) await keys.saveMasters(r.id, c.keys, strict: false);
-      keysHook = (o) => storeChangedKeys(keys, file, o);
+      keysHook = (o, ring) => storeChangedKeys(keys, file, o, ring: ring);
       return (r, c);
     }
 
@@ -505,6 +509,47 @@ void main() {
       expect(p3.engine.keyVersion, 2);
     });
 
+    test('V11: a rotation decided by the last pass while the profile closes '
+        'is stored all the same', () async {
+      final (r, c) = await start();
+      // Heard before the sessions hear it: the profile is closed right as
+      // the change is announced (a switch, the app lock of a strict
+      // profile, quitting), while the pass that decided it still runs.
+      Future<void>? closing;
+      var armed = false;
+      final sub = host.events.listen((e) {
+        if (armed && e is KeysChanged) {
+          armed = false;
+          closing = sessions.closeProfile(r.id);
+        }
+      });
+      addTearDown(sub.cancel);
+      final p = await sessions.openProfile(r, c, isDefault: true);
+      await p.flush();
+      channel.injectFailure(
+        const NetworkError('down'),
+        op: 'sendText',
+        times: 1000,
+      );
+      final res = await p.rotate(
+        pw('a brand new password'),
+        keysService: fastKeys(),
+      );
+      res.recoveryKey?.dispose();
+      expect(res.pending, isTrue);
+      await settle();
+      channel.clearFailures();
+      armed = true;
+      await p.flush().catchError((_) {});
+      expect(closing, isNotNull, reason: 'the rotation was decided');
+      await closing;
+      await settle();
+      expect(p.rotationPending, isFalse, reason: 'forgotten in the database');
+      final saved = (await keys.loadMasters(r.id))!;
+      expect(saved.currentVersion, 2, reason: 'the decided key is kept');
+      saved.dispose();
+    });
+
     test('another device won the rotation: stored after its password; a '
         'restart opens without it', () async {
       final (r, c) = await start();
@@ -548,14 +593,23 @@ void main() {
       await p.flush();
       await settle();
       expect(p.needsPassword, isTrue);
+      // B4: the app is told, so the banner asks for the password.
+      expect(keysNotices.last, (r.id, KeysNotice.passwordNeeded));
       var saved = (await keys.loadMasters(r.id))!;
       expect(saved.hasVersion(2), isFalse, reason: 'not before the password');
       saved.dispose();
-      await p.unlock(
-        password: pw('the password of device B'),
-        keysService: fastKeys(),
+      // Through the screen's own path (ProfileKeysUnlock → Profile.unlock).
+      await expectLater(
+        ProfileKeysUnlock(p, crypto).withPassword(pw('the old password')),
+        throwsA(isA<WrongPasswordException>()),
       );
+      await ProfileKeysUnlock(
+        p,
+        crypto,
+      ).withPassword(pw('the password of device B'));
       await settle();
+      expect(keysNotices.last, (r.id, null), reason: 'the banner goes');
+      expect(p.needsPassword, isFalse);
       saved = (await keys.loadMasters(r.id))!;
       expect(saved.currentVersion, 2);
       saved.dispose();

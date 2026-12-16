@@ -12,6 +12,7 @@ import 'first_run/first_run_providers.dart';
 import 'first_run/first_run_screen.dart';
 import 'providers.dart';
 import 'security/security_screens.dart';
+import 'security/storage_unlock_screen.dart';
 import 'sections/sections.dart';
 import 'settings/settings_actions.dart';
 import 'shell/destinations.dart';
@@ -150,6 +151,15 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
                       GoRoute(
                         path: 'rotate-key',
                         pageBuilder: (c, s) => page(s, const RotateKeyScreen()),
+                      ),
+                      GoRoute(
+                        path: 'storage-unlock/:profile',
+                        pageBuilder: (c, s) => page(
+                          s,
+                          StorageUnlockScreen(
+                            profile: s.pathParameters['profile']!,
+                          ),
+                        ),
                       ),
                       GoRoute(
                         path: 'rotation',
