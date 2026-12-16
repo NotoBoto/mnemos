@@ -5,7 +5,8 @@
 //     waiting transfers;
 //   - «Передача и сеть» → TransferPolicy and the recheck period, at once;
 //   - «Данные и обслуживание» → MaintenanceSchedule (when a profile opens);
-//   - synced settings ↔ the default profile.
+//   - synced settings ↔ the default profile;
+//   - KeysChanged → the profile's key ring is stored (CRYPTO-10-a).
 
 import 'dart:async';
 import 'dart:convert';
@@ -16,6 +17,7 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../settings/profile_settings.dart';
 import '../transfer_settings.dart';
+import 'profile_keys.dart';
 import 'profiles.dart';
 
 /// One open profile.
@@ -25,12 +27,27 @@ final class OpenProfile {
   final Profile profile;
 }
 
+/// CRYPTO-10-a: the changed key ring of [o] (a decided rotation, a newer
+/// password) goes to the vault, so a restart opens without the password.
+/// The record as it is now decides: never for a strict profile
+/// (INVARIANTS.md #7), nothing for a profile gone from the list.
+Future<void> storeChangedKeys(
+  ProfileKeyStore keys,
+  ProfilesFile profiles,
+  OpenProfile o,
+) async {
+  final r = (await profiles.read()).byId(o.record.id);
+  if (r == null || r.strict) return;
+  await keys.saveMasters(r.id, o.profile.engine.keys, strict: false);
+}
+
 final class ProfileSessions extends ChangeNotifier {
   ProfileSessions({
     required this.host,
     required this.settings,
     required this.onAccountState,
     this.onClosed,
+    this.onKeysChanged,
   });
 
   final CoreHost host;
@@ -41,6 +58,13 @@ final class ProfileSessions extends ChangeNotifier {
 
   /// A profile closed: its notices go away with it.
   final void Function(String id)? onClosed;
+
+  /// The key ring of an open profile changed (its own rotation won, or a
+  /// newer password entered): stored where the profile keeps its keys.
+  final Future<void> Function(OpenProfile o)? onKeysChanged;
+
+  /// Changed while being opened: stored once it is open.
+  final Set<String> _keysChanged = {};
 
   final Map<String, OpenProfile> _open = {};
 
@@ -107,7 +131,8 @@ final class ProfileSessions extends ChangeNotifier {
     } finally {
       _opening.remove(record.id);
     }
-    _open[record.id] = OpenProfile(record, p);
+    final o = _open[record.id] = OpenProfile(record, p);
+    if (_keysChanged.remove(record.id)) _storeKeys(o);
     if (isDefault) {
       _defaultId = record.id;
       await settings.attachStorage(
@@ -161,6 +186,13 @@ final class ProfileSessions extends ChangeNotifier {
           final p = _open[profile]?.profile;
           if (p != null) unawaited(p.runTransfers().catchError((_) => 0));
         }
+      case KeysChanged(:final profile):
+        final o = _open[profile];
+        if (o != null) {
+          _storeKeys(o);
+        } else if (_opening.contains(profile)) {
+          _keysChanged.add(profile);
+        }
       case SyncProgress(:final profile) when profile == _defaultId:
         final p = _open[profile]?.profile;
         if (p == null) return;
@@ -172,6 +204,14 @@ final class ProfileSessions extends ChangeNotifier {
       default:
         break;
     }
+  }
+
+  void _storeKeys(OpenProfile o) {
+    final store = onKeysChanged;
+    if (store == null) return;
+    // Not stored (the vault failed): the next change stores it; until
+    // then a restart asks for the password, the key is not lost.
+    unawaited(store(o).catchError((Object _) {}));
   }
 
   void _onSettings() {
