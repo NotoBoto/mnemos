@@ -49,7 +49,28 @@ final class RotationStatus {
     required this.oldAwaitingGc,
     required this.compacted,
     this.mirrorsWaiting = const [],
+    this.rotated = true,
+    this.lastReencryptDate,
   });
+
+  /// No rotation yet (nothing to show; never «complete» for the screen).
+  const RotationStatus.none()
+    : total = 0,
+      remaining = 0,
+      skipped = const [],
+      oldAwaitingGc = 0,
+      compacted = true,
+      mirrorsWaiting = const [],
+      rotated = false,
+      lastReencryptDate = null;
+
+  /// A rotation was decided (`key_rotations`).
+  final bool rotated;
+
+  /// Date (seconds) of the last `object.reencrypt` after the rotation, if
+  /// any: old copies go no sooner than 30 days after it (CRYPTO_SPEC.md
+  /// 4.5, item 6).
+  final int? lastReencryptDate;
 
   /// Objects that needed re-encryption (done + remaining + skipped).
   final int total;
@@ -337,15 +358,7 @@ final class Reencryptor {
 
   RotationStatus status() {
     final rot = engine.lastRotation();
-    if (rot == null) {
-      return const RotationStatus(
-        total: 0,
-        remaining: 0,
-        skipped: [],
-        oldAwaitingGc: 0,
-        compacted: true,
-      );
-    }
+    if (rot == null) return const RotationStatus.none();
     final (msg, date) = rot;
     final remaining = candidates().length;
     final skip = skipped();
@@ -364,7 +377,9 @@ final class Reencryptor {
             )!['n']!
             as int;
     final compactMsg = (_sql.meta('history_compact_msg') as int?) ?? 0;
+    final last = _sql.local('last_reencrypt_date') as int?;
     return RotationStatus(
+      lastReencryptDate: last != null && last >= date ? last : null,
       mirrorsWaiting: _mirrorsWaiting(date, compactMsg > msg ? compactMsg : 0),
       total: remaining + skip.length + reencrypted,
       remaining: remaining,

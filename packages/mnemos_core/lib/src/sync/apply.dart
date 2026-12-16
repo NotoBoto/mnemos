@@ -510,6 +510,11 @@ final class RulesV1 implements Rules {
       return false;
     }
     final parts = op.structs('parts');
+    // The earliest the old copies can go is 30 days after the last one
+    // (CRYPTO_SPEC.md 4.5, item 6): the progress screen shows it. Local:
+    // outside `state_hash` and snapshots (unknown after loading one).
+    final last = (_sql.local('last_reencrypt_date') as int?) ?? 0;
+    if (c.date > last) _sql.setLocal('last_reencrypt_date', c.date);
     _sql.exec(
       'INSERT INTO objects(object_id, type, fk, size, cid, mime, padded, '
       'part_msg_ids, part_hashes, container, created_at, created_by, state) '

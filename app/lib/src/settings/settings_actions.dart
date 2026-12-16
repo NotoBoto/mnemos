@@ -23,6 +23,13 @@ void openSettingEditor(
       context.go('/more/settings/hotkeys');
     case 'app_lock':
       context.go('/more/settings/app-lock');
+    case 'change_password':
+      context.go('/more/settings/change-password');
+    case 'new_recovery_key':
+      context.go('/more/settings/new-recovery-key');
+    case 'rotate_main_key':
+      // A change already started shows its progress.
+      context.go('/more/settings/rotate-key');
     case 'wipe_after_failures':
       editWipeSetting(context);
     case 'settings_export':

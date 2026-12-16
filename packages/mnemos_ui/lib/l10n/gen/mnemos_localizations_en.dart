@@ -2241,4 +2241,162 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get frCountryEmpty => 'Nothing found';
+
+  @override
+  String get secPasswordText =>
+      'The password opens the storage on new devices. Changing it does not change the main key.';
+
+  @override
+  String get secLeakNote =>
+      'If the password may have leaked, changing it is not enough: change the main key.';
+
+  @override
+  String get secChange => 'Change';
+
+  @override
+  String get secRestricted =>
+      'Telegram has restricted the account. Key changes wait until the restriction is lifted.';
+
+  @override
+  String get secOffline =>
+      'The change goes to the channel with the next sync. The old copies stay until then.';
+
+  @override
+  String get secSuperseded =>
+      'The password was changed later on another device; that one stands.';
+
+  @override
+  String get secVerifyFailed =>
+      'The new key file did not open after the upload. The old copies stayed; try again.';
+
+  @override
+  String get secFailed =>
+      'It did not work. Check the connection and try again.';
+
+  @override
+  String get secPasswordDone => 'The storage password is changed.';
+
+  @override
+  String get secNoProfile => 'The storage is not open.';
+
+  @override
+  String get secNewKeyText =>
+      'The new key replaces the old one: the old one stops working. The old key cannot be shown: it is not kept anywhere.';
+
+  @override
+  String get secNewKeyCreate => 'Create a new key';
+
+  @override
+  String get secKeyTitle => 'New recovery key';
+
+  @override
+  String get secKeyText => 'Write down the 24 words. The key is shown once.';
+
+  @override
+  String get secRotateWhat =>
+      'A new main key is made and the whole storage is re-encrypted with it. It takes hours or days; breaks do not hurt.';
+
+  @override
+  String get secRotateOld =>
+      'Old copies in the channel are deleted no sooner than in 30 days.';
+
+  @override
+  String get secRotateShare =>
+      'Copies in the sharing channel and with recipients do not change. What was already downloaded is not protected.';
+
+  @override
+  String get secRotatePassword =>
+      'The storage password, the same or a new one.';
+
+  @override
+  String get secRotateStart => 'Change the key';
+
+  @override
+  String get secRotateLost =>
+      'The main key was changed earlier on another device. Log in with its password.';
+
+  @override
+  String get secRotatePending =>
+      'The change is decided with the next sync. The key below is valid if it goes through.';
+
+  @override
+  String secProgress(int done, int total) {
+    return 'Re-encrypted: $done of $total';
+  }
+
+  @override
+  String secOldUntil(String date) {
+    return 'Old copies are deleted no sooner than $date.';
+  }
+
+  @override
+  String secSkipped(int count) {
+    return 'Without parts in the channel: $count. The change cannot complete with them.';
+  }
+
+  @override
+  String secMirrorsWait(int count) {
+    return 'Mirrors waiting: $count.';
+  }
+
+  @override
+  String secOldAwaiting(int count) {
+    return 'Old copies waiting to be deleted: $count.';
+  }
+
+  @override
+  String get secComplete => 'The old key no longer opens anything.';
+
+  @override
+  String get secRunning => 'Re-encryption runs while this screen is open.';
+
+  @override
+  String get secResume => 'Continue re-encryption';
+
+  @override
+  String get secGateText =>
+      'To change the password and keys, enter the current storage password.';
+
+  @override
+  String get secGateUseKey => 'Forgot the password? Enter the recovery key';
+
+  @override
+  String get secGateUsePassword => 'Enter the storage password';
+
+  @override
+  String get secGateKey => 'Recovery key, 24 words';
+
+  @override
+  String get secGateCheck => 'Continue';
+
+  @override
+  String get secGateWrong => 'Wrong. Mistakes count as for the PIN.';
+
+  @override
+  String get secGateUnavailable =>
+      'Could not check: the key file in the channel is not reachable. Check the connection.';
+
+  @override
+  String get secSupersededKeys =>
+      'The keys were changed later on another device; that change stands.';
+
+  @override
+  String get secRotateNotVerified =>
+      'The main key is changed, but the new key file is not checked in the channel yet. The old copies stay until it is.';
+
+  @override
+  String get secRotationGoing => 'A main key change is in progress.';
+
+  @override
+  String get secRotationOpen => 'Re-encryption progress';
+
+  @override
+  String get secNoRotation => 'The main key has not been changed.';
+
+  @override
+  String get secNewKeyConfirmTitle => 'Create a new key?';
+
+  @override
+  String get secNewKeyConfirm =>
+      'The old recovery key stops working. The new one is shown once.';
 }

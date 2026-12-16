@@ -996,12 +996,14 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
   ),
   SettingDef(
     key: 'change_password',
+    ready: true,
     category: _C.security,
     kind: _K.action,
     title: (l) => l.sChangePassword,
   ),
   SettingDef(
     key: 'new_recovery_key',
+    ready: true,
     category: _C.security,
     kind: _K.action,
     title: (l) => l.sNewRecoveryKey,
@@ -1009,6 +1011,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
   ),
   SettingDef(
     key: 'rotate_main_key',
+    ready: true,
     category: _C.security,
     kind: _K.action,
     title: (l) => l.sRotateMainKey,

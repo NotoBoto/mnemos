@@ -4102,6 +4102,264 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Ничего не найдено'**
   String get frCountryEmpty;
+
+  /// No description provided for @secPasswordText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль открывает хранилище на новых устройствах. Главный ключ при смене пароля не меняется.'**
+  String get secPasswordText;
+
+  /// No description provided for @secLeakNote.
+  ///
+  /// In ru, this message translates to:
+  /// **'Если пароль мог утечь, смены пароля недостаточно: нужна смена главного ключа.'**
+  String get secLeakNote;
+
+  /// No description provided for @secChange.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сменить'**
+  String get secChange;
+
+  /// No description provided for @secRestricted.
+  ///
+  /// In ru, this message translates to:
+  /// **'Telegram ограничил аккаунт. Смена ключей подождёт снятия ограничения.'**
+  String get secRestricted;
+
+  /// No description provided for @secOffline.
+  ///
+  /// In ru, this message translates to:
+  /// **'Изменение уйдёт в канал при следующей синхронизации. Старые копии пока остаются.'**
+  String get secOffline;
+
+  /// No description provided for @secSuperseded.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль изменили на другом устройстве позже, действует тот.'**
+  String get secSuperseded;
+
+  /// No description provided for @secVerifyFailed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Новый файл ключей не открылся после загрузки. Старые копии остались, попробуйте ещё раз.'**
+  String get secVerifyFailed;
+
+  /// No description provided for @secFailed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не получилось. Проверьте связь и попробуйте ещё раз.'**
+  String get secFailed;
+
+  /// No description provided for @secPasswordDone.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль хранилища изменён.'**
+  String get secPasswordDone;
+
+  /// No description provided for @secNoProfile.
+  ///
+  /// In ru, this message translates to:
+  /// **'Хранилище не открыто.'**
+  String get secNoProfile;
+
+  /// No description provided for @secNewKeyText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Новый ключ заменит старый: старый перестанет работать. Показать старый ключ нельзя — он нигде не хранится.'**
+  String get secNewKeyText;
+
+  /// No description provided for @secNewKeyCreate.
+  ///
+  /// In ru, this message translates to:
+  /// **'Создать новый ключ'**
+  String get secNewKeyCreate;
+
+  /// No description provided for @secKeyTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Новый ключ восстановления'**
+  String get secKeyTitle;
+
+  /// No description provided for @secKeyText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Запишите 24 слова. Ключ показывается один раз.'**
+  String get secKeyText;
+
+  /// No description provided for @secRotateWhat.
+  ///
+  /// In ru, this message translates to:
+  /// **'Создаётся новый главный ключ, и всё хранилище перешифровывается им. Это идёт часами или днями, перерывы не мешают.'**
+  String get secRotateWhat;
+
+  /// No description provided for @secRotateOld.
+  ///
+  /// In ru, this message translates to:
+  /// **'Старые копии в канале удаляются не раньше чем через 30 дней.'**
+  String get secRotateOld;
+
+  /// No description provided for @secRotateShare.
+  ///
+  /// In ru, this message translates to:
+  /// **'Копии в канале шаринга и у получателей не меняются. Уже скачанное не защищается.'**
+  String get secRotateShare;
+
+  /// No description provided for @secRotatePassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль хранилища — прежний или новый.'**
+  String get secRotatePassword;
+
+  /// No description provided for @secRotateStart.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сменить ключ'**
+  String get secRotateStart;
+
+  /// No description provided for @secRotateLost.
+  ///
+  /// In ru, this message translates to:
+  /// **'Главный ключ сменили на другом устройстве раньше. Войдите с его паролем.'**
+  String get secRotateLost;
+
+  /// No description provided for @secRotatePending.
+  ///
+  /// In ru, this message translates to:
+  /// **'Смена решится при следующей синхронизации. Ключ ниже действует, если она пройдёт.'**
+  String get secRotatePending;
+
+  /// No description provided for @secProgress.
+  ///
+  /// In ru, this message translates to:
+  /// **'Перешифровано: {done} из {total}'**
+  String secProgress(int done, int total);
+
+  /// No description provided for @secOldUntil.
+  ///
+  /// In ru, this message translates to:
+  /// **'Старые копии удалятся не раньше {date}.'**
+  String secOldUntil(String date);
+
+  /// No description provided for @secSkipped.
+  ///
+  /// In ru, this message translates to:
+  /// **'Без частей в канале: {count}. С ними смена не завершится.'**
+  String secSkipped(int count);
+
+  /// No description provided for @secMirrorsWait.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ждут зеркала: {count}.'**
+  String secMirrorsWait(int count);
+
+  /// No description provided for @secOldAwaiting.
+  ///
+  /// In ru, this message translates to:
+  /// **'Старых копий ждут удаления: {count}.'**
+  String secOldAwaiting(int count);
+
+  /// No description provided for @secComplete.
+  ///
+  /// In ru, this message translates to:
+  /// **'Старый ключ больше ничего не открывает.'**
+  String get secComplete;
+
+  /// No description provided for @secRunning.
+  ///
+  /// In ru, this message translates to:
+  /// **'Перешифровка идёт, пока открыт этот экран.'**
+  String get secRunning;
+
+  /// No description provided for @secResume.
+  ///
+  /// In ru, this message translates to:
+  /// **'Продолжить перешифровку'**
+  String get secResume;
+
+  /// No description provided for @secGateText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Чтобы менять пароль и ключи, введите текущий пароль хранилища.'**
+  String get secGateText;
+
+  /// No description provided for @secGateUseKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Забыли пароль? Ввести ключ восстановления'**
+  String get secGateUseKey;
+
+  /// No description provided for @secGateUsePassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ввести пароль хранилища'**
+  String get secGateUsePassword;
+
+  /// No description provided for @secGateKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ восстановления, 24 слова'**
+  String get secGateKey;
+
+  /// No description provided for @secGateCheck.
+  ///
+  /// In ru, this message translates to:
+  /// **'Продолжить'**
+  String get secGateCheck;
+
+  /// No description provided for @secGateWrong.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не подходит. Ошибки считаются так же, как у PIN-кода.'**
+  String get secGateWrong;
+
+  /// No description provided for @secGateUnavailable.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не удалось проверить: файл ключей в канале недоступен. Проверьте связь.'**
+  String get secGateUnavailable;
+
+  /// No description provided for @secSupersededKeys.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключи изменили на другом устройстве позже, действует то изменение.'**
+  String get secSupersededKeys;
+
+  /// No description provided for @secRotateNotVerified.
+  ///
+  /// In ru, this message translates to:
+  /// **'Главный ключ сменён, но новый файл ключей ещё не проверен в канале. Старые копии останутся до проверки.'**
+  String get secRotateNotVerified;
+
+  /// No description provided for @secRotationGoing.
+  ///
+  /// In ru, this message translates to:
+  /// **'Смена главного ключа идёт.'**
+  String get secRotationGoing;
+
+  /// No description provided for @secRotationOpen.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ход перешифровки'**
+  String get secRotationOpen;
+
+  /// No description provided for @secNoRotation.
+  ///
+  /// In ru, this message translates to:
+  /// **'Главный ключ не меняли.'**
+  String get secNoRotation;
+
+  /// No description provided for @secNewKeyConfirmTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Создать новый ключ?'**
+  String get secNewKeyConfirmTitle;
+
+  /// No description provided for @secNewKeyConfirm.
+  ///
+  /// In ru, this message translates to:
+  /// **'Старый ключ восстановления перестанет работать. Новый будет показан один раз.'**
+  String get secNewKeyConfirm;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

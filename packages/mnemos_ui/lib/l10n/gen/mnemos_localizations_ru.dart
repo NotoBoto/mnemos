@@ -2249,4 +2249,162 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frCountryEmpty => 'Ничего не найдено';
+
+  @override
+  String get secPasswordText =>
+      'Пароль открывает хранилище на новых устройствах. Главный ключ при смене пароля не меняется.';
+
+  @override
+  String get secLeakNote =>
+      'Если пароль мог утечь, смены пароля недостаточно: нужна смена главного ключа.';
+
+  @override
+  String get secChange => 'Сменить';
+
+  @override
+  String get secRestricted =>
+      'Telegram ограничил аккаунт. Смена ключей подождёт снятия ограничения.';
+
+  @override
+  String get secOffline =>
+      'Изменение уйдёт в канал при следующей синхронизации. Старые копии пока остаются.';
+
+  @override
+  String get secSuperseded =>
+      'Пароль изменили на другом устройстве позже, действует тот.';
+
+  @override
+  String get secVerifyFailed =>
+      'Новый файл ключей не открылся после загрузки. Старые копии остались, попробуйте ещё раз.';
+
+  @override
+  String get secFailed =>
+      'Не получилось. Проверьте связь и попробуйте ещё раз.';
+
+  @override
+  String get secPasswordDone => 'Пароль хранилища изменён.';
+
+  @override
+  String get secNoProfile => 'Хранилище не открыто.';
+
+  @override
+  String get secNewKeyText =>
+      'Новый ключ заменит старый: старый перестанет работать. Показать старый ключ нельзя — он нигде не хранится.';
+
+  @override
+  String get secNewKeyCreate => 'Создать новый ключ';
+
+  @override
+  String get secKeyTitle => 'Новый ключ восстановления';
+
+  @override
+  String get secKeyText => 'Запишите 24 слова. Ключ показывается один раз.';
+
+  @override
+  String get secRotateWhat =>
+      'Создаётся новый главный ключ, и всё хранилище перешифровывается им. Это идёт часами или днями, перерывы не мешают.';
+
+  @override
+  String get secRotateOld =>
+      'Старые копии в канале удаляются не раньше чем через 30 дней.';
+
+  @override
+  String get secRotateShare =>
+      'Копии в канале шаринга и у получателей не меняются. Уже скачанное не защищается.';
+
+  @override
+  String get secRotatePassword => 'Пароль хранилища — прежний или новый.';
+
+  @override
+  String get secRotateStart => 'Сменить ключ';
+
+  @override
+  String get secRotateLost =>
+      'Главный ключ сменили на другом устройстве раньше. Войдите с его паролем.';
+
+  @override
+  String get secRotatePending =>
+      'Смена решится при следующей синхронизации. Ключ ниже действует, если она пройдёт.';
+
+  @override
+  String secProgress(int done, int total) {
+    return 'Перешифровано: $done из $total';
+  }
+
+  @override
+  String secOldUntil(String date) {
+    return 'Старые копии удалятся не раньше $date.';
+  }
+
+  @override
+  String secSkipped(int count) {
+    return 'Без частей в канале: $count. С ними смена не завершится.';
+  }
+
+  @override
+  String secMirrorsWait(int count) {
+    return 'Ждут зеркала: $count.';
+  }
+
+  @override
+  String secOldAwaiting(int count) {
+    return 'Старых копий ждут удаления: $count.';
+  }
+
+  @override
+  String get secComplete => 'Старый ключ больше ничего не открывает.';
+
+  @override
+  String get secRunning => 'Перешифровка идёт, пока открыт этот экран.';
+
+  @override
+  String get secResume => 'Продолжить перешифровку';
+
+  @override
+  String get secGateText =>
+      'Чтобы менять пароль и ключи, введите текущий пароль хранилища.';
+
+  @override
+  String get secGateUseKey => 'Забыли пароль? Ввести ключ восстановления';
+
+  @override
+  String get secGateUsePassword => 'Ввести пароль хранилища';
+
+  @override
+  String get secGateKey => 'Ключ восстановления, 24 слова';
+
+  @override
+  String get secGateCheck => 'Продолжить';
+
+  @override
+  String get secGateWrong =>
+      'Не подходит. Ошибки считаются так же, как у PIN-кода.';
+
+  @override
+  String get secGateUnavailable =>
+      'Не удалось проверить: файл ключей в канале недоступен. Проверьте связь.';
+
+  @override
+  String get secSupersededKeys =>
+      'Ключи изменили на другом устройстве позже, действует то изменение.';
+
+  @override
+  String get secRotateNotVerified =>
+      'Главный ключ сменён, но новый файл ключей ещё не проверен в канале. Старые копии останутся до проверки.';
+
+  @override
+  String get secRotationGoing => 'Смена главного ключа идёт.';
+
+  @override
+  String get secRotationOpen => 'Ход перешифровки';
+
+  @override
+  String get secNoRotation => 'Главный ключ не меняли.';
+
+  @override
+  String get secNewKeyConfirmTitle => 'Создать новый ключ?';
+
+  @override
+  String get secNewKeyConfirm =>
+      'Старый ключ восстановления перестанет работать. Новый будет показан один раз.';
 }

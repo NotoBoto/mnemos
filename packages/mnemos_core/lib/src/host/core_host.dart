@@ -1030,6 +1030,31 @@ final class Profile {
     }
   }
 
+  /// Whether [words] are the recovery key of the `keys.bin` the journal
+  /// announces last, like [checkPassword]: nothing changes. Words that are
+  /// not a recovery key (count, unknown word, checksum) are `false`.
+  /// [StateError] when the current `keys.bin` is not found.
+  Future<bool> checkRecoveryKey(List<String> words) async {
+    final latest = engine.announcedKeysHash ?? engine.acceptedKeys?.hash;
+    if (latest == null) throw StateError('no announced keys.bin');
+    final found = await _findKeysFile(latest);
+    if (found == null) throw StateError('the current keys.bin is not found');
+    final RecoveryKey key;
+    try {
+      key = RecoveryKey.fromWords(host.crypto, words);
+    } on MnemosCryptoException {
+      return false;
+    }
+    try {
+      KeysService(host.crypto).openWithRecoveryKey(found.$3, key).dispose();
+      return true;
+    } on WrongRecoveryKeyException {
+      return false;
+    } finally {
+      key.dispose();
+    }
+  }
+
   Future<(int, Uint8List, KeysFile)> _readyForKeys() async {
     await sync();
     if (engine.writesBlocked || engine.retired) {
@@ -1074,17 +1099,23 @@ final class Profile {
     final ks = keysService ?? KeysService(host.crypto);
     final change = ks.newRecoveryKey(file, engine.keys);
     final bytes = change.keysFile.encode();
-    final r = await _publishUpdate(oldMsg, bytes, (down) {
-      if (!host.crypto.constantTimeEquals(down, bytes)) return false;
-      try {
-        ks
-            .openWithRecoveryKey(KeysFile.parse(down), change.recoveryKey)
-            .dispose();
-        return true;
-      } on MnemosCryptoException {
-        return false;
-      }
-    });
+    final KeysUpdateResult r;
+    try {
+      r = await _publishUpdate(oldMsg, bytes, (down) {
+        if (!host.crypto.constantTimeEquals(down, bytes)) return false;
+        try {
+          ks
+              .openWithRecoveryKey(KeysFile.parse(down), change.recoveryKey)
+              .dispose();
+          return true;
+        } on MnemosCryptoException {
+          return false;
+        }
+      });
+    } on Object {
+      change.recoveryKey.dispose();
+      rethrow;
+    }
     return (r, change.recoveryKey);
   });
 
@@ -1123,16 +1154,26 @@ final class Profile {
       await scheduler.request(() => backend.deleteMessages([sent.id]));
       return KeysUpdateResult.superseded;
     }
+    // `keys.update` is applied: the new file is the one announced, and the
+    // new secret must reach the caller even if the channel fails below.
     // Read back from the channel: the pinned copy we published.
-    final down = await scheduler.request(
-      () => backend.downloadDocument(sent.id),
-    );
+    final Uint8List down;
+    try {
+      down = await scheduler.request(() => backend.downloadDocument(sent.id));
+    } on ChannelException {
+      // Not read back yet: the old copies stay until it is.
+      return KeysUpdateResult.pending;
+    }
     if (!verify(down)) return KeysUpdateResult.verifyFailed;
     engine.acceptedKeys = AcceptedKeys(
       hash: hash,
       keyVersion: KeysFile.parse(bytes).currentKeyVersion,
     );
-    await _deleteOlderKeysCopies(oldMsg, hash);
+    try {
+      await _deleteOlderKeysCopies(oldMsg, hash);
+    } on ChannelException {
+      // Verified: the copies left over are removed by the integrity check.
+    }
     return KeysUpdateResult.done;
   }
 
@@ -1206,8 +1247,9 @@ final class Profile {
     try {
       await flush();
       await _resolveRotation();
-    } on ChannelException {
-      // Decided by a later sync; the recovery key is shown now.
+    } on Exception {
+      // Decided by a later sync; the recovery key is shown now (review: it
+      // is never lost once `keys.rotate` is queued).
     }
     if (engine.sql.local('rot_version') != null) {
       // Not decided yet (not sent, or sent and not read back): decided by
@@ -1223,12 +1265,19 @@ final class Profile {
       change.recoveryKey.dispose();
       return const RotationResult.lost();
     }
-    final msg = (await _findKeysFile(hash))?.$1;
     var verified = false;
-    if (msg != null) {
-      final down = await scheduler.request(() => backend.downloadDocument(msg));
-      verified = ks.verifyPublished(down, bytes, password);
-      if (verified) await _deleteOlderKeysCopies(oldMsg, hash);
+    try {
+      final msg = (await _findKeysFile(hash))?.$1;
+      if (msg != null) {
+        final down = await scheduler.request(
+          () => backend.downloadDocument(msg),
+        );
+        verified = ks.verifyPublished(down, bytes, password);
+        if (verified) await _deleteOlderKeysCopies(oldMsg, hash);
+      }
+    } on ChannelException {
+      // Won: the key is the one in force. Not read back (or the old copies
+      // not deleted) now: they stay until a later check (CRYPTO-4.4-a).
     }
     return RotationResult.won(change.recoveryKey, verified: verified);
   });
