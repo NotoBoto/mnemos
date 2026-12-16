@@ -63,6 +63,7 @@ final class MemoryOpener implements ProfileOpener {
   Future<ProfileConfig> config(
     ProfileRecord r, {
     AcceptedKeys? loginKeys,
+    Uint8List? password,
   }) async {
     final s = storages[r.chatId]!;
     seen[r.id] = loginKeys;

@@ -2496,4 +2496,51 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get frConnectedManyTitle => 'Storages connected';
+
+  @override
+  String pfLockedTitle(String name) {
+    return 'Profile “$name” is locked';
+  }
+
+  @override
+  String get pfLockedText =>
+      'Strict mode: the profile key is not kept on this device. Enter this profile\'s storage password.';
+
+  @override
+  String get pfUnlock => 'Open';
+
+  @override
+  String pfStrictSection(String name) {
+    return 'Profile “$name”';
+  }
+
+  @override
+  String get pfStrict => 'Strict mode';
+
+  @override
+  String get pfStrictText =>
+      'The profile key is not kept on this device: the storage password at every opening. While the app is locked the profile is closed and background backup stops.';
+
+  @override
+  String get pfStrictOnTitle => 'Turn strict mode on?';
+
+  @override
+  String get pfStrictOnText =>
+      'The profile key is removed from this device. At every start and after the app is locked the profile asks for the storage password; it cannot be opened without a network. While the profile is closed its background backup and sync stop.';
+
+  @override
+  String get pfStrictOffTitle => 'Turn strict mode off?';
+
+  @override
+  String get pfStrictOffText =>
+      'The profile key is kept in this device\'s key store again.';
+
+  @override
+  String get pfStorePassword => 'Storage password';
+
+  @override
+  String get pfLockNow => 'Lock the profile';
+
+  @override
+  String get pfStrictNotOpen => 'Open the profile to change strict mode.';
 }

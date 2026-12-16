@@ -3,6 +3,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_tdlib/mnemos_tdlib.dart';
@@ -22,10 +23,25 @@ final class SessionLost implements Exception {
   String toString() => 'SessionLost($step)';
 }
 
+/// A strict profile (CRYPTO_SPEC.md 10; requirements 8.5): its MK is not
+/// on the device, the storage password opens it.
+final class ProfileLocked implements Exception {
+  const ProfileLocked(this.profile);
+  final ProfileRecord profile;
+  @override
+  String toString() => 'ProfileLocked(${profile.id})';
+}
+
 /// Makes the [ProfileConfig] of a listed profile.
 abstract interface class ProfileOpener {
   /// [loginKeys]: only right after the wizard opened the storage.
-  Future<ProfileConfig> config(ProfileRecord r, {AcceptedKeys? loginKeys});
+  /// [password]: a strict profile's storage password (wiped here); its
+  /// `keys.bin` is read from the channel and opened with it.
+  Future<ProfileConfig> config(
+    ProfileRecord r, {
+    AcceptedKeys? loginKeys,
+    Uint8List? password,
+  });
 }
 
 final class TdlibProfileOpener implements ProfileOpener {
@@ -51,10 +67,18 @@ final class TdlibProfileOpener implements ProfileOpener {
   Future<ProfileConfig> config(
     ProfileRecord r, {
     AcceptedKeys? loginKeys,
+    Uint8List? password,
   }) async {
     final dir = dirOf(r.id);
-    final ring = await keys.loadMasters(r.id);
-    if (ring == null) throw const ProfileKeyMissing('mk');
+    if (r.strict && password == null) throw ProfileLocked(r);
+    KeyRing? ring;
+    if (!r.strict) {
+      ring = await keys.loadMasters(r.id);
+      if (ring == null) {
+        password?.fillRange(0, password.length, 0);
+        throw const ProfileKeyMissing('mk');
+      }
+    }
     Database? db;
     TdClient? client;
     try {
@@ -94,6 +118,31 @@ final class TdlibProfileOpener implements ProfileOpener {
         chatId: r.chatId,
         tempDir: tmp,
       );
+      if (ring == null) {
+        // Strict: the MK only in memory, from the channel's keys.bin; the
+        // file opened is checked against the journal (CRYPTO-4.3-f).
+        final OpenedStorage opened;
+        try {
+          opened = await openStorage(
+            crypto: keys.crypto,
+            channel: backend,
+            password: password,
+          );
+        } on Object {
+          await backend.close();
+          rethrow;
+        }
+        if (hexOf(opened.storageId) != hexOf(r.storageId)) {
+          opened.keys.dispose();
+          await backend.close();
+          throw StateError('another storage in the channel');
+        }
+        ring = opened.keys;
+        loginKeys ??= AcceptedKeys(
+          hash: opened.keysHash,
+          keyVersion: opened.keys.currentVersion,
+        );
+      }
       return ProfileConfig(
         id: r.id,
         db: db,
@@ -117,8 +166,10 @@ final class TdlibProfileOpener implements ProfileOpener {
     } on Object {
       db?.close();
       if (client != null && !client.isClosed) await client.close();
-      ring.dispose();
+      ring?.dispose();
       rethrow;
+    } finally {
+      password?.fillRange(0, password.length, 0);
     }
   }
 

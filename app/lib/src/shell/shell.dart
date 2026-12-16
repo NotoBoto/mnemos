@@ -7,6 +7,7 @@ import '../account/account_state.dart';
 import '../core/core_providers.dart';
 import '../core/profile_opener.dart';
 import '../first_run/first_run_providers.dart';
+import '../lock/strict_mode_ui.dart';
 import '../providers.dart';
 import '../transfer_settings.dart';
 import 'destinations.dart';
@@ -79,6 +80,13 @@ class AccountBannerArea extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final notices = ref.watch(accountNoticesProvider);
     final startup = ref.watch(startupProvider);
+    // A strict profile: its password first (requirements 8.5).
+    if (startup.error case final ProfileLocked locked) {
+      return ProfileUnlockScreen(
+        key: ValueKey('unlock-${locked.profile.id}'),
+        profile: locked.profile,
+      );
+    }
     if (startup.hasError && !startup.isLoading) {
       final l = MnemosL10n.of(context);
       final lost = startup.error is SessionLost;

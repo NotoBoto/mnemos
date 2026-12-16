@@ -9,6 +9,9 @@ import 'package:mnemos_core/mnemos_core.dart';
 import '../core/core_providers.dart';
 import '../core/profile_opener.dart';
 import '../core/profiles.dart';
+import '../core/strict_mode.dart';
+import '../lock/app_lock.dart';
+import '../lock/lock_providers.dart';
 import '../providers.dart';
 import 'first_run.dart';
 import 'telegram_session.dart';
@@ -145,6 +148,31 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
   final sessions = await ref.read(sessionsProvider.future);
   final pending = ref.read(pendingLoginKeysProvider);
   final fresh = ref.read(newStorageIdsProvider);
+  final strictPasswords = ref.read(strictPasswordsProvider);
+  // The app lock closes strict profiles: their keys are wiped and their
+  // work stops until the password (requirements 8.5). Followed once it is
+  // loaded; the opening does not wait for it.
+  void follow(AppLock l) {
+    void onLock() {
+      if (!l.locked) return;
+      unawaited(
+        sessions.exclusive(() async {
+          if (!ref.mounted) return;
+          final list = await profiles.latest();
+          if (await closeStrictProfiles(sessions, list) && ref.mounted) {
+            ref.invalidateSelf();
+          }
+        }),
+      );
+    }
+
+    l.addListener(onLock);
+    ref.onDispose(() => l.removeListener(onLock));
+  }
+
+  ref.listen(appLockProvider, (_, next) {
+    if (next case AsyncData(:final value)) follow(value);
+  }, fireImmediately: true);
   // One switch at a time, each with the list as it is when its turn
   // comes: the last switch wins (review of 4d-1).
   return sessions.exclusive(() async {
@@ -158,12 +186,26 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
     }
     if (record == null) return null;
     if (sessions[record.id] != null) return record.id;
-    await sessions.openProfile(
-      record,
-      await opener.config(
+    final password = strictPasswords.remove(record.id);
+    final locked = ref.read(appLockProvider).value?.locked ?? false;
+    if (record.strict && (password == null || locked)) {
+      password?.fillRange(0, password.length, 0);
+      throw ProfileLocked(record);
+    }
+    final ProfileConfig config;
+    try {
+      config = await opener.config(
         record,
         loginKeys: pending[record.id] ?? record.loginKeys,
-      ),
+        password: password,
+      );
+    } on WrongPasswordException {
+      // Strict: still locked; the screen says the password was wrong.
+      throw ProfileLocked(record);
+    }
+    await sessions.openProfile(
+      record,
+      config,
       isDefault: true,
       newStorage: fresh.contains(record.id),
     );

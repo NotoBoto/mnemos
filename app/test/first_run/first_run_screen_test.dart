@@ -51,6 +51,7 @@ final class FakeOpener implements ProfileOpener {
   Future<ProfileConfig> config(
     ProfileRecord r, {
     AcceptedKeys? loginKeys,
+    Uint8List? password,
   }) async {
     opened.add(r.id);
     final db = sqlite3.openInMemory();
@@ -1278,6 +1279,7 @@ final class _LostOpener implements ProfileOpener {
   Future<ProfileConfig> config(
     ProfileRecord r, {
     AcceptedKeys? loginKeys,
+    Uint8List? password,
   }) async {
     calls++;
     throw const SessionLost('LoginPhone');

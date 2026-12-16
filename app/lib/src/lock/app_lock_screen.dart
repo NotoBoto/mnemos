@@ -13,6 +13,7 @@ import '../providers.dart';
 import 'app_lock.dart';
 import 'biometric.dart';
 import 'lock_providers.dart';
+import 'strict_mode_ui.dart';
 
 class AppLockScreen extends ConsumerWidget {
   const AppLockScreen({super.key});
@@ -100,6 +101,7 @@ class AppLockScreen extends ConsumerWidget {
           padding: const EdgeInsets.all(16),
           child: Text(l.alBackgroundNote),
         ),
+        const StrictModeSection(),
       ],
     );
   }

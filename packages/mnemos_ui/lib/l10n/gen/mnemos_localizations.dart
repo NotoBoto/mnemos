@@ -4498,6 +4498,84 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Хранилища подключены'**
   String get frConnectedManyTitle;
+
+  /// No description provided for @pfLockedTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Профиль «{name}» заблокирован'**
+  String pfLockedTitle(String name);
+
+  /// No description provided for @pfLockedText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Строгий режим: ключ профиля не хранится на устройстве. Введите пароль хранилища этого профиля.'**
+  String get pfLockedText;
+
+  /// No description provided for @pfUnlock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Открыть'**
+  String get pfUnlock;
+
+  /// No description provided for @pfStrictSection.
+  ///
+  /// In ru, this message translates to:
+  /// **'Профиль «{name}»'**
+  String pfStrictSection(String name);
+
+  /// No description provided for @pfStrict.
+  ///
+  /// In ru, this message translates to:
+  /// **'Строгий режим'**
+  String get pfStrict;
+
+  /// No description provided for @pfStrictText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ профиля не хранится на устройстве: пароль хранилища при каждом открытии. Пока приложение заблокировано, профиль закрыт и фоновый бэкап не работает.'**
+  String get pfStrictText;
+
+  /// No description provided for @pfStrictOnTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Включить строгий режим?'**
+  String get pfStrictOnTitle;
+
+  /// No description provided for @pfStrictOnText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ профиля удалится с устройства. При каждом запуске и после блокировки приложения профиль попросит пароль хранилища; без сети его не открыть. Пока профиль закрыт, фоновый бэкап и синхронизация этого профиля не работают.'**
+  String get pfStrictOnText;
+
+  /// No description provided for @pfStrictOffTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выключить строгий режим?'**
+  String get pfStrictOffTitle;
+
+  /// No description provided for @pfStrictOffText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ профиля снова будет храниться в системном хранилище ключей этого устройства.'**
+  String get pfStrictOffText;
+
+  /// No description provided for @pfStorePassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль хранилища'**
+  String get pfStorePassword;
+
+  /// No description provided for @pfLockNow.
+  ///
+  /// In ru, this message translates to:
+  /// **'Заблокировать профиль'**
+  String get pfLockNow;
+
+  /// No description provided for @pfStrictNotOpen.
+  ///
+  /// In ru, this message translates to:
+  /// **'Откройте профиль, чтобы изменить строгий режим.'**
+  String get pfStrictNotOpen;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {
