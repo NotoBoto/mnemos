@@ -22,6 +22,7 @@ import '../lock/lock_providers.dart';
 import 'first_run.dart';
 import 'first_run_providers.dart';
 import 'key_printer.dart';
+import '../lock/outside_app.dart';
 
 class FirstRunScreen extends ConsumerStatefulWidget {
   const FirstRunScreen({super.key});
@@ -68,11 +69,12 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
 
   Widget _step(BuildContext context, FirstRun w) => switch (w.stage) {
     FirstRunStage.welcome => _Welcome(w),
-    // Screens with secrets: always out of captures (requirements 8.5).
-    FirstRunStage.login => SecretScreen(child: _Login(w)),
+    // The recovery key (shown, checked or typed) is always out of
+    // captures; the code and passwords are not (requirements 8.5).
+    FirstRunStage.login => _Login(w),
     FirstRunStage.security => _Security(w),
     FirstRunStage.storages => _Storages(w),
-    FirstRunStage.password => SecretScreen(child: _Password(w)),
+    FirstRunStage.password => _Password(w),
     FirstRunStage.recoveryKey => SecretScreen(child: _RecoveryKey(w)),
     FirstRunStage.verifyKey => SecretScreen(child: _VerifyKey(w)),
     FirstRunStage.unlock => SecretScreen(child: _Unlock(w)),
@@ -799,7 +801,7 @@ class _RecoveryKey extends ConsumerWidget {
       header: l.frKeyFileHeader,
       words: w.recoveryWords,
     );
-    final ok = await printer.print(page);
+    final ok = await OutsideApp.run(() => printer.print(page));
     if (!ok && context.mounted) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(l.frKeyPrintFailed)));
@@ -808,7 +810,9 @@ class _RecoveryKey extends ConsumerWidget {
 
   Future<void> _save(BuildContext context) async {
     final l = MnemosL10n.of(context);
-    final loc = await getSaveLocation(suggestedName: 'mnemos-recovery-key.txt');
+    final loc = await OutsideApp.run(
+      () => getSaveLocation(suggestedName: 'mnemos-recovery-key.txt'),
+    );
     if (loc == null) return;
     final words = w.recoveryWords;
     final lines = [

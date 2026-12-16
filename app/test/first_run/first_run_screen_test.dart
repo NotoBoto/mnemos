@@ -17,6 +17,7 @@ import 'package:mnemos/src/first_run/first_run_providers.dart';
 import 'package:mnemos/src/first_run/key_printer.dart';
 import 'package:mnemos/src/first_run/first_run_screen.dart';
 import 'package:mnemos/src/first_run/telegram_session.dart';
+import 'package:mnemos/src/lock/secret_screen.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_tdlib/mnemos_tdlib.dart'
     show LoginProblem, LoginProblemKind;
@@ -170,6 +171,8 @@ void main() {
     expect(find.text(l.frStoragesNone), findsOneWidget);
     await tap(const ValueKey('fr-create'));
     expect(find.text(l.frPasswordTitle), findsOneWidget);
+    // Passwords are not kept out of captures; the key is (8.5).
+    expect(SecureWindow.instance.held, isFalse);
 
     await type(const ValueKey('fr-pw'), 'short');
     await type(const ValueKey('fr-pw2'), 'short');
@@ -182,6 +185,7 @@ void main() {
     await tap(const ValueKey('fr-next'));
 
     expect(find.text(l.frKeyTitle), findsOneWidget);
+    expect(SecureWindow.instance.held, isTrue);
     expect(find.byType(QrView), findsOneWidget);
     expect(find.byType(Chip), findsNWidgets(24));
     final words = [

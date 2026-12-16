@@ -1514,13 +1514,13 @@ abstract class MnemosL10n {
   /// No description provided for @sSecureScreen.
   ///
   /// In ru, this message translates to:
-  /// **'Запрет скриншотов'**
+  /// **'Запретить снимки экрана везде'**
   String get sSecureScreen;
 
   /// No description provided for @dSecureScreen.
   ///
   /// In ru, this message translates to:
-  /// **'И скрытие содержимого в «Недавних»'**
+  /// **'Экраны ключа восстановления и замка закрыты всегда. Эта настройка закрывает все экраны'**
   String get dSecureScreen;
 
   /// No description provided for @sHiddenFolder.
@@ -3464,7 +3464,7 @@ abstract class MnemosL10n {
   /// No description provided for @wpBody.
   ///
   /// In ru, this message translates to:
-  /// **'После {count} неверных попыток подряд Mnemos выйдет из Telegram и сотрёт с этого устройства базы, кэш, ключи и сессии всех профилей. Данные в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища.\n\nНа ПК это не защищает от того, кто заранее скопировал папку приложения.'**
+  /// **'После {count} неверных попыток подряд Mnemos выйдет из Telegram и сотрёт на этом устройстве базы, кэш, ключи и сеансы всех профилей.\n\nНа ПК это не защищает от того, кто заранее скопировал папку приложения.'**
   String wpBody(int count);
 
   /// No description provided for @wpConfirm.
@@ -3610,6 +3610,42 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Биометрия сейчас не сработала. Введите PIN или пароль.'**
   String get lkBioFailed;
+
+  /// No description provided for @sIdleLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Блокировать при бездействии'**
+  String get sIdleLock;
+
+  /// No description provided for @dIdleLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Без мыши и клавиатуры столько минут'**
+  String get dIdleLock;
+
+  /// No description provided for @oDontLock.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не блокировать'**
+  String get oDontLock;
+
+  /// No description provided for @lkRetryLeft.
+  ///
+  /// In ru, this message translates to:
+  /// **'Повторите через {time} · {count, plural, one{осталась {count} попытка} few{осталось {count} попытки} other{осталось {count} попыток}} до стирания'**
+  String lkRetryLeft(int count, String time);
+
+  /// No description provided for @lkRetryLast.
+  ///
+  /// In ru, this message translates to:
+  /// **'Повторите через {time} · это последняя попытка до стирания. Ещё одна ошибка — и Mnemos выйдет из Telegram и сотрёт данные на этом устройстве. Файлы в Telegram останутся.'**
+  String lkRetryLast(String time);
+
+  /// No description provided for @wpRisk.
+  ///
+  /// In ru, this message translates to:
+  /// **'Файлы в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища. Без пароля хранилища или ключа восстановления их не вернуть никак.'**
+  String get wpRisk;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

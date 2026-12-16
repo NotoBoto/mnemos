@@ -7,14 +7,18 @@ void main() {
   test('every level is readable (WCAG AA) in every Muse', () {
     for (final m in MuseTheme.values) {
       for (final b in Brightness.values) {
-        final s = museColorScheme(m, b);
-        for (final v in Severity.values) {
-          final st = severityStyle(v, s);
-          expect(
-            contrastRatio(st.foreground, st.background),
-            greaterThanOrEqualTo(4.5),
-            reason: '${m.id} ${b.name} ${v.name}',
-          );
+        for (final s in [
+          museColorScheme(m, b),
+          if (b == Brightness.dark) museColorScheme(m, b, amoled: true),
+        ]) {
+          for (final v in Severity.values) {
+            final st = severityStyle(v, s);
+            expect(
+              contrastRatio(st.foreground, st.background),
+              greaterThanOrEqualTo(4.5),
+              reason: '${m.id} ${b.name} ${v.name}',
+            );
+          }
         }
       }
     }

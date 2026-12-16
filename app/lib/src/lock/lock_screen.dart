@@ -16,9 +16,11 @@ import 'app_lock.dart';
 import 'app_lock_screen.dart';
 import 'biometric.dart';
 import 'lock_providers.dart';
+import 'outside_app.dart';
 import 'secret_screen.dart';
 
-/// Android: the screen went off (MainActivity's receiver).
+/// Android: the screen went off (MainActivity's receiver); Windows: the
+/// session was locked (Win+L, the runner's WTS notification).
 const screenChannel = MethodChannel('io.github.notoboto.mnemos/screen');
 
 /// Android: FLAG_SECURE (no screenshots, a blank app switcher picture);
@@ -51,9 +53,22 @@ final class LockBackGuard with WidgetsBindingObserver {
   }
 }
 
+/// How long the app may be away before it locks: [setting], or at least
+/// [LockGate.outsideGrace] when it left for a system screen of Mnemos (file
+/// picker, camera, print). Such a screen is not leaving the app, but it
+/// does not turn auto-lock off either (review).
+Duration autoLockAfter(Duration setting, {required bool outside}) =>
+    outside && setting < LockGate.outsideGrace
+    ? LockGate.outsideGrace
+    : setting;
+
 class LockGate extends ConsumerStatefulWidget {
   const LockGate({super.key, required this.child});
   final Widget child;
+
+  /// How long a system screen opened by Mnemos may stay open before the
+  /// lock counts it as leaving (phone) or idle (PC).
+  static const outsideGrace = Duration(minutes: 30);
 
   @override
   ConsumerState<LockGate> createState() => _LockGateState();
@@ -77,6 +92,7 @@ class _LockGateState extends ConsumerState<LockGate> {
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_onKey);
     final platform = ref.read(platformProvider);
     if (platform == UiPlatform.android || platform == UiPlatform.windows) {
       SecureWindow.instance.sink = (on) => unawaited(
@@ -90,13 +106,24 @@ class _LockGateState extends ConsumerState<LockGate> {
       onResume: () => _cover(false),
       onHide: () {
         _cover(true);
+        _awayOutside = OutsideApp.active;
         _lock?.wentAway();
       },
       onShow: () {
         final m = ref.read(settingsStoreProvider).value('auto_lock_minutes');
-        _lock?.cameBack(Duration(minutes: (m as int?) ?? 5));
+        final after = autoLockAfter(
+          Duration(minutes: (m as int?) ?? 1),
+          outside: _awayOutside,
+        );
+        _awayOutside = false;
+        _lock?.cameBack(after);
       },
     );
+    if (platform == UiPlatform.windows ||
+        platform == UiPlatform.linux ||
+        platform == UiPlatform.macos) {
+      _idle = Timer.periodic(idleTick, (_) => _idleTick());
+    }
     screenChannel.setMethodCallHandler((call) async {
       if (call.method == 'off' &&
           ref.read(settingsStoreProvider).value('lock_on_screen_off') == true) {
@@ -126,8 +153,49 @@ class _LockGateState extends ConsumerState<LockGate> {
     });
   }
 
+  /// PC: locks after `idle_lock_minutes` without mouse or keyboard
+  /// (requirements 8.5). Counted in ticks, not by the clock.
+  static const idleTick = Duration(seconds: 15);
+  bool _awayOutside = false;
+  Timer? _idle;
+  int _idleTicks = 0;
+
+  void _active() => _idleTicks = 0;
+
+  void _idleTick() {
+    final lock = _lock;
+    if (lock == null || !lock.enabled || lock.locked) {
+      _idleTicks = 0;
+      return;
+    }
+    _idleTicks++;
+    final m = ref.read(settingsStoreProvider).value('idle_lock_minutes');
+    final minutes = (m as int?) ?? 5;
+    // 0 is «Не блокировать».
+    if (minutes <= 0) {
+      _idleTicks = 0;
+      return;
+    }
+    var limit = Duration(minutes: minutes);
+    // A native dialog of Mnemos takes the mouse and keys (review).
+    if (OutsideApp.active && limit < LockGate.outsideGrace) {
+      limit = LockGate.outsideGrace;
+    }
+    if (idleTick * _idleTicks >= limit) {
+      _idleTicks = 0;
+      lock.lock();
+    }
+  }
+
+  bool _onKey(KeyEvent _) {
+    _active();
+    return false;
+  }
+
   @override
   void dispose() {
+    _idle?.cancel();
+    HardwareKeyboard.instance.removeHandler(_onKey);
     _life.dispose();
     screenChannel.setMethodCallHandler(null);
     SecureWindow.instance.sink = null;
@@ -187,47 +255,54 @@ class _LockGateState extends ConsumerState<LockGate> {
 
   Widget _stack(AppLock lock) {
     final cover = lock.locked || lock.wiped || lock.reset;
-    return Stack(
-      children: [
-        Offstage(
-          offstage: cover,
-          child: TickerMode(
-            enabled: !cover,
-            // No focus may stay in the hidden app (keys, shortcuts).
-            child: ExcludeFocus(excluding: cover, child: widget.child),
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => _active(),
+      onPointerHover: (_) => _active(),
+      onPointerMove: (_) => _active(),
+      onPointerSignal: (_) => _active(),
+      child: Stack(
+        children: [
+          Offstage(
+            offstage: cover,
+            child: TickerMode(
+              enabled: !cover,
+              // No focus may stay in the hidden app (keys, shortcuts).
+              child: ExcludeFocus(excluding: cover, child: widget.child),
+            ),
           ),
-        ),
-        // Its own navigator (the lock screen's dialogs and text selection
-        // need one) and its own messenger: the hidden app's snack bars do
-        // not show over the lock (review).
-        if (_covered && !cover)
-          Positioned.fill(
-            child: ColoredBox(
-              key: const ValueKey('lock-cover'),
-              color: Theme.of(context).colorScheme.surface,
-              child: Center(
-                child: Icon(
-                  Icons.lock_outline,
-                  size: 48,
-                  color: Theme.of(context).colorScheme.primary,
+          // Its own navigator (the lock screen's dialogs and text selection
+          // need one) and its own messenger: the hidden app's snack bars do
+          // not show over the lock (review).
+          if (_covered && !cover)
+            Positioned.fill(
+              child: ColoredBox(
+                key: const ValueKey('lock-cover'),
+                color: Theme.of(context).colorScheme.surface,
+                child: Center(
+                  child: Icon(
+                    Icons.lock_outline,
+                    size: 48,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
                 ),
               ),
             ),
-          ),
-        if (cover)
-          ScaffoldMessenger(
-            child: Navigator(
-              key: LockBackGuard.instance.navigatorKey,
-              onGenerateRoute: (_) => MaterialPageRoute<void>(
-                builder: (_) => lock.wiped
-                    ? _WipedNotice(lock: lock)
-                    : lock.reset
-                    ? _ResetNotice(lock: lock)
-                    : SecretScreen(child: LockScreen(lock: lock)),
+          if (cover)
+            ScaffoldMessenger(
+              child: Navigator(
+                key: LockBackGuard.instance.navigatorKey,
+                onGenerateRoute: (_) => MaterialPageRoute<void>(
+                  builder: (_) => lock.wiped
+                      ? _WipedNotice(lock: lock)
+                      : lock.reset
+                      ? _ResetNotice(lock: lock)
+                      : SecretScreen(child: LockScreen(lock: lock)),
+                ),
               ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -504,13 +579,11 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                     style: theme.textTheme.titleLarge,
                   ),
                   const SizedBox(height: 24),
-                  // A pause is «waiting», not an error (requirements 8.1).
-                  if (waiting) ...[
-                    SeverityBanner(
-                      key: const ValueKey('lock-wait'),
-                      severity: Severity.waiting,
-                      text: l.lkWait(_duration(l, pause)),
-                    ),
+                  // One notice for wrong attempts (designer's review): the
+                  // pause is «waiting», not red (requirements 8.1); the wipe
+                  // warning goes into it.
+                  if (_notice(l, waiting, pause, left) case final n?) ...[
+                    n,
                     const SizedBox(height: 16),
                   ],
                   TextField(
@@ -531,19 +604,9 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                     decoration: InputDecoration(
                       labelText: pin ? l.lkPin : l.lkPassword,
                       border: const OutlineInputBorder(),
-                      errorText: waiting ? null : _error,
-                      errorMaxLines: 4,
                     ),
                     onSubmitted: (_) => _submit(),
                   ),
-                  if (left != null) ...[
-                    const SizedBox(height: 8),
-                    SeverityBanner(
-                      key: const ValueKey('lock-wipe-warning'),
-                      severity: Severity.risk,
-                      text: l.lkWipeWarning(left),
-                    ),
-                  ],
                   const SizedBox(height: 16),
                   FilledButton(
                     key: const ValueKey('lock-unlock'),
@@ -582,6 +645,31 @@ class _LockScreenState extends ConsumerState<LockScreen> {
       builder: (_) => SecretScreen(child: _ForgotDialog(lock: lock)),
     );
     if (mounted) setState(_startTick);
+  }
+
+  Widget? _notice(MnemosL10n l, bool waiting, Duration pause, int? left) {
+    final wipe = left == null ? null : l.lkWipeWarning(left);
+    // The designer's final package: a pause is «waiting» with the tries
+    // left; the last try before the wipe is a pause and a risk together.
+    if (waiting) {
+      final time = _duration(l, pause);
+      return SeverityBanner(
+        key: const ValueKey('lock-notice'),
+        severity: left == 1 ? Severity.risk : Severity.waiting,
+        text: left == null
+            ? l.lkWait(time)
+            : left == 1
+            ? l.lkRetryLast(time)
+            : l.lkRetryLeft(left, time),
+      );
+    }
+    final text = _error ?? wipe;
+    if (text == null) return null;
+    return SeverityBanner(
+      key: const ValueKey('lock-notice'),
+      severity: _error != null ? Severity.error : Severity.risk,
+      text: wipe != null && text != wipe ? '$text $wipe' : text,
+    );
   }
 
   static String _duration(MnemosL10n l, Duration d) {

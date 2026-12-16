@@ -3,6 +3,8 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
+#include <wtsapi32.h>
+
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -62,6 +64,14 @@ bool FlutterWindow::OnCreate() {
         result->Success();
       });
 
+  screen_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "io.github.notoboto.mnemos/screen",
+          &flutter::StandardMethodCodec::GetInstance());
+  session_notifications_ =
+      WTSRegisterSessionNotification(GetHandle(), NOTIFY_FOR_THIS_SESSION);
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -77,6 +87,11 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (session_notifications_) {
+    WTSUnRegisterSessionNotification(GetHandle());
+    session_notifications_ = false;
+  }
+  screen_channel_ = nullptr;
   window_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -102,6 +117,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   switch (message) {
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
+      break;
+    case WM_WTSSESSION_CHANGE:
+      if (wparam == WTS_SESSION_LOCK && screen_channel_) {
+        screen_channel_->InvokeMethod("off", nullptr);
+      }
       break;
   }
 

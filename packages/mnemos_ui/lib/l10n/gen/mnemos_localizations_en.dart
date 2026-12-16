@@ -782,10 +782,11 @@ class MnemosL10nEn extends MnemosL10n {
       'Hide file names in notifications while locked';
 
   @override
-  String get sSecureScreen => 'Block screenshots';
+  String get sSecureScreen => 'Block screenshots everywhere';
 
   @override
-  String get dSecureScreen => 'And hide the content in recent apps';
+  String get dSecureScreen =>
+      'Recovery key and lock screens are always blocked. This blocks every screen';
 
   @override
   String get sHiddenFolder => 'Hidden folder';
@@ -1851,7 +1852,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String wpBody(int count) {
-    return 'After $count wrong tries in a row, Mnemos logs out of Telegram and wipes the databases, cache, keys and sessions of all profiles from this device. The data in Telegram are not affected: log in again with the storage password to get them back.\n\nOn a PC this does not protect against someone who copied the app folder beforehand.';
+    return 'After $count wrong tries in a row, Mnemos logs out of Telegram and wipes the databases, cache, keys and sessions of all profiles from this device.\n\nOn a PC this does not protect against someone who copied the app folder beforehand.';
   }
 
   @override
@@ -1938,4 +1939,33 @@ class MnemosL10nEn extends MnemosL10n {
   @override
   String get lkBioFailed =>
       'Biometrics did not work now. Enter the PIN or password.';
+
+  @override
+  String get sIdleLock => 'Lock when idle';
+
+  @override
+  String get dIdleLock => 'After this many minutes without mouse or keyboard';
+
+  @override
+  String get oDontLock => 'Never lock';
+
+  @override
+  String lkRetryLeft(int count, String time) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count tries',
+      one: '$count try',
+    );
+    return 'Try again in $time · $_temp0 left before the wipe';
+  }
+
+  @override
+  String lkRetryLast(String time) {
+    return 'Try again in $time · this is the last try before the wipe. One more mistake and Mnemos logs out of Telegram and wipes the data on this device. Your files in Telegram stay.';
+  }
+
+  @override
+  String get wpRisk =>
+      'Your files in Telegram are not affected: log in again with the storage password to get them back. Without the storage password or the recovery key there is no way to get them back.';
 }
