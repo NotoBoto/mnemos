@@ -1,7 +1,8 @@
 // Spec ↔ code ↔ test trace (CRYPTO_SPEC.md section 13, plan/STAGE_02.md).
 //
 // Collects rule IDs (`CRYPTO-…`, `SYNC-…`, `SHARE-…`) from the specifications, finds
-// where code (`packages/*/lib`) and tests (`packages/*/test`) mention them,
+// where code (`packages/*/lib`, `app/lib`, `web/src`) and tests (`packages/*/test`,
+// `app/test`, `web/test`) mention them,
 // prints a Markdown table and fails if
 //   - an ID with a required prefix has no test and is not deferred
 //     (`tools/spec_trace_deferred.txt`), or
@@ -11,7 +12,8 @@
 //   dart run tools/spec_trace.dart [--require CRYPTO[,SYNC][,SHARE]] [--out file.md]
 import 'dart:io';
 
-final idPattern = RegExp(r'\b(CRYPTO|SYNC|SHARE)-\d+(?:\.\d+)?-[a-z]+\b');
+// A section number may have three levels (`SHARE-9.1.1-a`).
+final idPattern = RegExp(r'\b(CRYPTO|SYNC|SHARE)-\d+(?:\.\d+)*-[a-z]+\b');
 
 const specs = [
   'docs/CRYPTO_SPEC.md',
@@ -56,19 +58,26 @@ void main(List<String> args) {
   final tests = <String, Set<String>>{};
   final packages = Directory('packages');
   // The app too: device storage and the lock (CRYPTO-10-a) live there.
-  for (final pkg in [
-    ...packages.listSync().whereType<Directory>(),
-    Directory('app'),
-  ]) {
-    for (final (sub, map) in [('lib', code), ('test', tests)]) {
-      final dir = Directory('${pkg.path}/$sub');
-      if (!dir.existsSync()) continue;
-      for (final f in dir.listSync(recursive: true).whereType<File>()) {
-        if (!f.path.endsWith('.dart')) continue;
-        final rel = f.path.replaceAll('\\', '/');
-        for (final m in idPattern.allMatches(f.readAsStringSync())) {
-          map.putIfAbsent(m[0]!, () => {}).add(rel);
-        }
+  // The web reader too: it is checked by the same vectors (SHARE-9.2-b).
+  final roots = [
+    for (final pkg in [
+      ...packages.listSync().whereType<Directory>(),
+      Directory('app'),
+    ]) ...[
+      ('${pkg.path}/lib', code, '.dart'),
+      ('${pkg.path}/test', tests, '.dart'),
+    ],
+    ('web/src', code, '.ts'),
+    ('web/test', tests, '.ts'),
+  ];
+  for (final (path, map, ext) in roots) {
+    final dir = Directory(path);
+    if (!dir.existsSync()) continue;
+    for (final f in dir.listSync(recursive: true).whereType<File>()) {
+      if (!f.path.endsWith(ext)) continue;
+      final rel = f.path.replaceAll('\\', '/');
+      for (final m in idPattern.allMatches(f.readAsStringSync())) {
+        map.putIfAbsent(m[0]!, () => {}).add(rel);
       }
     }
   }
@@ -94,7 +103,14 @@ void main(List<String> args) {
     final ka = key(a), kb = key(b);
     for (var i = 0; i < ka.length && i < kb.length; i++) {
       final x = ka[i], y = kb[i];
-      final c = (x is int && y is int) ? x.compareTo(y) : '$x'.compareTo('$y');
+      // `4-a` before `4.1-a`: a section ends before its subsections.
+      final c = (x is int && y is int)
+          ? x.compareTo(y)
+          : (x is int)
+          ? 1
+          : (y is int)
+          ? -1
+          : '$x'.compareTo('$y');
       if (c != 0) return c;
     }
     return ka.length.compareTo(kb.length);
