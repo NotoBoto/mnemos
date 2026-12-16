@@ -1859,7 +1859,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String wpBody(int count) {
-    return 'После $count неверных попыток подряд Mnemos выйдет из Telegram и сотрёт с этого устройства базы, кэш, ключи и сессии всех профилей. Данные в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища.\n\nНа ПК это не защищает от того, кто заранее скопировал папку приложения.';
+    return 'После $count неверных попыток подряд Mnemos выйдет из Telegram и сотрёт на этом устройстве базы, кэш, ключи и сеансы всех профилей.\n\nНа ПК это не защищает от того, кто заранее скопировал папку приложения.';
   }
 
   @override
@@ -1956,4 +1956,25 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get oDontLock => 'Не блокировать';
+
+  @override
+  String lkRetryLeft(int count, String time) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'осталось $count попыток',
+      few: 'осталось $count попытки',
+      one: 'осталась $count попытка',
+    );
+    return 'Повторите через $time · $_temp0 до стирания';
+  }
+
+  @override
+  String lkRetryLast(String time) {
+    return 'Повторите через $time · это последняя попытка до стирания. Ещё одна ошибка — и Mnemos выйдет из Telegram и сотрёт данные на этом устройстве. Файлы в Telegram останутся.';
+  }
+
+  @override
+  String get wpRisk =>
+      'Файлы в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища. Без пароля хранилища или ключа восстановления их не вернуть никак.';
 }

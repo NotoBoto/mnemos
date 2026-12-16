@@ -432,10 +432,6 @@ class _WipeConfirmDialogState extends State<_WipeConfirmDialog> {
     final l = MnemosL10n.of(context);
     final pin = widget.lock.kind == LockKind.pin;
     return AlertDialog(
-      icon: Icon(
-        Icons.warning_amber,
-        color: Theme.of(context).colorScheme.error,
-      ),
       title: Text(l.wpTitle),
       content: SingleChildScrollView(
         child: Column(
@@ -443,6 +439,13 @@ class _WipeConfirmDialogState extends State<_WipeConfirmDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(l.wpBody(widget.attempts)),
+            const SizedBox(height: 12),
+            // Designer's package check: a «risk», not plain text.
+            SeverityBanner(
+              key: const ValueKey('wipe-risk'),
+              severity: Severity.risk,
+              text: l.wpRisk,
+            ),
             const SizedBox(height: 16),
             Text(l.wpConfirm),
             const SizedBox(height: 8),

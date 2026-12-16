@@ -1852,7 +1852,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String wpBody(int count) {
-    return 'After $count wrong tries in a row, Mnemos logs out of Telegram and wipes the databases, cache, keys and sessions of all profiles from this device. The data in Telegram are not affected: log in again with the storage password to get them back.\n\nOn a PC this does not protect against someone who copied the app folder beforehand.';
+    return 'After $count wrong tries in a row, Mnemos logs out of Telegram and wipes the databases, cache, keys and sessions of all profiles from this device.\n\nOn a PC this does not protect against someone who copied the app folder beforehand.';
   }
 
   @override
@@ -1948,4 +1948,24 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get oDontLock => 'Never lock';
+
+  @override
+  String lkRetryLeft(int count, String time) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count tries',
+      one: '$count try',
+    );
+    return 'Try again in $time · $_temp0 left before the wipe';
+  }
+
+  @override
+  String lkRetryLast(String time) {
+    return 'Try again in $time · this is the last try before the wipe. One more mistake and Mnemos logs out of Telegram and wipes the data on this device. Your files in Telegram stay.';
+  }
+
+  @override
+  String get wpRisk =>
+      'Your files in Telegram are not affected: log in again with the storage password to get them back. Without the storage password or the recovery key there is no way to get them back.';
 }

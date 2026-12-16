@@ -649,17 +649,25 @@ class _LockScreenState extends ConsumerState<LockScreen> {
 
   Widget? _notice(MnemosL10n l, bool waiting, Duration pause, int? left) {
     final wipe = left == null ? null : l.lkWipeWarning(left);
-    final text = waiting ? l.lkWait(_duration(l, pause)) : _error ?? wipe;
+    // The designer's final package: a pause is «waiting» with the tries
+    // left; the last try before the wipe is a pause and a risk together.
+    if (waiting) {
+      final time = _duration(l, pause);
+      return SeverityBanner(
+        key: const ValueKey('lock-notice'),
+        severity: left == 1 ? Severity.risk : Severity.waiting,
+        text: left == null
+            ? l.lkWait(time)
+            : left == 1
+            ? l.lkRetryLast(time)
+            : l.lkRetryLeft(left, time),
+      );
+    }
+    final text = _error ?? wipe;
     if (text == null) return null;
-    // The wipe warning is never downgraded to a grey «waiting» (review).
-    final severity = _error != null && !waiting
-        ? Severity.error
-        : wipe != null
-        ? Severity.risk
-        : Severity.waiting;
     return SeverityBanner(
       key: const ValueKey('lock-notice'),
-      severity: severity,
+      severity: _error != null ? Severity.error : Severity.risk,
       text: wipe != null && text != wipe ? '$text $wipe' : text,
     );
   }

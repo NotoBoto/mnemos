@@ -195,6 +195,39 @@ void main() {
     expect(lockOf(tester).locked, isFalse);
   });
 
+  testWidgets('the last try before the wipe: the pause and the risk in one '
+      'notice, the field disabled (designer package)', (tester) async {
+    final (:vault, :store) = await pump(tester, pin: '246810');
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    await unlock(tester);
+    await store.set('wipe_attempts', 6);
+    await store.set('wipe_after_failures', true);
+    expect(await lockOf(tester).armWipe(b('246810'), 6), isTrue);
+    lockOf(tester).lock();
+    await settle(tester);
+    for (var i = 0; i < 5; i++) {
+      await tester.enterText(
+        find.byKey(const ValueKey('lock-field')),
+        '111111',
+      );
+      await tester.tap(find.byKey(const ValueKey('lock-unlock')));
+      await settle(tester);
+    }
+    expect(lockOf(tester).triesBeforeWipe, 1);
+    final banner = tester.widget<SeverityBanner>(
+      find.byKey(const ValueKey('lock-notice')),
+    );
+    expect(banner.severity, Severity.risk);
+    expect(banner.text, startsWith(l.lkRetryLast('').split('·').first.trim()));
+    expect(banner.text, contains('последняя попытка'));
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const ValueKey('lock-field')))
+          .enabled,
+      isFalse,
+    );
+  });
+
   testWidgets('wrong PIN: one notice, no error under the field', (
     tester,
   ) async {
@@ -285,6 +318,14 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('setting-wipe_after_failures')));
     await settle(tester);
     expect(find.text(l.wpTitle), findsOneWidget);
+    expect(
+      tester.widget<SeverityBanner>(find.byKey(const ValueKey('wipe-risk'))),
+      isA<SeverityBanner>().having(
+        (b) => b.severity,
+        'severity',
+        Severity.risk,
+      ),
+    );
     await tester.enterText(find.byKey(const ValueKey('wipe-secret')), '000000');
     await tester.tap(find.byKey(const ValueKey('wipe-confirm')));
     await settle(tester);
