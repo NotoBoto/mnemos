@@ -1423,7 +1423,7 @@ class _PasswordState extends ConsumerState<_Password> {
     // One group: a password manager sees the new password and its repeat.
     // Shown in clear text (the phrase by default): out of captures.
     return SecretWhen(
-      active: _show && text.isNotEmpty,
+      active: _show && (text.isNotEmpty || _b.text.isNotEmpty),
       child: AutofillGroup(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -300,7 +300,7 @@ class _PasswordPairState extends ConsumerState<PasswordPair> {
     final suggested = _phrase != null && text == _phrase;
     // Shown in clear text (the phrase): out of captures (question 8).
     return SecretWhen(
-      active: _show && text.isNotEmpty,
+      active: _show && (text.isNotEmpty || _b.text.isNotEmpty),
       child: AutofillGroup(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

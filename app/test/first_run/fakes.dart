@@ -87,10 +87,7 @@ class FakeSession implements TelegramSession {
   @override
   Future<void> resendCode() async => resends++;
   @override
-  Future<void> requestQr() async => emit(LoginQr('tg://login?token=$qrToken'));
-
-  /// The token of this session's QR link.
-  String qrToken = 'x';
+  Future<void> requestQr() async => emit(const LoginQr('tg://login?token=x'));
 
   @override
   Future<void> retry() async {}
@@ -163,6 +160,9 @@ class FakeSessions implements TelegramSessions {
   /// Folders of the further clients.
   final extraDirs = <String>[];
 
+  /// The next further client fails to start so.
+  Object? extraStartFails;
+
   /// Holds the start of a further client until completed.
   Completer<void>? extraGate;
 
@@ -172,8 +172,10 @@ class FakeSessions implements TelegramSessions {
     expect(dbKey, hasLength(32));
     if (session.step is LoginReady && !session.closed) {
       await extraGate?.future;
-      final e = FakeSession(session.channels)
-        ..qrToken = 'extra${extras.length}';
+      final fail = extraStartFails;
+      extraStartFails = null;
+      if (fail != null) throw fail;
+      final e = FakeSession(session.channels);
       extras.add(e);
       extraDirs.add(dir);
       return e;

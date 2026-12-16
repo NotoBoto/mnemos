@@ -538,8 +538,86 @@ void main() {
       return w;
     }
 
-    test('by default a further storage logs in by itself: the login '
-        'screen for its own client; nothing is confirmed for it', () async {
+    List<String> profileDirs() =>
+        Directory('${support.path}${Platform.pathSeparator}profiles')
+            .listSync()
+            .map((e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last)
+            .toList();
+
+    test('all are checked; a password for each in turn, «Подключить '
+        'позже» puts one off; each its own profile and TDLib client, '
+        'logged in by its own ordinary login', () async {
+      final sessions = FakeSessions(tg);
+      final w = await atList(sessions);
+      expect(w.chosen, {-401, -402, -403});
+      w.connectChosen();
+      expect((w.stage, w.target!.chatId), (FirstRunStage.unlock, -401));
+      expect((w.queuePlace, w.queueTotal), (1, 3));
+      await w.unlock(password: pw('password of A!'));
+      // The first is written at once and becomes the current profile.
+      expect(finished.single.$1.name, 'A');
+      expect(current, [finished.single.$1.id]);
+      expect((w.stage, w.target!.chatId), (FirstRunStage.unlock, -402));
+      expect(w.queuePlace, 2);
+      // Written already: Back does not undo it; «позже» is the way.
+      expect(w.back(), WizardBack.ignored);
+      await w.unlock(password: pw('password of A!'));
+      expect(w.problem, FirstRunProblem.wrongPassword);
+      expect(w.stage, FirstRunStage.unlock);
+      await w.later();
+      expect((w.stage, w.target!.chatId), (FirstRunStage.unlock, -403));
+      await w.unlock(password: pw('password of C!'));
+      expect(w.stage, FirstRunStage.extraLogin);
+      final extra = sessions.extras.single;
+      await extra.submitPhone('+99966');
+      await extra.submitCode('22222');
+      await pumpUntil(() => w.stage == FirstRunStage.security);
+      expect(finished, hasLength(2));
+      final c = finished.last.$1;
+      expect((c.name, c.chatId, c.userId, c.testDc), ('C', -403, 777, true));
+      expect(current, hasLength(1), reason: 'only the first is current');
+      expect(c.id, isNot(finished.first.$1.id));
+      expect(await keys.loadMasters(c.id), isNotNull);
+      // Its own client in its own folder, closed (not logged out) for the
+      // profile to open later.
+      expect((extra.closed, extra.loggedOut), (true, false));
+      final sep = Platform.pathSeparator;
+      expect(
+        sessions.extraDirs.single,
+        endsWith('profiles$sep${c.id}${sep}tdlib'),
+      );
+      expect(
+        File(
+          '${support.path}${sep}profiles$sep${c.id}$sep'
+          '${FirstRun.unfinishedMarker}',
+        ).existsSync(),
+        isFalse,
+      );
+      expect(w.connected.map((c) => c.title), ['A', 'C']);
+      expect(w.deferred.map((c) => c.title), ['B']);
+      expect(w.failed, isEmpty);
+      await w.finishLater();
+      await w.abandon();
+    });
+
+    test('a further client that fails to start leaves nothing: the storage '
+        'is put off as failed', () async {
+      final sessions = FakeSessions(tg)
+        ..extraStartFails = const FileSystemException('no room');
+      final w = await atList(sessions);
+      w.toggle(w.channels.last);
+      w.connectChosen();
+      await w.unlock(password: pw('password of A!'));
+      await w.unlock(password: pw('password of B!'));
+      await pumpUntil(() => w.stage == FirstRunStage.security);
+      expect(w.failed.map((c) => c.title), ['B']);
+      expect(finished, hasLength(1));
+      expect(profileDirs(), [finished.single.$1.id]);
+      await w.abandon();
+    });
+
+    test('a further storage logs in by itself: the login screen for its '
+        'own client', () async {
       final sessions = FakeSessions(tg);
       final w = await atList(sessions);
       w.toggle(w.channels.last);
@@ -565,7 +643,7 @@ void main() {
       await w.abandon();
     });
 
-    test('by default: another account is refused and logged out; '
+    test('another account is refused and logged out; '
         '«Подключить позже» drops the started client', () async {
       final sessions = FakeSessions(tg);
       final w = await atList(sessions);
@@ -607,12 +685,6 @@ void main() {
           .map((e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last);
       expect(dirs, [finished.single.$1.id]);
     });
-
-    List<String> profileDirs() =>
-        Directory('${support.path}${Platform.pathSeparator}profiles')
-            .listSync()
-            .map((e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last)
-            .toList();
 
     test('a failure after the further login (the list not written) logs '
         'its client out and removes its folder and keys', () async {

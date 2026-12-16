@@ -921,7 +921,7 @@ final class FirstRun extends ChangeNotifier {
     }
   }
 
-  /// By default (notes, question 10) a further storage logs in by itself:
+  /// A further storage logs in by itself (notes, question 10):
   /// the login screen again, for this storage's own client (a QR code or
   /// the number), with «Подключить позже».
   Future<void> _beginExtraLogin(OpenedStorage s, FoundChannel t) async {
