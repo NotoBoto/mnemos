@@ -307,6 +307,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(l.frCodeTitle), findsOneWidget);
     expect(find.text(l.frOther), findsNothing);
+    expect(
+      find.text(l.frCodeSentTo('+99966')),
+      findsOneWidget,
+      reason: 'the number Telegram sent the code to',
+    );
   });
 
   testWidgets('while the wizard is open, settings and «О программе» lead '

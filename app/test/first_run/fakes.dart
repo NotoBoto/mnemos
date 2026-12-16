@@ -41,7 +41,7 @@ class FakeSession implements TelegramSession {
       throw const LoginProblem(LoginProblemKind.other, code: '400');
     }
     await phoneGate?.future;
-    emit(const LoginCode(delivery: CodeDelivery.sms, length: 5));
+    emit(LoginCode(delivery: CodeDelivery.sms, length: 5, phone: phone));
   }
 
   @override

@@ -81,6 +81,7 @@ void main() {
     expect(code.delivery, CodeDelivery.telegram);
     expect(code.next, CodeDelivery.sms);
     expect(code.length, 5);
+    expect(code.phone, '+99966', reason: 'shown on the code step');
     await login.submitCode(' 22222 ');
     await settle();
     final pw = login.step as LoginPassword;

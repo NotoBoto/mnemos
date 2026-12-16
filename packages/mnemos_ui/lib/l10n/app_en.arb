@@ -569,5 +569,6 @@
   "frProtectTitle": "Protect the app",
   "frProtectText": "A PIN or app password keeps Mnemos closed to anyone who picks up your unlocked phone or PC. Background backup keeps working. You can also do it later in the settings.",
   "frProtectSkip": "Skip",
-  "lkSeconds": "{count} s"
+  "lkSeconds": "{count} s",
+  "frCodeSentTo": "Number: {phone}. If it is wrong, close the login («✕») and start again."
 }

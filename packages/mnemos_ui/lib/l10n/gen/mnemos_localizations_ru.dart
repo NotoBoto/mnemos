@@ -1889,4 +1889,9 @@ class MnemosL10nRu extends MnemosL10n {
   String lkSeconds(int count) {
     return '$count с';
   }
+
+  @override
+  String frCodeSentTo(String phone) {
+    return 'Номер: $phone. Если он неверный, закройте вход («✕») и начните заново.';
+  }
 }

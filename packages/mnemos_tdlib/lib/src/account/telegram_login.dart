@@ -38,8 +38,14 @@ final class LoginCode extends LoginStep {
     required this.length,
     this.next,
     this.timeoutSeconds = 0,
+    this.phone = '',
   });
   final CodeDelivery delivery;
+
+  /// The number the code went to, as Telegram has it: shown on the code
+  /// step, so that a mistyped number is seen at once (live run 16.12.2026).
+  /// Never in the diagnostic log.
+  final String phone;
 
   /// 0: unknown.
   final int length;
@@ -224,6 +230,7 @@ final class TelegramLogin {
             length: (type['length'] ?? 0) as int,
             next: next == null ? null : _delivery(next),
             timeoutSeconds: (info['timeout'] ?? 0) as int,
+            phone: (info['phone_number'] ?? '') as String,
           ),
         );
       case 'authorizationStateWaitPassword':

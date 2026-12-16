@@ -348,8 +348,16 @@ class _LoginState extends State<_Login> {
       case LoginCode():
         children
           ..add(_title(context, l.frCodeTitle))
-          ..add(Text(_delivery(l, step.delivery)))
-          ..add(field(l.frCode, type: TextInputType.number));
+          ..add(Text(_delivery(l, step.delivery)));
+        if (step.phone.isNotEmpty) {
+          final shown = step.phone.startsWith('+')
+              ? step.phone
+              : '+${step.phone}';
+          children.add(
+            Text(key: const ValueKey('fr-code-phone'), l.frCodeSentTo(shown)),
+          );
+        }
+        children.add(field(l.frCode, type: TextInputType.number));
         if (step.next != null) {
           children.add(
             Align(

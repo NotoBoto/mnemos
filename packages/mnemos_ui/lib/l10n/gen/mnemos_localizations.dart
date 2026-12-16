@@ -3514,6 +3514,12 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'{count} с'**
   String lkSeconds(int count);
+
+  /// No description provided for @frCodeSentTo.
+  ///
+  /// In ru, this message translates to:
+  /// **'Номер: {phone}. Если он неверный, закройте вход («✕») и начните заново.'**
+  String frCodeSentTo(String phone);
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

@@ -792,5 +792,13 @@
         "type": "int"
       }
     }
+  },
+  "frCodeSentTo": "Номер: {phone}. Если он неверный, закройте вход («✕») и начните заново.",
+  "@frCodeSentTo": {
+    "placeholders": {
+      "phone": {
+        "type": "String"
+      }
+    }
   }
 }
