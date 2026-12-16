@@ -13,6 +13,7 @@ import 'package:sqlite3/common.dart';
 
 import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
+import '../db/sql.dart';
 import '../format/cbor.dart';
 import 'engine.dart';
 import 'ops.dart';
@@ -31,6 +32,7 @@ final class NotMovedFile {
     this.baseObjectId,
     this.modifiedAt = 0,
     this.assetKey,
+    this.after = const [],
   });
 
   final Uint8List nodeId;
@@ -47,7 +49,23 @@ final class NotMovedFile {
   final int modifiedAt;
   final String? assetKey;
 
+  /// SYNC-12.6-g: operations queued right after the re-upload's
+  /// `node.create` / `node.version`, in the same record: the final flags,
+  /// albums and trash state of the node.
+  final List<KnownOp> after;
+
   bool get isVersion => name == null;
+
+  NotMovedFile _withAsset(String? asset) => NotMovedFile(
+    nodeId: nodeId,
+    objectId: objectId,
+    parentId: parentId,
+    name: name,
+    baseObjectId: baseObjectId,
+    modifiedAt: modifiedAt,
+    assetKey: asset,
+    after: after,
+  );
 
   Map<String, Object?> encode() => {
     'node': nodeId,
@@ -57,6 +75,7 @@ final class NotMovedFile {
     'base': ?baseObjectId,
     'mtime': modifiedAt,
     'asset': ?assetKey,
+    if (after.isNotEmpty) 'after': [for (final o in after) o.toCbor()],
   };
 
   static NotMovedFile decode(Map<Object?, Object?> m) => NotMovedFile(
@@ -67,6 +86,10 @@ final class NotMovedFile {
     baseObjectId: m['base'] as Uint8List?,
     modifiedAt: (m['mtime'] as int?) ?? 0,
     assetKey: m['asset'] as String?,
+    after: [
+      for (final o in (m['after'] as List?) ?? const [])
+        Op.fromCbor(o) as KnownOp,
+    ],
   );
 }
 
@@ -180,20 +203,75 @@ Future<RelocationReport> relocate({
         if (o.type == 'object.add' || o.type == 'object.reencrypt')
           hexOf(o.id(o.type == 'object.add' ? 'object_id' : 'new_object_id')),
     };
+    bool refersDropped(KnownOp o) {
+      final refs = <String>{};
+      _collectIds(o.toCbor(), refs);
+      return refs.intersection(dropped).isNotEmpty;
+    }
+
+    // SYNC-12.6-g: files whose node.create stays behind move in their final
+    // local state; own operations on them are not re-sent.
+    final created = <String, KnownOp>{}; // node hex -> dropped node.create
+    final versions = <String, KnownOp>{}; // node hex -> last dropped version
+    for (final o in ops) {
+      if (_epochBound.contains(o.type) || !refersDropped(o)) continue;
+      if (o.type == 'node.create' && o.integer('kind') == 2) {
+        created[hexOf(o.id('node_id'))] = o;
+      } else if (o.type == 'node.version') {
+        versions[hexOf(o.id('node_id'))] = o;
+      }
+    }
     final keep = <KnownOp>[];
-    final files = <NotMovedFile>[];
     for (final o in ops) {
       if (_epochBound.contains(o.type)) continue;
       if (o.type == 'object.add' || o.type == 'object.reencrypt') continue;
-      final refs = <String>{};
-      _collectIds(o.toCbor(), refs);
-      final hit = refs.intersection(dropped);
-      if (hit.isEmpty) {
-        keep.add(o);
-        continue;
-      }
-      final f = _fileOf(o, snap);
-      if (f != null) files.add(f);
+      if (refersDropped(o)) continue; // node.create / node.version: below
+      final kept = _withoutNodes(o, created.keys.toSet());
+      if (kept != null) keep.add(kept);
+    }
+
+    final finalStates = engine.optimistic(
+      (q) => {
+        for (final hex in {...created.keys, ...versions.keys})
+          hex: _FinalState.read(q, hexDecode(hex)),
+      },
+      nowSeconds: 0,
+    );
+    final files = <NotMovedFile>[];
+    for (final e in created.entries) {
+      final st = finalStates[e.key];
+      if (st == null || st.purged) continue; // deleted by the user
+      files.add(
+        NotMovedFile(
+          nodeId: e.value.id('node_id'),
+          objectId: (versions[e.key] ?? e.value).id('object_id'),
+          parentId: st.parentId,
+          name: st.name,
+          modifiedAt: st.modifiedAt,
+          after: st.after(e.value.id('node_id'), withMetadata: true),
+        ),
+      );
+    }
+    for (final e in versions.entries) {
+      if (created.containsKey(e.key)) continue; // one upload per node
+      final st = finalStates[e.key];
+      if (st == null || st.purged) continue;
+      final node = e.value.id('node_id');
+      final current = snap.db.select(
+        'SELECT object_id FROM nodes WHERE node_id = ?',
+        [node],
+      );
+      files.add(
+        NotMovedFile(
+          nodeId: node,
+          objectId: e.value.id('object_id'),
+          baseObjectId: current.isEmpty
+              ? null
+              : current.first['object_id'] as Uint8List?,
+          modifiedAt: st.modifiedAt,
+          after: st.after(node, withMetadata: false),
+        ),
+      );
     }
 
     final epoch = snap.info.channelEpoch;
@@ -202,19 +280,12 @@ Future<RelocationReport> relocate({
       resentOps: keep.length,
       files: [
         for (final f in files)
-          NotMovedFile(
-            nodeId: f.nodeId,
-            objectId: f.objectId,
-            parentId: f.parentId,
-            name: f.name,
-            baseObjectId: f.baseObjectId,
-            modifiedAt: f.modifiedAt,
-            assetKey:
-                sql.one(
-                      'SELECT asset_key FROM local_assets WHERE node_id = ?',
-                      [f.nodeId],
-                    )?['asset_key']
-                    as String?,
+          f._withAsset(
+            sql.one(
+                  'SELECT asset_key FROM local_assets WHERE node_id = ?',
+                  [f.nodeId],
+                )?['asset_key']
+                as String?,
           ),
       ],
     );
@@ -270,33 +341,86 @@ void _collectIds(Object? v, Set<String> out) {
   }
 }
 
-/// The file a dropped `node.create` / `node.version` stood for.
-NotMovedFile? _fileOf(KnownOp o, OpenedSnapshot snap) {
-  if (o.type == 'node.create' && o.integer('kind') == 2) {
-    return NotMovedFile(
-      nodeId: o.id('node_id'),
-      objectId: o.id('object_id'),
-      parentId: o.idOrNull('parent_id'),
-      name: o.textOrNull('name'),
-      modifiedAt: o.integer('modified_at'),
-    );
+/// Fields that name one node (SYNC-12.6-g).
+const Set<String> _nodeOps = {
+  'node.rename',
+  'node.move',
+  'node.set',
+  'node.trash',
+  'node.untrash',
+  'node.purge',
+  'node.version',
+  'node.revert',
+  'conflict.resolve',
+};
+
+/// [o] without the moved nodes [moved] (hex): null when nothing is left.
+KnownOp? _withoutNodes(KnownOp o, Set<String> moved) {
+  if (moved.isEmpty) return o;
+  if (_nodeOps.contains(o.type)) {
+    return moved.contains(hexOf(o.id('node_id'))) ? null : o;
   }
-  if (o.type == 'node.version') {
-    final node = o.id('node_id');
-    final current = snap.db.select(
-      'SELECT object_id FROM nodes WHERE node_id = ?',
-      [node],
-    );
-    return NotMovedFile(
-      nodeId: node,
-      objectId: o.id('object_id'),
-      baseObjectId: current.isEmpty
-          ? null
-          : current.first['object_id'] as Uint8List?,
-      modifiedAt: o.integer('modified_at'),
-    );
+  if (o.type == 'album.add' || o.type == 'album.remove') {
+    final ids = o.ids('node_ids');
+    final rest = [
+      for (final id in ids)
+        if (!moved.contains(hexOf(id))) id,
+    ];
+    if (rest.length == ids.length) return o;
+    if (rest.isEmpty) return null;
+    return KnownOp(o.type, {...o.fields, 'node_ids': rest});
   }
-  return null;
+  return o;
+}
+
+/// The final local state of a node before the move (SYNC-12.6-g).
+final class _FinalState {
+  _FinalState(this.row, this.albums);
+  final Map<String, Object?> row;
+  final List<Uint8List> albums;
+
+  static _FinalState? read(Sql q, Uint8List node) {
+    final r = q.one('SELECT * FROM nodes WHERE node_id = ?', [node]);
+    if (r == null) return null;
+    return _FinalState(r, [
+      for (final a in q.select(
+        'SELECT i.album_id FROM album_items i JOIN albums a '
+        'ON a.album_id = i.album_id WHERE i.node_id = ? AND a.deleted = 0 '
+        'ORDER BY i.album_id',
+        [node],
+      ))
+        a['album_id']! as Uint8List,
+    ]);
+  }
+
+  bool get purged => row['purged'] != 0;
+  bool get trashed => row['trashed_at'] != null;
+  String get name => row['name']! as String;
+  Uint8List? get parentId => row['parent_id'] as Uint8List?;
+  int get modifiedAt => row['modified_at']! as int;
+
+  /// What follows the re-upload: flags and albums for a new node (a node
+  /// in S' keeps its own; its operations are re-sent), then the trash.
+  List<KnownOp> after(Uint8List node, {required bool withMetadata}) => [
+    if (withMetadata) ...[
+      if (_flags case final f when f.isNotEmpty)
+        KnownOp('node.set', {'node_id': node, ...f}),
+      for (final a in albums)
+        KnownOp('album.add', {
+          'album_id': a,
+          'node_ids': [node],
+        }),
+    ],
+    if (trashed) KnownOp('node.trash', {'node_id': node}),
+  ];
+
+  Map<String, Object?> get _flags => {
+    if (row['starred'] != 0) 'starred': true,
+    if (row['color'] != null) 'color': row['color'],
+    if (row['description'] != null) 'description': row['description'],
+    if (row['hidden'] != 0) 'hidden': true,
+    if (row['archived'] != 0) 'archived': true,
+  };
 }
 
 /// SYNC-12.6-f: what a move to [channel] would do, without writing: the

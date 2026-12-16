@@ -138,6 +138,9 @@ void main() {
   /// message and goes as a journal block (4.1, 4.4).
   String noise() => hexOf(crypto.randomBytes(24));
 
+  int count(Database db, String sql) =>
+      db.select('SELECT count(*) AS n FROM ($sql)').first['n'] as int;
+
   int blockRecords(SyncEngine e) =>
       e.sql.one('SELECT count(*) AS n FROM journal_blocks')!['n']! as int;
 
@@ -861,6 +864,197 @@ void main() {
         expect(a2.engine.stateHash(), rp.engine.stateHash());
       },
     );
+
+    // ---- SYNC-12.6-g: a re-uploaded file moves in its final state -------
+
+    Future<void> queueOps(Profile p, List<KnownOp> ops) async {
+      p.engine.enqueue(ops, nowMs: nowMs);
+      await p.flush();
+    }
+
+    Future<Uint8List> fetchTrashed(Profile p, String path) async {
+      final n = p.stat(path, includeTrashed: true)!;
+      expect(n.trashed, isTrue);
+      await queueOps(p, [
+        KnownOp('node.untrash', {'node_id': n.nodeId}),
+      ]);
+      return fetch(p, path);
+    }
+
+    test(
+      'a new file renamed, moved and trashed after the mirror arrives once, '
+      'under its final name and folder, still in the trash (SYNC-12.6-g)',
+      () async {
+        final (_, fs) = await before();
+        final data = patternBytes(5100, 6);
+        await upload(a, 'late', 'Фото/поздний.jpg', data);
+        a.mkdirs('Архив');
+        a.rename('Фото/поздний.jpg', 'итоговый.jpg');
+        a.move('Фото/итоговый.jpg', 'Архив');
+        a.trash('Архив/итоговый.jpg');
+        await a.flush();
+        final (fresh, rp) = await switchTo(fs);
+
+        final report = await previewRelocation(
+          engine: a.engine,
+          channel: fresh,
+          sqlite: sqlite3,
+        );
+        final f = report.files.single;
+        expect(f.name, 'итоговый.jpg');
+        expect(f.assetKey, 'late');
+        expect(f.after.map((o) => o.type), ['node.trash']);
+        // Only the folders «Фото» and «Архив» are re-sent; rename, move and
+        // trash are folded into the re-upload.
+        expect(report.resentOps, 2);
+
+        final a2 = await moveA(fresh);
+        expect(events.whereType<ChannelMoved>().single.notMoved, isEmpty);
+        expect(await a2.runTransfers(), 1);
+        await rp.sync();
+        expect(rp.stat('Фото/поздний.jpg', includeTrashed: true), isNull);
+        expect(rp.stat('Фото/итоговый.jpg', includeTrashed: true), isNull);
+        expect(rp.stat('Архив/итоговый.jpg'), isNull, reason: 'in the trash');
+        expect(await fetchTrashed(rp, 'Архив/итоговый.jpg'), data);
+        await a2.sync();
+        expect(a2.engine.stateHash(), rp.engine.stateHash());
+      },
+    );
+
+    test('a new file and its new version after the mirror: one upload of the '
+        'current content, no conflict (SYNC-12.6-g)', () async {
+      final (_, fs) = await before();
+      await upload(a, 'late', 'Фото/версии.jpg', patternBytes(5200, 7));
+      final v2 = patternBytes(5300, 8);
+      await upload(a, 'late', 'Фото/версии.jpg', v2);
+      final (fresh, rp) = await switchTo(fs);
+      final report = await previewRelocation(
+        engine: a.engine,
+        channel: fresh,
+        sqlite: sqlite3,
+      );
+      expect(report.files, hasLength(1));
+      expect(report.files.single.isVersion, isFalse);
+      final a2 = await moveA(fresh);
+      expect(await a2.runTransfers(), 1);
+      await rp.sync();
+      expect(await fetch(rp, 'Фото/версии.jpg'), v2);
+      expect(rp.engine.sql.select('SELECT 1 FROM conflicts'), isEmpty);
+      expect(
+        rp.engine.sql.select(
+          'SELECT 1 FROM nodes WHERE conflict_of IS NOT NULL',
+        ),
+        isEmpty,
+      );
+    });
+
+    test('a new file starred and added to an album keeps both; an album '
+        'operation on several nodes keeps the others (SYNC-12.6-g)', () async {
+      final (_, fs) = await before();
+      await upload(a, 'late', 'Фото/в альбоме.jpg', patternBytes(5400, 9));
+      final node = a.stat('Фото/в альбоме.jpg')!.nodeId;
+      final old = a.stat('Документы/отчёт.txt')!.nodeId;
+      final album = crypto.randomBytes(16);
+      await queueOps(a, [
+        KnownOp('album.create', {'album_id': album, 'name': 'Лето'}),
+        KnownOp('album.add', {
+          'album_id': album,
+          'node_ids': [node, old],
+        }),
+        KnownOp('node.set', {'node_id': node, 'starred': true}),
+      ]);
+      final (fresh, rp) = await switchTo(fs);
+      final a2 = await moveA(fresh);
+      expect(await a2.runTransfers(), 1);
+      await rp.sync();
+      final members = {
+        for (final r in rp.engine.sql.select(
+          'SELECT node_id FROM album_items WHERE album_id = ?',
+          [album],
+        ))
+          hexOf(r['node_id']! as Uint8List),
+      };
+      expect(members, {hexOf(node), hexOf(old)});
+      expect(
+        rp.engine.sql.one('SELECT starred FROM nodes WHERE node_id = ?', [
+          node,
+        ])!['starred'],
+        1,
+      );
+      expect(a2.engine.stateHash(), rp.engine.stateHash());
+    });
+
+    test('a new file purged after the mirror is not uploaded and not listed '
+        '(SYNC-12.6-g)', () async {
+      final (_, fs) = await before();
+      await upload(a, 'late', 'Фото/стёрт.jpg', patternBytes(5500, 10));
+      final purged = hexOf(a.stat('Фото/стёрт.jpg')!.objectId!);
+      a.trash('Фото/стёрт.jpg');
+      await a.flush();
+      a.purge('Фото/стёрт.jpg');
+      await a.flush();
+      final (fresh, rp) = await switchTo(fs);
+      expect(await a.previewChannelMove(fresh), isEmpty);
+      final a2 = await moveA(fresh);
+      expect(events.whereType<ChannelMoved>().single.notMoved, isEmpty);
+      expect(await a2.runTransfers(), 0);
+      await rp.sync();
+      expect(rp.stat('Фото/стёрт.jpg', includeTrashed: true), isNull);
+      expect(
+        fresh.messages.where(
+          (m) => parsePartFileName(m.fileName)?.$1 == purged,
+        ),
+        isEmpty,
+      );
+    });
+
+    test('a move cut off after its transaction resumes on the next start: '
+        'the re-upload keeps the final state, the list is shown once '
+        '(SYNC-12.6-g, SYNC-12.6-e)', () async {
+      final (_, fs) = await before();
+      final data = patternBytes(5600, 11);
+      await upload(a, 'late', 'Фото/обрыв.jpg', data);
+      a.rename('Фото/обрыв.jpg', 'после обрыва.jpg');
+      a.trash('Фото/после обрыва.jpg');
+      await a.flush();
+      final (fresh, rp) = await switchTo(fs);
+      // A crash inside the transaction: nothing changes.
+      await expectLater(
+        relocate(
+          engine: a.engine,
+          channel: fresh,
+          sqlite: sqlite3,
+          channelRef: 2,
+          inTransaction: (_) => throw StateError('crash'),
+        ),
+        throwsStateError,
+      );
+      expect(a.engine.channelEpoch, 0);
+      // Moved, then killed before any upload ran (closing the profiles
+      // closes the client: the channel is opened again, as after a restart).
+      await moveA(fresh);
+      expect(events.whereType<ChannelMoved>(), hasLength(1));
+      expect(count(dbA, 'SELECT 1 FROM upload_queue'), 1);
+      final keys = await join(fresh);
+      await host.closeProfile('R');
+      await host.closeProfile('A');
+      final again = fresh.reopen();
+      events.clear();
+      final a3 = await open(
+        'A',
+        keys,
+        on: again,
+        db: dbA,
+        deviceId: devA,
+        channelRef: 2,
+      );
+      await a3.flush();
+      await pumpEventQueue();
+      expect(events.whereType<ChannelMoved>(), isEmpty, reason: 'shown once');
+      expect(await a3.runTransfers(), 1);
+      expect(a3.stat('Фото/обрыв.jpg', includeTrashed: true), isNull);
+      expect(await fetchTrashed(a3, 'Фото/после обрыва.jpg'), data);
+    });
 
     test('a channel without a newer epoch is not a new home: the preview '
         'refuses it and nothing changes', () async {
