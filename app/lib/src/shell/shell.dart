@@ -5,6 +5,7 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../account/account_state.dart';
 import '../core/core_providers.dart';
+import '../security/recovery_key_state.dart';
 import '../core/profile_opener.dart';
 import '../first_run/first_run_providers.dart';
 import '../lock/profile_lock.dart';
@@ -157,7 +158,22 @@ class AccountBannerArea extends ConsumerWidget {
         ],
       );
     }
-    if (notices.isEmpty) return child;
+    // The recovery key not saved or not checked (requirements 8.4): under
+    // the account banner, over everything else.
+    final rk = recoveryKeyBanner(context, ref);
+    final rkArea = rk == null
+        ? null
+        : Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 0), child: rk);
+    if (notices.isEmpty) {
+      return rkArea == null
+          ? child
+          : Column(
+              children: [
+                rkArea,
+                Expanded(child: child),
+              ],
+            );
+    }
     final MapEntry(key: profileId, value: n) = notices.entries.first;
     // Named when the device has several profiles (review of 3d).
     final profiles = ref.watch(profilesProvider).value;
@@ -179,6 +195,7 @@ class AccountBannerArea extends ConsumerWidget {
             onOpenLink: ref.read(linkOpenerProvider),
           ),
         ),
+        ?rkArea,
         Expanded(child: child),
       ],
     );

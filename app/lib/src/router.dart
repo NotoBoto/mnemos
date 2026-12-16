@@ -148,6 +148,11 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
                             page(s, const NewRecoveryKeyScreen()),
                       ),
                       GoRoute(
+                        path: 'verify-recovery-key',
+                        pageBuilder: (c, s) =>
+                            page(s, const VerifyRecoveryKeyScreen()),
+                      ),
+                      GoRoute(
                         path: 'rotate-key',
                         pageBuilder: (c, s) => page(s, const RotateKeyScreen()),
                       ),

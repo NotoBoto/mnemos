@@ -2629,4 +2629,100 @@ class MnemosL10nRu extends MnemosL10n {
   @override
   String get frSuggestedHint =>
       'Мы предложили фразу. Запишите её или введите свой пароль.';
+
+  @override
+  String get frModeTitle => 'Как настроить?';
+
+  @override
+  String get frModeText =>
+      'Всё, что пропустите сейчас, можно настроить потом в настройках.';
+
+  @override
+  String get frModeQuick => 'Быстрая настройка';
+
+  @override
+  String get frModeQuickText =>
+      'Рекомендуется. Пароль — и хранилище готово. Ключ восстановления сохраните позже, остальное — по умолчанию.';
+
+  @override
+  String get frModeDetailed => 'Подробная';
+
+  @override
+  String get frModeDetailedText =>
+      'Ключ восстановления сейчас, затем защита приложения, бэкап и зеркало.';
+
+  @override
+  String get frVerifyLater => 'Проверить позже';
+
+  @override
+  String get frSkipSetup => 'Пропустить всё, настроить потом';
+
+  @override
+  String get frDonePassword => 'Пароль хранилища';
+
+  @override
+  String get frDoneKeyUnsaved =>
+      'Ключ восстановления не сохранён — сохраните его на главном экране';
+
+  @override
+  String get frDoneKeyUnverified =>
+      'Ключ восстановления не проверен — проверьте в настройках';
+
+  @override
+  String get rkUnsavedBanner =>
+      'Ключ восстановления не сохранён. Если забудете пароль хранилища, без ключа восстановления данные не вернуть.';
+
+  @override
+  String rkUnsavedBannerNamed(String name) {
+    return '«$name»: ключ восстановления не сохранён. Если забудете пароль хранилища, без ключа восстановления данные не вернуть.';
+  }
+
+  @override
+  String get rkSave => 'Сохранить ключ';
+
+  @override
+  String get rkUnverifiedBanner =>
+      'Ключ восстановления не проверен. Убедитесь, что он записан без ошибок.';
+
+  @override
+  String rkUnverifiedBannerNamed(String name) {
+    return '«$name»: ключ восстановления не проверен. Убедитесь, что он записан без ошибок.';
+  }
+
+  @override
+  String get rkCheck => 'Проверить';
+
+  @override
+  String get secNewKeyUnsaved =>
+      'Ключ восстановления ещё не сохранён. Создадим его и покажем один раз: запишите, распечатайте или скопируйте.';
+
+  @override
+  String get secNewKeyShow => 'Создать и показать ключ';
+
+  @override
+  String get sVerifyRecoveryKey => 'Проверить ключ восстановления';
+
+  @override
+  String get dVerifyRecoveryKey =>
+      'Ввести 24 слова и убедиться, что ключ подходит';
+
+  @override
+  String get secVerifyText =>
+      'Введите все 24 слова ключа восстановления — через пробел или вставкой. Ключ сверяется с файлом ключей хранилища и нигде не сохраняется.';
+
+  @override
+  String get secVerifyCheck => 'Проверить';
+
+  @override
+  String get secVerifyOk => 'Ключ подходит. Храните его в надёжном месте.';
+
+  @override
+  String get secVerifyWrong =>
+      'Этот ключ не открывает хранилище. Проверьте слова или создайте новый ключ.';
+
+  @override
+  String get secVerifyNewKey => 'Создать новый ключ';
+
+  @override
+  String get secVerifyDone => 'Готово';
 }

@@ -16,6 +16,7 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../account/account_state.dart';
 import '../core/core_providers.dart';
+import '../core/profiles.dart';
 import '../first_run/first_run.dart' show minPasswordLength;
 import '../first_run/key_clipboard.dart';
 import '../lock/app_lock.dart' hide minPasswordLength;
@@ -23,6 +24,7 @@ import '../lock/lock_providers.dart';
 import '../lock/lock_screen.dart' show pauseText;
 import '../lock/secret_screen.dart';
 import 'key_changes.dart';
+import 'recovery_key_state.dart';
 
 /// The banner of an outcome that is not «done». [ofKeys]: the screen is
 /// not about the password, so «superseded» does not name it.
@@ -523,7 +525,11 @@ class _KeyShown extends ConsumerWidget {
             alignment: AlignmentDirectional.centerEnd,
             child: FilledButton(
               key: const ValueKey('sec-key-done'),
-              onPressed: onDone,
+              onPressed: () {
+                // Written down, not checked yet (requirements 8.4).
+                unawaited(markRecoveryKey(ref, RecoveryKeyState.unverified));
+                onDone();
+              },
               child: Text(l.frKeyWritten),
             ),
           ),
@@ -534,17 +540,28 @@ class _KeyShown extends ConsumerWidget {
 }
 
 /// «Создать новый ключ восстановления» (CRYPTO-4.4-c).
-class NewRecoveryKeyScreen extends StatefulWidget {
+/// Also «Сохранить ключ» while the key was never saved (quick setup,
+/// CRYPTO-4.2-e): the unseen key is replaced, nothing to confirm.
+class NewRecoveryKeyScreen extends ConsumerStatefulWidget {
   const NewRecoveryKeyScreen({super.key});
 
   @override
-  State<NewRecoveryKeyScreen> createState() => _NewRecoveryKeyScreenState();
+  ConsumerState<NewRecoveryKeyScreen> createState() =>
+      _NewRecoveryKeyScreenState();
 }
 
-class _NewRecoveryKeyScreenState extends State<NewRecoveryKeyScreen> {
+class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
   bool _busy = false;
   KeyChangeOutcome? _outcome;
   List<String>? _words;
+
+  /// The default profile's key was never saved (requirements 8.4).
+  bool _unsaved() {
+    final list = ref.watch(profilesProvider).value;
+    final id = list?.defaultId;
+    final r = id == null ? null : list!.byId(id);
+    return r?.recoveryKey == RecoveryKeyState.unsaved;
+  }
 
   /// «Старый ключ перестанет работать» before anything changes (8.5).
   Future<void> _confirm(BuildContext context, KeyChanges keys) async {
@@ -587,6 +604,10 @@ class _NewRecoveryKeyScreenState extends State<NewRecoveryKeyScreen> {
           : null;
       key.dispose();
       if (!mounted) return;
+      // The old key stops working: «не сохранён» until «Я записал».
+      if (words != null) {
+        unawaited(markRecoveryKey(ref, RecoveryKeyState.unsaved));
+      }
       setState(() {
         _busy = false;
         _outcome = outcome;
@@ -621,8 +642,9 @@ class _NewRecoveryKeyScreenState extends State<NewRecoveryKeyScreen> {
             ),
           ];
         }
+        final unsaved = _unsaved();
         return [
-          Text(l.secNewKeyText),
+          Text(unsaved ? l.secNewKeyUnsaved : l.secNewKeyText),
           if (banner != null && !_shownByPage(keys, _outcome)) ...[
             const SizedBox(height: 8),
             banner,
@@ -634,8 +656,11 @@ class _NewRecoveryKeyScreenState extends State<NewRecoveryKeyScreen> {
               key: const ValueKey('sec-new-key'),
               onPressed: _busy || keys.accountStatus != AccountStatus.ok
                   ? null
+                  // Never saved: no old key to lose, nothing to confirm.
+                  : unsaved
+                  ? () => _go(keys)
                   : () => _confirm(context, keys),
-              child: Text(l.secNewKeyCreate),
+              child: Text(unsaved ? l.secNewKeyShow : l.secNewKeyCreate),
             ),
           ),
         ];
@@ -678,6 +703,11 @@ class _RotateKeyScreenState extends ConsumerState<RotateKeyScreen> {
     final words = key?.toWords();
     key?.dispose();
     if (!mounted) return;
+    // A new main key comes with a new recovery key (CRYPTO-4.5): «не
+    // сохранён» until «Я записал».
+    if (words != null) {
+      unawaited(markRecoveryKey(ref, RecoveryKeyState.unsaved));
+    }
     setState(() {
       _busy = false;
       _outcome = o == KeyChangeOutcome.done ? null : o;
@@ -962,4 +992,161 @@ DateTime? oldCopiesUntil(RotationStatus s, DateTime now) {
   if (fromLast == null) return fromNow;
   if (fromNow == null) return fromLast;
   return fromLast.isAfter(fromNow) ? fromLast : fromNow;
+}
+
+/// «Проверить ключ восстановления» (requirements 8.4): the 24 words typed
+/// or pasted, checked by opening the MK through `wrap_rk` of the announced
+/// `keys.bin` (CRYPTO-4.2-c). Not counted like a wrong PIN: 256 bits are
+/// not guessed. The words are kept nowhere.
+class VerifyRecoveryKeyScreen extends ConsumerStatefulWidget {
+  const VerifyRecoveryKeyScreen({super.key});
+
+  @override
+  ConsumerState<VerifyRecoveryKeyScreen> createState() =>
+      _VerifyRecoveryKeyState();
+}
+
+class _VerifyRecoveryKeyState extends ConsumerState<VerifyRecoveryKeyScreen> {
+  final _field = TextEditingController();
+  bool _busy = false;
+  RecoveryWordsProblem? _problem;
+
+  /// null: not checked; true: fits; false: does not open the storage;
+  /// [_unavailable]: the key file could not be read.
+  bool? _fits;
+  bool _unavailable = false;
+
+  @override
+  void dispose() {
+    _field.clear();
+    _field.dispose();
+    super.dispose();
+  }
+
+  Future<void> _check(KeyChanges keys) async {
+    if (_busy) return;
+    final crypto = await ref.read(cryptoProvider.future);
+    final words = normalizeRecoveryWords(_field.text);
+    final p = checkRecoveryWords(crypto, words);
+    setState(() {
+      _problem = p;
+      _fits = null;
+      _unavailable = false;
+    });
+    if (p != null) return;
+    _field.clear();
+    setState(() => _busy = true);
+    bool? fits;
+    try {
+      fits = await keys
+          .checkRecoveryKey(words)
+          .timeout(const Duration(seconds: 30));
+    } on Object {
+      fits = null;
+    }
+    if (fits == true) await markRecoveryKey(ref, RecoveryKeyState.saved);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _fits = fits;
+      _unavailable = fits == null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    return _Page(
+      title: l.sVerifyRecoveryKey,
+      gated: false,
+      builder: (context, keys) {
+        final p = _problem;
+        if (_fits == true) {
+          return [
+            SeverityBanner(
+              key: const ValueKey('sec-verify-ok'),
+              severity: Severity.info,
+              text: l.secVerifyOk,
+            ),
+            const SizedBox(height: 16),
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: FilledButton(
+                key: const ValueKey('sec-verify-done'),
+                onPressed: () => context.pop(),
+                child: Text(l.secVerifyDone),
+              ),
+            ),
+          ];
+        }
+        return [
+          Text(l.secVerifyText),
+          const SizedBox(height: 16),
+          // The key typed in is always out of captures (8.5).
+          SecretScreen(
+            child: TextField(
+              key: const ValueKey('sec-verify-words'),
+              controller: _field,
+              enabled: !_busy,
+              enableSuggestions: false,
+              autocorrect: false,
+              keyboardType: TextInputType.visiblePassword,
+              minLines: 2,
+              maxLines: 4,
+              decoration: InputDecoration(
+                labelText: l.secGateKey,
+                border: const OutlineInputBorder(),
+              ),
+            ),
+          ),
+          if (p != null) ...[
+            const SizedBox(height: 12),
+            SeverityBanner(
+              key: const ValueKey('sec-verify-problem'),
+              severity: Severity.error,
+              text: switch (p) {
+                RecoveryWordCount(:final count) => l.frWordsCount(count),
+                RecoveryUnknownWord(:final number, :final word) =>
+                  l.frWordUnknown(number, word),
+                RecoveryChecksum() => l.frWordsChecksum,
+              },
+            ),
+          ],
+          if (_fits == false) ...[
+            const SizedBox(height: 12),
+            SeverityBanner(
+              key: const ValueKey('sec-verify-wrong'),
+              severity: Severity.error,
+              text: l.secVerifyWrong,
+              actions: [
+                TextButton(
+                  key: const ValueKey('sec-verify-new'),
+                  onPressed: () =>
+                      context.go('/more/settings/new-recovery-key'),
+                  child: Text(l.secVerifyNewKey),
+                ),
+              ],
+            ),
+          ],
+          if (_unavailable) ...[
+            const SizedBox(height: 12),
+            SeverityBanner(
+              key: const ValueKey('sec-verify-unavailable'),
+              severity: Severity.error,
+              text: l.secGateUnavailable,
+            ),
+          ],
+          const SizedBox(height: 16),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: FilledButton(
+              key: const ValueKey('sec-verify-check'),
+              onPressed: _busy ? null : () => _check(keys),
+              child: Text(_busy ? l.lkChecking : l.secVerifyCheck),
+            ),
+          ),
+        ];
+      },
+    );
+  }
 }

@@ -318,28 +318,44 @@ void main() {
     });
     await tester.pump();
     expect(find.text(l.frSignedIn), findsOneWidget);
-    // Nothing found in the account: a new storage at once.
+    // Nothing found in the account: a new storage at once, quick or
+    // detailed (8.4); the quick one first.
+    await waitFor(find.text(l.frModeTitle));
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey('fr-mode-quick'))).dy,
+      lessThan(
+        tester.getTopLeft(find.byKey(const ValueKey('fr-mode-detailed'))).dy,
+      ),
+    );
+    await tap(const ValueKey('fr-mode-detailed'));
     await waitFor(find.text(l.frPasswordTitle));
     expect(find.text(l.frPhaseStorage(1, 4)), findsOneWidget);
     expect(find.byKey(const ValueKey('fr-cancel')), findsOneWidget);
-    // Passwords are not kept out of captures; the key is (8.5).
-    expect(SecureWindow.instance.held, isFalse);
 
-    // A generated phrase of English words is there by default (plan 3b,
-    // requirements 4), shown, in both fields.
+    // Empty by default (owner's decision 17.12.2026, replaces the phrase
+    // of #49): hidden by dots, captures allowed, nothing to go on with.
     String text(String k) =>
         tester.widget<TextField>(find.byKey(ValueKey(k))).controller!.text;
     FilledButton next() =>
         tester.widget<FilledButton>(find.byKey(const ValueKey('fr-next')));
     await waitFor(find.byKey(const ValueKey('fr-pw')));
-    for (var i = 0; i < 100 && text('fr-pw').isEmpty; i++) {
+    for (var i = 0; i < 5; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 50)),
       );
       await tester.pump();
     }
-    await tester.pump();
-    expect(text('fr-pw'), isNotEmpty, reason: 'the phrase is filled in');
+    expect(text('fr-pw'), isEmpty);
+    expect(text('fr-pw2'), isEmpty);
+    expect(
+      tester.widget<TextField>(find.byKey(const ValueKey('fr-pw'))).obscureText,
+      isTrue,
+    );
+    expect(next().onPressed, isNull);
+    expect(SecureWindow.instance.held, isFalse);
+    expect(find.text(l.frSuggestedHint), findsNothing);
+    // «Предложить фразу»: a phrase of English words, shown, in both fields.
+    await tap(const ValueKey('fr-suggest'));
     final phrase = text('fr-pw');
     expect(phrase.split(' ').length, inInclusiveRange(5, 6));
     expect(RegExp(r'^[a-z ]+$').hasMatch(phrase), isTrue);
@@ -1153,6 +1169,8 @@ void main() {
 
     /// Password (the suggested phrase) → the key; returns its words.
     Future<List<String>> toKey(WidgetTester tester) async {
+      await waitFor(tester, find.text(l.frModeTitle));
+      await tapIt(tester, find.byKey(const ValueKey('fr-mode-detailed')));
       await waitFor(tester, find.text(l.frPasswordTitle));
       await tapIt(tester, find.byKey(const ValueKey('fr-suggest')));
       await tapIt(tester, find.byKey(const ValueKey('fr-next')));
@@ -1212,7 +1230,7 @@ void main() {
       expect(find.byKey(const ValueKey('fr-ch--500')), findsNothing);
 
       await tapIt(tester, inRow(-501, l.frFinish));
-      await waitFor(tester, find.text(l.frPasswordTitle));
+      await waitFor(tester, find.text(l.frModeTitle));
     });
 
     testWidgets('Telegram refuses a channel: the empty channels are listed; '
@@ -1281,6 +1299,60 @@ void main() {
       expect(use(-600).onPressed, isNotNull);
       expect(use(-601).onPressed, isNotNull);
       expect(use(-602).onPressed, isNull);
+    });
+
+    testWidgets('8.4 quick setup (the default, first): the password, then '
+        'the final screen; no key shown, «Настройка» skipped; the key is '
+        '«не сохранён» and the main screen says so', (tester) async {
+      final (:tg, :opener, :profiles) = await startWizard(tester);
+      await login(tester);
+      await waitFor(tester, find.text(l.frModeTitle));
+      expect(find.text(l.frModeQuickText), findsOneWidget);
+      await tapIt(tester, find.byKey(const ValueKey('fr-mode-quick')));
+      await waitFor(tester, find.text(l.frPasswordTitle));
+      expect(find.text(l.frPhaseStorage(1, 2)), findsOneWidget);
+      await tapIt(tester, find.byKey(const ValueKey('fr-suggest')));
+      // The storage is made at once: a spinner, no settling.
+      await tester.tap(find.byKey(const ValueKey('fr-next')));
+      await waitFor(tester, find.byKey(const ValueKey('fr-ready')));
+      expect(find.byType(RecoveryWordsGrid), findsNothing);
+      expect(find.byKey(const ValueKey('fr-done-key-unsaved')), findsOneWidget);
+      expect(find.text(l.frDoneKeys), findsNothing);
+      expect(find.text(l.frDonePassword), findsOneWidget);
+      expect(
+        profiles.list.profiles.single.recoveryKey,
+        RecoveryKeyState.unsaved,
+      );
+      expect(wizardStore.value('first_run_backup'), 'yes');
+      expect(wizardStore.value('first_run_mirror'), 'later');
+      expect(tg.closed, isTrue);
+      await tapIt(tester, find.byKey(const ValueKey('fr-open')));
+      await waitFor(tester, find.byKey(const ValueKey('rk-unsaved')));
+    });
+
+    testWidgets('8.4 detailed: «Проверить позже» creates the storage; '
+        '«Пропустить всё, настроить потом» goes to the final screen, which '
+        'says the key is not checked', (tester) async {
+      final (:tg, :opener, :profiles) = await startWizard(tester);
+      await login(tester);
+      await toKey(tester);
+      await tapIt(tester, find.byKey(const ValueKey('fr-next')));
+      await tester.ensureVisible(find.byKey(const ValueKey('fr-verify-later')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('fr-verify-later')));
+      await waitFor(tester, find.byKey(const ValueKey('fr-skip-setup')));
+      expect(
+        profiles.list.profiles.single.recoveryKey,
+        RecoveryKeyState.unverified,
+      );
+      await tapIt(tester, find.byKey(const ValueKey('fr-skip-setup')));
+      await waitFor(tester, find.byKey(const ValueKey('fr-ready')));
+      expect(
+        find.byKey(const ValueKey('fr-done-key-unverified')),
+        findsOneWidget,
+      );
+      expect(find.text(l.frDoneLater(l.frDoneLock)), findsOneWidget);
+      expect(tg.closed, isTrue);
     });
 
     testWidgets('account TTL: 365 days is not the longest, 730 is offered; '

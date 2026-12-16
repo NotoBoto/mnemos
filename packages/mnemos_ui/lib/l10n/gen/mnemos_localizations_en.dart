@@ -2616,4 +2616,100 @@ class MnemosL10nEn extends MnemosL10n {
   @override
   String get frSuggestedHint =>
       'We suggested a phrase. Write it down or type your own password.';
+
+  @override
+  String get frModeTitle => 'How to set up?';
+
+  @override
+  String get frModeText =>
+      'Anything you skip now can be set up later in the settings.';
+
+  @override
+  String get frModeQuick => 'Quick setup';
+
+  @override
+  String get frModeQuickText =>
+      'Recommended. A password, and the storage is ready. Save the recovery key later; everything else stays default.';
+
+  @override
+  String get frModeDetailed => 'Detailed';
+
+  @override
+  String get frModeDetailedText =>
+      'The recovery key now, then app protection, backup and mirror.';
+
+  @override
+  String get frVerifyLater => 'Check later';
+
+  @override
+  String get frSkipSetup => 'Skip all, set up later';
+
+  @override
+  String get frDonePassword => 'Storage password';
+
+  @override
+  String get frDoneKeyUnsaved =>
+      'The recovery key is not saved: save it from the main screen';
+
+  @override
+  String get frDoneKeyUnverified =>
+      'The recovery key is not checked: check it in the settings';
+
+  @override
+  String get rkUnsavedBanner =>
+      'The recovery key is not saved. If you forget the storage password, your data cannot be recovered without the recovery key.';
+
+  @override
+  String rkUnsavedBannerNamed(String name) {
+    return '«$name»: the recovery key is not saved. If you forget the storage password, your data cannot be recovered without the recovery key.';
+  }
+
+  @override
+  String get rkSave => 'Save the key';
+
+  @override
+  String get rkUnverifiedBanner =>
+      'The recovery key is not checked. Make sure it is written down without mistakes.';
+
+  @override
+  String rkUnverifiedBannerNamed(String name) {
+    return '«$name»: the recovery key is not checked. Make sure it is written down without mistakes.';
+  }
+
+  @override
+  String get rkCheck => 'Check';
+
+  @override
+  String get secNewKeyUnsaved =>
+      'The recovery key is not saved yet. It will be made and shown once: write it down, print it or copy it.';
+
+  @override
+  String get secNewKeyShow => 'Make and show the key';
+
+  @override
+  String get sVerifyRecoveryKey => 'Check the recovery key';
+
+  @override
+  String get dVerifyRecoveryKey =>
+      'Type the 24 words and make sure the key fits';
+
+  @override
+  String get secVerifyText =>
+      'Type all 24 words of the recovery key, separated by spaces, or paste them. The key is checked against the storage\'s key file and is not stored anywhere.';
+
+  @override
+  String get secVerifyCheck => 'Check';
+
+  @override
+  String get secVerifyOk => 'The key fits. Keep it in a safe place.';
+
+  @override
+  String get secVerifyWrong =>
+      'This key does not open the storage. Check the words or make a new key.';
+
+  @override
+  String get secVerifyNewKey => 'Make a new key';
+
+  @override
+  String get secVerifyDone => 'Done';
 }

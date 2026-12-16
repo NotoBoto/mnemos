@@ -16,6 +16,7 @@ import 'package:mnemos_tdlib/mnemos_tdlib.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../brand/brand.dart';
+import '../core/profiles.dart';
 import '../lock/secret_screen.dart';
 import '../providers.dart';
 import '../shell/destinations.dart';
@@ -124,31 +125,90 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
       ],
     ),
     FirstRunStage.signedIn => const _SignedIn(),
-    FirstRunStage.security => _Security(w),
+    FirstRunStage.security => _skippable(context, w, _Security(w)),
     FirstRunStage.storages => _Storages(w, onLeave: () => _toApp(context, ref)),
+    FirstRunStage.mode => _Mode(w),
     FirstRunStage.password => _Password(w),
     FirstRunStage.recoveryKey => SecretScreen(child: _RecoveryKey(w)),
     FirstRunStage.verifyKey => SecretScreen(child: _VerifyKey(w)),
     FirstRunStage.unlock => SecretScreen(child: _Unlock(w)),
     FirstRunStage.working || FirstRunStage.done => _Working(w),
-    FirstRunStage.protect => _Protect(w),
-    FirstRunStage.backup => _Question(
+    FirstRunStage.protect => _skippable(context, w, _Protect(w)),
+    FirstRunStage.backup => _skippable(
+      context,
       w,
-      setting: 'first_run_backup',
-      title: (l) => l.frBackupTitle,
-      text: (l) => l.frBackupText,
-      yes: (l) => l.frEnableBackup,
-      next: (on) => w.afterBackup(on: on),
+      _Question(
+        w,
+        setting: 'first_run_backup',
+        title: (l) => l.frBackupTitle,
+        text: (l) => l.frBackupText,
+        yes: (l) => l.frEnableBackup,
+        next: (on) => w.afterBackup(on: on),
+      ),
     ),
-    FirstRunStage.mirror => _Question(
+    FirstRunStage.mirror => _skippable(
+      context,
       w,
-      setting: 'first_run_mirror',
-      title: (l) => l.frMirrorTitle,
-      text: (l) => l.frMirrorText,
-      next: (on) => w.afterMirror(on: on),
+      _Question(
+        w,
+        setting: 'first_run_mirror',
+        title: (l) => l.frMirrorTitle,
+        text: (l) => l.frMirrorText,
+        next: (on) => w.afterMirror(on: on),
+      ),
     ),
     FirstRunStage.ready => _Ready(w),
   };
+}
+
+/// A step of «Настройка» with «Пропустить всё, настроить потом» under it
+/// (owner's decision 17.12.2026): the final screen at once.
+Widget _skippable(BuildContext context, FirstRun w, Widget step) => Column(
+  crossAxisAlignment: CrossAxisAlignment.stretch,
+  children: [
+    step,
+    const SizedBox(height: 16),
+    Center(
+      child: TextButton(
+        key: const ValueKey('fr-skip-setup'),
+        onPressed: w.busy ? null : w.finishLater,
+        child: Text(MnemosL10n.of(context).frSkipSetup),
+      ),
+    ),
+  ],
+);
+
+/// «Как настроить?» (requirements 8.4): quick (first, recommended) or
+/// detailed, as cards like the login methods. No mockup yet.
+class _Mode extends StatelessWidget {
+  const _Mode(this.w);
+  final FirstRun w;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _title(context, l.frModeTitle),
+        Text(l.frModeText),
+        _MethodCard(
+          key: const ValueKey('fr-mode-quick'),
+          icon: Icons.bolt_outlined,
+          title: l.frModeQuick,
+          text: l.frModeQuickText,
+          onTap: () => w.chooseMode(quick: true),
+        ),
+        _MethodCard(
+          key: const ValueKey('fr-mode-detailed'),
+          icon: Icons.tune,
+          title: l.frModeDetailed,
+          text: l.frModeDetailedText,
+          onTap: () => w.chooseMode(quick: false),
+        ),
+      ],
+    );
+  }
 }
 
 /// Title bar with «Назад» (leaving the wizard before the storage is ready
@@ -1465,9 +1525,8 @@ class _PasswordState extends ConsumerState<_Password> {
   final _b = TextEditingController();
   bool _show = false;
 
-  /// The phrase put in the fields (requirements 4: a generated phrase of
-  /// English words is offered by default; one's own password can replace
-  /// it).
+  /// The phrase put in the fields by «Предложить фразу» (requirements 4;
+  /// one's own password can replace it).
   String? _phrase;
 
   @override
@@ -1481,13 +1540,13 @@ class _PasswordState extends ConsumerState<_Password> {
       setState(() {});
     });
     _b.addListener(() => setState(() {}));
-    unawaited(_suggest(onlyIfEmpty: true));
+    // Empty by default (owner's decision 17.12.2026): the phrase only on
+    // «Предложить фразу».
   }
 
-  Future<void> _suggest({bool onlyIfEmpty = false}) async {
+  Future<void> _suggest() async {
     final crypto = await ref.read(firstRunCryptoProvider.future);
     if (!mounted) return;
-    if (onlyIfEmpty && (_a.text.isNotEmpty || _b.text.isNotEmpty)) return;
     final p = generatePassphrase(crypto.random);
     setState(() {
       _phrase = p;
@@ -1753,6 +1812,16 @@ class _VerifyKeyState extends State<_VerifyKey> {
         _next(
           l.frCreate,
           w.busy ? null : () => w.verifyAndCreate(_a.text, _b.text),
+        ),
+        // Optional (owner's decision 17.12.2026): the storage now, a
+        // reminder until the key is checked.
+        Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: TextButton(
+            key: const ValueKey('fr-verify-later'),
+            onPressed: w.busy ? null : w.verifyLater,
+            child: Text(l.frVerifyLater),
+          ),
         ),
       ],
     );
@@ -2200,7 +2269,20 @@ class _Ready extends ConsumerWidget {
         else if (w.backupOn == true)
           Text(l.frReadyBackup),
         const SizedBox(height: 8),
-        if (w.createdHere) row(l.frDoneKeys, done: true),
+        if (w.createdHere)
+          ...switch (w.keyState) {
+            RecoveryKeyState.saved => [row(l.frDoneKeys, done: true)],
+            // Not saved or not checked: said here, reminded on the main
+            // screen (requirements 8.4).
+            RecoveryKeyState.unsaved => [
+              row(l.frDonePassword, done: true),
+              _keyRow(s, l.frDoneKeyUnsaved, 'fr-done-key-unsaved'),
+            ],
+            RecoveryKeyState.unverified => [
+              row(l.frDonePassword, done: true),
+              _keyRow(s, l.frDoneKeyUnverified, 'fr-done-key-unverified'),
+            ],
+          },
         // Several storages (4d-2): each connected one, each put off with
         // a clock, like the mirror.
         if (w.connected.length + w.deferred.length + w.failed.length > 1) ...[
@@ -2228,6 +2310,13 @@ class _Ready extends ConsumerWidget {
     );
   }
 }
+
+Widget _keyRow(ColorScheme s, String text, String key) => ListTile(
+  key: ValueKey(key),
+  contentPadding: EdgeInsets.zero,
+  leading: Icon(Icons.warning_amber_rounded, color: s.error),
+  title: Text(text),
+);
 
 /// The list of countries with a search by name or code (8.4 mockup).
 class _CountrySheet extends StatefulWidget {

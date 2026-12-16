@@ -39,6 +39,8 @@ void main() {
   final finished = <(ProfileRecord, bool)>[];
   final current = <String>[];
 
+  final settings = <String, Object>{};
+
   FirstRun wizard({
     bool desktop = false,
     ProfileList existing = const ProfileList([]),
@@ -46,6 +48,8 @@ void main() {
     Future<void> Function(ProfileRecord r)? onFinish,
   }) => FirstRun(
     telegram: sessions ?? FakeSessions(tg),
+    askBackup: !desktop,
+    setSetting: (k, v) async => settings[k] = v,
     desktop: desktop,
     keys: keys,
     crypto: crypto,
@@ -70,6 +74,7 @@ void main() {
     tg = FakeSession(channels);
     finished.clear();
     current.clear();
+    settings.clear();
   });
   tearDown(() => support.delete(recursive: true));
 
@@ -79,8 +84,11 @@ void main() {
     expect(w.stage, FirstRunStage.login);
     await tg.submitPhone('+99966');
     await tg.submitCode('22222');
-    // «Вход выполнен», then nothing found: a new storage at once.
-    await pumpUntil(() => w.stage == FirstRunStage.password);
+    // «Вход выполнен», then nothing found: a new storage at once, the
+    // detailed setup here (the quick one has its own tests).
+    await pumpUntil(() => w.stage == FirstRunStage.mode);
+    w.chooseMode(quick: false);
+    expect(w.stage, FirstRunStage.password);
     return w;
   }
 
@@ -141,15 +149,21 @@ void main() {
       expect(w.stage, FirstRunStage.login);
       await tg.submitPhone('+99966');
       await tg.submitCode('22222');
-      await pumpUntil(() => w.stage == FirstRunStage.password);
-      // Nothing found: the password is the first step after the login.
+      await pumpUntil(() => w.stage == FirstRunStage.mode);
+      // Nothing found: «Как настроить?» is the first step after the login.
       expect(w.back(), WizardBack.confirmLeave);
+      w.chooseMode(quick: false);
+      // The password goes back to the choice.
+      expect(w.back(), WizardBack.stepped);
+      expect(w.stage, FirstRunStage.mode);
       await w.findStorages();
       w.createNew();
+      expect(w.stage, FirstRunStage.mode);
       expect(w.back(), WizardBack.stepped);
       expect(w.stage, FirstRunStage.storages);
       expect(w.back(), WizardBack.confirmLeave);
       w.createNew();
+      w.chooseMode(quick: false);
       await w.setPassword(pw('correct horse battery'));
       final first = w.recoveryWords;
       w.toVerify();
@@ -441,6 +455,106 @@ void main() {
     await first;
     await leaveSecurity(w);
     expect(finished, hasLength(1));
+  });
+
+  group('quick setup and «Проверить позже» (8.4, owner 17.12.2026)', () {
+    Future<FirstRun> toMode({bool desktop = false}) async {
+      final w = wizard(desktop: desktop);
+      await w.begin();
+      await tg.submitPhone('+99966');
+      await tg.submitCode('22222');
+      await pumpUntil(() => w.stage == FirstRunStage.mode);
+      return w;
+    }
+
+    test('CRYPTO-4.2-e: quick: the password, then the storage at once; the '
+        'key is never shown, «Настройка» skipped, its defaults written; the '
+        'profile says the key is not saved', () async {
+      final w = await toMode();
+      expect(w.quick, isTrue, reason: 'the default');
+      w.chooseMode(quick: true);
+      expect(w.place, (phase: WizardPhase.storage, step: 1, of: 2));
+      await w.setPassword(pw('correct horse battery'));
+      expect(w.stage, FirstRunStage.ready);
+      expect(() => w.recoveryWords, throwsA(anything), reason: 'wiped');
+      final r = finished.single.$1;
+      expect(r.recoveryKey, RecoveryKeyState.unsaved);
+      expect(finished.single.$2, isTrue);
+      // The storage is a normal one: keys.bin (with its wrap_rk) pinned.
+      expect(await channels[-200]!.pinnedMessages(), isNotEmpty);
+      expect(tg.closed, isTrue, reason: 'no account security step');
+      expect(tg.loggedOut, isFalse);
+      expect(settings, {
+        'first_run_backup': 'yes',
+        'first_run_mirror': 'later',
+      });
+      expect((w.backupOn, w.mirrorOn, w.lockOn), (true, false, false));
+      expect(w.keyState, RecoveryKeyState.unsaved);
+      expect(w.back(), WizardBack.ignored);
+    });
+
+    test('quick on a PC: no backup question to answer', () async {
+      final w = await toMode(desktop: true);
+      w.chooseMode(quick: true);
+      await w.setPassword(pw('correct horse battery'));
+      expect(w.stage, FirstRunStage.ready);
+      expect(settings, {'first_run_mirror': 'later'});
+      expect(w.backupOn, isNull);
+    });
+
+    test('detailed: «Проверить позже» creates the storage, the key stays '
+        '«не проверен»; the two words make it «сохранён»', () async {
+      final w = await toMode();
+      w.chooseMode(quick: false);
+      expect(w.place, (phase: WizardPhase.storage, step: 1, of: 4));
+      await w.setPassword(pw('correct horse battery'));
+      expect(w.stage, FirstRunStage.recoveryKey);
+      await w.verifyLater();
+      expect(w.stage, FirstRunStage.recoveryKey, reason: 'only from the check');
+      w.toVerify();
+      await w.verifyLater();
+      expect(w.stage, FirstRunStage.security);
+      expect(finished.single.$1.recoveryKey, RecoveryKeyState.unverified);
+      // «Пропустить всё, настроить потом»: the final screen at once.
+      await w.finishLater();
+      expect(w.stage, FirstRunStage.ready);
+      expect(tg.closed, isTrue);
+    });
+
+    test('the two words: «сохранён»', () async {
+      final w = await toMode();
+      w.chooseMode(quick: false);
+      await w.setPassword(pw('correct horse battery'));
+      final words = w.recoveryWords;
+      w.toVerify();
+      await w.verifyAndCreate(words[w.checkWords[0]], words[w.checkWords[1]]);
+      expect(finished.single.$1.recoveryKey, RecoveryKeyState.saved);
+    });
+  });
+
+  test('a profile keeps its recovery key state; an old or unknown one reads '
+      'as saved', () {
+    final r = ProfileRecord(
+      id: 'p-00000001',
+      name: 'Mnemos',
+      chatId: -1,
+      storageId: Uint8List(16),
+      deviceId: Uint8List(16),
+    );
+    expect(r.toJson().containsKey('recovery_key'), isFalse);
+    for (final st in RecoveryKeyState.values) {
+      final j = jsonDecode(jsonEncode(r.copyWith(recoveryKey: st).toJson()));
+      expect(ProfileRecord.fromJson(j)!.recoveryKey, st);
+    }
+    final odd = r.toJson()..['recovery_key'] = 'shown-twice';
+    expect(ProfileRecord.fromJson(odd)!.recoveryKey, RecoveryKeyState.saved);
+    expect(
+      r
+          .copyWith(recoveryKey: RecoveryKeyState.unsaved)
+          .copyWith(name: 'x')
+          .recoveryKey,
+      RecoveryKeyState.unsaved,
+    );
   });
 
   test('a password of 6 Cyrillic letters (12 bytes) is too short', () async {

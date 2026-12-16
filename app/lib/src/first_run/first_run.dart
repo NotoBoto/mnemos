@@ -26,6 +26,10 @@ enum FirstRunStage {
   /// «Вход выполнен»: a check mark for a moment, then on by itself.
   signedIn,
   storages,
+
+  /// «Как настроить?»: quick (default) or detailed, before a new storage
+  /// (requirements 8.4, owner's decision 17.12.2026).
+  mode,
   password,
   recoveryKey,
   verifyKey,
@@ -121,8 +125,13 @@ final class FirstRun extends ChangeNotifier {
     this.askBackup = true,
     this.desktop = false,
     this.signedInPause = const Duration(milliseconds: 1200),
+    this.setSetting,
     Random? random,
   }) : _random = random ?? Random.secure();
+
+  /// Writes a setting (the quick setup's answers); null in tests that do
+  /// not look.
+  final Future<void> Function(String key, Object value)? setSetting;
 
   /// How long «Вход выполнен» stays (designer: 1–1.5 s).
   final Duration signedInPause;
@@ -294,6 +303,14 @@ final class FirstRun extends ChangeNotifier {
   /// The storage was created here (not connected).
   bool createdHere = true;
 
+  /// «Быстрая настройка» (the default): the password, then the storage at
+  /// once; the key is saved later and «Настройка» is skipped (8.4).
+  bool quick = true;
+
+  /// The recovery key of the storage made here: saved after the two words,
+  /// unverified after «Проверить позже», unsaved after the quick setup.
+  RecoveryKeyState keyState = RecoveryKeyState.saved;
+
   /// What the «Настройка» steps chose, for the final screen.
   bool? backupOn;
   bool? mirrorOn;
@@ -308,15 +325,20 @@ final class FirstRun extends ChangeNotifier {
       FirstRunStage.extraLogin ||
       FirstRunStage.signedIn => (phase: WizardPhase.login, step: 0, of: 0),
       // The list comes before the choice: no step number yet (review).
-      FirstRunStage.storages => (phase: WizardPhase.storage, step: 0, of: 0),
-      FirstRunStage.password => (phase: WizardPhase.storage, step: 1, of: 4),
+      FirstRunStage.storages ||
+      FirstRunStage.mode => (phase: WizardPhase.storage, step: 0, of: 0),
+      FirstRunStage.password => (
+        phase: WizardPhase.storage,
+        step: 1,
+        of: quick ? 2 : 4,
+      ),
       FirstRunStage.recoveryKey => (phase: WizardPhase.storage, step: 2, of: 4),
       FirstRunStage.verifyKey => (phase: WizardPhase.storage, step: 3, of: 4),
       FirstRunStage.unlock => (phase: WizardPhase.storage, step: 2, of: 2),
       FirstRunStage.working => (
         phase: WizardPhase.storage,
-        step: createdHere ? 4 : 2,
-        of: createdHere ? 4 : 2,
+        step: createdHere && !quick ? 4 : 2,
+        of: createdHere && !quick ? 4 : 2,
       ),
       FirstRunStage.security => (
         phase: WizardPhase.setup,
@@ -529,10 +551,17 @@ final class FirstRun extends ChangeNotifier {
     });
   }
 
-  /// A new storage in a new channel.
+  /// A new storage in a new channel: «Как настроить?» first.
   void createNew() {
     target = null;
     createdHere = true;
+    _go(FirstRunStage.mode);
+  }
+
+  /// «Быстрая настройка» or «Подробная»: the password next.
+  void chooseMode({required bool quick}) {
+    if (stage != FirstRunStage.mode) return;
+    this.quick = quick;
     _go(FirstRunStage.password);
   }
 
@@ -545,9 +574,11 @@ final class FirstRun extends ChangeNotifier {
       return;
     }
     target = c;
-    // After «cannot create»: the key is already shown and checked.
+    createdHere = true;
+    // After «cannot create»: the key is already made (and shown, unless
+    // the setup is quick).
     if (_draft != null && restricted) return _create();
-    _go(FirstRunStage.password);
+    _go(FirstRunStage.mode);
   }
 
   /// An existing storage: the password or the recovery key next.
@@ -655,6 +686,12 @@ final class FirstRun extends ChangeNotifier {
       password.fillRange(0, password.length, 0);
       busy = false;
     }
+    if (quick) {
+      // Never shown: wiped with the draft once the storage is made
+      // (CRYPTO-4.2-e); the main screen asks to save a new one.
+      keyState = RecoveryKeyState.unsaved;
+      return _create();
+    }
     final a = _random.nextInt(24);
     var b = _random.nextInt(23);
     if (b >= a) b++;
@@ -675,6 +712,15 @@ final class FirstRun extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    keyState = RecoveryKeyState.saved;
+    await _create();
+  }
+
+  /// «Проверить позже» (owner's decision 17.12.2026): the storage now, the
+  /// key stays «не проверен» until checked from the settings.
+  Future<void> verifyLater() async {
+    if (busy || stage != FirstRunStage.verifyKey) return;
+    keyState = RecoveryKeyState.unverified;
     await _create();
   }
 
@@ -748,11 +794,30 @@ final class FirstRun extends ChangeNotifier {
     if (ok && _queue.isNotEmpty) return _nextStorage();
     deferred.addAll(_queue);
     _queue = [];
+    // Quick setup: «Настройка» is skipped, its defaults written (8.4).
+    if (ok && createdHere && quick) return _quickDefaults();
     _go(FirstRunStage.security);
     if (!ok) {
       problem = FirstRunProblem.other;
       notifyListeners();
     }
+  }
+
+  /// The quick setup's «Настройка»: photo backup yes on a phone (by its
+  /// defaults, Wi-Fi and charging), the mirror later, no app lock; then
+  /// the final screen.
+  Future<void> _quickDefaults() async {
+    final set = setSetting;
+    try {
+      if (askBackup) await set?.call('first_run_backup', 'yes');
+      await set?.call('first_run_mirror', 'later');
+    } on Object {
+      // The questions stay «ask»: the settings ask them later.
+    }
+    backupOn = askBackup ? true : null;
+    mirrorOn = false;
+    lockOn = false;
+    await _leaveSecurity(FirstRunStage.ready);
   }
 
   /// The name of the storage being written (its channel's title).
@@ -1050,6 +1115,8 @@ final class FirstRun extends ChangeNotifier {
         deviceId: crypto.randomBytes(16),
         userId: session.userId,
         testDc: session.testDc,
+        // A connected storage's key was saved when it was made.
+        recoveryKey: createdHere ? keyState : RecoveryKeyState.saved,
       );
       await finish(record, s, newStorage: createdHere);
     } on Object {
@@ -1145,10 +1212,12 @@ final class FirstRun extends ChangeNotifier {
         queueTotal = 0;
         deferred.clear();
         _go(FirstRunStage.storages);
-      case FirstRunStage.password:
-        // Nothing found: the password was the first step after the login.
+      case FirstRunStage.mode:
+        // Nothing found: the choice was the first step after the login.
         if (_listSkipped) return WizardBack.confirmLeave;
         _go(FirstRunStage.storages);
+      case FirstRunStage.password:
+        _go(FirstRunStage.mode);
       case FirstRunStage.recoveryKey:
         // The key was shown once: going back means a new one.
         _dropDraft();

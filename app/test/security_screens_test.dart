@@ -133,6 +133,8 @@ void main() {
 
   late MnemosL10n l;
   late _Clip clip;
+  late MemoryProfilesFile profilesFile;
+  RecoveryKeyState stored() => profilesFile.list.profiles.single.recoveryKey;
 
   Future<void> settle(WidgetTester tester) async {
     for (var i = 0; i < 5; i++) {
@@ -179,13 +181,18 @@ void main() {
     String path, {
     Size size = const Size(420, 2400),
     bool pass = true,
+    RecoveryKeyState keyState = RecoveryKeyState.saved,
   }) async {
     clip = _Clip();
     l = await MnemosL10n.delegate.load(const Locale('ru'));
     await pumpApp(
       tester,
       size: size,
-      profiles: MemoryProfilesFile(ProfileList([record], defaultId: record.id)),
+      profiles: profilesFile = MemoryProfilesFile(
+        ProfileList([
+          record.copyWith(recoveryKey: keyState),
+        ], defaultId: record.id),
+      ),
       overrides: [
         cryptoProvider.overrideWith((ref) async => crypto),
         keyChangesProvider.overrideWithValue(keys),
@@ -201,6 +208,93 @@ void main() {
       await passGate(tester);
     }
   }
+
+  testWidgets('CRYPTO-4.2-e: a key never saved: the banner stays, with no '
+      '«Позже»; «Сохранить ключ» makes and shows a new one without the «old '
+      'key» warning; «Я записал» leaves it «не проверен», a banner with '
+      '«Позже»', (tester) async {
+    final keys = FakeKeys();
+    await open(
+      tester,
+      keys,
+      '/more/settings/security',
+      keyState: RecoveryKeyState.unsaved,
+    );
+    expect(find.byKey(const ValueKey('rk-unsaved')), findsOneWidget);
+    expect(find.text(l.rkUnsavedBanner), findsOneWidget);
+    expect(find.byKey(const ValueKey('rk-later')), findsNothing);
+    await tap(tester, 'rk-save');
+    // The storage password first, as before any key change (8.5).
+    expect(find.byKey(const ValueKey('sec-current')), findsOneWidget);
+    await passGate(tester);
+    expect(find.text(l.secNewKeyUnsaved), findsOneWidget);
+    await tap(tester, 'sec-new-key');
+    expect(find.text(l.secNewKeyConfirm), findsNothing);
+    expect(keys.newKeys, 1);
+    expect(find.byType(RecoveryWordsGrid), findsOneWidget);
+    expect(stored(), RecoveryKeyState.unsaved);
+    await tap(tester, 'sec-key-done');
+    expect(stored(), RecoveryKeyState.unverified);
+    expect(find.byKey(const ValueKey('rk-unsaved')), findsNothing);
+    expect(find.byKey(const ValueKey('rk-unverified')), findsOneWidget);
+    await tap(tester, 'rk-later');
+    expect(find.byKey(const ValueKey('rk-unverified')), findsNothing);
+    expect(stored(), RecoveryKeyState.unverified, reason: 'only hidden');
+  });
+
+  testWidgets('a new key over a saved one: the warning, then «не сохранён» '
+      'while shown', (tester) async {
+    final keys = FakeKeys();
+    await open(tester, keys, '/more/settings/new-recovery-key');
+    expect(find.byKey(const ValueKey('rk-unsaved')), findsNothing);
+    await tap(tester, 'sec-new-key');
+    await tap(tester, 'sec-new-key-confirm');
+    expect(stored(), RecoveryKeyState.unsaved);
+    expect(find.byKey(const ValueKey('rk-unsaved')), findsOneWidget);
+  });
+
+  testWidgets('«Проверить ключ восстановления»: no password asked; the '
+      'words are checked first, then against the storage; a fit makes it '
+      '«сохранён»', (tester) async {
+    final key = RecoveryKey.generate(crypto);
+    final keys = FakeKeys()..recoveryWords = key.toWords();
+    key.dispose();
+    await open(
+      tester,
+      keys,
+      '/more/settings/security',
+      keyState: RecoveryKeyState.unverified,
+    );
+    final tile = find.byKey(const ValueKey('setting-verify_recovery_key'));
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
+    await tester.tap(tile);
+    await settle(tester);
+    expect(find.byKey(const ValueKey('sec-current')), findsNothing);
+    expect(find.byType(SecretScreen), findsOneWidget);
+    Future<void> check(String text) async {
+      await tester.enterText(
+        find.byKey(const ValueKey('sec-verify-words')),
+        text,
+      );
+      await tap(tester, 'sec-verify-check');
+    }
+
+    await check('abandon ability');
+    expect(find.text(l.frWordsCount(2)), findsOneWidget);
+    expect(keys.checked, isEmpty, reason: 'not 24 words: not tried');
+    final other = RecoveryKey.generate(crypto);
+    await check(other.toWords().join(' '));
+    other.dispose();
+    expect(find.byKey(const ValueKey('sec-verify-wrong')), findsOneWidget);
+    expect(stored(), RecoveryKeyState.unverified);
+    // A paste from the printed page: numbers and dots go.
+    final w = keys.recoveryWords;
+    await check([for (var i = 0; i < 24; i++) '${i + 1}. ${w[i]}'].join('\n'));
+    expect(find.byKey(const ValueKey('sec-verify-ok')), findsOneWidget);
+    expect(stored(), RecoveryKeyState.saved);
+    expect(find.byKey(const ValueKey('rk-unverified')), findsNothing);
+  });
 
   testWidgets('the settings open the three screens', (tester) async {
     final keys = FakeKeys();

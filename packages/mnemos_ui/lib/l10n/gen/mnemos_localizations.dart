@@ -4702,6 +4702,168 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Мы предложили фразу. Запишите её или введите свой пароль.'**
   String get frSuggestedHint;
+
+  /// No description provided for @frModeTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Как настроить?'**
+  String get frModeTitle;
+
+  /// No description provided for @frModeText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Всё, что пропустите сейчас, можно настроить потом в настройках.'**
+  String get frModeText;
+
+  /// No description provided for @frModeQuick.
+  ///
+  /// In ru, this message translates to:
+  /// **'Быстрая настройка'**
+  String get frModeQuick;
+
+  /// No description provided for @frModeQuickText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Рекомендуется. Пароль — и хранилище готово. Ключ восстановления сохраните позже, остальное — по умолчанию.'**
+  String get frModeQuickText;
+
+  /// No description provided for @frModeDetailed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Подробная'**
+  String get frModeDetailed;
+
+  /// No description provided for @frModeDetailedText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ восстановления сейчас, затем защита приложения, бэкап и зеркало.'**
+  String get frModeDetailedText;
+
+  /// No description provided for @frVerifyLater.
+  ///
+  /// In ru, this message translates to:
+  /// **'Проверить позже'**
+  String get frVerifyLater;
+
+  /// No description provided for @frSkipSetup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пропустить всё, настроить потом'**
+  String get frSkipSetup;
+
+  /// No description provided for @frDonePassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль хранилища'**
+  String get frDonePassword;
+
+  /// No description provided for @frDoneKeyUnsaved.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ восстановления не сохранён — сохраните его на главном экране'**
+  String get frDoneKeyUnsaved;
+
+  /// No description provided for @frDoneKeyUnverified.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ восстановления не проверен — проверьте в настройках'**
+  String get frDoneKeyUnverified;
+
+  /// No description provided for @rkUnsavedBanner.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ восстановления не сохранён. Если забудете пароль хранилища, без ключа восстановления данные не вернуть.'**
+  String get rkUnsavedBanner;
+
+  /// No description provided for @rkUnsavedBannerNamed.
+  ///
+  /// In ru, this message translates to:
+  /// **'«{name}»: ключ восстановления не сохранён. Если забудете пароль хранилища, без ключа восстановления данные не вернуть.'**
+  String rkUnsavedBannerNamed(String name);
+
+  /// No description provided for @rkSave.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сохранить ключ'**
+  String get rkSave;
+
+  /// No description provided for @rkUnverifiedBanner.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ восстановления не проверен. Убедитесь, что он записан без ошибок.'**
+  String get rkUnverifiedBanner;
+
+  /// No description provided for @rkUnverifiedBannerNamed.
+  ///
+  /// In ru, this message translates to:
+  /// **'«{name}»: ключ восстановления не проверен. Убедитесь, что он записан без ошибок.'**
+  String rkUnverifiedBannerNamed(String name);
+
+  /// No description provided for @rkCheck.
+  ///
+  /// In ru, this message translates to:
+  /// **'Проверить'**
+  String get rkCheck;
+
+  /// No description provided for @secNewKeyUnsaved.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ восстановления ещё не сохранён. Создадим его и покажем один раз: запишите, распечатайте или скопируйте.'**
+  String get secNewKeyUnsaved;
+
+  /// No description provided for @secNewKeyShow.
+  ///
+  /// In ru, this message translates to:
+  /// **'Создать и показать ключ'**
+  String get secNewKeyShow;
+
+  /// No description provided for @sVerifyRecoveryKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Проверить ключ восстановления'**
+  String get sVerifyRecoveryKey;
+
+  /// No description provided for @dVerifyRecoveryKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ввести 24 слова и убедиться, что ключ подходит'**
+  String get dVerifyRecoveryKey;
+
+  /// No description provided for @secVerifyText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Введите все 24 слова ключа восстановления — через пробел или вставкой. Ключ сверяется с файлом ключей хранилища и нигде не сохраняется.'**
+  String get secVerifyText;
+
+  /// No description provided for @secVerifyCheck.
+  ///
+  /// In ru, this message translates to:
+  /// **'Проверить'**
+  String get secVerifyCheck;
+
+  /// No description provided for @secVerifyOk.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ подходит. Храните его в надёжном месте.'**
+  String get secVerifyOk;
+
+  /// No description provided for @secVerifyWrong.
+  ///
+  /// In ru, this message translates to:
+  /// **'Этот ключ не открывает хранилище. Проверьте слова или создайте новый ключ.'**
+  String get secVerifyWrong;
+
+  /// No description provided for @secVerifyNewKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Создать новый ключ'**
+  String get secVerifyNewKey;
+
+  /// No description provided for @secVerifyDone.
+  ///
+  /// In ru, this message translates to:
+  /// **'Готово'**
+  String get secVerifyDone;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {
