@@ -1,6 +1,8 @@
 package io.github.notoboto.mnemos
 
+import android.content.pm.ApplicationInfo
 import android.os.Build
+import android.util.Log
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
@@ -39,6 +41,13 @@ class BiometricLock(private val activity: FragmentActivity) :
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
     }
 
+    /** Debug builds only; codes and class names, never a value. */
+    private fun log(line: String) {
+        if (activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            Log.i("mnemos.bio", line)
+        }
+    }
+
     /** One prompt at a time: a second call while one is shown is refused. */
     private var busy = false
 
@@ -71,7 +80,9 @@ class BiometricLock(private val activity: FragmentActivity) :
 
     private fun forget() {
         try {
-            keyStore().deleteEntry(ALIAS)
+            val store = keyStore()
+            store.deleteEntry(ALIAS)
+            log("forget: key left=${store.containsAlias(ALIAS)}")
         } catch (_: Exception) {
         }
     }
@@ -202,6 +213,7 @@ class BiometricLock(private val activity: FragmentActivity) :
                         if (out is ByteArray) out.fill(0)
                     }
                 } catch (e: Exception) {
+                    log("after the prompt: ${e.javaClass.simpleName}")
                     answer { result.error("failed", e.javaClass.simpleName, null) }
                 }
             }
@@ -218,6 +230,7 @@ class BiometricLock(private val activity: FragmentActivity) :
                     BiometricPrompt.ERROR_HW_UNAVAILABLE -> "unavailable"
                     else -> "failed"
                 }
+                log("prompt error $code -> $kind")
                 answer { result.error(kind, code.toString(), null) }
             }
             // onAuthenticationFailed: a finger not recognised; the prompt

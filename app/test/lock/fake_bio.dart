@@ -42,7 +42,11 @@ final class FakeBio implements BiometricBackend {
     );
     final f = _answer();
     if (f != null) throw f;
-    return (iv: Uint8List(12), ct: _xor(secret, k));
+    // Read-only, as bytes from the platform channel are.
+    return (
+      iv: Uint8List(12).asUnmodifiableView(),
+      ct: _xor(secret, k).asUnmodifiableView(),
+    );
   }
 
   @override
@@ -52,7 +56,9 @@ final class FakeBio implements BiometricBackend {
     await hold?.future;
     final f = _answer();
     if (f != null) throw f;
-    return _xor(ct, k);
+    // Read-only, as bytes from the platform channel are (the phone run of
+    // 16.12.2026 failed on zeroing them).
+    return _xor(ct, k).asUnmodifiableView();
   }
 
   @override

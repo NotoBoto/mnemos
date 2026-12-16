@@ -111,7 +111,7 @@ final class ChannelBiometric implements BiometricBackend {
       if (iv is! Uint8List || ct is! Uint8List) {
         throw const BioFailure(BioFailureKind.failed);
       }
-      return (iv: iv, ct: ct);
+      return (iv: Uint8List.fromList(iv), ct: Uint8List.fromList(ct));
     } on PlatformException catch (e) {
       throw _failure(e);
     }
@@ -127,7 +127,9 @@ final class ChannelBiometric implements BiometricBackend {
         'cancel': texts.cancel,
       });
       if (r == null) throw const BioFailure(BioFailureKind.failed);
-      return r;
+      // Bytes from the channel are read-only: a copy, so that the lock can
+      // zero it (found on the phone 16.12.2026: UnsupportedError).
+      return Uint8List.fromList(r);
     } on PlatformException catch (e) {
       throw _failure(e);
     }

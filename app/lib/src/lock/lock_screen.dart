@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -397,6 +398,7 @@ class _LockScreenState extends ConsumerState<LockScreen> {
     try {
       await lock.unlockByBio((title: l.lkBioPrompt, cancel: l.lkBioUsePin));
     } on BioFailure catch (e) {
+      if (kDebugMode) debugPrint('mnemos.bio: ${e.kind.name}');
       if (!mounted) return;
       // Nothing was shown: the next return to the app asks again.
       if (e.kind == BioFailureKind.notNow) {
@@ -412,7 +414,9 @@ class _LockScreenState extends ConsumerState<LockScreen> {
         };
       });
       _focus.requestFocus();
-    } on Object {
+    } on Object catch (e) {
+      // The type only: never a value.
+      if (kDebugMode) debugPrint('mnemos.bio: ${e.runtimeType}');
       if (mounted) setState(() => _error = l.lkBioFailed);
     }
   }

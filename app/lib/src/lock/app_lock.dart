@@ -349,7 +349,9 @@ final class AppLock extends ChangeNotifier {
     _bioPending = true;
     notifyListeners();
     try {
-      secret = await b.open(iv, ct, texts);
+      // A copy: bytes from a platform channel are read-only and could not
+      // be zeroed (found on the phone 16.12.2026).
+      secret = Uint8List.fromList(await b.open(iv, ct, texts));
     } on BioFailure catch (e) {
       if (e.kind == BioFailureKind.invalidated) await disableBio();
       rethrow;
