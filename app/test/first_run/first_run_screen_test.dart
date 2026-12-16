@@ -3,8 +3,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -103,15 +103,24 @@ class _FakePrinter implements KeyPrinter {
 }
 
 /// The app with no profile and a build that can log in.
-Future<Wizard> startWizard(WidgetTester tester) async {
+/// The settings of the last [startWizard].
+late SettingsStore wizardStore;
+
+Future<Wizard> startWizard(
+  WidgetTester tester, {
+  Size size = phone,
+  UiPlatform platform = UiPlatform.android,
+}) async {
   final support = Directory.systemTemp.createTempSync('mnemos_fr_ui');
   addTearDown(() => support.deleteSync(recursive: true));
   final channels = <int, InMemoryChannelBackend>{};
   final tg = FakeSession(channels);
   final opener = FakeOpener(channels);
   final profiles = MemoryProfilesFile();
-  await pumpApp(
+  wizardStore = await pumpApp(
     tester,
+    size: size,
+    platform: platform,
     profiles: profiles,
     overrides: [
       telegramBuildProvider.overrideWithValue(
@@ -177,11 +186,14 @@ void main() {
       expect(f, findsOneWidget);
     }
 
-    // «Как это устроено и чем рискую»: a bottom sheet.
+    // «использует Telegram API» on the screen itself (8.4).
+    expect(find.text(l.frUsesApi), findsOneWidget);
+    // «Как это устроено и чем рискую»: a bottom sheet with the risks.
     await tester.tap(find.byKey(const ValueKey('fr-how')));
     await tester.pumpAndSettle();
     expect(find.byType(BottomSheet), findsOneWidget);
     expect(find.text(l.frTrustChannel), findsOneWidget);
+    expect(find.text(l.frWelcomeRisks), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('help-close')));
     await tester.pumpAndSettle();
 
@@ -319,6 +331,9 @@ void main() {
     expect(find.text(l.frBackupTitle), findsOneWidget);
     await tap(const ValueKey('fr-yes'));
     await tap(const ValueKey('fr-later'));
+    // The answers are kept (stage 5 and stage 7 ask the ones who agreed).
+    expect(wizardStore.value('first_run_backup'), 'yes');
+    expect(wizardStore.value('first_run_mirror'), 'later');
     // The final screen: what is done and what is left.
     expect(find.text(l.frReadyTitle), findsOneWidget);
     expect(find.text(l.frReadyBackup), findsOneWidget);
@@ -873,6 +888,221 @@ void main() {
       await tester.pump();
     }
     expect(opener.calls, 2);
+  });
+
+  group('3b checklist: parts with no test before (STAGE_03 «Сверка»)', () {
+    late MnemosL10n l;
+
+    Future<void> tapIt(WidgetTester tester, Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(f);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> waitFor(WidgetTester tester, Finder f) async {
+      for (var i = 0; i < 100 && f.evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(f, findsWidgets);
+    }
+
+    /// Welcome → phone → code; the search runs after it.
+    Future<void> login(WidgetTester tester) async {
+      l = await MnemosL10n.delegate.load(const Locale('ru'));
+      await tapIt(tester, find.byKey(const ValueKey('fr-next')));
+      await tapIt(tester, find.byKey(const ValueKey('fr-method-phone')));
+      await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
+      await tester.pump();
+      await tapIt(tester, find.byKey(const ValueKey('fr-next')));
+      await tester.runAsync(() async {
+        await tester.enterText(find.byKey(const ValueKey('fr-field')), '22222');
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+    }
+
+    /// Password (the suggested phrase) → the key; returns its words.
+    Future<List<String>> toKey(WidgetTester tester) async {
+      await waitFor(tester, find.text(l.frPasswordTitle));
+      await tapIt(tester, find.byKey(const ValueKey('fr-suggest')));
+      await tapIt(tester, find.byKey(const ValueKey('fr-next')));
+      expect(find.text(l.frKeyTitle), findsOneWidget);
+      return tester
+          .widget<RecoveryWordsGrid>(find.byType(RecoveryWordsGrid))
+          .words;
+    }
+
+    testWidgets('an unfinished channel: «Удалить» asks first and deletes '
+        'only the own one; «Достроить» goes on to the password', (
+      tester,
+    ) async {
+      final (:tg, :opener, :profiles) = await startWizard(tester);
+      tg.found = [
+        const FoundChannel(
+          chatId: -500,
+          title: 'Mnemos (mine)',
+          kind: StorageChannelKind.unfinished,
+          isOwner: true,
+          check: ChannelCheck(),
+        ),
+        const FoundChannel(
+          chatId: -501,
+          title: 'Mnemos (shared)',
+          kind: StorageChannelKind.unfinished,
+          isOwner: false,
+          check: ChannelCheck(isOwner: false),
+        ),
+      ];
+      await login(tester);
+      await waitFor(tester, find.byKey(const ValueKey('fr-ch--500')));
+      expect(find.text(l.frStorageUnfinished), findsNWidgets(2));
+      Finder inRow(int id, String text) => find.descendant(
+        of: find.byKey(ValueKey('fr-ch-$id')),
+        matching: find.text(text),
+      );
+      // Not the owner: nothing to delete (INVARIANTS #38).
+      expect(inRow(-501, l.frDelete), findsNothing);
+      expect(inRow(-501, l.frFinish), findsOneWidget);
+
+      await tapIt(tester, inRow(-500, l.frDelete));
+      expect(find.text(l.frDeleteText('Mnemos (mine)')), findsOneWidget);
+      await tapIt(tester, find.text(l.frStay));
+      expect(tg.deleted, isEmpty, reason: '«Остаться» deletes nothing');
+      await tapIt(tester, inRow(-500, l.frDelete));
+      await tapIt(
+        tester,
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text(l.frDelete),
+        ),
+      );
+      expect(tg.deleted, [-500]);
+
+      await tapIt(tester, inRow(-501, l.frFinish));
+      await waitFor(tester, find.text(l.frPasswordTitle));
+    });
+
+    testWidgets('Telegram refuses a channel: the empty channels are listed; '
+        'one of another owner warns that the owner can delete it; an unfit '
+        'one cannot be used', (tester) async {
+      final (:tg, :opener, :profiles) = await startWizard(tester);
+      tg.restricted = true;
+      await login(tester);
+      final words = await toKey(tester);
+      await tapIt(tester, find.byKey(const ValueKey('fr-next')));
+      String wordFor(Key k) {
+        final label = tester
+            .widget<TextField>(find.byKey(k))
+            .decoration!
+            .labelText!;
+        return words[int.parse(RegExp(r'\d+').firstMatch(label)![0]!) - 1];
+      }
+
+      tg.found = [
+        const FoundChannel(
+          chatId: -600,
+          title: 'mine',
+          kind: StorageChannelKind.other,
+          isOwner: true,
+          check: ChannelCheck(),
+        ),
+        const FoundChannel(
+          chatId: -601,
+          title: 'a friend\'s',
+          kind: StorageChannelKind.other,
+          isOwner: false,
+          check: ChannelCheck(isOwner: false),
+        ),
+        const FoundChannel(
+          chatId: -602,
+          title: 'auto-delete',
+          kind: StorageChannelKind.other,
+          isOwner: true,
+          check: ChannelCheck(autoDeleteSeconds: 86400),
+        ),
+      ];
+      await tester.enterText(
+        find.byKey(const ValueKey('fr-w1')),
+        wordFor(const ValueKey('fr-w1')),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('fr-w2')),
+        wordFor(const ValueKey('fr-w2')),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('fr-next')));
+      await waitFor(tester, find.text(l.frRestrictedText));
+      Finder inRow(int id, String text) => find.descendant(
+        of: find.byKey(ValueKey('fr-ch-$id')),
+        matching: find.text(text),
+      );
+      expect(inRow(-600, l.frChannelEmpty), findsOneWidget);
+      expect(inRow(-601, l.frNotOwner), findsOneWidget);
+      expect(inRow(-602, l.frChannelUnfit), findsOneWidget);
+      FilledButton use(int id) => tester.widget<FilledButton>(
+        find.descendant(
+          of: find.byKey(ValueKey('fr-ch-$id')),
+          matching: find.byType(FilledButton),
+        ),
+      );
+      expect(use(-600).onPressed, isNotNull);
+      expect(use(-601).onPressed, isNotNull);
+      expect(use(-602).onPressed, isNull);
+    });
+
+    testWidgets('PC: «Сохранить в файл» writes the numbered words where the '
+        'user chose; a failed write says so', (tester) async {
+      final dir = Directory.systemTemp.createTempSync('mnemos_key_save');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      var target = '${dir.path}${Platform.pathSeparator}key.txt';
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/file_selector'),
+        (call) async => call.method == 'getSavePath' ? target : null,
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/file_selector'),
+          null,
+        ),
+      );
+      await startWizard(tester, size: desktop, platform: UiPlatform.windows);
+      await login(tester);
+      final words = await toKey(tester);
+      await tapIt(tester, find.byKey(const ValueKey('fr-key-save')));
+      for (var i = 0; i < 40 && !File(target).existsSync(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+      }
+      final lines = File(target).readAsLinesSync();
+      expect(lines.first, l.frKeyFileHeader);
+      for (var i = 0; i < 24; i++) {
+        expect(lines, contains('${i + 1}. ${words[i]}'));
+      }
+      expect(find.text(l.frKeyFileWarning), findsOneWidget);
+
+      // A folder that does not exist: the write fails, the user is told.
+      target =
+          '${dir.path}${Platform.pathSeparator}no${Platform.pathSeparator}key.txt';
+      await tapIt(tester, find.byKey(const ValueKey('fr-key-save')));
+      for (
+        var i = 0;
+        i < 40 && find.text(l.frKeySaveFailed).evaluate().isEmpty;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump();
+      }
+      expect(find.text(l.frKeySaveFailed), findsOneWidget);
+    });
   });
 }
 
