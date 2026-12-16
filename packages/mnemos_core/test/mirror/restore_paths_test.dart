@@ -1425,7 +1425,7 @@ void main() {
       await a.flush();
       expect(await b.runTransfers(), 1);
       await b.sync();
-      final lostPath = '$lostFolderName/отчёт.txt';
+      var lostPath = '$lostFolderName/отчёт.txt';
       final lost = b.stat(lostPath)!;
       expect(b.stat('Документы/отчёт.txt', includeTrashed: true), isNull);
       expect(
@@ -1433,6 +1433,13 @@ void main() {
         hexOf(derivedNodeId(crypto, 'lost', original, lost.objectId!)),
         reason: 'apply made it by SYNC-5.2-n',
       );
+      // B renames and stars it there: folded into the re-upload.
+      b.rename(lostPath, 'найденный.txt');
+      await b.flush();
+      lostPath = '$lostFolderName/найденный.txt';
+      await queueOps(b, [
+        KnownOp('node.set', {'node_id': lost.nodeId, 'starred': true}),
+      ]);
       final (fresh, rp) = await switchTo(fs);
 
       final report = await previewRelocation(
@@ -1443,9 +1450,13 @@ void main() {
       final f = report.files.single;
       expect(hexOf(f.nodeId), hexOf(lost.nodeId));
       expect(f.isVersion, isFalse);
-      expect(f.name, 'отчёт.txt');
+      expect(f.name, 'найденный.txt');
       expect(hexOf(f.parentId!), hexOf(lostFolderId));
       expect(f.assetKey, 'bver');
+      expect(f.after.map((o) => o.type), ['node.set']);
+      // Only B's own device.register (it joined after the mirror): the
+      // rename and the star are folded into the re-upload.
+      expect(report.resentOps, 1);
 
       final a2 = await moveA(fresh);
       expect(await a2.runTransfers(), 0);
@@ -1456,6 +1467,12 @@ void main() {
       await rp.sync();
       expect(rp.stat('Документы/отчёт.txt', includeTrashed: true), isNull);
       expect(hexOf(rp.stat(lostPath)!.nodeId), hexOf(lost.nodeId));
+      expect(
+        rp.engine.sql.one('SELECT starred FROM nodes WHERE node_id = ?', [
+          lost.nodeId,
+        ])!['starred'],
+        1,
+      );
       expect(await fetch(rp, lostPath), v);
       await a2.sync();
       await b2.sync();
