@@ -1245,6 +1245,159 @@ void main() {
       expect(rp.stat('Документы/отчёт.txt', includeTrashed: true), isNull);
     });
 
+    // ---- SYNC-12.6-h: another device's version of a moved node -------
+
+    /// B on the old channel makes a new version of A's file created after
+    /// the mirror, from its own local file. The folder is one S' holds: a
+    /// folder another device made after the mirror may not exist yet when
+    /// the copy arrives (a known limit of SYNC-12.6-g).
+    Future<(Database, Uint8List, Profile, Uint8List, String)>
+    versionByB() async {
+      await upload(a, 'late', 'Документы/поздний.jpg', patternBytes(6100, 16));
+      final dbB = newDb();
+      final devB = crypto.randomBytes(16);
+      final b = await open(
+        'B',
+        await join(),
+        db: dbB,
+        deviceId: devB,
+        channelRef: 1,
+      );
+      await b.flush();
+      final v = patternBytes(6200, 17);
+      await upload(b, 'bver', 'Документы/поздний.jpg', v);
+      await a.sync();
+      final msg =
+          b.engine.sql.one(
+                'SELECT msg_id FROM own_records ORDER BY seq DESC',
+              )!['msg_id']!
+              as int;
+      final name = conflictCopyName(
+        'поздний.jpg',
+        'B',
+        b.engine.messageDate(msg)!,
+      );
+      return (dbB, devB, b, v, name);
+    }
+
+    Future<Profile> moveB(
+      InMemoryChannelBackend fresh,
+      Database dbB,
+      Uint8List devB,
+    ) async {
+      // Closing a profile closes the client it shares with the others.
+      final keys = await join(channel.reopen());
+      await host.closeProfile('B');
+      events.clear();
+      final b2 = await open(
+        'B',
+        keys,
+        on: fresh,
+        db: dbB,
+        deviceId: devB,
+        channelRef: 2,
+      );
+      await b2.flush();
+      await pumpEventQueue();
+      return b2;
+    }
+
+    test('a new version of a file another device created after the mirror '
+        'arrives as a copy next to it under the conflict copy name; the '
+        'original moves with its creator (SYNC-12.6-h)', () async {
+      final (_, fs) = await before();
+      final (dbB, devB, b, v, copyName) = await versionByB();
+      final folder = b.stat('Документы')!.nodeId;
+      final (fresh, rp) = await switchTo(fs);
+
+      final report = await previewRelocation(
+        engine: b.engine,
+        channel: fresh,
+        sqlite: sqlite3,
+        nowSeconds: channel.clock,
+      );
+      final f = report.files.single;
+      expect(f.isVersion, isFalse, reason: 'a new file, not a version');
+      expect(f.name, copyName);
+      expect(hexOf(f.parentId!), hexOf(folder));
+      expect(f.assetKey, 'bver');
+      expect(f.after, isEmpty);
+      expect(
+        hexOf(f.nodeId),
+        isNot(hexOf(b.stat('Документы/поздний.jpg')!.nodeId)),
+      );
+
+      final a2 = await moveA(fresh);
+      expect(await a2.runTransfers(), 1);
+      final b2 = await moveB(fresh, dbB, devB);
+      expect(events.whereType<ChannelMoved>().single.notMoved, isEmpty);
+      expect(await b2.runTransfers(), 1);
+      await rp.sync();
+      expect(
+        await fetch(rp, 'Документы/поздний.jpg'),
+        patternBytes(6100, 16),
+        reason: 'A has only the first content',
+      );
+      expect(await fetch(rp, 'Документы/$copyName'), v);
+      expect(
+        rp.engine.sql.select(
+          'SELECT 1 FROM nodes WHERE conflict_of IS NOT NULL',
+        ),
+        isEmpty,
+        reason: 'only the apply marks conflict copies (SYNC-5.4-c)',
+      );
+      await a2.sync();
+      await b2.sync();
+      expect(a2.engine.stateHash(), rp.engine.stateHash());
+      expect(b2.engine.stateHash(), rp.engine.stateHash());
+    });
+
+    test(
+      'the copy moves even when its device moves first and the creator '
+      'has no source: the copy is the only content left (SYNC-12.6-h)',
+      () async {
+        final (_, fs) = await before();
+        final (dbB, devB, b, v, copyName) = await versionByB();
+        files.remove('late');
+        final (fresh, rp) = await switchTo(fs);
+
+        final b2 = await moveB(fresh, dbB, devB);
+        expect(events.whereType<ChannelMoved>().single.notMoved, isEmpty);
+        expect(await b2.runTransfers(), 1);
+        channel = channel.reopen(); // B's close closed the shared client
+        final a2 = await moveA(fresh);
+        expect(
+          events.whereType<ChannelMoved>().single.notMoved.single.name,
+          'поздний.jpg',
+        );
+        expect(await a2.runTransfers(), 0);
+        await rp.sync();
+        expect(rp.stat('Документы/поздний.jpg'), isNull);
+        expect(await fetch(rp, 'Документы/$copyName'), v);
+        await a2.sync();
+        await b2.sync();
+        expect(b2.engine.stateHash(), rp.engine.stateHash());
+      },
+    );
+
+    test('a version of a file its creator purged later uploads nothing and '
+        'lists nothing (SYNC-12.6-h)', () async {
+      final (_, fs) = await before();
+      final (_, _, b, _, _) = await versionByB();
+      a.trash('Документы/поздний.jpg');
+      await a.flush();
+      a.purge('Документы/поздний.jpg');
+      await a.flush();
+      await b.sync();
+      final (fresh, _) = await switchTo(fs);
+      final report = await previewRelocation(
+        engine: b.engine,
+        channel: fresh,
+        sqlite: sqlite3,
+      );
+      expect(report.files, isEmpty);
+    });
+
     test('a channel without a newer epoch is not a new home: the preview '
         'refuses it and nothing changes', () async {
       await before();

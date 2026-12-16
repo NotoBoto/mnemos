@@ -16,6 +16,8 @@ import '../crypto/bytes.dart';
 import '../db/sql.dart';
 import '../format/cbor.dart';
 import 'engine.dart';
+import 'ids.dart';
+import 'names.dart';
 import 'ops.dart';
 import 'seen_ops.dart';
 import 'snapshot_file.dart';
@@ -147,8 +149,10 @@ Future<RelocationReport> relocate({
   required CommonSqlite3 sqlite,
   required Object channelRef,
   bool dryRun = false,
+  int? nowSeconds,
   void Function(RelocationReport report)? inTransaction,
 }) async {
+  final now = nowSeconds ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
   final snapshots = SnapshotService(
     engine: engine,
     channel: channel,
@@ -180,12 +184,15 @@ Future<RelocationReport> relocate({
 
     // ---- own operations the new epoch has not seen --------------------
     final ops = <KnownOp>[];
+    final recordOf = Map<KnownOp, int>.identity(); // op -> own record msg
     for (final r in sql.select(
-      'SELECT seq, ops FROM own_records ORDER BY seq',
+      'SELECT seq, msg_id, ops FROM own_records ORDER BY seq',
     )) {
       if (seen.contains(dev, r['seq']! as int)) continue;
       for (final o in cborDecode(r['ops']! as Uint8List)! as List) {
-        ops.add(Op.fromCbor(o) as KnownOp);
+        final op = Op.fromCbor(o) as KnownOp;
+        ops.add(op);
+        recordOf[op] = r['msg_id']! as int;
       }
     }
     for (final r in sql.select(
@@ -230,13 +237,22 @@ Future<RelocationReport> relocate({
       if (kept != null) keep.add(kept);
     }
 
-    final finalStates = engine.optimistic(
-      (q) => {
-        for (final hex in {...created.keys, ...versions.keys})
-          hex: _FinalState.read(q, hexDecode(hex)),
-      },
+    final (finalStates, versionCids) = engine.optimistic(
+      (q) => (
+        {
+          for (final hex in {...created.keys, ...versions.keys})
+            hex: _FinalState.read(q, hexDecode(hex)),
+        },
+        {
+          for (final v in versions.values)
+            hexOf(v.id('object_id')): _cidOf(q, v.id('object_id')),
+        },
+      ),
       nowSeconds: 0,
     );
+    // A copy (SYNC-12.6-h) takes the source of its original node.
+    final assetCid = <String, Uint8List?>{}; // node hex -> cid to prefer
+    final assetSource = <String, Uint8List>{}; // node hex -> node of source
     final files = <NotMovedFile>[];
     for (final e in created.entries) {
       final st = finalStates[e.key];
@@ -261,6 +277,34 @@ Future<RelocationReport> relocate({
         'SELECT object_id FROM nodes WHERE node_id = ?',
         [node],
       );
+      if (current.isEmpty) {
+        // SYNC-12.6-h: a node another device created after the mirror; it
+        // moves it itself. This version becomes a copy next to it.
+        final object = e.value.id('object_id');
+        final copy = newUuidV7(engine.crypto, now * 1000);
+        final date = switch (recordOf[e.value]) {
+          final msg? => engine.messageDate(msg) ?? now,
+          null => now,
+        };
+        final device =
+            sql.one('SELECT name FROM devices WHERE device_id = ?', [
+                  dev,
+                ])?['name']
+                as String? ??
+            '';
+        assetCid[hexOf(copy)] = versionCids[hexOf(object)];
+        files.add(
+          NotMovedFile(
+            nodeId: copy,
+            objectId: object,
+            parentId: st.parentId,
+            name: conflictCopyName(st.name, device, date),
+            modifiedAt: e.value.integer('modified_at'),
+          ),
+        );
+        assetSource[hexOf(copy)] = node;
+        continue;
+      }
       files.add(
         NotMovedFile(
           nodeId: node,
@@ -281,7 +325,11 @@ Future<RelocationReport> relocate({
       files: [
         for (final f in files)
           f._withAsset(
-            _assetOf(sql, f.nodeId, finalStates[hexOf(f.nodeId)]?.cid),
+            _assetOf(
+              sql,
+              assetSource[hexOf(f.nodeId)] ?? f.nodeId,
+              assetCid[hexOf(f.nodeId)] ?? finalStates[hexOf(f.nodeId)]?.cid,
+            ),
           ),
       ],
     );
@@ -355,6 +403,10 @@ String? _assetOf(Sql sql, Uint8List node, Uint8List? cid) {
   return rows.isEmpty ? null : rows.first['asset_key']! as String;
 }
 
+Uint8List? _cidOf(Sql q, Uint8List object) =>
+    q.one('SELECT cid FROM objects WHERE object_id = ?', [object])?['cid']
+        as Uint8List?;
+
 /// Operations whose `node_id` names one node (SYNC-12.6-g).
 const Set<String> _nodeOps = {
   'node.rename',
@@ -400,10 +452,7 @@ final class _FinalState {
     final r = q.one('SELECT * FROM nodes WHERE node_id = ?', [node]);
     if (r == null) return null;
     final object = r['object_id'] as Uint8List?;
-    final cid = object == null
-        ? null
-        : q.one('SELECT cid FROM objects WHERE object_id = ?', [object])?['cid']
-              as Uint8List?;
+    final cid = object == null ? null : _cidOf(q, object);
     return _FinalState(r, [
       for (final a in q.select(
         'SELECT i.album_id FROM album_items i JOIN albums a '
@@ -453,10 +502,12 @@ Future<RelocationReport> previewRelocation({
   required SyncEngine engine,
   required StorageChannel channel,
   required CommonSqlite3 sqlite,
+  int? nowSeconds,
 }) => relocate(
   engine: engine,
   channel: channel,
   sqlite: sqlite,
   channelRef: 0,
   dryRun: true,
+  nowSeconds: nowSeconds,
 );
