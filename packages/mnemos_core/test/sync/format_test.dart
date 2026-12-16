@@ -82,14 +82,22 @@ void main() {
         // SYNC-5.3-s: share changes; expiry in signed seconds, null clears.
         KnownOp('share.set', {
           'share_id': id(),
+          'revision': 1,
+          'manifest_object': id(2),
           'expires_at': null,
           'note': null,
           'owner': 'Аня',
           'allow_save': true,
         }),
-        KnownOp('share.set', {'share_id': id(), 'expires_at': -86400}),
+        KnownOp('share.set', {
+          'share_id': id(),
+          'revision': 2,
+          'manifest_object': id(2),
+          'expires_at': -86400,
+        }),
         KnownOp('share.rekey', {
           'share_id': id(),
+          'revision': 3,
           'mfk': key(),
           'password': true,
           'link_key': 'p.x',
@@ -167,11 +175,48 @@ void main() {
           'allow_save': false,
         }, // no title (SYNC-5.3-s)
         // Expiry beyond ±8 640 000 000 000 s (SYNC-5.3-s).
-        {'t': 'share.set', 'share_id': id(), 'expires_at': 8640000000001},
-        {'t': 'share.set', 'share_id': id(), 'title': null}, // not nullable
+        {
+          't': 'share.set',
+          'share_id': id(),
+          'revision': 1,
+          'manifest_object': id(),
+          'expires_at': 8640000000001,
+        },
+        {
+          't': 'share.set',
+          'share_id': id(),
+          'revision': 1,
+          'manifest_object': id(),
+          'title': 'x',
+        }, // no renaming (SHARE-6-b): unknown field
+        {
+          't': 'share.set',
+          'share_id': id(),
+          'manifest_object': id(),
+          'note': 'x',
+        }, // no revision (SYNC-5.3-s)
+        {
+          't': 'share.set',
+          'share_id': id(),
+          'revision': 1,
+          'manifest_object': id(),
+          'allow_save': null,
+        }, // not nullable
         {
           't': 'share.rekey',
           'share_id': id(),
+          'revision': 1,
+          'mfk': key(),
+          'password': false,
+          'manifest_object': id(),
+          'manifest_msg_id': 1,
+          'share_msg_ids': <Object?>[],
+          'revision_owner': id(),
+        }, // unknown field
+        {
+          't': 'share.rekey',
+          'share_id': id(),
+          'revision': 1,
           'mfk': key(),
           'password': false,
           'manifest_object': id(),

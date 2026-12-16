@@ -148,8 +148,8 @@ final class RulesV1 implements Rules {
     'share.create' => _shareCreate(op, c),
     'share.revoke' => _shareRevoke(op, c),
     'share.update' => _shareUpdate(op, c),
-    'share.set' => _shareSet(op),
-    'share.rekey' => _shareRekey(op),
+    'share.set' => _shareSet(op, c),
+    'share.rekey' => _shareRekey(op, c),
     'share.publish' => _sharePublish(op, c),
     'setting.set' => _settingSet(op),
     'object.gc' => _objectGc(op),
@@ -1066,18 +1066,27 @@ final class RulesV1 implements Rules {
     return true;
   }
 
-  /// A share that exists and is not revoked (SYNC-5.3-s).
-  bool _shareActive(Uint8List id) => _sql.exists(
-    'SELECT 1 FROM shares WHERE share_id = ? AND revoked_at IS NULL',
-    [id],
-  );
+  /// SYNC-5.3-s: a manifest change applies only under the current revision
+  /// claimed by its author; marks that revision published.
+  bool _shareClaimed(KnownOp op, ApplyContext c) {
+    _sql.exec(
+      'UPDATE shares SET published_revision = revision WHERE share_id = ? '
+      'AND revoked_at IS NULL AND revision = ? AND revision_owner = ?',
+      [op.id('share_id'), op.integer('revision'), c.dev],
+    );
+    return _sql.changes > 0;
+  }
 
-  /// SYNC-5.3-s: every field on its own, the later one wins; `null` clears.
-  bool _shareSet(KnownOp op) {
+  /// SYNC-5.3-s: new manifest in the same message, fields on their own,
+  /// `null` clears.
+  bool _shareSet(KnownOp op, ApplyContext c) {
+    if (!_shareClaimed(op, c)) return false;
     final id = op.id('share_id');
-    if (!_shareActive(id)) return false;
-    const cols = ['expires_at', 'title', 'note', 'owner', 'allow_save'];
-    var any = false;
+    _sql.exec('UPDATE shares SET manifest_object = ? WHERE share_id = ?', [
+      op.id('manifest_object'),
+      id,
+    ]);
+    const cols = ['expires_at', 'note', 'owner', 'allow_save'];
     for (final col in cols) {
       if (!op.has(col)) continue;
       final v = op[col];
@@ -1085,15 +1094,13 @@ final class RulesV1 implements Rules {
         v is bool ? (v ? 1 : 0) : v,
         id,
       ]);
-      any = true;
     }
-    return any;
+    return true;
   }
 
   /// SYNC-5.3-s: a password change replaces the whole key group.
-  bool _shareRekey(KnownOp op) {
-    final id = op.id('share_id');
-    if (!_shareActive(id)) return false;
+  bool _shareRekey(KnownOp op, ApplyContext c) {
+    if (!_shareClaimed(op, c)) return false;
     _sql.exec(
       'UPDATE shares SET mfk = ?, password = ?, link_key = ?, invite_hash = ?, '
       'manifest_object = ?, manifest_msg_id = ?, share_msg_ids = ? '
@@ -1106,29 +1113,27 @@ final class RulesV1 implements Rules {
         op.id('manifest_object'),
         op.integer('manifest_msg_id'),
         cborEncode(op['share_msg_ids']),
-        id,
+        op.id('share_id'),
       ],
     );
     return true;
   }
 
-  /// SYNC-5.3-s: only the owner of the current revision publishes its
-  /// result; a taken-over revision is empty.
+  /// SYNC-5.3-s: the result of a live-folder update; a taken-over revision
+  /// is empty.
   bool _sharePublish(KnownOp op, ApplyContext c) {
+    if (!_shareClaimed(op, c)) return false;
     _sql.exec(
       'UPDATE shares SET manifest_object = ?, share_msg_ids = ?, '
-      'updated_at = ? WHERE share_id = ? AND revoked_at IS NULL '
-      'AND revision = ? AND revision_owner = ?',
+      'updated_at = ? WHERE share_id = ?',
       [
         op.id('manifest_object'),
         cborEncode(op['share_msg_ids']),
         c.date,
         op.id('share_id'),
-        op.integer('revision'),
-        c.dev,
       ],
     );
-    return _sql.changes > 0;
+    return true;
   }
 
   bool _shareRevoke(KnownOp op, ApplyContext c) {
@@ -1140,14 +1145,15 @@ final class RulesV1 implements Rules {
     return _sql.changes > 0;
   }
 
-  /// SHARING_SPEC.md 6.1: the first claim of revision N+1 wins.
+  /// SYNC-5.3-s, SHARING_SPEC.md 6.1: the first claim of revision N+1 wins.
   bool _shareUpdate(KnownOp op, ApplyContext c) {
     _sql.exec(
-      'UPDATE shares SET revision = ?, revision_owner = ? WHERE share_id = ? '
-      'AND revoked_at IS NULL AND revision + 1 = ?',
+      'UPDATE shares SET revision = ?, revision_owner = ?, revision_at = ? '
+      'WHERE share_id = ? AND revoked_at IS NULL AND revision + 1 = ?',
       [
         op.integer('revision'),
         c.dev,
+        c.date,
         op.id('share_id'),
         op.integer('revision'),
       ],

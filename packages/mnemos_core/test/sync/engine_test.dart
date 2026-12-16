@@ -335,9 +335,18 @@ void main() {
       await b.pull();
       final before = b.hash;
       await a.run([
-        op('share.set', {'share_id': s, 'note': 'новая заметка'}),
+        op('share.update', {'share_id': s, 'revision': 1}),
+        op('share.set', {
+          'share_id': s,
+          'revision': 1,
+          'manifest_object': net.id(),
+          'note': 'новая заметка',
+        }),
       ]);
-      // b is an older Mnemos: it does not know share.set.
+      // b is an older Mnemos: it does not know share.set. Removing the schema
+      // models that only at the parser; such a device would not know the new
+      // share.create fields or share columns either, which the same stop
+      // covers (SYNC-4.2-u).
       final schema = opSchemas.remove('share.set')!;
       try {
         await b.pull();

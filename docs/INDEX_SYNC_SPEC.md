@@ -170,7 +170,7 @@ CREATE TABLE shares (
   invite_hash TEXT,                    -- хэш ссылки-приглашения
   share_msg_ids BLOB NOT NULL,         -- сообщения в канале шаринга (CBOR)
   node_ids BLOB NOT NULL,              -- что расшарено (CBOR)
-  revision INTEGER NOT NULL DEFAULT 0, -- ревизия живой папки (share.update)
+  revision INTEGER NOT NULL DEFAULT 0, -- ревизия шаринга (share.update): заявка на любое изменение манифеста (SYNC-5.3-s)
   revision_owner BLOB,                 -- device_id, выполняющее текущую ревизию
   created_at INTEGER NOT NULL, expires_at INTEGER, -- expires_at: Unix-секунды со знаком (SHARING_SPEC.md 7), NULL — бессрочно
   revoked_at INTEGER,
@@ -179,7 +179,9 @@ CREATE TABLE shares (
   note TEXT,                           -- сообщение получателю (note манифеста)
   owner TEXT,                          -- отображаемое имя владельца (owner манифеста)
   allow_save INTEGER NOT NULL DEFAULT 0, -- «разрешить сохранение» (allow_save манифеста)
-  updated_at INTEGER                   -- дата сообщения последнего применённого share.publish (5.7): updated манифеста живой папки
+  updated_at INTEGER,                  -- Unix-секунды: дата сообщения последнего применённого share.publish (5.7); писатель переводит в мс для поля updated манифеста
+  revision_at INTEGER,                 -- Unix-секунды: дата сообщения share.update, занявшей текущую ревизию (5.7); по ней считается перехват SHARE-6.1-d
+  published_revision INTEGER NOT NULL DEFAULT 0 -- последняя ревизия, по которой применён share.set, share.rekey или share.publish (SYNC-5.3-s)
 );
 
 -- Полученные ссылки («Доступно мне», SHARING 9.1). Синхронизируемая таблица профиля получателя (уточнено 14.12.2026)
@@ -320,9 +322,9 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB);
 | `album.create` / `album.update` / `album.delete` | album_id, name?, cover?, sort? | Альбомы |
 | `album.add` / `album.remove` | album_id, node_ids[] | Состав альбома |
 | `share.create` / `share.revoke` | share_id, … (поля таблицы `shares`) | Общий доступ |
-| `share.set` | share_id, {expires_at?, title?, note?, owner?, allow_save?} | Изменить срок, имя, заметку, имя владельца, «разрешить сохранение» (`SHARING_SPEC.md`, раздел 6, `SHARE-6-b`); добавлено 16.12.2026 |
-| `share.rekey` | share_id, mfk, password, link_key?, invite_hash?, manifest_object, manifest_msg_id, share_msg_ids | Смена пароля: новый MfK, новое сообщение манифеста и новое приглашение (`SHARE-6-d`); добавлено 16.12.2026 |
-| `share.update` | share_id, revision | Заявка на обновление живой папки (`SHARING_SPEC.md`, раздел 6.1) |
+| `share.set` | share_id, revision, manifest_object, {expires_at?, note?, owner?, allow_save?} | Изменить срок, заметку, имя владельца, «разрешить сохранение» по занятой ревизии; `manifest_object` — новый манифест в том же сообщении (`SHARING_SPEC.md`, раздел 6, `SHARE-6-b`); добавлено 16.12.2026 |
+| `share.rekey` | share_id, revision, mfk, password, link_key?, invite_hash?, manifest_object, manifest_msg_id, share_msg_ids | Смена пароля по занятой ревизии: новый MfK, новое сообщение манифеста и новое приглашение (`SHARE-6-d`); добавлено 16.12.2026 |
+| `share.update` | share_id, revision | Заявка на ревизию: обновление живой папки (`SHARING_SPEC.md`, раздел 6.1) или правку манифеста (`share.set`, `share.rekey`) |
 | `share.publish` | share_id, revision, manifest_object, share_msg_ids | Итог обновления живой папки по заявке `revision` (`SHARE-6.1-b`); добавлено 16.12.2026 |
 | `setting.set` | scope, key, value | Синхронизируемая настройка |
 | `object.gc` | object_id | Удалить части объекта из канала (раздел 7.2) |
@@ -368,7 +370,7 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB);
 
 - **Запись:** `{v: 1, dev: bytes(16), seq: uint ≥ 1, at: uint, ops: [op…]}` или вместо `ops` — `blk: {o: object_id(16), k: fk(32), p: [msg_id…], h: [part_hash(32)…], s: size}`: блок журнала (объект типа 4, открытый текст — `gzip(CBOR([op…]))`), загруженный до записи. Ровно одно из `ops` и `blk`; `ops` не пуст.
 - **Операция:** отображение с ключом `t` (тип из таблицы 4.2) и полями из таблицы под теми же именами (`node_id`, `parent_id`, …). Необязательное поле без значения **не пишется** (не `null`); исключения: `parent_id` в `node.create` и `node.move` (`null` = корень), `color` и `description` в `node.set`, `taken_at`, `lat_e7`, `lon_e7` в `media.edit`, `expires_at`, `note`, `owner` в `share.set` (`null` = стереть значение); `value` в `setting.set` — любое значение CBOR, в том числе `null` (сохраняется как значение; поле без `value` удаляет настройку). `created_at` узла берётся из даты сообщения (5.7), поэтому в `node.create` его нет. Файл (`kind = 2`) обязан иметь `object_id`, ярлык (`kind = 3`) — `target_id`, папка — ни того ни другого; иначе операция непонятная. Идентификаторы и ключи — байты (16 или 32), размеры, позиции и даты сообщений — целые ≥ 0, `kind` узла — целое (1 папка, 2 файл, 3 ярлык). **Даты пользователя — знаковые** (`modified_at` в `node.create` и `node.version`, `taken_at` в `media` и `media.edit`; **изменено 15.12.2026**, ревью этапа 2, находка F3: фото и файлы до 1970 года). Все целые — в пределах ±(2^53 − 1) (`CRYPTO-7-a`, изменено 15.12.2026). **Предел дат пользователя** (`SYNC-4.4-t`, **изменение формата 15.12.2026**, решение пользователя по ревью этапа 2): `modified_at` и `taken_at` (в `media`, `media.edit`, `node.create`, `node.version`) — миллисекунды от 1970-01-01 UTC в пределах **±8 640 000 000 000 000** (±8,64·10^15 мс, предел `Date` в JavaScript и `DateTime` в Dart, ±275 760 лет). Дата за пределом — нарушение формата: писатель её не пишет, читатель считает операцию непонятной (как другие нарушения формата, `SYNC-4.2-u`). Так ни одна платформа не падает при показе подлинной, но огромной даты.
-- **Вложенные поля:** `parts` — массив `{msg_id, part_hash}`; `media` — отображение из полей таблицы `media` (`taken_at`, `width`, `height`, `duration_ms`, `orientation`, `lat_e7`, `lon_e7`, `camera`, `live_pair_id`); `node.set` — поля прямо в операции; `media.edit` — `taken_at`, `lat_e7`, `lon_e7`; `entries` в `thumbs.add` — `{object_id, size_class, idx}`, в `texts.add` — `{object_id, idx}`, в `packs.repack` — `{object_id, idx, size_class?}` (`size_class` только у пачек превью); `conflict.resolve.split` — массив `{object_id, new_node_id}`; `share.create` — поля таблицы `shares` (кроме `revoked_at`, `lost`, `revision`, `revision_owner`, `updated_at`); `setting.set.value` — любое значение CBOR или отсутствует (удалить настройку); `mirror.set.filter` и `mirror.set.target` — байты (CBOR внутри).
+- **Вложенные поля:** `parts` — массив `{msg_id, part_hash}`; `media` — отображение из полей таблицы `media` (`taken_at`, `width`, `height`, `duration_ms`, `orientation`, `lat_e7`, `lon_e7`, `camera`, `live_pair_id`); `node.set` — поля прямо в операции; `media.edit` — `taken_at`, `lat_e7`, `lon_e7`; `entries` в `thumbs.add` — `{object_id, size_class, idx}`, в `texts.add` — `{object_id, idx}`, в `packs.repack` — `{object_id, idx, size_class?}` (`size_class` только у пачек превью); `conflict.resolve.split` — массив `{object_id, new_node_id}`; `share.create` — поля таблицы `shares` (кроме `revoked_at`, `lost`, `revision`, `revision_owner`, `updated_at`, `revision_at`, `published_revision`); `setting.set.value` — любое значение CBOR или отсутствует (удалить настройку); `mirror.set.filter` и `mirror.set.target` — байты (CBOR внутри).
 - **Таблица полей операций** (уточнено 15.12.2026 по независимому читателю, вопрос Q11 `docs/reviews/TS_READER.md`): по ней вторая реализация пишет схему операций, не открывая код. Тест ядра `test/sync/ops_table_test.dart` сверяет её с `sync/ops.dart` символ в символ, поэтому расхождение кода с таблицей ломает CI. Запись поля: `имя: тип`, `имя?` — поле может отсутствовать, `\| null` — может быть CBOR `null`. Типы: `id` — байты (16); `key` — байты (32); `bytes` — любые байты; `uint` — целое ≥ 0, `uint a…b` — от `a` до `b` включительно, `uint ≥ a` — не меньше `a`; `int a…b` — знаковое целое в этих пределах (даты пользователя — `SYNC-4.4-t`, координаты); `text` — текстовая строка, `text ∈ {…}` — одно из слов; `bool` — CBOR `true`/`false`; `any` — любое значение CBOR v1; `[x]` — массив (может быть пустым, если ниже не сказано иное); `{…}` — отображение с этими полями. Операция с полем вне таблицы, с ключом не-строкой, с `t` не строкой или с типом не из таблицы — непонятная (`SYNC-4.2-u`).
 
 <!-- ops-table:begin -->
@@ -402,8 +404,8 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB);
 | `share.create` | `share_id: id`; `kind: text ∈ {file, files, folder, album}`; `live: bool`; `mfk: key`; `password: bool`; `link_key?: text`; `manifest_object?: id`; `manifest_msg_id?: uint`; `invite_hash?: text`; `share_msg_ids: [uint]`; `node_ids: [id]`; `expires_at?: int -8640000000000…8640000000000`; `title: text`; `note?: text`; `owner?: text`; `allow_save: bool` |
 | `share.revoke` | `share_id: id` |
 | `share.update` | `share_id: id`; `revision: uint ≥ 1` |
-| `share.set` | `share_id: id`; `expires_at?: int -8640000000000…8640000000000 \| null`; `title?: text`; `note?: text \| null`; `owner?: text \| null`; `allow_save?: bool` |
-| `share.rekey` | `share_id: id`; `mfk: key`; `password: bool`; `link_key?: text`; `invite_hash?: text`; `manifest_object: id`; `manifest_msg_id: uint ≥ 1`; `share_msg_ids: [uint]` |
+| `share.set` | `share_id: id`; `revision: uint ≥ 1`; `manifest_object: id`; `expires_at?: int -8640000000000…8640000000000 \| null`; `note?: text \| null`; `owner?: text \| null`; `allow_save?: bool` |
+| `share.rekey` | `share_id: id`; `revision: uint ≥ 1`; `mfk: key`; `password: bool`; `link_key?: text`; `invite_hash?: text`; `manifest_object: id`; `manifest_msg_id: uint ≥ 1`; `share_msg_ids: [uint]` |
 | `share.publish` | `share_id: id`; `revision: uint ≥ 1`; `manifest_object: id`; `share_msg_ids: [uint]` |
 | `setting.set` | `scope: text ∈ {app, profile}`; `key: text`; `value?: any \| null` |
 | `object.gc` | `object_id: id` |
@@ -497,12 +499,15 @@ for msg in канал, начиная с state.applied_upto_msg + 1, по воз
 - `node.purge` папки превращает в надгробия папку и всех её потомков (в том числе унаследовавших корзину) одной операцией.
 
 **Шаринг** (`SYNC-5.3-s`, добавлено 16.12.2026; решение пользователя: изменения шаринга идут в журнал, чтобы любое устройство владельца видело и меняло актуальное состояние, `SHARING_SPEC.md` `SHARE-6-g`):
-- `share.create` с существующим `share_id` — пустая (повтор).
+- `share.create` с существующим `share_id` — пустая (повтор). Новый шаринг начинает с `revision = 0`, `published_revision = 0`: ревизия 0 — манифест, созданный вместе со ссылкой.
 - `share.set`, `share.rekey`, `share.update` и `share.publish` для шаринга, которого нет или который уже отозван (`revoked_at` не пуст), — пустые. `share.revoke` отозванного — пустая.
-- `share.set`: каждое поле независимо, побеждает более позднее в канале (как `node.set`); `null` стирает значение (`expires_at = null` — бессрочно). Без полей кроме `share_id` — пустая.
-- `share.rekey` заменяет группу `mfk`, `password`, `link_key`, `invite_hash`, `manifest_object`, `manifest_msg_id`, `share_msg_ids` целиком (отсутствующее необязательное поле — `NULL`); из двух побеждает более поздняя.
-- `share.update` — заявка на ревизию: применяется, только если `revision` = текущая `shares.revision` + 1; тогда `revision_owner` — автор записи (`SHARE-6.1-c`). Перехват (`SHARE-6.1-d`) — заявка на следующую ревизию.
-- `share.publish` применяется, только если её `revision` равна текущей `shares.revision`, а автор записи — `revision_owner`: тогда она заменяет `manifest_object` и `share_msg_ids`, а `updated_at` = дата сообщения (5.7). Иначе пустая: итог перехваченной ревизии не затирает работу нового владельца.
+- **Ревизия** — единственный путь изменить манифест (консервативный выбор 16.12.2026, чтобы правка срока, смена пароля и обновление живой папки не затирали друг друга): устройство сначала занимает ревизию `share.update`, потом отправляет по ней `share.set`, `share.rekey` или `share.publish`.
+  - `share.update` применяется, только если `revision` = текущая `shares.revision` + 1; тогда `revision_owner` — автор записи, `revision_at` — дата сообщения (5.7) (`SHARE-6.1-c`). Перехват (`SHARE-6.1-d`) — заявка на следующую ревизию.
+  - `share.set`, `share.rekey` и `share.publish` применяются, только если их `revision` равна текущей `shares.revision`, а автор записи — `revision_owner`. Иначе пустые: работа устройства, у которого ревизию перехватили или которое проиграло гонку заявок, не затирает работу владельца ревизии. По одной ревизии можно применить несколько таких операций, каждая ставит `published_revision = revision`.
+  - `share.set` ставит `manifest_object` (новый манифест в том же сообщении, `SHARE-6-b`) и переданные поля: каждое независимо, `null` стирает значение (`expires_at = null` — бессрочно). Без полей кроме `share_id`, `revision`, `manifest_object` — всё равно применяется (замена манифеста).
+  - `share.rekey` заменяет группу `mfk`, `password`, `link_key`, `invite_hash`, `manifest_object`, `manifest_msg_id`, `share_msg_ids` целиком (отсутствующее необязательное поле — `NULL`).
+  - `share.publish` заменяет `manifest_object` и `share_msg_ids`, а `updated_at` = дата сообщения (5.7).
+  - Ревизия не опубликована, если `published_revision < revision`; перехват `SHARE-6.1-d` разрешён, когда это так и с `revision_at` прошло больше 10 минут по часам устройства (5.7, `SYNC-5.7-b`).
 - Применение сроки не сравнивает: просроченный шаринг отзывает операция `share.revoke`, которую отправляет устройство по своим часам (`SYNC-5.7-b`).
 
 ### 5.4. Конфликт правок: режим «спрашивать»
@@ -566,7 +571,7 @@ for msg in канал, начиная с state.applied_upto_msg + 1, по воз
 
 Добавлено 14.12.2026 по ревью (находка № 26).
 
-- Все отметки времени, которые применение записывает в синхронизируемые таблицы (`created_at`, `trashed_at`, `registered_at`, `last_seen_at`, `added_at`, даты в именах копий конфликта), берутся из **даты сообщения Telegram**, в котором пришла операция (`SYNC-5.7-a`).
+- Все отметки времени, которые применение записывает в синхронизируемые таблицы (`created_at`, `trashed_at`, `registered_at`, `last_seen_at`, `added_at`, `revoked_at`, `revision_at`, `updated_at` шаринга, даты в именах копий конфликта), берутся из **даты сообщения Telegram**, в котором пришла операция (`SYNC-5.7-a`).
 - Из полей операции берутся только данные пользователя: `modified_at` (mtime файла), время съёмки и ручные правки (`media.edit`).
 - **Часы устройства решают только, когда отправить операцию** (`SYNC-5.7-b`, формулировка уточнена 14.12.2026): «пора ли» очистить корзину по сроку, собрать мусор, отозвать просроченный шаринг. Часы сверяются с датой последнего сообщения канала; если они расходятся больше чем на 1 час, автоматические удаления не отправляются до исправления. Порядок и результат применения уже отправленных операций определяются только журналом и датами сообщений (раздел 1), часы в них не участвуют.
   - Уточнено в сессии 2c: дата последнего сообщения сама по себе ориентиром не годится (канал мог молчать неделю). Поэтому часы сверяются с датой **свежего** сообщения — полученного устройством в последний час по его часам (например, своей только что подтверждённой записи); если такого нет или часы расходятся с его датой больше чем на 1 час, автоматические удаления не отправляются. Отправители: `node.purge` по сроку корзины (`trashed_at` узла или его папки в корзине + срок < сейчас; срок — настройка профиля `trash_days`, `SYNC-8-b`), `object.gc` (7.2), `share.revoke` для шаринга с `expires_at` < сейчас.

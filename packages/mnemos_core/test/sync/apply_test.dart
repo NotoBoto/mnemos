@@ -718,41 +718,94 @@ void main() {
       expect(r['allow_save'], 1);
       expect(r['expires_at'], 1900000000);
       expect(r['updated_at'], isNull);
+      expect(r['revision'], 0);
+      expect(r['published_revision'], 0);
+      expect(r['revision_at'], isNull);
     });
 
+    KnownOp claim(int revision) =>
+        op('share.update', {'share_id': s, 'revision': revision});
+
     test(
-      'share.set: each field on its own, the later wins, null clears',
+      'share.set under the claimed revision: fields on their own, null clears',
       () async {
+        final ma = net.id(), mb = net.id();
+        // Both claim revision 1 and edit; a was first in the channel, so
+        // b's claim and edit are empty (no lost update of the manifest).
         a.enqueue([
-          op('share.set', {'share_id': s, 'note': 'A', 'allow_save': false}),
+          claim(1),
+          op('share.set', {
+            'share_id': s,
+            'revision': 1,
+            'manifest_object': ma,
+            'note': 'A',
+            'allow_save': false,
+          }),
         ]);
         b.enqueue([
-          op('share.set', {'share_id': s, 'note': 'B', 'expires_at': null}),
+          claim(1),
+          op('share.set', {
+            'share_id': s,
+            'revision': 1,
+            'manifest_object': mb,
+            'note': 'B',
+            'expires_at': null,
+          }),
         ]);
         a.push();
         b.push();
         await both();
         expect(a.hash, b.hash);
-        final r = row(a);
-        expect(r['note'], 'B', reason: 'b was later in the channel');
-        expect(r['allow_save'], 0, reason: 'a set a field b did not touch');
-        expect(r['expires_at'], isNull, reason: 'null: no expiry');
+        var r = row(a);
+        expect(r['revision_owner'], a.deviceId);
+        expect(r['note'], 'A', reason: 'b lost the claim');
+        expect(r['allow_save'], 0);
+        expect(r['expires_at'], 1900000000, reason: 'b did not apply');
+        expect(r['manifest_object'], ma, reason: 'same message, new manifest');
+        expect(r['manifest_msg_id'], 10);
+        expect(r['published_revision'], 1);
         expect(r['title'], 'Отпуск');
+        // b claims the next revision and retries: null clears, signed seconds.
+        await b.run([
+          claim(2),
+          op('share.set', {
+            'share_id': s,
+            'revision': 2,
+            'manifest_object': mb,
+            'expires_at': null,
+            'owner': 'Аня',
+          }),
+        ]);
+        await a.pull();
+        r = row(a);
+        expect(r['expires_at'], isNull, reason: 'null: no expiry');
+        expect(r['owner'], 'Аня');
+        expect(r['note'], 'A', reason: 'not in this edit');
         await a.run([
-          op('share.set', {'share_id': s, 'expires_at': -60, 'owner': 'Аня'}),
+          claim(3),
+          op('share.set', {
+            'share_id': s,
+            'revision': 3,
+            'manifest_object': ma,
+            'expires_at': -60,
+          }),
         ]);
         await b.pull();
         expect(row(b)['expires_at'], -60, reason: 'signed seconds');
-        expect(row(b)['owner'], 'Аня');
+        expect(row(b)['published_revision'], 3);
+        expect(a.hash, b.hash);
       },
     );
 
-    test('share.rekey replaces the whole key group; the later wins', () async {
+    test('share.rekey under the claimed revision replaces the key group; a '
+        'stale one is empty', () async {
       final m1 = net.id(), m2 = net.id();
       final k1 = net.bytes(32), k2 = net.bytes(32);
       a.enqueue([
+        claim(1),
         op('share.rekey', {
           'share_id': s,
+          'revision': 1,
           'mfk': k1,
           'password': true,
           'link_key': 'p.one',
@@ -763,8 +816,10 @@ void main() {
         }),
       ]);
       b.enqueue([
+        claim(1),
         op('share.rekey', {
           'share_id': s,
+          'revision': 1,
           'mfk': k2,
           'password': false,
           'manifest_object': m2,
@@ -776,27 +831,60 @@ void main() {
       b.push();
       await both();
       expect(a.hash, b.hash);
-      final r = row(a);
+      var r = row(a);
+      expect(r['mfk'], k1, reason: 'a owns revision 1');
+      expect(r['password'], 1);
+      expect(r['link_key'], 'p.one');
+      expect(r['manifest_msg_id'], 20);
+      expect(cborDecode(r['share_msg_ids']! as Uint8List), [8, 9, 20]);
+      // b claims revision 2 and rekeys without a password: absent optional
+      // fields become NULL.
+      await b.run([
+        claim(2),
+        op('share.rekey', {
+          'share_id': s,
+          'revision': 2,
+          'mfk': k2,
+          'password': false,
+          'manifest_object': m2,
+          'manifest_msg_id': 21,
+          'share_msg_ids': [8, 9, 21],
+        }),
+      ]);
+      await a.pull();
+      r = row(a);
       expect(r['mfk'], k2);
-      expect(r['password'], 0);
-      expect(r['link_key'], isNull, reason: 'absent in the later rekey');
+      expect(r['link_key'], isNull);
       expect(r['invite_hash'], isNull);
       expect(r['manifest_object'], m2);
-      expect(r['manifest_msg_id'], 21);
-      expect(cborDecode(r['share_msg_ids']! as Uint8List), [8, 9, 21]);
+      // A live-folder result of the old revision does not overwrite the new
+      // keys (the rekey/publish race of the review).
+      await a.run([
+        op('share.publish', {
+          'share_id': s,
+          'revision': 1,
+          'manifest_object': m1,
+          'share_msg_ids': [8, 9, 20, 22],
+        }),
+      ]);
+      await b.pull();
+      expect(row(b)['manifest_object'], m2);
+      expect(cborDecode(row(b)['share_msg_ids']! as Uint8List), [8, 9, 21]);
+      expect(a.hash, b.hash);
     });
 
-    test('share.publish only by the owner of the current revision', () async {
+    test('share.publish only by the owner of the current revision; takeover '
+        'is computable from the table', () async {
       // a claims revision 1; b's claim of 1 is empty.
-      a.enqueue([
-        op('share.update', {'share_id': s, 'revision': 1}),
-      ]);
-      b.enqueue([
-        op('share.update', {'share_id': s, 'revision': 1}),
-      ]);
+      a.enqueue([claim(1)]);
+      b.enqueue([claim(1)]);
       a.push();
       b.push();
       await both();
+      var r = row(b);
+      expect(r['revision'], 1);
+      expect(r['revision_at'], isNotNull, reason: 'message date (5.7)');
+      expect(r['published_revision'], 0, reason: 'claimed, not published');
       final late = net.id();
       // b publishes a revision it does not own: empty.
       await b.run([
@@ -810,6 +898,7 @@ void main() {
       await a.pull();
       expect(row(a)['manifest_object'], isNot(late));
       expect(row(a)['updated_at'], isNull);
+      expect(row(a)['published_revision'], 0);
       // a publishes its own revision.
       final m = net.id();
       await a.run([
@@ -821,14 +910,14 @@ void main() {
         }),
       ]);
       await b.pull();
-      expect(row(b)['manifest_object'], m);
-      expect(cborDecode(row(b)['share_msg_ids']! as Uint8List), [8, 9, 10, 11]);
-      expect(row(b)['updated_at'], isNotNull, reason: 'message date (5.7)');
+      r = row(b);
+      expect(r['manifest_object'], m);
+      expect(cborDecode(r['share_msg_ids']! as Uint8List), [8, 9, 10, 11]);
+      expect(r['updated_at'], isNotNull, reason: 'message date (5.7)');
+      expect(r['published_revision'], 1);
       // Takeover (SHARE-6.1-d): b claims revision 2, then a's late result
       // of revision 1 is empty and does not overwrite b's work.
-      await b.run([
-        op('share.update', {'share_id': s, 'revision': 2}),
-      ]);
+      await b.run([claim(2)]);
       await a.pull();
       final stale = net.id();
       await a.run([
@@ -840,30 +929,39 @@ void main() {
         }),
       ]);
       await b.pull();
-      expect(row(b)['manifest_object'], m);
-      expect(row(b)['revision_owner'], b.deviceId);
+      r = row(b);
+      expect(r['manifest_object'], m);
+      expect(r['revision_owner'], b.deviceId);
+      expect(r['published_revision'], 1, reason: 'revision 2 is unfinished');
       expect(a.hash, b.hash);
     });
 
     test('after revoke every change is empty; create again is empty', () async {
       await a.run([
         op('share.revoke', {'share_id': s}),
-        op('share.set', {'share_id': s, 'title': 'нет'}),
+        claim(1),
+        op('share.set', {
+          'share_id': s,
+          'revision': 1,
+          'manifest_object': net.id(),
+          'note': 'нет',
+        }),
         op('share.rekey', {
           'share_id': s,
+          'revision': 1,
           'mfk': net.bytes(32),
           'password': false,
           'manifest_object': net.id(),
           'manifest_msg_id': 30,
           'share_msg_ids': <int>[],
         }),
-        op('share.update', {'share_id': s, 'revision': 1}),
       ]);
       await b.pull();
       final r = row(b);
-      expect(r['title'], 'Отпуск');
+      expect(r['note'], 'Привет');
       expect(r['manifest_msg_id'], 10);
       expect(r['revision'], 0);
+      expect(r['published_revision'], 0);
       expect(a.hash, b.hash);
     });
   });
