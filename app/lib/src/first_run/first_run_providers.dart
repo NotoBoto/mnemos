@@ -148,28 +148,34 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
   final sessions = await ref.read(sessionsProvider.future);
   final pending = ref.read(pendingLoginKeysProvider);
   final fresh = ref.read(newStorageIdsProvider);
-  final strictPasswords = ref.read(strictPasswordsProvider);
+  final strictSecrets = ref.read(strictSecretsProvider);
   // The app lock closes strict profiles: their keys are wiped and their
   // work stops until the password (requirements 8.5). Followed once it is
-  // loaded; the opening does not wait for it.
-  void follow(AppLock l) {
-    void onLock() {
-      if (!l.locked) return;
-      unawaited(
-        sessions.exclusive(() async {
-          if (!ref.mounted) return;
-          final list = await profiles.latest();
-          if (await closeStrictProfiles(sessions, list) && ref.mounted) {
-            ref.invalidateSelf();
-          }
-        }),
-      );
-    }
-
-    l.addListener(onLock);
-    ref.onDispose(() => l.removeListener(onLock));
+  // loaded; the opening does not wait for it. One listener on one lock.
+  AppLock? followed;
+  void onLock() {
+    final l = followed;
+    if (l == null || !l.locked) return;
+    unawaited(
+      sessions.exclusive(() async {
+        if (!ref.mounted) return;
+        final list = await profiles.latest();
+        if (await closeStrictProfiles(sessions, list) && ref.mounted) {
+          ref.invalidateSelf();
+        }
+      }),
+    );
   }
 
+  void follow(AppLock l) {
+    if (identical(l, followed)) return;
+    followed?.removeListener(onLock);
+    followed = l;
+    l.addListener(onLock);
+  }
+
+  ref.onDispose(() => followed?.removeListener(onLock));
+  if (!ref.mounted) return null;
   ref.listen(appLockProvider, (_, next) {
     if (next case AsyncData(:final value)) follow(value);
   }, fireImmediately: true);
@@ -186,22 +192,30 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
     }
     if (record == null) return null;
     if (sessions[record.id] != null) return record.id;
-    final password = strictPasswords.remove(record.id);
+    final secret = strictSecrets.remove(record.id);
     final locked = ref.read(appLockProvider).value?.locked ?? false;
-    if (record.strict && (password == null || locked)) {
-      password?.fillRange(0, password.length, 0);
-      throw ProfileLocked(record);
+    if (record.strict && (secret == null || locked)) {
+      secret?.wipe();
+      // Locked meanwhile: the secret was not tried, not a wrong one.
+      throw ProfileLocked(record, byAppLock: secret != null);
     }
     final ProfileConfig config;
     try {
       config = await opener.config(
         record,
         loginKeys: pending[record.id] ?? record.loginKeys,
-        password: password,
+        secret: secret,
       );
     } on WrongPasswordException {
-      // Strict: still locked; the screen says the password was wrong.
-      throw ProfileLocked(record);
+      throw ProfileLocked(record, wrong: true);
+    } on WrongRecoveryKeyException {
+      throw ProfileLocked(record, wrong: true);
+    } on SessionLost {
+      rethrow;
+    } on Object catch (e) {
+      if (!record.strict) rethrow;
+      // Strict: still locked; its screen says why (no network…).
+      throw ProfileLocked(record, cause: e);
     }
     await sessions.openProfile(
       record,

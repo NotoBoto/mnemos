@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../core/core_providers.dart';
+import '../core/profile_opener.dart';
 import '../core/profile_switcher.dart';
 import '../core/profiles.dart';
 import '../core/strict_mode.dart';
@@ -18,6 +19,7 @@ import '../security/key_changes.dart';
 import 'app_lock.dart';
 import 'lock_providers.dart';
 import 'lock_screen.dart' show pauseText;
+import 'secret_screen.dart';
 
 /// A strict profile is locked: its storage password opens it. Wrong tries
 /// count like a wrong PIN (the same pauses and wipe).
@@ -33,18 +35,23 @@ class ProfileUnlockScreen extends ConsumerStatefulWidget {
 class _ProfileUnlockScreenState extends ConsumerState<ProfileUnlockScreen> {
   final _field = TextEditingController();
   bool _busy = false;
+  bool _usesKey = false;
   String? _error;
 
   @override
   void dispose() {
+    _field.clear();
     _field.dispose();
     super.dispose();
   }
 
   Future<void> _open() async {
-    if (_busy || _field.text.isEmpty) return;
+    if (_busy || _field.text.trim().isEmpty) return;
     final l = MnemosL10n.of(context);
-    final password = Uint8List.fromList(utf8.encode(_field.text));
+    final text = _field.text;
+    final secret = _usesKey
+        ? StrictSecret.words(text.trim().split(RegExp(r'\s+')))
+        : StrictSecret.password(Uint8List.fromList(utf8.encode(text)));
     _field.clear();
     setState(() {
       _busy = true;
@@ -54,16 +61,21 @@ class _ProfileUnlockScreenState extends ConsumerState<ProfileUnlockScreen> {
     try {
       final lock = await ref.read(appLockProvider.future);
       final r = await lock.checkStorageSecret(
-        () => unlockStrictProfile(ref, widget.profile.id, password),
+        () => unlockStrictProfile(ref, widget.profile.id, secret),
       );
       error = switch (r) {
         Unlocked() || DataWiped() => null,
         WrongSecret(:final failures) => l.lkWrong(failures),
-        WaitBeforeTry(:final remaining) => pauseText(l, remaining),
+        WaitBeforeTry(:final remaining) => l.lkWait(pauseText(l, remaining)),
       };
+    } on ProfileLocked catch (e) {
+      // The app locked meanwhile: nothing to say, the PIN comes first.
+      error = e.byAppLock ? null : l.pfUnlockNetwork;
     } on Object {
-      password.fillRange(0, password.length, 0);
-      error = l.frNetwork;
+      error = l.pfUnlockNetwork;
+    } finally {
+      // Not handed on when a pause or a check under way refused the try.
+      secret.wipe();
     }
     if (!mounted) return;
     setState(() {
@@ -75,6 +87,24 @@ class _ProfileUnlockScreenState extends ConsumerState<ProfileUnlockScreen> {
   @override
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
+    final field = TextField(
+      key: const ValueKey('profile-unlock-field'),
+      controller: _field,
+      obscureText: !_usesKey,
+      autocorrect: false,
+      enableSuggestions: false,
+      autofocus: true,
+      enabled: !_busy,
+      minLines: 1,
+      maxLines: _usesKey ? 4 : 1,
+      autofillHints: _usesKey ? null : const [AutofillHints.password],
+      decoration: InputDecoration(
+        labelText: _usesKey ? l.secGateKey : l.pfStorePassword,
+        errorText: _error,
+        errorMaxLines: 3,
+      ),
+      onSubmitted: (_) => _open(),
+    );
     return Scaffold(
       key: const ValueKey('profile-locked'),
       appBar: AppBar(actions: const [ProfileAvatar()]),
@@ -98,29 +128,40 @@ class _ProfileUnlockScreenState extends ConsumerState<ProfileUnlockScreen> {
               const SizedBox(height: 8),
               Text(l.pfLockedText, textAlign: TextAlign.center),
               const SizedBox(height: 16),
-              TextField(
-                key: const ValueKey('profile-unlock-field'),
-                controller: _field,
-                obscureText: true,
-                autocorrect: false,
-                enableSuggestions: false,
-                enabled: !_busy,
-                decoration: InputDecoration(
-                  labelText: l.pfStorePassword,
-                  errorText: _error,
-                ),
-                onSubmitted: (_) => _open(),
+              // The recovery key typed in is out of captures (8.5).
+              Semantics(
+                liveRegion: true,
+                child: _usesKey ? SecretScreen(child: field) : field,
               ),
-              const SizedBox(height: 16),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton(
+                  key: const ValueKey('profile-unlock-mode'),
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() {
+                          _usesKey = !_usesKey;
+                          _field.clear();
+                          _error = null;
+                        }),
+                  child: Text(
+                    _usesKey ? l.secGateUsePassword : l.secGateUseKey,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
               Align(
                 alignment: AlignmentDirectional.centerEnd,
                 child: FilledButton(
                   key: const ValueKey('profile-unlock'),
                   onPressed: _busy ? null : _open,
                   child: _busy
-                      ? const SizedBox.square(
+                      ? SizedBox.square(
                           dimension: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            semanticsLabel: l.pfUnlocking,
+                          ),
                         )
                       : Text(l.pfUnlock),
                 ),
@@ -190,6 +231,13 @@ class StrictModeSection extends ConsumerWidget {
       builder: (_) => _StrictConfirmDialog(on: on),
     );
     if (password == null) return;
+    // The rotation keeps its new MK in the database until it is decided
+    // (review of 4d-3): strict mode waits for it.
+    if (on && changes.rotationPending) {
+      password.fillRange(0, password.length, 0);
+      messenger.showSnackBar(SnackBar(content: Text(l.pfStrictRotating)));
+      return;
+    }
     final lock = await ref.read(appLockProvider.future);
     String? error;
     try {
@@ -202,7 +250,7 @@ class StrictModeSection extends ConsumerWidget {
         case WrongSecret(:final failures):
           error = l.lkWrong(failures);
         case WaitBeforeTry(:final remaining):
-          error = pauseText(l, remaining);
+          error = l.lkWait(pauseText(l, remaining));
         case DataWiped():
           break;
       }

@@ -24,24 +24,91 @@ final class SessionLost implements Exception {
 }
 
 /// A strict profile (CRYPTO_SPEC.md 10; requirements 8.5): its MK is not
-/// on the device, the storage password opens it.
+/// on the device, the storage password (or the recovery key) opens it.
+/// [cause]: why the last try failed (no network…); null: not tried, or a
+/// wrong secret ([wrong]). [byAppLock]: the app is locked, nothing was
+/// tried.
 final class ProfileLocked implements Exception {
-  const ProfileLocked(this.profile);
+  const ProfileLocked(
+    this.profile, {
+    this.wrong = false,
+    this.cause,
+    this.byAppLock = false,
+  });
   final ProfileRecord profile;
+  final bool wrong;
+  final Object? cause;
+  final bool byAppLock;
   @override
-  String toString() => 'ProfileLocked(${profile.id})';
+  String toString() => 'ProfileLocked(${profile.id}, wrong: $wrong, $cause)';
+}
+
+/// The storage password or the recovery key's words, for a strict
+/// profile; [wipe] clears it (the opener does, on every path).
+final class StrictSecret {
+  StrictSecret.password(Uint8List this.password) : words = null;
+  StrictSecret.words(List<String> this.words) : password = null;
+  final Uint8List? password;
+  final List<String>? words;
+
+  void wipe() {
+    final p = password;
+    p?.fillRange(0, p.length, 0);
+    words?.fillRange(0, words!.length, '');
+  }
+}
+
+/// Opens the channel's `keys.bin` with [secret]; throws
+/// `WrongPasswordException` / `WrongRecoveryKeyException`, or StateError
+/// for another storage in the channel. The caller owns the result.
+Future<OpenedStorage> openStrict(
+  CryptoPrimitives crypto,
+  ChannelBackend channel,
+  ProfileRecord r,
+  StrictSecret secret, {
+  KeysService? keysService,
+}) async {
+  RecoveryKey? rk;
+  try {
+    final words = secret.words;
+    if (words != null) {
+      try {
+        rk = RecoveryKey.fromWords(crypto, words);
+      } on Object {
+        throw const WrongRecoveryKeyException();
+      }
+    }
+    final opened = await openStorage(
+      crypto: crypto,
+      channel: channel,
+      password: secret.password,
+      recoveryKey: rk,
+      keysService: keysService,
+    );
+    if (hexOf(opened.storageId) != hexOf(r.storageId)) {
+      opened.keys.dispose();
+      throw StateError('another storage in the channel');
+    }
+    return opened;
+  } finally {
+    rk?.dispose();
+  }
 }
 
 /// Makes the [ProfileConfig] of a listed profile.
 abstract interface class ProfileOpener {
   /// [loginKeys]: only right after the wizard opened the storage.
-  /// [password]: a strict profile's storage password (wiped here); its
-  /// `keys.bin` is read from the channel and opened with it.
+  /// [secret]: a strict profile's storage password or recovery key (wiped
+  /// here); its `keys.bin` is read from the channel and opened with it.
   Future<ProfileConfig> config(
     ProfileRecord r, {
     AcceptedKeys? loginKeys,
-    Uint8List? password,
+    StrictSecret? secret,
   });
+
+  /// Whether [password] opens the closed strict profile [r] («Забыли
+  /// PIN?» while it is locked). Not wiped here.
+  Future<bool> checkStrict(ProfileRecord r, Uint8List password);
 }
 
 final class TdlibProfileOpener implements ProfileOpener {
@@ -67,15 +134,19 @@ final class TdlibProfileOpener implements ProfileOpener {
   Future<ProfileConfig> config(
     ProfileRecord r, {
     AcceptedKeys? loginKeys,
-    Uint8List? password,
+    StrictSecret? secret,
   }) async {
     final dir = dirOf(r.id);
-    if (r.strict && password == null) throw ProfileLocked(r);
+    if (r.strict && secret == null) throw ProfileLocked(r);
     KeyRing? ring;
-    if (!r.strict) {
+    if (r.strict) {
+      // Never on the device: a key left by a crash between the record and
+      // the deletion goes now (INVARIANTS.md #7; review of 4d-3).
+      await keys.deleteMasters(r.id);
+    } else {
       ring = await keys.loadMasters(r.id);
       if (ring == null) {
-        password?.fillRange(0, password.length, 0);
+        secret?.wipe();
         throw const ProfileKeyMissing('mk');
       }
     }
@@ -91,54 +162,21 @@ final class TdlibProfileOpener implements ProfileOpener {
       } finally {
         dbKey.fillRange(0, dbKey.length, 0);
       }
-      final tdKey = await keys.tdlibKey(r.id);
-      final tdDir = '$dir${_sep}tdlib';
-      client = await td.createClient();
-      final login = TelegramLogin(
-        client,
-        parameters: tdlibParameters(build, tdDir, tdKey, appVersion),
-        dataDir: tdDir,
-        neverUserIds: build.neverUserIds,
-      )..start();
-      tdKey.fillRange(0, tdKey.length, 0);
-      // The saved session answers from the local database, without network.
-      final step = login.step is! LoginStarting
-          ? login.step
-          : await login.steps
-                .firstWhere((s) => s is! LoginStarting)
-                .timeout(const Duration(seconds: 60));
-      await login.dispose();
-      if (step is! LoginReady || step.userId != r.userId) {
-        throw SessionLost(step.runtimeType.toString());
-      }
-      final tmp = Directory('$tdDir${_sep}upload-tmp');
-      await TdlibChannelBackend.clearTemp(tmp);
-      final backend = await TdlibChannelBackend.open(
-        client,
-        chatId: r.chatId,
-        tempDir: tmp,
-      );
+      final (c, backend) = await _channel(r);
+      client = c;
       if (ring == null) {
         // Strict: the MK only in memory, from the channel's keys.bin; the
-        // file opened is checked against the journal (CRYPTO-4.3-f).
+        // file opened is the one checked against the journal
+        // (CRYPTO-4.3-f), whatever was pending (review of 4d-3).
         final OpenedStorage opened;
         try {
-          opened = await openStorage(
-            crypto: keys.crypto,
-            channel: backend,
-            password: password,
-          );
+          opened = await openStrict(keys.crypto, backend, r, secret!);
         } on Object {
           await backend.close();
           rethrow;
         }
-        if (hexOf(opened.storageId) != hexOf(r.storageId)) {
-          opened.keys.dispose();
-          await backend.close();
-          throw StateError('another storage in the channel');
-        }
         ring = opened.keys;
-        loginKeys ??= AcceptedKeys(
+        loginKeys = AcceptedKeys(
           hash: opened.keysHash,
           keyVersion: opened.keys.currentVersion,
         );
@@ -169,7 +207,64 @@ final class TdlibProfileOpener implements ProfileOpener {
       ring?.dispose();
       rethrow;
     } finally {
-      password?.fillRange(0, password.length, 0);
+      secret?.wipe();
+    }
+  }
+
+  /// The profile's own TDLib client (its saved session) and its channel.
+  Future<(TdClient, TdlibChannelBackend)> _channel(ProfileRecord r) async {
+    final tdKey = await keys.tdlibKey(r.id);
+    final tdDir = '${dirOf(r.id)}${_sep}tdlib';
+    final client = await td.createClient();
+    try {
+      final login = TelegramLogin(
+        client,
+        parameters: tdlibParameters(build, tdDir, tdKey, appVersion),
+        dataDir: tdDir,
+        neverUserIds: build.neverUserIds,
+      )..start();
+      tdKey.fillRange(0, tdKey.length, 0);
+      // The saved session answers from the local database, without network.
+      final step = login.step is! LoginStarting
+          ? login.step
+          : await login.steps
+                .firstWhere((s) => s is! LoginStarting)
+                .timeout(const Duration(seconds: 60));
+      await login.dispose();
+      if (step is! LoginReady || step.userId != r.userId) {
+        throw SessionLost(step.runtimeType.toString());
+      }
+      final tmp = Directory('$tdDir${_sep}upload-tmp');
+      await TdlibChannelBackend.clearTemp(tmp);
+      final backend = await TdlibChannelBackend.open(
+        client,
+        chatId: r.chatId,
+        tempDir: tmp,
+      );
+      return (client, backend);
+    } on Object {
+      tdKey.fillRange(0, tdKey.length, 0);
+      if (!client.isClosed) await client.close();
+      rethrow;
+    }
+  }
+
+  @override
+  Future<bool> checkStrict(ProfileRecord r, Uint8List password) async {
+    final secret = StrictSecret.password(Uint8List.fromList(password));
+    try {
+      final (_, backend) = await _channel(r);
+      try {
+        final opened = await openStrict(keys.crypto, backend, r, secret);
+        opened.keys.dispose();
+        return true;
+      } on WrongPasswordException {
+        return false;
+      } finally {
+        await backend.close();
+      }
+    } finally {
+      secret.wipe();
     }
   }
 

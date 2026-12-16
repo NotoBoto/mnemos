@@ -4544,7 +4544,7 @@ abstract class MnemosL10n {
   /// No description provided for @pfStrictOnText.
   ///
   /// In ru, this message translates to:
-  /// **'Ключ профиля удалится с устройства. При каждом запуске и после блокировки приложения профиль попросит пароль хранилища; без сети его не открыть. Пока профиль закрыт, фоновый бэкап и синхронизация этого профиля не работают.'**
+  /// **'Ключ профиля удалится с устройства. При каждом запуске и после блокировки приложения профиль попросит пароль хранилища; без сети его не открыть. Пока профиль закрыт, фоновый бэкап и синхронизация этого профиля не работают. Без замка приложения профиль закрывается только при перезапуске или кнопкой «Заблокировать профиль».'**
   String get pfStrictOnText;
 
   /// No description provided for @pfStrictOffTitle.
@@ -4576,6 +4576,30 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Откройте профиль, чтобы изменить строгий режим.'**
   String get pfStrictNotOpen;
+
+  /// No description provided for @pfUnlockNetwork.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не удалось открыть: нужен доступ к Telegram. Проверьте сеть и повторите. Попытка не засчитана.'**
+  String get pfUnlockNetwork;
+
+  /// No description provided for @pfUnlocking.
+  ///
+  /// In ru, this message translates to:
+  /// **'Открываю профиль'**
+  String get pfUnlocking;
+
+  /// No description provided for @pfStrictRotating.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сначала дождитесь, пока решится смена главного ключа.'**
+  String get pfStrictRotating;
+
+  /// No description provided for @secRotateStrict.
+  ///
+  /// In ru, this message translates to:
+  /// **'В строгом режиме главный ключ не сменить: новый ключ хранился бы на устройстве, пока смена не решится. Выключите строгий режим в «Замке приложения», смените ключ и включите снова.'**
+  String get secRotateStrict;
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

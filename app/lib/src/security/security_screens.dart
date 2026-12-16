@@ -634,14 +634,14 @@ class _NewRecoveryKeyScreenState extends State<NewRecoveryKeyScreen> {
 
 /// «Сменить главный ключ» (CRYPTO-4.5): explanation and password, then the
 /// new recovery key, then the progress.
-class RotateKeyScreen extends StatefulWidget {
+class RotateKeyScreen extends ConsumerStatefulWidget {
   const RotateKeyScreen({super.key});
 
   @override
-  State<RotateKeyScreen> createState() => _RotateKeyScreenState();
+  ConsumerState<RotateKeyScreen> createState() => _RotateKeyScreenState();
 }
 
-class _RotateKeyScreenState extends State<RotateKeyScreen> {
+class _RotateKeyScreenState extends ConsumerState<RotateKeyScreen> {
   String? _password;
   bool _busy = false;
   KeyChangeOutcome? _outcome;
@@ -682,8 +682,14 @@ class _RotateKeyScreenState extends State<RotateKeyScreen> {
   @override
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
+    // A strict profile: the rotation keeps the new MK in the profile's
+    // database until it is decided, which strict mode forbids
+    // (INVARIANTS.md #7): said at once, nothing asked (review of 4d-3).
+    final list = ref.watch(profilesProvider).value;
+    final strict = list?.byId(list.defaultId ?? '')?.strict ?? false;
     return _Page(
       title: l.sRotateMainKey,
+      gated: !strict,
       // A change already started: its progress, without the password.
       above: (context, keys) {
         if (_words != null) return const [];
@@ -735,6 +741,15 @@ class _RotateKeyScreenState extends State<RotateKeyScreen> {
                 setState(() => _words = null);
                 context.go('/more/settings/rotation');
               },
+            ),
+          ];
+        }
+        if (strict) {
+          return [
+            SeverityBanner(
+              key: const ValueKey('sec-rotate-strict'),
+              severity: Severity.waiting,
+              text: l.secRotateStrict,
             ),
           ];
         }

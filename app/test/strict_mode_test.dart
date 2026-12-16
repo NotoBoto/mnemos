@@ -42,8 +42,51 @@ final class StrictOpener implements ProfileOpener {
   final ProfileKeyStore keys;
   final channel = InMemoryChannelBackend(chatId: -11);
   late OpenedStorage made;
+  late List<String> words;
   final dbs = <Database>[];
   final opened = <String>[];
+
+  /// Each secret given, to see it wiped afterwards.
+  final given = <StrictSecret>[];
+
+  /// Set: the channel is not reachable.
+  Object? offline;
+
+  Future<KeyRing> _open(StrictSecret secret) async {
+    given.add(secret);
+    try {
+      if (offline case final e?) throw e;
+      final w = secret.words;
+      final rk = w == null ? null : RecoveryKey.fromWords(crypto, w);
+      try {
+        final o = await openStorage(
+          crypto: crypto,
+          channel: channel,
+          password: secret.password == null
+              ? null
+              : Uint8List.fromList(secret.password!),
+          recoveryKey: rk,
+          keysService: fastKeys(),
+        );
+        return o.keys;
+      } finally {
+        rk?.dispose();
+      }
+    } finally {
+      secret.wipe();
+    }
+  }
+
+  @override
+  Future<bool> checkStrict(ProfileRecord r, Uint8List password) async {
+    try {
+      (await _open(StrictSecret.password(Uint8List.fromList(password))))
+          .dispose();
+      return true;
+    } on WrongPasswordException {
+      return false;
+    }
+  }
 
   Future<void> make() async {
     made = await createStorage(
@@ -52,29 +95,21 @@ final class StrictOpener implements ProfileOpener {
       password: pw('correct horse battery'),
       keysService: fastKeys(),
     );
-    made.recoveryKey?.dispose();
+    words = made.recoveryKey!.toWords();
+    made.recoveryKey!.dispose();
   }
 
   @override
   Future<ProfileConfig> config(
     ProfileRecord r, {
     AcceptedKeys? loginKeys,
-    Uint8List? password,
+    StrictSecret? secret,
   }) async {
-    if (r.strict && password == null) throw ProfileLocked(r);
-    KeyRing ring;
+    if (r.strict && secret == null) throw ProfileLocked(r);
+    final KeyRing ring;
     if (r.strict) {
-      try {
-        final o = await openStorage(
-          crypto: crypto,
-          channel: channel,
-          password: password,
-          keysService: fastKeys(),
-        );
-        ring = o.keys;
-      } finally {
-        password!.fillRange(0, password.length, 0);
-      }
+      await keys.deleteMasters(r.id);
+      ring = await _open(secret!);
     } else {
       final saved = await keys.loadMasters(r.id);
       if (saved == null) throw const ProfileKeyMissing('mk');
@@ -145,18 +180,24 @@ void main() {
       ProviderContainer c,
     })
   >
-  start(WidgetTester tester, {required bool strict, String? pin}) async {
-    final vault = MemoryKeyVault();
-    final keys = ProfileKeyStore(vault, crypto);
+  start(
+    WidgetTester tester, {
+    required bool strict,
+    String? pin,
+    MemoryKeyVault? vault,
+    bool seedKeys = false,
+  }) async {
+    final store = vault ?? MemoryKeyVault();
+    final keys = ProfileKeyStore(store, crypto);
     final opener = StrictOpener(keys);
     await tester.runAsync(() async {
       await opener.make();
-      if (!strict) {
+      if (!strict || seedKeys) {
         await keys.saveMasters(record().id, opener.made.keys, strict: false);
       }
       if (pin != null) {
         final lock = AppLock(
-          vault: vault,
+          vault: store,
           hasher: FakeHasher(),
           random: crypto.randomBytes,
         );
@@ -169,7 +210,7 @@ void main() {
     await pumpApp(
       tester,
       profiles: file,
-      vault: vault,
+      vault: store,
       overrides: [
         cryptoProvider.overrideWith((ref) async => crypto),
         lockHasherProvider.overrideWith((ref) async => FakeHasher()),
@@ -191,7 +232,7 @@ void main() {
       }
     });
     closeAll = () => tester.runAsync(() => sessions!.closeAll());
-    return (file: file, opener: opener, vault: vault, c: c);
+    return (file: file, opener: opener, vault: store, c: c);
   }
 
   Future<void> enter(WidgetTester tester, String text) async {
@@ -325,4 +366,92 @@ void main() {
     expect(find.byKey(const ValueKey('profile-locked')), findsOneWidget);
     await closeAll();
   });
+
+  testWidgets('no network: the unlock screen stays, says so, the try is '
+      'not counted; every secret given is wiped', (tester) async {
+    final (:file, :opener, :vault, :c) = await start(tester, strict: true);
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    opener.offline = const SocketLikeError();
+    await enter(tester, 'correct horse battery');
+    expect(find.byKey(const ValueKey('profile-locked')), findsOneWidget);
+    expect(find.text(l.pfUnlockNetwork), findsOneWidget);
+    expect(c.read(appLockProvider).value!.failures, 0);
+    opener.offline = null;
+    await enter(tester, 'wrong password!!');
+    expect(find.text(l.lkWrong(1)), findsOneWidget);
+    expect(opener.given, hasLength(2));
+    for (final g in opener.given) {
+      expect(g.password!.every((b) => b == 0), isTrue, reason: 'wiped');
+    }
+    await closeAll();
+  });
+
+  testWidgets('the recovery key opens a strict profile', (tester) async {
+    final (:file, :opener, :vault, :c) = await start(tester, strict: true);
+    await tester.tap(find.byKey(const ValueKey('profile-unlock-mode')));
+    await tester.pumpAndSettle();
+    await enter(tester, opener.words.join(' '));
+    expect(find.byKey(const ValueKey('profile-locked')), findsNothing);
+    expect(opener.opened, [record().id]);
+    expect(opener.given.single.words!.every((w) => w.isEmpty), isTrue);
+    await closeAll();
+  });
+
+  testWidgets('a key left in the vault by a crash goes at the next opening '
+      'of a strict profile', (tester) async {
+    final vault = MemoryKeyVault();
+    final keys = ProfileKeyStore(vault, crypto);
+    final (:file, :opener, vault: v, :c) = await start(
+      tester,
+      strict: true,
+      vault: vault,
+      seedKeys: true,
+    );
+    expect(identical(v, vault), isTrue);
+    await enter(tester, 'correct horse battery');
+    expect(await tester.runAsync(() => keys.loadMasters(record().id)), isNull);
+    await closeAll();
+  });
+
+  testWidgets('«Забыли PIN?» with a strict default profile: its storage '
+      'password, checked against the channel', (tester) async {
+    final (:file, :opener, :vault, :c) = await start(
+      tester,
+      strict: true,
+      pin: '123456',
+    );
+    final lock = c.read(appLockProvider).value!;
+    expect(lock.locked, isTrue);
+    await tester.tap(find.byKey(const ValueKey('lock-forgot')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('forgot-field')),
+      'correct horse battery',
+    );
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('forgot-reset')));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    await settle(tester);
+    expect(lock.locked, isFalse);
+    // The check opened nothing: the profile itself still asks.
+    expect(c.read(sessionsProvider).value![record().id], isNull);
+    expect(opener.opened, isEmpty);
+    await closeAll();
+  });
+
+  testWidgets('no key rotation in strict mode: the new MK would stay in '
+      'the database until decided', (tester) async {
+    final (:file, :opener, :vault, :c) = await start(tester, strict: true);
+    await enter(tester, 'correct horse battery');
+    c.read(routerProvider).go('/more/settings/rotate-key');
+    await settle(tester);
+    expect(find.byKey(const ValueKey('sec-rotate-strict')), findsOneWidget);
+    await closeAll();
+  });
+}
+
+/// A network failure as the opener sees it.
+final class SocketLikeError implements Exception {
+  const SocketLikeError();
 }

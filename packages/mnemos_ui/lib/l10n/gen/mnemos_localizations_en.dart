@@ -2526,7 +2526,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get pfStrictOnText =>
-      'The profile key is removed from this device. At every start and after the app is locked the profile asks for the storage password; it cannot be opened without a network. While the profile is closed its background backup and sync stop.';
+      'The profile key is removed from this device. At every start and after the app is locked the profile asks for the storage password; it cannot be opened without a network. While the profile is closed its background backup and sync stop. Without an app lock the profile closes only at a restart or with «Lock the profile».';
 
   @override
   String get pfStrictOffTitle => 'Turn strict mode off?';
@@ -2543,4 +2543,19 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get pfStrictNotOpen => 'Open the profile to change strict mode.';
+
+  @override
+  String get pfUnlockNetwork =>
+      'Could not open: Telegram must be reachable. Check the network and try again. This try was not counted.';
+
+  @override
+  String get pfUnlocking => 'Opening the profile';
+
+  @override
+  String get pfStrictRotating =>
+      'Wait until the main key change is decided first.';
+
+  @override
+  String get secRotateStrict =>
+      'The main key cannot be changed in strict mode: the new key would be kept on the device until the change is decided. Turn strict mode off in App lock, change the key, then turn it on again.';
 }
