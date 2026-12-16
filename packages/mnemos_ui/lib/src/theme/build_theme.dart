@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:material_color_utilities/material_color_utilities.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'muses.dart';
@@ -28,7 +29,10 @@ const Color amoledBlack = Color(0xFF000000);
 
 /// Color scheme of [muse] (`ARCHITECTURE.md`, section 10): `fromSeed` of the
 /// accent (fidelity variant keeps the accent recognisable) with `surface`
-/// replaced by the background of the table in section 8.1.
+/// replaced by the background of the table in section 8.1, and the
+/// secondary and tertiary colors set explicitly from the accent's own hue
+/// ([museAccents]): `fromSeed` turns the tertiary hue far away, so the gold
+/// Mnemosyne got a lilac tertiary (designer's review, requirements 8.1).
 ///
 /// [dynamicAccent] — «Цвета из обоев» (Material You): the wallpaper accent
 /// replaces the Muse; the background then comes from the scheme itself.
@@ -48,7 +52,10 @@ ColorScheme museColorScheme(
   final dark = brightness == Brightness.dark;
   if (dark && amoled) {
     Color deeper(Color c) => Color.lerp(c, amoledBlack, 0.55)!;
-    return base.copyWith(
+    final own = dynamicAccent == null
+        ? museAccents(base, muse.accent(brightness))
+        : base;
+    return own.copyWith(
       surface: amoledBlack,
       surfaceDim: amoledBlack,
       surfaceContainerLowest: amoledBlack,
@@ -60,11 +67,46 @@ ColorScheme museColorScheme(
   }
   if (dynamicAccent != null) return base;
   final bg = muse.background(brightness);
-  return base.copyWith(
+  return museAccents(base, muse.accent(brightness)).copyWith(
     surface: bg,
     surfaceDim: dark ? bg : base.surfaceDim,
     surfaceBright: dark ? base.surfaceBright : bg,
     surfaceContainerLowest: dark ? Color.lerp(bg, amoledBlack, 0.3) : bg,
+  );
+}
+
+/// How far the tertiary hue moves from the accent, toward the warm side.
+const double tertiaryHueShift = -30;
+
+/// [s] with secondary and tertiary (with their containers and fixed
+/// variants) from the hue of [accent]: secondary — the same hue, muted;
+/// tertiary — the hue moved by [tertiaryHueShift]. Tones as in Material 3.
+ColorScheme museAccents(ColorScheme s, Color accent) {
+  final hct = Hct.fromInt(accent.toARGB32());
+  final dark = s.brightness == Brightness.dark;
+  final secondary = TonalPalette.of(hct.hue, math.max(16, hct.chroma / 2.5));
+  final tertiary = TonalPalette.of(
+    (hct.hue + tertiaryHueShift) % 360,
+    math.max(24, hct.chroma / 1.5),
+  );
+  Color t(TonalPalette p, int tone) => Color(p.get(tone));
+  return s.copyWith(
+    secondary: t(secondary, dark ? 80 : 40),
+    onSecondary: t(secondary, dark ? 20 : 100),
+    secondaryContainer: t(secondary, dark ? 30 : 90),
+    onSecondaryContainer: t(secondary, dark ? 90 : 10),
+    secondaryFixed: t(secondary, 90),
+    secondaryFixedDim: t(secondary, 80),
+    onSecondaryFixed: t(secondary, 10),
+    onSecondaryFixedVariant: t(secondary, 30),
+    tertiary: t(tertiary, dark ? 80 : 40),
+    onTertiary: t(tertiary, dark ? 20 : 100),
+    tertiaryContainer: t(tertiary, dark ? 30 : 90),
+    onTertiaryContainer: t(tertiary, dark ? 90 : 10),
+    tertiaryFixed: t(tertiary, 90),
+    tertiaryFixedDim: t(tertiary, 80),
+    onTertiaryFixed: t(tertiary, 10),
+    onTertiaryFixedVariant: t(tertiary, 30),
   );
 }
 
@@ -151,4 +193,10 @@ Map<String, (Color, Color)> textContrastPairs(ColorScheme s) => {
     s.secondaryContainer,
   ),
   'onError/error': (s.onError, s.error),
+  'onTertiary/tertiary': (s.onTertiary, s.tertiary),
+  'onTertiaryContainer/tertiaryContainer': (
+    s.onTertiaryContainer,
+    s.tertiaryContainer,
+  ),
+  'onErrorContainer/errorContainer': (s.onErrorContainer, s.errorContainer),
 };
