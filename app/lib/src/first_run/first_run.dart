@@ -96,6 +96,9 @@ typedef ProfileFinisher = Future<void> Function(
   required bool newStorage,
 });
 
+/// How to log in (8.4): the cards of the first login screen.
+enum LoginMethod { phone, qr }
+
 final class FirstRun extends ChangeNotifier {
   FirstRun({
     required this.telegram,
@@ -106,6 +109,7 @@ final class FirstRun extends ChangeNotifier {
     required this.finish,
     this.keysService,
     this.askBackup = true,
+    this.desktop = false,
     this.signedInPause = const Duration(milliseconds: 1200),
     Random? random,
   }) : _random = random ?? Random.secure();
@@ -129,6 +133,34 @@ final class FirstRun extends ChangeNotifier {
 
   /// Photo backup is asked about on phones only.
   final bool askBackup;
+
+  /// On a PC the QR code is the first way to log in, on a phone the number
+  /// (package 1 review, item 1).
+  final bool desktop;
+
+  /// The login methods in their order on this device.
+  List<LoginMethod> get loginMethods => desktop
+      ? const [LoginMethod.qr, LoginMethod.phone]
+      : const [LoginMethod.phone, LoginMethod.qr];
+
+  /// The card picked on the first login screen; null: the cards.
+  LoginMethod? loginMethod;
+
+  /// The number is typed again over the code step («Изменить») or after
+  /// «Аккаунта нет» («Другой номер»).
+  bool changingPhone = false;
+
+  void chooseLogin(LoginMethod? m) {
+    loginMethod = m;
+    changingPhone = false;
+    notifyListeners();
+  }
+
+  void changePhone({bool on = true}) {
+    changingPhone = on;
+    notifyListeners();
+  }
+
   final Random _random;
 
   FirstRunStage stage = FirstRunStage.welcome;
@@ -260,10 +292,19 @@ final class FirstRun extends ChangeNotifier {
       problem = FirstRunProblem.other;
     } finally {
       busy = false;
+      // Ended in Telegram while a request ran: the login screen now
+      // (review of D4), not a retry on a dead session.
+      if (_ended && !_written) {
+        stage = FirstRunStage.login;
+        problem = null;
+      }
       notifyListeners();
     }
     return null;
   }
+
+  /// The session was ended in Telegram ([LoginEnded]).
+  bool _ended = false;
 
   /// Welcome → login: a new profile id, its folder and TDLib key.
   Future<void> begin() async {
@@ -284,6 +325,18 @@ final class FirstRun extends ChangeNotifier {
       _steps = s.steps.listen((step) {
         if (step is LoginReady) {
           unawaited(_afterLogin());
+        }
+        // A step answered: the number is not being changed any more.
+        if (step is! LoginPhone) changingPhone = false;
+        // Ended in Telegram before the profile exists: the login screen
+        // says so and starts over (8.4).
+        if (step is LoginEnded && !_written) {
+          _ended = true;
+          // A running request ends first ([_run]).
+          if (!busy) {
+            _go(FirstRunStage.login);
+            return;
+          }
         }
         notifyListeners();
       });
@@ -676,6 +729,16 @@ final class FirstRun extends ChangeNotifier {
       case FirstRunStage.welcome:
         return WizardBack.exitApp;
       case FirstRunStage.login:
+        // The number again, or the cards again: one step inside the login.
+        if (changingPhone) {
+          changePhone(on: false);
+          return WizardBack.stepped;
+        }
+        if (loginMethod == LoginMethod.phone && loginStep is LoginPhone) {
+          chooseLogin(null);
+          return WizardBack.stepped;
+        }
+        return WizardBack.confirmLeave;
       case FirstRunStage.signedIn:
       case FirstRunStage.storages:
         return WizardBack.confirmLeave;
@@ -707,6 +770,27 @@ final class FirstRun extends ChangeNotifier {
 
   /// The wizard is left before the end: the session is logged out and
   /// everything of the unfinished profile removed.
+  /// «Начать заново» on the login screen: a new session from the start.
+  Future<void> restart() async {
+    // Closing TDLib takes seconds: a second tap is not a second session
+    // (review of D4).
+    if (_restarting) return;
+    _restarting = true;
+    busy = true;
+    notifyListeners();
+    try {
+      await abandon();
+      busy = false;
+      await begin();
+    } finally {
+      _restarting = false;
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  bool _restarting = false;
+
   Future<void> abandon() async {
     // A written profile is the user's storage: never logged out or removed
     // here; only the wizard's session is closed.
@@ -731,6 +815,9 @@ final class FirstRun extends ChangeNotifier {
     channels = const [];
     security = null;
     checkWords = const [];
+    loginMethod = null;
+    changingPhone = false;
+    _ended = false;
     if (id != null) {
       await keys.deleteAll(id);
       final d = Directory(_dir(id));

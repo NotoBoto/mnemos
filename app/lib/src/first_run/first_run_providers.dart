@@ -64,6 +64,7 @@ final firstRunProvider = FutureProvider.autoDispose<FirstRun>((ref) async {
     existing: list,
     keysService: ref.watch(firstRunKeysServiceProvider),
     askBackup: !ref.read(platformProvider).isDesktop,
+    desktop: ref.read(platformProvider).isDesktop,
     finish: (record, storage, {required newStorage}) =>
         openNewProfile(ref, record, storage, newStorage: newStorage),
   );

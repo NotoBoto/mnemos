@@ -20,7 +20,14 @@ import 'package:mnemos/src/first_run/telegram_session.dart';
 import 'package:mnemos/src/lock/secret_screen.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_tdlib/mnemos_tdlib.dart'
-    show LoginProblem, LoginProblemKind;
+    show
+        CodeDelivery,
+        LoginEnded,
+        LoginNeedsRegistration,
+        LoginPassword,
+        LoginPhone,
+        LoginProblem,
+        LoginProblemKind;
 import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:sodium/sodium_sumo.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -179,11 +186,23 @@ void main() {
 
     await tap(const ValueKey('fr-next'));
     expect(find.text(l.frPhoneTitle), findsWidgets);
+    // The ways to log in are cards; on a phone the number comes first.
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey('fr-method-phone'))).dy,
+      lessThan(
+        tester.getTopLeft(find.byKey(const ValueKey('fr-method-qr'))).dy,
+      ),
+    );
+    await tap(const ValueKey('fr-method-phone'));
     await type(const ValueKey('fr-field'), '+99966');
     await tap(const ValueKey('fr-next'));
     expect(find.text(l.frCodeTitle), findsOneWidget);
-    await type(const ValueKey('fr-field'), '22222');
-    await tap(const ValueKey('fr-next'));
+    // The 5-digit code goes by itself.
+    await tester.runAsync(() async {
+      await tester.enterText(find.byKey(const ValueKey('fr-field')), '22222');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pump();
     expect(find.text(l.frSignedIn), findsOneWidget);
     // Nothing found in the account: a new storage at once.
     await waitFor(find.text(l.frPasswordTitle));
@@ -323,6 +342,8 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     });
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('fr-method-phone')));
+    await tester.pumpAndSettle();
     final gate = tg.phoneGate = Completer<void>();
     await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
     await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -338,7 +359,7 @@ void main() {
     expect(find.text(l.frCodeTitle), findsOneWidget);
     expect(find.text(l.frOther), findsNothing);
     expect(
-      find.text(l.frCodeSentTo('+99966')),
+      find.text(l.frCodeNumber('+99966')),
       findsOneWidget,
       reason: 'the number Telegram sent the code to',
     );
@@ -352,7 +373,10 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     });
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('fr-method-phone')));
+    await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
+    await tester.pump();
     await tester.runAsync(() async {
       await tester.tap(find.byKey(const ValueKey('fr-next')));
       await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -362,20 +386,183 @@ void main() {
       LoginProblemKind.tooManyAttempts,
       waitSeconds: 600,
     );
+    // The 5-digit code goes by itself on its last digit (in fake time:
+    // the pause is counted by a timer).
     await tester.enterText(find.byKey(const ValueKey('fr-field')), '12345');
-    await tester.runAsync(() async {
-      await tester.tap(find.byKey(const ValueKey('fr-next')));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    });
-    await tester.pumpAndSettle();
+    await tester.pump();
+    expect(tg.codeCalls, 1, reason: 'sent without «Далее»');
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
     final banner = tester.widget<SeverityBanner>(
       find.byKey(const ValueKey('fr-login-wait')),
     );
     expect(banner.severity, Severity.waiting);
-    final field = tester.widget<TextField>(
-      find.byKey(const ValueKey('fr-field')),
-    );
-    expect(field.decoration?.errorText, isNull);
+    expect(banner.title, l.frWaitTitle);
+    // The field is hidden during the pause; the exact time is shown.
+    expect(find.byKey(const ValueKey('fr-field')), findsNothing);
+    expect(find.byKey(const ValueKey('fr-wait-at')), findsOneWidget);
+    expect(find.text(l.frWaitLeft('10:00')), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text(l.frWaitLeft('9:59')), findsOneWidget);
+    // The pause ends: the field is back, the banner gone.
+    tg.codeProblem = null;
+    await tester.pump(const Duration(seconds: 600));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('fr-login-wait')), findsNothing);
+    expect(find.byKey(const ValueKey('fr-field')), findsOneWidget);
+  });
+
+  group('8.4 login screens', () {
+    late MnemosL10n l;
+
+    Future<FakeSession> toLogin(WidgetTester tester) async {
+      final (:tg, :opener, :profiles) = await startWizard(tester);
+      l = await MnemosL10n.delegate.load(const Locale('ru'));
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const ValueKey('fr-next')));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pumpAndSettle();
+      return tg;
+    }
+
+    Future<void> tapKey(WidgetTester tester, String key) async {
+      await tester.ensureVisible(find.byKey(ValueKey(key)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey(key)));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> phone(WidgetTester tester, String number) async {
+      await tester.enterText(find.byKey(const ValueKey('fr-field')), number);
+      await tester.pump();
+      await tapKey(tester, 'fr-next');
+    }
+
+    testWidgets('the cards are the buttons; «Назад» from the number goes '
+        'back to the cards', (tester) async {
+      await toLogin(tester);
+      expect(find.text(l.frLoginHow), findsOneWidget);
+      expect(find.byKey(const ValueKey('fr-field')), findsNothing);
+      expect(find.byKey(const ValueKey('fr-next')), findsNothing);
+      await tapKey(tester, 'fr-method-phone');
+      expect(find.byKey(const ValueKey('fr-field')), findsOneWidget);
+      expect(find.text(l.frPhoneHint), findsOneWidget);
+      FilledButton next() =>
+          tester.widget<FilledButton>(find.byKey(const ValueKey('fr-next')));
+      expect(next().onPressed, isNull, reason: 'an empty field');
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text(l.frLoginHow), findsOneWidget);
+    });
+
+    testWidgets('QR: three steps and the code; the cloud password after it '
+        'says the code was scanned', (tester) async {
+      final tg = await toLogin(tester);
+      await tapKey(tester, 'fr-method-qr');
+      expect(find.text(l.frQrTitle), findsOneWidget);
+      expect(find.byType(QrView), findsOneWidget);
+      for (final t in [l.frQrStep1, l.frQrStep2, l.frQrStep3]) {
+        expect(find.text(t), findsOneWidget);
+      }
+      tg.emit(const LoginPassword(hint: 'pet', hasRecoveryEmail: false));
+      await tester.pumpAndSettle();
+      expect(find.text(l.frTwoFaTitle), findsWidgets);
+      expect(find.byKey(const ValueKey('fr-qr-scanned')), findsOneWidget);
+      expect(find.text(l.frHint('pet')), findsOneWidget);
+      expect(find.text(l.frTwoFaProtocol), findsOneWidget);
+      // «Забыли пароль?»: without a recovery e-mail, a risk.
+      await tapKey(tester, 'fr-forgot');
+      expect(find.text(l.frForgotNoEmail), findsOneWidget);
+      final risk = tester.widget<SeverityBanner>(
+        find.descendant(
+          of: find.byKey(const ValueKey('fr-forgot-dialog')),
+          matching: find.byType(SeverityBanner),
+        ),
+      );
+      expect(risk.severity, Severity.risk);
+      await tester.tap(find.text(l.frUnderstood));
+      await tester.pumpAndSettle();
+      // The eye shows the password.
+      await tester.enterText(find.byKey(const ValueKey('fr-field')), 'x');
+      await tester.tap(find.byTooltip(l.frShow));
+      await tester.pump();
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('fr-field')))
+            .obscureText,
+        isFalse,
+      );
+    });
+
+    testWidgets('the code: a warning, «Изменить» types the number again, '
+        'the other way after its timer, named by the way', (tester) async {
+      final tg = await toLogin(tester);
+      tg
+        ..codeNext = CodeDelivery.sms
+        ..codeTimeout = 42;
+      await tapKey(tester, 'fr-method-phone');
+      await phone(tester, '+99966');
+      expect(find.byKey(const ValueKey('fr-code-warn')), findsOneWidget);
+      expect(find.text(l.frSendSmsIn('0:42')), findsOneWidget);
+      expect(find.byKey(const ValueKey('fr-resend')), findsNothing);
+      await tester.pump(const Duration(seconds: 42));
+      expect(find.byKey(const ValueKey('fr-resend')), findsOneWidget);
+      expect(find.text(l.frSendSms), findsOneWidget);
+      await tapKey(tester, 'fr-resend');
+      expect(tg.resends, 1);
+      await tapKey(tester, 'fr-code-change');
+      expect(find.text(l.frPhoneTitle), findsWidgets);
+      await phone(tester, '+99977');
+      expect(tg.lastPhone, '+99977');
+      expect(find.text(l.frCodeNumber('+99977')), findsOneWidget);
+    });
+
+    testWidgets('a banned number: the error under the field and a line on '
+        'appealing in Telegram', (tester) async {
+      final tg = await toLogin(tester);
+      tg.phoneProblem = const LoginProblem(LoginProblemKind.phoneBanned);
+      await tapKey(tester, 'fr-method-phone');
+      await phone(tester, '+99966');
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('fr-field')))
+            .decoration
+            ?.errorText,
+        l.frPhoneBanned,
+      );
+      expect(find.byKey(const ValueKey('fr-banned')), findsOneWidget);
+    });
+
+    testWidgets('no account: «Другой номер» types the number again', (
+      tester,
+    ) async {
+      final tg = await toLogin(tester);
+      tg.emit(const LoginNeedsRegistration());
+      await tester.pumpAndSettle();
+      expect(find.text(l.frNoAccountTitle), findsOneWidget);
+      expect(find.byKey(const ValueKey('fr-open-telegram')), findsOneWidget);
+      await tapKey(tester, 'fr-other-number');
+      await phone(tester, '+99988');
+      expect(tg.lastPhone, '+99988');
+      expect(find.text(l.frCodeTitle), findsOneWidget);
+    });
+
+    testWidgets('«Сеанс завершён в Telegram»: «Начать заново» starts a new '
+        'login', (tester) async {
+      final tg = await toLogin(tester);
+      tg.emit(const LoginEnded());
+      await tester.pumpAndSettle();
+      expect(find.text(l.frEndedTitle), findsOneWidget);
+      tg.step = const LoginPhone();
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const ValueKey('fr-start-over')));
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettle();
+      expect(tg.closed, isTrue);
+      expect(tg.loggedOut, isFalse, reason: 'nothing to log out');
+      expect(find.text(l.frLoginHow), findsOneWidget);
+    });
   });
 
   testWidgets('while the wizard is open, settings and «О программе» lead '

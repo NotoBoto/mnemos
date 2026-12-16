@@ -1,5 +1,6 @@
 // The first-run controller on a fake Telegram (docs/ARCHITECTURE.md 10).
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -37,8 +38,9 @@ void main() {
   late Map<int, InMemoryChannelBackend> channels;
   final finished = <(ProfileRecord, bool)>[];
 
-  FirstRun wizard() => FirstRun(
+  FirstRun wizard({bool desktop = false}) => FirstRun(
     telegram: FakeSessions(tg),
+    desktop: desktop,
     keys: keys,
     crypto: crypto,
     supportDir: support.path,
@@ -323,6 +325,86 @@ void main() {
     expect(tg.loggedOut, isFalse);
     expect(Directory('${support.path}/profiles/$id').existsSync(), isTrue);
     expect(await keys.loadMasters(id!), isNotNull);
+  });
+
+  test('8.4: the login ways in their order; the number on a phone, the QR '
+      'code on a PC', () {
+    final phone = wizard();
+    final pc = wizard(desktop: true);
+    expect(phone.loginMethods, [LoginMethod.phone, LoginMethod.qr]);
+    expect(pc.loginMethods, [LoginMethod.qr, LoginMethod.phone]);
+    phone.dispose();
+    pc.dispose();
+  });
+
+  test('8.4: Back inside the login: the number → the cards, «Изменить» → '
+      'the code; then leaving is asked', () async {
+    final w = wizard();
+    await w.begin();
+    expect(w.back(), WizardBack.confirmLeave);
+    w.chooseLogin(LoginMethod.phone);
+    expect(w.back(), WizardBack.stepped);
+    expect(w.loginMethod, isNull);
+    w.changePhone();
+    expect(w.back(), WizardBack.stepped);
+    expect(w.changingPhone, isFalse);
+    await w.abandon();
+    w.dispose();
+  });
+
+  test('8.4: the session ended in Telegram before the storage exists: back '
+      'to the login screen, which starts over', () async {
+    final w = await loggedIn();
+    expect(w.stage, FirstRunStage.password);
+    tg.emit(const LoginEnded());
+    await Future<void>.delayed(Duration.zero);
+    expect(w.stage, FirstRunStage.login);
+    tg.step = const LoginPhone();
+    await w.restart();
+    expect(w.stage, FirstRunStage.login);
+    expect(tg.closed, isTrue);
+  });
+
+  test(
+    'review of D4: «Начать заново» tapped twice makes one new session',
+    () async {
+      final sessions = FakeSessions(tg);
+      final w = FirstRun(
+        telegram: sessions,
+        keys: keys,
+        crypto: crypto,
+        supportDir: support.path,
+        existing: const ProfileList([]),
+        keysService: fastKeys(),
+        signedInPause: Duration.zero,
+        finish: (r, s, {required newStorage}) async {},
+      );
+      await w.begin();
+      tg.emit(const LoginEnded());
+      await Future.wait([w.restart(), w.restart()]);
+      expect(sessions.starts, 2, reason: 'the first and one restart');
+      expect(w.stage, FirstRunStage.login);
+      await w.abandon();
+      w.dispose();
+    },
+  );
+
+  test('review of D4: ended in Telegram while the storages are searched: '
+      'the login screen once the request ends', () async {
+    final w = wizard();
+    await w.begin();
+    await tg.submitPhone('+99966');
+    final gate = tg.findGate = Completer<void>();
+    await tg.submitCode('22222');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(w.busy, isTrue);
+    tg.emit(const LoginEnded());
+    await Future<void>.delayed(Duration.zero);
+    gate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(w.stage, FirstRunStage.login);
+    await w.abandon();
+    w.dispose();
   });
 
   test('a second tap on «Connect» while connecting does nothing', () async {

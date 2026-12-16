@@ -557,7 +557,6 @@
   "frPhoneTitle": "Вход в Telegram",
   "frPhoneText": "Введите номер телефона аккаунта Telegram в международном формате. Код придёт в Telegram или по SMS.",
   "frPhone": "Номер телефона",
-  "frUseQr": "Войти по QR-коду",
   "frCodeTitle": "Код подтверждения",
   "frCodeInTelegram": "Код отправлен в Telegram на другом вашем устройстве.",
   "frCodeBySms": "Код отправлен по SMS.",
@@ -577,7 +576,6 @@
     }
   },
   "frQrTitle": "Вход по QR-коду",
-  "frQrText": "Откройте Telegram на телефоне: Настройки → Устройства → Подключить устройство, и наведите камеру на код.",
   "frQrLabel": "QR-код для входа в Telegram",
   "frNoAccountTitle": "Аккаунта нет",
   "frNoAccountText": "С этим номером нет аккаунта Telegram. Зарегистрируйтесь в официальном приложении Telegram и вернитесь.",
@@ -590,14 +588,6 @@
   "frBadPhone": "Неверный номер.",
   "frBadCode": "Неверный код.",
   "frCodeExpired": "Код устарел, запросите новый.",
-  "frTooMany": "Слишком много попыток. Повторите через {minutes} мин.",
-  "@frTooMany": {
-    "placeholders": {
-      "minutes": {
-        "type": "int"
-      }
-    }
-  },
   "frPhoneBanned": "Этот номер заблокирован в Telegram.",
   "frNetwork": "Нет связи с Telegram. Проверьте сеть и повторите.",
   "frOther": "Что-то пошло не так. Повторите позже.",
@@ -793,14 +783,6 @@
       }
     }
   },
-  "frCodeSentTo": "Номер: {phone}. Если он неверный, закройте вход («✕») и начните заново.",
-  "@frCodeSentTo": {
-    "placeholders": {
-      "phone": {
-        "type": "String"
-      }
-    }
-  },
   "lkResetDone": "Замок снят: забытый PIN или пароль удалён. Задайте новый, чтобы Mnemos снова был закрыт.",
   "lkResetLater": "Позже, в настройках",
   "alBio": "Отпечаток или лицо",
@@ -886,5 +868,94 @@
   "frEnableBackup": "Включить бэкап",
   "frCoinPlaceholder": "Mnemos",
   "frCancelChannel": "Канал, уже созданный в Telegram, останется: его можно достроить при следующем входе.",
-  "frPhaseStorageOnly": "Хранилище"
+  "frPhaseStorageOnly": "Хранилище",
+  "frLoginHow": "Как войти?",
+  "frMethodPhone": "По номеру телефона",
+  "frMethodPhoneText": "Код придёт в Telegram или по SMS.",
+  "frMethodQr": "QR-код с другого устройства",
+  "frMethodQrText": "Telegram открыт на компьютере, планшете или втором телефоне.",
+  "frPhoneHint": "Номер — с кодом страны, например +7 900 000-00-00.",
+  "frChange": "Изменить",
+  "frCodeNumber": "Номер: {phone}",
+  "@frCodeNumber": {
+    "placeholders": {
+      "phone": {
+        "type": "String"
+      }
+    }
+  },
+  "frCodeWarn": "Telegram напишет, что код никому нельзя сообщать. Это правильно: вводите его только в приложение, которое установили сами.",
+  "frSendSms": "Отправить по SMS",
+  "frCallMe": "Позвонить",
+  "frSendSmsIn": "Отправить по SMS можно через {time}",
+  "@frSendSmsIn": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "frCallMeIn": "Позвонить можно через {time}",
+  "@frCallMeIn": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "frResendIn": "Отправить другим способом можно через {time}",
+  "@frResendIn": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "frWaitTitle": "Слишком много попыток.",
+  "frWaitText": "Telegram временно не принимает попытки для этого номера. Попытки до конца паузы только продлевают её, поэтому Mnemos ждёт.",
+  "frWaitCodeAt": "Ввести код можно будет в {time}",
+  "@frWaitCodeAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "frWaitAt": "Попробовать снова можно будет в {time}",
+  "@frWaitAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "frWaitLeft": "через {left} · можно закрыть приложение и вернуться",
+  "@frWaitLeft": {
+    "placeholders": {
+      "left": {
+        "type": "String"
+      }
+    }
+  },
+  "frTwoFaProtocol": "Пароль проверяется по протоколу Telegram и не передаётся в открытом виде.",
+  "frTwoFaForgot": "Забыли пароль?",
+  "frForgotTitle": "Забыли облачный пароль?",
+  "frForgotEmail": "Сбросить облачный пароль можно в официальном приложении Telegram: «Забыли пароль?» на экране облачного пароля. Код сброса придёт на почту восстановления, указанную в аккаунте.",
+  "frForgotNoEmail": "Сбросить облачный пароль можно только в официальном приложении Telegram: «Забыли пароль?» на экране облачного пароля.",
+  "frForgotRisk": "Если почты восстановления нет, аккаунт после сброса будет недоступен несколько дней.",
+  "frUnderstood": "Понятно",
+  "frQrScanned": "Код отсканирован, устройство подтверждено в Telegram.",
+  "frQrFrom": "С другого устройства, где Telegram уже открыт:",
+  "frQrStep1": "Откройте Telegram на другом устройстве.",
+  "frQrStep2": "Откройте «Настройки → Устройства».",
+  "frQrStep3": "Нажмите «Подключить устройство» и наведите камеру на код.",
+  "frQrRefresh": "Код обновляется примерно раз в 30 секунд. Подтверждение — в вашем Telegram.",
+  "frOfficialNote": "Так бывает при первом входе с нового устройства. Почтовый код Mnemos у вас не спрашивает.",
+  "frStartOver": "Начать заново",
+  "frOpenTelegram": "Открыть Telegram",
+  "frBannedNote": "Обжаловать блокировку можно только в Telegram. Исправьте номер, если ошиблись.",
+  "frNoAccountNote": "Mnemos не создаёт аккаунты Telegram, только входит в существующие.",
+  "frOtherNumber": "Другой номер",
+  "frEndedTitle": "Сеанс завершён в Telegram",
+  "frEndedText": "Вход этого устройства завершён в Telegram — например, в «Настройки → Устройства». Хранилище не создано; начните вход заново."
 }
