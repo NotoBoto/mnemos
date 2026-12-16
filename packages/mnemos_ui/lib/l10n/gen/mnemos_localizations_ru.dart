@@ -2625,4 +2625,8 @@ class MnemosL10nRu extends MnemosL10n {
   @override
   String get pfLockFailed =>
       'Не получилось сохранить замок профиля. Повторите.';
+
+  @override
+  String get frSuggestedHint =>
+      'Мы предложили фразу. Запишите её или введите свой пароль.';
 }

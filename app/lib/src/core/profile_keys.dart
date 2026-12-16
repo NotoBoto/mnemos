@@ -40,7 +40,11 @@ final class ProfileKeyStore {
     required bool strict,
   }) async {
     if (strict) throw StateError('strict mode: the MK is never stored');
+    // Taken together at the start: a version added during the writes
+    // (unlock) is not named current before it is written (review).
     final versions = ring.versions.toList()..sort();
+    final current = ring.currentVersion;
+    if (!versions.contains(current)) throw StateError('no current MK');
     for (final v in versions) {
       final bytes = ring.master(v).extractBytes();
       try {
@@ -51,7 +55,7 @@ final class ProfileKeyStore {
     }
     await vault.write(
       _name(profile, 'mk.current'),
-      Uint8List.fromList(utf8.encode('${ring.currentVersion}')),
+      Uint8List.fromList(utf8.encode('$current')),
     );
   }
 

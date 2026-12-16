@@ -86,6 +86,14 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
     settings: ref.read(settingsStoreProvider),
     onAccountState: notices.onEvent,
     onClosed: notices.clear,
+    // CRYPTO-10-a: a decided rotation or a newer password: the ring goes
+    // to the vault, so a restart opens without the password. Never for a
+    // strict profile (INVARIANTS.md #7).
+    onKeysChanged: (o) async => storeChangedKeys(
+      await ref.read(profileKeysProvider.future),
+      ref.read(profilesFileProvider),
+      o,
+    ),
   );
   ref.onDispose(s.dispose);
   return s;

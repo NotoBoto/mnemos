@@ -52,10 +52,6 @@ abstract interface class TelegramSession {
   Future<void> requestQr();
   Future<void> retry();
 
-  /// Confirms a QR login link of another client of this account (one more
-  /// storage's own client, 4d-2): `confirmQrCodeAuthentication`.
-  Future<void> confirmQr(String link);
-
   /// The logged-in account (after [LoginReady]).
   int get userId;
   bool get testDc;
@@ -161,11 +157,6 @@ final class _TdlibSession implements TelegramSession {
   Future<void> resendCode() => login.resendCode();
   @override
   Future<void> requestQr() => login.requestQr();
-
-  @override
-  Future<void> confirmQr(String link) async {
-    await client.send({'@type': 'confirmQrCodeAuthentication', 'link': link});
-  }
 
   @override
   Future<void> retry() => login.retry();

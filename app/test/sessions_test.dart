@@ -5,7 +5,8 @@
 //   - the user's own logout is not «сеанс завершён»;
 //   - «Передача и сеть» reach an open profile at once;
 //   - «Данные и обслуживание» → MaintenanceSchedule;
-//   - synced settings ↔ the default profile.
+//   - synced settings ↔ the default profile;
+//   - a changed key ring is stored (CRYPTO-10-a).
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -44,6 +45,7 @@ void main() {
   late ProfileSessions sessions;
   late List<AccountStateChanged> account;
   final dbs = <Database>[];
+  Future<void> Function(OpenProfile o)? keysHook;
 
   setUp(() async {
     channel = InMemoryChannelBackend();
@@ -55,7 +57,9 @@ void main() {
       host: host,
       settings: store,
       onAccountState: account.add,
+      onKeysChanged: (o) async => keysHook?.call(o),
     );
+    keysHook = null;
   });
 
   tearDown(() async {
@@ -431,4 +435,184 @@ void main() {
       expect(File('$path.tmp').existsSync(), isFalse);
     });
   });
+
+  group('CRYPTO-10-a: a changed key ring is stored', () {
+    late MemoryKeyVault vault;
+    late ProfileKeyStore keys;
+    late MemoryProfilesFile file;
+
+    Future<(ProfileRecord, ProfileConfig)> start({bool strict = false}) async {
+      vault = MemoryKeyVault();
+      keys = ProfileKeyStore(vault, crypto);
+      final (r0, c) = await newProfile('p1');
+      final r = r0.copyWith(strict: strict);
+      file = MemoryProfilesFile(ProfileList([r], defaultId: r.id));
+      if (!strict) await keys.saveMasters(r.id, c.keys, strict: false);
+      keysHook = (o) => storeChangedKeys(keys, file, o);
+      return (r, c);
+    }
+
+    /// The app restarts: the profile opens with the ring from the vault,
+    /// on its own database.
+    Future<Profile> restart(ProfileRecord r, ProfileConfig c) async {
+      await sessions.closeProfile(r.id);
+      final ring = await keys.loadMasters(r.id);
+      expect(ring, isNotNull);
+      final again = channel.reopen();
+      final p = await sessions.openProfile(
+        r,
+        c.copyWith(backend: again, keys: ring, loginKeys: null),
+        isDefault: true,
+      );
+      await p.flush();
+      return p;
+    }
+
+    test('own rotation: stored only once decided; a restart opens '
+        'without the password', () async {
+      final (r, c) = await start();
+      final p = await sessions.openProfile(r, c, isDefault: true);
+      await p.flush();
+      channel.injectFailure(
+        const NetworkError('down'),
+        op: 'sendText',
+        times: 1000,
+      );
+      final res = await p.rotate(
+        pw('a brand new password'),
+        keysService: fastKeys(),
+      );
+      res.recoveryKey?.dispose();
+      expect(res.pending, isTrue);
+      await settle();
+      var saved = (await keys.loadMasters(r.id))!;
+      expect(saved.currentVersion, 1, reason: 'undecided: the old key works');
+      expect(saved.hasVersion(2), isFalse);
+      saved.dispose();
+      // Decided at the next opening (the network is back): stored then,
+      // while the profile was being opened.
+      final p2 = await restart(r, c);
+      await settle();
+      expect(p2.rotationPending, isFalse);
+      expect(p2.engine.keyVersion, 2);
+      saved = (await keys.loadMasters(r.id))!;
+      expect(saved.currentVersion, 2);
+      expect(saved.hasVersion(1), isTrue, reason: 'old objects still read');
+      saved.dispose();
+      final p3 = await restart(r, c);
+      expect(p3.needsPassword, isFalse);
+      expect(p3.keysHeld, isFalse);
+      expect(p3.engine.keyVersion, 2);
+    });
+
+    test('another device won the rotation: stored after its password; a '
+        'restart opens without it', () async {
+      final (r, c) = await start();
+      final p = await sessions.openProfile(r, c, isDefault: true);
+      await p.flush();
+      // Device B of the same storage, outside the app's sessions.
+      final opened = await openStorage(
+        crypto: crypto,
+        channel: channel,
+        password: pw('correct horse battery staple'),
+        keysService: fastKeys(),
+      );
+      final dbB = sqlite3.openInMemory();
+      dbs.add(dbB);
+      final b = await host.openProfile(
+        ProfileConfig(
+          id: 'B',
+          db: dbB,
+          sqlite: sqlite3,
+          backend: channel,
+          keys: opened.keys,
+          storageId: c.storageId,
+          deviceId: crypto.randomBytes(16),
+          deviceName: 'B',
+          sources: (_) => null,
+          sinks: (k, {required resumeAt}) async => MemorySink(),
+          batchDelay: Duration.zero,
+          loginKeys: AcceptedKeys(
+            hash: opened.keysHash,
+            keyVersion: opened.keys.currentVersion,
+          ),
+        ),
+      );
+      await b.flush();
+      final res = await b.rotate(
+        pw('the password of device B'),
+        keysService: fastKeys(),
+      );
+      res.recoveryKey?.dispose();
+      expect(res.won, isTrue);
+      await p.flush();
+      await settle();
+      expect(p.needsPassword, isTrue);
+      var saved = (await keys.loadMasters(r.id))!;
+      expect(saved.hasVersion(2), isFalse, reason: 'not before the password');
+      saved.dispose();
+      await p.unlock(
+        password: pw('the password of device B'),
+        keysService: fastKeys(),
+      );
+      await settle();
+      saved = (await keys.loadMasters(r.id))!;
+      expect(saved.currentVersion, 2);
+      saved.dispose();
+      await host.closeProfile('B');
+      final p2 = await restart(r, c);
+      expect(p2.needsPassword, isFalse);
+      expect(p2.engine.keyVersion, 2);
+    });
+
+    test('turned strict while written: the key goes again; a profile '
+        'gone from the list stores nothing', () async {
+      final (r, c) = await start();
+      final p = await sessions.openProfile(r, c, isDefault: true);
+      await p.flush();
+      await keys.deleteMasters(r.id);
+      final flipping = _FlipToStrict(file.list);
+      await storeChangedKeys(keys, flipping, sessions[r.id]!);
+      expect(await keys.loadMasters(r.id), isNull);
+      final gone = MemoryProfilesFile();
+      await storeChangedKeys(keys, gone, sessions[r.id]!);
+      expect(await keys.loadMasters(r.id), isNull);
+    });
+
+    test('never for a strict profile', () async {
+      final (r, c) = await start(strict: true);
+      final p = await sessions.openProfile(r, c, isDefault: true);
+      await p.flush();
+      final res = await p.rotate(
+        pw('a brand new password'),
+        keysService: fastKeys(),
+      );
+      res.recoveryKey?.dispose();
+      expect(res.won, isTrue);
+      await settle();
+      expect(await keys.loadMasters(r.id), isNull);
+    });
+  });
+}
+
+/// The list, turned strict after its first read (strict mode switched on
+/// while the keys were being stored).
+final class _FlipToStrict implements ProfilesFile {
+  _FlipToStrict(this.list);
+  ProfileList list;
+  var _reads = 0;
+
+  @override
+  Future<ProfileList> read() async {
+    final now = list;
+    if (_reads++ == 0) {
+      list = ProfileList([
+        for (final p in list.profiles) p.copyWith(strict: true),
+      ], defaultId: list.defaultId);
+    }
+    return now;
+  }
+
+  @override
+  Future<void> write(ProfileList l) async => list = l;
 }

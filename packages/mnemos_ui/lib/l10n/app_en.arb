@@ -766,5 +766,6 @@
   "pfLockUseOwn": "Enter the profile PIN or password",
   "pfLockOffTitle": "Turn the profile lock off?",
   "pfLockOff": "Turn off",
-  "pfLockFailed": "Could not save the profile lock. Try again."
+  "pfLockFailed": "Could not save the profile lock. Try again.",
+  "frSuggestedHint": "We suggested a phrase. Write it down or type your own password."
 }

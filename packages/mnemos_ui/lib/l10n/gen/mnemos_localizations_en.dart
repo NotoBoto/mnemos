@@ -2612,4 +2612,8 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get pfLockFailed => 'Could not save the profile lock. Try again.';
+
+  @override
+  String get frSuggestedHint =>
+      'We suggested a phrase. Write it down or type your own password.';
 }
