@@ -1,0 +1,88 @@
+# Long sync convergence runs (stage 2 criterion: 1000 random runs, plan/STAGE_02.md).
+# Not a required check: started by hand (or weekly) and kept off pull requests,
+# because 1000 seeds take far longer than the regular CI.
+#  - convergence_test.dart: seeds 1..1000 in 10 parallel jobs of 100;
+#  - gc_convergence_test.dart: seeds 1..250 in 5 parallel jobs of 50.
+# A failing seed is printed; rerun it alone locally with
+# MNEMOS_CONVERGENCE_SEED=<n> (or MNEMOS_GC_SEED=<n>) dart test test/sync/...
+# Security rules: docs/INVARIANTS.md #27 (actions pinned by SHA, minimal permissions,
+# no secrets, never pull_request_target).
+name: Convergence (long)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 1' # Mondays 03:17 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: convergence-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  convergence:
+    name: Convergence seeds ${{ matrix.from }}..${{ matrix.to }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { from: 1, to: 100 }
+          - { from: 101, to: 200 }
+          - { from: 201, to: 300 }
+          - { from: 301, to: 400 }
+          - { from: 401, to: 500 }
+          - { from: 501, to: 600 }
+          - { from: 601, to: 700 }
+          - { from: 701, to: 800 }
+          - { from: 801, to: 900 }
+          - { from: 901, to: 1000 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-flutter
+      - name: Verify libsodium sources (minisign)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq minisign
+          bash tools/verify_libsodium.sh
+      - name: Run 100 seeds
+        working-directory: packages/mnemos_core
+        env:
+          MNEMOS_CONVERGENCE_FROM: ${{ matrix.from }}
+          MNEMOS_CONVERGENCE_RUNS: '100'
+        run: dart test test/sync/convergence_test.dart --reporter expanded
+
+  gc:
+    name: GC convergence seeds ${{ matrix.from }}..${{ matrix.to }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { from: 1, to: 50 }
+          - { from: 51, to: 100 }
+          - { from: 101, to: 150 }
+          - { from: 151, to: 200 }
+          - { from: 201, to: 250 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-flutter
+      - name: Verify libsodium sources (minisign)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq minisign
+          bash tools/verify_libsodium.sh
+      - name: Run 50 seeds
+        working-directory: packages/mnemos_core
+        env:
+          MNEMOS_GC_FROM: ${{ matrix.from }}
+          MNEMOS_GC_RUNS: '50'
+        run: dart test test/sync/gc_convergence_test.dart --reporter expanded

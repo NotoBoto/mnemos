@@ -5,6 +5,11 @@
 // equal state_hash everywhere, and no part of a referenced object is
 // missing from the channel (INVARIANTS rule 16). The failing seed is
 // printed. Covers SYNC-7.2-a, SYNC-7.2-c and SYNC-10-a together.
+//
+// MNEMOS_GC_RUNS sets the number of seeds (default 40), MNEMOS_GC_FROM the
+// first seed (default 1; used by .github/workflows/convergence.yml to split
+// long runs between jobs), MNEMOS_GC_SEED runs one seed.
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -140,12 +145,21 @@ Future<int> runSeed(int seed) async {
 void main() {
   setUpAll(initCrypto);
 
-  test('GC, integrity marks and snapshots converge (40 seeds)', () async {
+  final one = int.tryParse(Platform.environment['MNEMOS_GC_SEED'] ?? '');
+  final runs = int.tryParse(Platform.environment['MNEMOS_GC_RUNS'] ?? '') ?? 40;
+  final from = int.tryParse(Platform.environment['MNEMOS_GC_FROM'] ?? '') ?? 1;
+  final seeds = one != null
+      ? [one]
+      : [for (var s = from; s < from + runs; s++) s];
+
+  test('GC, integrity marks and snapshots converge (${seeds.length} seeds'
+      '${seeds.isEmpty ? '' : ', ${seeds.first}..${seeds.last}'})', () async {
     var collected = 0;
-    for (var seed = 1; seed <= 40; seed++) {
+    for (final seed in seeds) {
       collected += await runSeed(seed);
     }
-    // The runs do reach the GC (otherwise they prove little).
-    expect(collected, greaterThan(5));
-  }, timeout: const Timeout(Duration(minutes: 5)));
+    // The runs do reach the GC (otherwise they prove little). A single
+    // seed or a short range may legitimately collect nothing.
+    if (seeds.length >= 40) expect(collected, greaterThan(5));
+  }, timeout: Timeout(Duration(seconds: max(300, seeds.length * 8))));
 }
