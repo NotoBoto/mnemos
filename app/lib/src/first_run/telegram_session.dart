@@ -63,6 +63,10 @@ abstract interface class TelegramSession {
   Future<List<FoundChannel>> findChannels();
   Future<void> deleteUnfinished(FoundChannel channel);
 
+  /// «Начать заново» (requirements 4.1): deletes a storage channel this
+  /// account owns; [StateError] when it may not ([StorageFinder]).
+  Future<void> deleteStorage(FoundChannel channel);
+
   /// Creates the channel «Mnemos»; [AccountRestricted] when Telegram
   /// refuses (the «cannot create» branch).
   Future<int> createChannel();
@@ -171,6 +175,9 @@ final class _TdlibSession implements TelegramSession {
   @override
   Future<void> deleteUnfinished(FoundChannel c) =>
       StorageFinder(client).deleteUnfinished(c);
+  @override
+  Future<void> deleteStorage(FoundChannel c) =>
+      StorageFinder(client).deleteStorage(c);
   @override
   Future<int> createChannel() => createStorageChannel(client, 'Mnemos');
 

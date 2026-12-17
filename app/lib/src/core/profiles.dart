@@ -11,21 +11,6 @@ import 'package:mnemos_core/mnemos_core.dart'
     show AcceptedKeys, hexDecode, hexOf;
 import 'package:flutter/foundation.dart';
 
-/// Whether the user has the storage's recovery key (requirements 8.4
-/// «Напоминания о ключе восстановления»; CRYPTO-4.2-e). Kept on this device
-/// only; never anything of the words.
-enum RecoveryKeyState {
-  /// Shown and written down (also a connected storage: its key was saved
-  /// when it was made).
-  saved,
-
-  /// Shown, not checked yet («Проверить позже», a new key).
-  unverified,
-
-  /// Never shown (quick setup) or shown and left without «Я записал».
-  unsaved,
-}
-
 /// One profile: a Telegram account, its storage channel and this device's
 /// place in it.
 @immutable
@@ -40,12 +25,7 @@ final class ProfileRecord {
     this.testDc = false,
     this.strict = false,
     this.loginKeys,
-    this.recoveryKey = RecoveryKeyState.saved,
   });
-
-  /// Whether the recovery key is saved; the main screen reminds until it
-  /// is (requirements 8.4).
-  final RecoveryKeyState recoveryKey;
 
   /// The `keys.bin` the wizard opened the storage with, until the profile
   /// is opened the first time (CRYPTO-4.3-f): a storage connected along
@@ -81,7 +61,6 @@ final class ProfileRecord {
     bool? strict,
     Uint8List? deviceId,
     bool dropLoginKeys = false,
-    RecoveryKeyState? recoveryKey,
   }) => ProfileRecord(
     id: id,
     name: name ?? this.name,
@@ -92,7 +71,6 @@ final class ProfileRecord {
     testDc: testDc,
     strict: strict ?? this.strict,
     loginKeys: dropLoginKeys ? null : loginKeys,
-    recoveryKey: recoveryKey ?? this.recoveryKey,
   );
 
   Map<String, Object?> toJson() => {
@@ -105,8 +83,11 @@ final class ProfileRecord {
     'test_dc': testDc,
     'strict': strict,
     if (loginKeys case final k?)
-      'login_keys': {'hash': hexOf(k.hash), 'version': k.keyVersion},
-    if (recoveryKey != RecoveryKeyState.saved) 'recovery_key': recoveryKey.name,
+      'login_keys': {
+        'hash': hexOf(k.hash),
+        'version': k.keyVersion,
+        if (k.flags != 0) 'flags': k.flags,
+      },
   };
 
   static ProfileRecord? fromJson(Object? j) {
@@ -122,17 +103,17 @@ final class ProfileRecord {
         testDc: j['test_dc'] == true,
         strict: j['strict'] == true,
         loginKeys: switch (j['login_keys']) {
-          {'hash': final String h, 'version': final int v} => AcceptedKeys(
-            hash: hexDecode(h),
-            keyVersion: v,
-          ),
+          {'hash': final String h, 'version': final int v} && final k =>
+            AcceptedKeys(
+              hash: hexDecode(h),
+              keyVersion: v,
+              flags: switch (k['flags']) {
+                final int f => f,
+                _ => 0,
+              },
+            ),
           _ => null,
         },
-        // Unknown or absent: saved (an old record, a newer app's value).
-        recoveryKey: RecoveryKeyState.values.firstWhere(
-          (v) => v.name == j['recovery_key'],
-          orElse: () => RecoveryKeyState.saved,
-        ),
       );
     } on Object {
       return null;

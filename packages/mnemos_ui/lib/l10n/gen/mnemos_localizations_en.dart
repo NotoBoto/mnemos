@@ -2712,4 +2712,152 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get secVerifyDone => 'Done';
+
+  @override
+  String get frSearchFailedTitle =>
+      'Could not check whether the account has a storage';
+
+  @override
+  String get frSearchFailedText =>
+      'Until this is clear, no new storage is made: the account would get a second one. Check the connection and try again.';
+
+  @override
+  String get frCreateFailedTitle => 'Could not create the storage';
+
+  @override
+  String get frCreateFailedText =>
+      'Check the connection and try again: the storage already started will be finished.';
+
+  @override
+  String get frOtherAccountLogin => 'Sign in with another account';
+
+  @override
+  String get frSecondDeviceTitle =>
+      'Open Mnemos on the first device and tap «Protect»';
+
+  @override
+  String frSecondDeviceText(String title) {
+    return 'The storage «$title» has no password yet: its key is only on the device where it was made. Set a password there, then sign in with it here.';
+  }
+
+  @override
+  String get frCheckAgain => 'Check again';
+
+  @override
+  String get frStillNoPassword =>
+      'No password yet. Tap «Protect» on the first device and check again.';
+
+  @override
+  String get frFirstDeviceGoneLink => 'The first device is gone';
+
+  @override
+  String get frFirstDeviceGoneTitle =>
+      'Without the first device the files cannot be opened';
+
+  @override
+  String get frFirstDeviceGoneText =>
+      'The key of this storage was only on the first device. If Mnemos was reinstalled there or the device was reset, the key is gone with it and nothing can open the files of this storage. You can start over: delete the old storage and make a new one.';
+
+  @override
+  String frStartOverText(String title) {
+    return 'The channel «$title» and all files in it will be deleted. If the first device does exist after all — say, the PC is off — the files will be lost. This cannot be undone.';
+  }
+
+  @override
+  String get frStartOverWord => 'delete';
+
+  @override
+  String frStartOverType(String word) {
+    return 'To go on, type the word «$word»';
+  }
+
+  @override
+  String get frStartOverButton => 'Delete and start over';
+
+  @override
+  String frStartOverNotOwner(String title) {
+    return 'The channel «$title» cannot be deleted from Mnemos: this account does not own it. It stays in Telegram; its owner can delete it (channel → ⋮ → «Delete channel»). A new storage is made now.';
+  }
+
+  @override
+  String get frNoPasswordMark =>
+      'No password yet — opens only on the first device';
+
+  @override
+  String get frNotDeleted =>
+      'The channel could not be deleted. Nothing changed — try again.';
+
+  @override
+  String get frWriteFailed =>
+      'The profile could not be written on this device. Try again.';
+
+  @override
+  String get pwUnsetBanner => 'Files can be lost';
+
+  @override
+  String pwUnsetBannerNamed(String name) {
+    return '«$name»: files can be lost';
+  }
+
+  @override
+  String get pwUnsetDetailsTitle => 'Why files can be lost';
+
+  @override
+  String get pwUnsetDetails =>
+      'The key to the files is only on this device now. Remove the app, reset or lose the phone, reinstall the system — and nothing opens the files. Set a password and the files will not be lost.';
+
+  @override
+  String get protectAction => 'Protect';
+
+  @override
+  String get rkUnseenBanner => 'Save the key in case you forget the password';
+
+  @override
+  String rkUnseenBannerNamed(String name) {
+    return '«$name»: save the key in case you forget the password';
+  }
+
+  @override
+  String get rkSaveShort => 'Save';
+
+  @override
+  String get protectTitle => 'Protect the storage';
+
+  @override
+  String get protectText =>
+      'The key to the files is only on this device now. Set a password and the files will not be lost.';
+
+  @override
+  String get protectLockFirst => 'First enter the app PIN or password.';
+
+  @override
+  String get protectDone =>
+      'The password is set. Now save the recovery key — in case you forget the password.';
+
+  @override
+  String get protectFirstText =>
+      'Protect the storage first: set a password. Without it this is not available — the key to the files is only on this device.';
+
+  @override
+  String pwMoreChars(int count) {
+    return '$count more characters';
+  }
+
+  @override
+  String get photosQuestionTitle => 'Save photos from the phone?';
+
+  @override
+  String get photosQuestionText =>
+      'Photos and videos of this phone will be saved to the storage — on Wi-Fi and while charging. Folders and network can be changed in the settings.';
+
+  @override
+  String get photosEnable => 'Turn on';
+
+  @override
+  String get sSetPassword => 'Set the storage password';
+
+  @override
+  String keyMissingNoPassword(String name) {
+    return 'The key of the storage «$name» cannot be read on this device. If the storage has a password, remove the profile and connect the storage again with it. If it had no password, nothing can open its files — you can start over with a new storage.';
+  }
 }

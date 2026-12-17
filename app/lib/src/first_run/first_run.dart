@@ -1,6 +1,12 @@
-/// The first-run wizard's state (requirements 8.4; docs/ARCHITECTURE.md,
-/// section 10, «Первый запуск»). Lives in memory only; the password and the
-/// recovery key are wiped when the wizard ends.
+/// The first run's state (requirements 1.1, 4.1, 8.4; owner's decisions of
+/// 17.12.2026, «В1»: only the Telegram login, then the app). Lives in memory
+/// only; the keys it prepares are wiped when it ends.
+///
+/// After the login the account's storages are looked for: none — a new one
+/// is made without a password and without a question (CRYPTO-4.1-f,
+/// CRYPTO-4.2-e); one with a password — its password; one without — the
+/// second-device screen; a search that did not finish — «Повторить», never
+/// a new storage (finding В6).
 library;
 
 import 'dart:async';
@@ -16,46 +22,46 @@ import '../core/profile_keys.dart';
 import '../core/profiles.dart';
 import 'telegram_session.dart';
 
-/// The steps in the order of the four phases (requirements 8.4, designer's
-/// review of package 1): «Знакомство», «Вход в Telegram», «Хранилище»,
-/// «Настройка · можно пропустить», then the final screen.
 enum FirstRunStage {
   welcome,
   login,
 
   /// «Вход выполнен»: a check mark for a moment, then on by itself.
   signedIn,
+
+  /// Several storages, or only ones this device has already, or the
+  /// «cannot create a channel» branch.
   storages,
 
-  /// «Как настроить?»: quick (default) or detailed, before a new storage
-  /// (requirements 8.4, owner's decision 17.12.2026).
-  mode,
-  password,
-  recoveryKey,
-  verifyKey,
+  /// «Не удалось проверить, есть ли у аккаунта хранилище · Повторить»:
+  /// nothing is created (finding В6).
+  searchFailed,
+
+  /// A storage without a password made on another device: «Откройте
+  /// Mnemos на первом устройстве и нажмите «Защитить»» (requirements 4.1).
+  secondDevice,
+
+  /// «Первого устройства больше нет»: what it means, then «Начать заново».
+  firstDeviceGone,
+
+  /// «Начать заново»: the consequences, the word typed, the old storage
+  /// deleted, a new one made.
+  startOver,
   unlock,
+
+  /// «Готовим хранилище…» or opening one: «Назад» does nothing.
   working,
 
   /// A further storage's own login (4d-2): the login screen again, for its
   /// own TDLib client.
   extraLogin,
 
-  /// «Безопасность аккаунта»: the first step of «Настройка»; the storage
-  /// exists already, the profile is written when it is left.
-  security,
-
-  /// «Защитите приложение»: a PIN or app password, or skip.
-  protect,
-  backup,
-  mirror,
-
-  /// «Хранилище готово»: what is done and what is left for later.
-  ready,
+  /// The profile is written: the app opens.
   done,
 }
 
-/// The four phases of the wizard.
-enum WizardPhase { intro, login, storage, setup }
+/// The phases of the header.
+enum WizardPhase { intro, login, storage }
 
 /// Where the wizard is: the phase and, inside it, the step of [of] (0: the
 /// phase has no numbered steps).
@@ -89,7 +95,12 @@ enum FirstRunProblem {
   channelNotEmpty,
   wrongPassword,
   wrongRecoveryKey,
-  wrongWords,
+
+  /// «Проверить снова»: the storage still has no password.
+  stillNoPassword,
+
+  /// «Начать заново»: the channel could not be deleted; nothing changed.
+  notDeleted,
 
   /// A further storage's login was another Telegram account.
   otherAccount,
@@ -97,7 +108,7 @@ enum FirstRunProblem {
   other,
 }
 
-/// Minimum password length (requirements 8.4, no rules on its make-up).
+/// Minimum storage password length (requirements 4).
 const minPasswordLength = 12;
 
 /// Writes the finished profile and opens it. [makeCurrent]: the first
@@ -113,6 +124,9 @@ typedef ProfileFinisher = Future<void> Function(
 /// How to log in (8.4): the cards of the first login screen.
 enum LoginMethod { phone, qr }
 
+/// What the search after the login leads to.
+enum _Route { none, create, unlock }
+
 final class FirstRun extends ChangeNotifier {
   FirstRun({
     required this.telegram,
@@ -122,16 +136,10 @@ final class FirstRun extends ChangeNotifier {
     required this.existing,
     required this.finish,
     this.keysService,
-    this.askBackup = true,
     this.desktop = false,
     this.signedInPause = const Duration(milliseconds: 1200),
-    this.setSetting,
     Random? random,
   }) : _random = random ?? Random.secure();
-
-  /// Writes a setting (the quick setup's answers); null in tests that do
-  /// not look.
-  final Future<void> Function(String key, Object value)? setSetting;
 
   /// How long «Вход выполнен» stays (designer: 1–1.5 s).
   final Duration signedInPause;
@@ -149,9 +157,6 @@ final class FirstRun extends ChangeNotifier {
 
   /// Tests: fast Argon2id parameters.
   final KeysService? keysService;
-
-  /// Photo backup is asked about on phones only.
-  final bool askBackup;
 
   /// On a PC the QR code is the first way to log in, on a phone the number
   /// (package 1 review, item 1).
@@ -189,7 +194,6 @@ final class FirstRun extends ChangeNotifier {
   TelegramSession? _session;
   StreamSubscription<LoginStep>? _steps;
   String? _profileId;
-  AccountSecurity? security;
   List<FoundChannel> get channels => _channels;
   set channels(List<FoundChannel> found) {
     // A storage this device already has (same account, same channel) is
@@ -199,18 +203,32 @@ final class FirstRun extends ChangeNotifier {
         if (!_onDevice(c)) c,
     ];
     alreadyHere = found.length - _channels.length;
-    // All found storages are checked (requirements 8.4, 4d-2).
+    _choose();
+  }
+
+  /// All found storages with a password are checked (8.4, 4d-2); one
+  /// without a password cannot be (requirements 8.4, «Новое устройство»).
+  void _choose() {
     chosen = {
       for (final c in _channels)
-        if (c.kind == StorageChannelKind.storage) c.chatId,
+        if (c.kind == StorageChannelKind.storage && !passwordUnset(c)) c.chatId,
     };
   }
 
-  /// The storages checked on the list: all by default. Each becomes a
-  /// profile of its own with its own TDLib client (STAGE_03, 4d).
+  /// What the `keys.bin` copies of each found storage say (CRYPTO-4.3-g),
+  /// read without opening anything.
+  final passwordStates = <int, StoragePasswordState>{};
+
+  /// The storage has no password yet: only its first device opens it.
+  bool passwordUnset(FoundChannel c) =>
+      passwordStates[c.chatId] == StoragePasswordState.unset;
+
+  /// The storages checked on the list: all with a password by default.
+  /// Each becomes a profile of its own with its own TDLib client.
   Set<int> chosen = {};
 
   void toggle(FoundChannel c) {
+    if (passwordUnset(c)) return;
     if (!chosen.remove(c.chatId)) chosen.add(c.chatId);
     notifyListeners();
   }
@@ -225,7 +243,7 @@ final class FirstRun extends ChangeNotifier {
   int get queuePlace => queueTotal - _queue.length + 1;
 
   /// Storages connected, put off («Подключить позже») and those whose own
-  /// Telegram login failed (put off too), for the final screen.
+  /// Telegram login failed (put off too).
   final connected = <FoundChannel>[];
   final deferred = <FoundChannel>[];
   final failed = <FoundChannel>[];
@@ -278,11 +296,15 @@ final class FirstRun extends ChangeNotifier {
   /// to the app; the new profile becomes the current one.
   bool get adding => existing.profiles.isNotEmpty;
 
-  /// The channel the storage goes into or comes from; null: a new channel.
+  /// The channel the storage goes into, comes from, or is asked about on
+  /// the second-device screens; null: a new channel.
   FoundChannel? target;
 
   /// Telegram refused to create a channel: only picking one is offered.
   bool restricted = false;
+
+  /// The list of storages was shown: «Назад» from a storage goes there.
+  bool _listShown = false;
 
   NewStorage? _draft;
 
@@ -291,75 +313,25 @@ final class FirstRun extends ChangeNotifier {
   int? _createdChat;
   bool _disposed = false;
 
-  /// The two words the user must type back (indexes into 0..23).
-  List<int> checkWords = const [];
-
-  /// The storage made or opened, waiting for «Безопасность аккаунта» to be
-  /// left before the profile is written (the wizard's session is still
-  /// needed there).
+  /// The storage made or opened, until its profile is written.
   OpenedStorage? _opened;
   int? _openedChat;
 
   /// The storage was created here (not connected).
   bool createdHere = true;
 
-  /// «Быстрая настройка» (the default): the password, then the storage at
-  /// once; the key is saved later and «Настройка» is skipped (8.4).
-  bool quick = true;
-
-  /// The recovery key of the storage made here: saved after the two words,
-  /// unverified after «Проверить позже», unsaved after the quick setup.
-  RecoveryKeyState keyState = RecoveryKeyState.saved;
-
-  /// What the «Настройка» steps chose, for the final screen.
-  bool? backupOn;
-  bool? mirrorOn;
-  bool? lockOn;
+  /// «Начать заново» kept a channel the account does not own: the screen
+  /// says how to delete it in Telegram.
+  FoundChannel? keptChannel;
 
   /// Where the wizard is, for the header.
-  WizardPlace get place {
-    final setupSteps = askBackup ? 4 : 3;
-    return switch (stage) {
-      FirstRunStage.welcome => (phase: WizardPhase.intro, step: 0, of: 0),
-      FirstRunStage.login ||
-      FirstRunStage.extraLogin ||
-      FirstRunStage.signedIn => (phase: WizardPhase.login, step: 0, of: 0),
-      // The list comes before the choice: no step number yet (review).
-      FirstRunStage.storages ||
-      FirstRunStage.mode => (phase: WizardPhase.storage, step: 0, of: 0),
-      FirstRunStage.password => (
-        phase: WizardPhase.storage,
-        step: 1,
-        of: quick ? 2 : 4,
-      ),
-      FirstRunStage.recoveryKey => (phase: WizardPhase.storage, step: 2, of: 4),
-      FirstRunStage.verifyKey => (phase: WizardPhase.storage, step: 3, of: 4),
-      FirstRunStage.unlock => (phase: WizardPhase.storage, step: 2, of: 2),
-      FirstRunStage.working => (
-        phase: WizardPhase.storage,
-        step: createdHere && !quick ? 4 : 2,
-        of: createdHere && !quick ? 4 : 2,
-      ),
-      FirstRunStage.security => (
-        phase: WizardPhase.setup,
-        step: 1,
-        of: setupSteps,
-      ),
-      FirstRunStage.protect => (
-        phase: WizardPhase.setup,
-        step: 2,
-        of: setupSteps,
-      ),
-      FirstRunStage.backup => (phase: WizardPhase.setup, step: 3, of: 4),
-      FirstRunStage.mirror => (
-        phase: WizardPhase.setup,
-        step: setupSteps,
-        of: setupSteps,
-      ),
-      FirstRunStage.ready ||
-      FirstRunStage.done => (phase: WizardPhase.setup, step: 0, of: 0),
-    };
-  }
+  WizardPlace get place => switch (stage) {
+    FirstRunStage.welcome => (phase: WizardPhase.intro, step: 0, of: 0),
+    FirstRunStage.login ||
+    FirstRunStage.extraLogin ||
+    FirstRunStage.signedIn => (phase: WizardPhase.login, step: 0, of: 0),
+    _ => (phase: WizardPhase.storage, step: 0, of: 0),
+  };
 
   /// A channel was made here but its storage is not finished: leaving
   /// says it stays in Telegram (designer's package check).
@@ -372,12 +344,6 @@ final class FirstRun extends ChangeNotifier {
   TelegramSession? get session =>
       stage == FirstRunStage.extraLogin ? _extra : _session;
 
-  /// The recovery key's words, shown once.
-  List<String> get recoveryWords => _draft!.recoveryKey.toWords();
-
-  /// The recovery key's text for the QR code and the file.
-  String get recoveryText => recoveryWords.join(' ');
-
   String _dir(String id) {
     final sep = Platform.pathSeparator;
     return '$supportDir${sep}profiles$sep$id';
@@ -387,6 +353,17 @@ final class FirstRun extends ChangeNotifier {
   /// are removed by [cleanupOrphans] (a lost `profiles.json` must not
   /// wipe real profiles).
   static const unfinishedMarker = 'first-run.unfinished';
+
+  /// Written next to [unfinishedMarker] once the storage's `keys.bin` is
+  /// published: the profile is finished at the next start, its MK is never
+  /// removed ([finishInterrupted]; CRYPTO_SPEC.md 10).
+  static const publishedMarker = 'first-run.published';
+
+  /// `<support>/created-storages`: `storage_id`s of storages without a
+  /// password this device made (hex, one per line), written before their
+  /// `keys.bin` is published. Only such a storage, left empty and without
+  /// its MK, is recreated silently (CRYPTO_SPEC.md 10).
+  static const createdStoragesFile = 'created-storages';
 
   @override
   void notifyListeners() {
@@ -410,8 +387,8 @@ final class FirstRun extends ChangeNotifier {
     } on FloodWait {
       problem = FirstRunProblem.network;
     } on Object {
-      // Anything else (a TDLib error, a key store failure): the step
-      // stays and says so; nothing is left hanging.
+      // Anything else (a TDLib error, a key store failure, a search cut
+      // short): the step stays and says so; nothing is left hanging.
       problem = FirstRunProblem.other;
     } finally {
       busy = false;
@@ -448,8 +425,6 @@ final class FirstRun extends ChangeNotifier {
         }
         // A step answered: the number is not being changed any more.
         if (step is! LoginPhone) changingPhone = false;
-        // Ended in Telegram before the profile exists: the login screen
-        // says so and starts over (8.4).
         // Ended after a storage was written: the rest wait for later, the
         // wizard's session cannot open them (review of 4d-2).
         if (step is LoginEnded &&
@@ -458,9 +433,11 @@ final class FirstRun extends ChangeNotifier {
             !busy) {
           deferred.addAll(_queue);
           _queue = [];
-          _go(FirstRunStage.security);
+          unawaited(_end());
           return;
         }
+        // Ended in Telegram before the profile exists: the login screen
+        // says so and starts over (8.4).
         if (step is LoginEnded && !_written) {
           _ended = true;
           // A running request ends first ([_run]).
@@ -488,85 +465,129 @@ final class FirstRun extends ChangeNotifier {
     return id;
   }
 
-  /// «Вход выполнен» for a moment, then the storages of the account: none
-  /// found — a new one at once.
+  /// «Вход выполнен» for a moment, then the storages of the account.
   Future<void> _afterLogin() async {
     final session = _session;
     _go(FirstRunStage.signedIn);
     await Future<void>.delayed(signedInPause);
     // Left meanwhile («Прервать»): nothing more (review).
-    bool gone() => _session != session || session == null;
-    if (gone() || stage != FirstRunStage.signedIn) return;
-    await _run(() async {
-      try {
-        security = await session!.security();
-      } on Object {
-        // Asked again when the storage is there.
-      }
-      final found = await session!.findChannels();
-      if (gone()) return;
+    if (_session != session || session == null) return;
+    if (stage != FirstRunStage.signedIn) return;
+    await _search(session);
+  }
+
+  /// Searches, reads what each storage says about its password, and goes
+  /// on. A failure of any of it: [FirstRunStage.searchFailed], nothing is
+  /// created.
+  Future<void> _search(TelegramSession session) async {
+    bool gone() => _session != session;
+    final route = await _run(() async {
+      final found = await session.findChannels();
+      if (gone()) return _Route.none;
       channels = found;
-      // Nothing at all: a new storage at once. Only storages already on
-      // this device: the list says so (review of 4d-1).
-      if (channels.isEmpty && alreadyHere == 0) {
-        _listSkipped = true;
-        createNew();
-      } else {
-        _go(FirstRunStage.storages);
+      final recreate = await _classify(session);
+      if (gone()) return _Route.none;
+      // Ours, empty, without its MK: recreated silently (CRYPTO_SPEC.md 10).
+      for (final c in recreate) {
+        await session.deleteStorage(c);
+        _channels = [
+          for (final o in _channels)
+            if (o.chatId != c.chatId) o,
+        ];
       }
+      return _route();
     });
-    // A failed search: the list with «Обновить список».
-    if (!gone() && stage == FirstRunStage.signedIn) {
-      stage = FirstRunStage.storages;
-      notifyListeners();
+    if (gone()) return;
+    switch (route) {
+      case null:
+        // The search did not finish (В6).
+        stage = FirstRunStage.searchFailed;
+        notifyListeners();
+      case _Route.create:
+        await _create();
+      case _Route.unlock:
+        _unlockAll([target!]);
+      case _Route.none:
+        break;
     }
   }
 
-  /// The longest TTL was asked for: if Telegram kept less (365 when it
-  /// refuses 730), the offer is not shown again.
-  bool get ttlLengthened => _ttlLengthened;
-  bool _ttlLengthened = false;
-
-  /// Sets the longest account TTL (only on the user's tap, rule 23).
-  Future<void> lengthenTtl() async {
-    await _run(() async {
-      final days = await _session!.lengthenTtl(current: security?.ttlDays ?? 0);
-      _ttlLengthened = true;
-      security = AccountSecurity(
-        ttlDays: days,
-        hasPassword: security?.hasPassword ?? false,
-      );
-    });
+  /// Fills [passwordStates]; returns the storages to recreate silently.
+  Future<List<FoundChannel>> _classify(TelegramSession session) async {
+    passwordStates.clear();
+    final made = await _createdStorages();
+    final recreate = <FoundChannel>[];
+    for (final c in _channels) {
+      if (c.kind != StorageChannelKind.storage) continue;
+      final backend = await session.channel(c.chatId);
+      final state = await storagePasswordState(channel: backend);
+      passwordStates[c.chatId] = state;
+      if (state != StoragePasswordState.unset || !c.isOwner) continue;
+      final id = await emptyStorageWithoutPassword(backend);
+      if (id != null && made.contains(hexOf(id))) recreate.add(c);
+    }
+    _choose();
+    return recreate;
   }
 
-  /// Nothing was found after the login: the list was not shown.
-  bool _listSkipped = false;
+  /// Where the search leads (requirements 8.4, «После входа»).
+  _Route _route() {
+    final storages = [
+      for (final c in _channels)
+        if (c.kind == StorageChannelKind.storage) c,
+    ];
+    if (storages.isEmpty) {
+      // Only storages already on this device: the list says so.
+      if (alreadyHere > 0) {
+        _showList();
+        return _Route.none;
+      }
+      // An unfinished channel of this account is finished silently
+      // (requirements 8.4: «молча достраивает»).
+      target = [
+        for (final c in _channels)
+          if (c.kind == StorageChannelKind.unfinished && c.isOwner) c,
+      ].firstOrNull;
+      createdHere = true;
+      return _Route.create;
+    }
+    if (storages.length == 1 && alreadyHere == 0) {
+      target = storages.single;
+      if (passwordUnset(storages.single)) {
+        _go(FirstRunStage.secondDevice);
+        return _Route.none;
+      }
+      return _Route.unlock;
+    }
+    _showList();
+    return _Route.none;
+  }
 
-  /// The storages of the account again («Обновить список»).
+  void _showList() {
+    _listShown = true;
+    _go(FirstRunStage.storages);
+  }
+
+  /// «Повторить» after a search that did not finish, «Обновить список».
   Future<void> findStorages() async {
-    await _run(() async {
-      _listSkipped = false;
-      channels = await _session!.findChannels();
-      _go(FirstRunStage.storages);
-    });
+    final s = _session;
+    if (s == null || busy) return;
+    await _search(s);
   }
 
-  /// A new storage in a new channel: «Как настроить?» first.
-  void createNew() {
+  /// «Создать новое хранилище» (a small link on the list and the password
+  /// screen; requirements 8.4): nothing is deleted.
+  Future<void> createNew() async {
+    if (busy) return;
     target = null;
+    _queue = [];
+    queueTotal = 0;
     createdHere = true;
-    _go(FirstRunStage.mode);
-  }
-
-  /// «Быстрая настройка» or «Подробная»: the password next.
-  void chooseMode({required bool quick}) {
-    if (stage != FirstRunStage.mode) return;
-    this.quick = quick;
-    _go(FirstRunStage.password);
+    await _create();
   }
 
   /// A new storage in a channel the user made (the «cannot create»
-  /// branch), or the end of an unfinished one.
+  /// branch).
   Future<void> useChannel(FoundChannel c) async {
     if (c.check.holdsWrites) {
       problem = FirstRunProblem.channelUnfit;
@@ -575,21 +596,28 @@ final class FirstRun extends ChangeNotifier {
     }
     target = c;
     createdHere = true;
-    // After «cannot create»: the key is already made (and shown, unless
-    // the setup is quick).
-    if (_draft != null && restricted) return _create();
-    _go(FirstRunStage.mode);
+    await _create();
   }
 
-  /// An existing storage: the password or the recovery key next.
-  void connect(FoundChannel c) => _unlockAll([c]);
+  /// A storage on the list: the password, or the second-device screen for
+  /// one without a password.
+  void connect(FoundChannel c) {
+    if (passwordUnset(c)) {
+      target = c;
+      _go(FirstRunStage.secondDevice);
+      return;
+    }
+    _unlockAll([c]);
+  }
 
   /// «Подключить»: every checked storage, one password screen after
   /// another (4d-2).
   void connectChosen() {
     _unlockAll([
       for (final c in channels)
-        if (c.kind == StorageChannelKind.storage && chosen.contains(c.chatId))
+        if (c.kind == StorageChannelKind.storage &&
+            chosen.contains(c.chatId) &&
+            !passwordUnset(c))
           c,
     ]);
   }
@@ -606,24 +634,24 @@ final class FirstRun extends ChangeNotifier {
     _go(FirstRunStage.unlock);
   }
 
-  /// The next checked storage, or «Безопасность аккаунта» when all are
-  /// done; nothing connected at all: the list again.
+  /// The next checked storage, or the app when all are done; nothing
+  /// connected at all: the list again.
   void _nextStorage() {
     if (_queue.isNotEmpty) {
       target = _queue.first;
       _go(FirstRunStage.unlock);
     } else if (_written) {
-      _go(FirstRunStage.security);
+      unawaited(_end());
     } else {
       deferred.clear();
       queueTotal = 0;
       target = null;
-      _go(FirstRunStage.storages);
+      _showList();
     }
   }
 
-  /// «Подключить позже»: this storage waits; the final screen says so and
-  /// «Добавить профиль» connects it later.
+  /// «Подключить позже»: this storage waits; «Добавить профиль» connects
+  /// it later.
   Future<void> later() async {
     if (busy) return;
     if (stage == FirstRunStage.extraLogin) {
@@ -649,97 +677,133 @@ final class FirstRun extends ChangeNotifier {
   /// Deletes an unfinished channel of this account (rule 38) and searches
   /// again.
   Future<void> deleteUnfinished(FoundChannel c) async {
-    await _run(() async {
+    final route = await _run(() async {
       try {
         await _session!.deleteUnfinished(c);
       } on StateError {
         problem = FirstRunProblem.channelNotEmpty;
-        return;
+        return false;
       }
-      channels = await _session!.findChannels();
-      notifyListeners();
+      return true;
     });
+    if (route == true) await findStorages();
   }
 
-  /// Password → the recovery key (made now, before the channel).
-  Future<void> setPassword(Uint8List password) async {
-    if (busy) return;
-    final long =
-        utf8.decode(password, allowMalformed: true).runes.length >=
-        minPasswordLength;
-    if (!long) {
-      password.fillRange(0, password.length, 0);
-      return;
-    }
-    // Argon2id takes a while: the spinner first.
-    busy = true;
-    notifyListeners();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    _dropDraft();
-    try {
-      _draft = prepareStorage(
-        crypto: crypto,
-        password: password,
-        keysService: keysService,
-      );
-    } finally {
-      password.fillRange(0, password.length, 0);
-      busy = false;
-    }
-    if (quick) {
-      // Never shown: wiped with the draft once the storage is made
-      // (CRYPTO-4.2-e); the main screen asks to save a new one.
-      keyState = RecoveryKeyState.unsaved;
-      return _create();
-    }
-    final a = _random.nextInt(24);
-    var b = _random.nextInt(23);
-    if (b >= a) b++;
-    checkWords = a < b ? [a, b] : [b, a];
-    _go(FirstRunStage.recoveryKey);
-  }
+  // ------------------------------------------------- the second device
 
-  void toVerify() => _go(FirstRunStage.verifyKey);
-  void backToKey() => _go(FirstRunStage.recoveryKey);
-
-  /// Checks the two words, then creates the storage.
-  Future<void> verifyAndCreate(String first, String second) async {
-    final words = recoveryWords;
-    bool same(String typed, int i) =>
-        typed.trim().toLowerCase() == words[i].toLowerCase();
-    if (!same(first, checkWords[0]) || !same(second, checkWords[1])) {
-      problem = FirstRunProblem.wrongWords;
+  /// «Проверить снова»: the `keys.bin` copies read again; a password set
+  /// meanwhile — its screen.
+  Future<void> checkAgain() async {
+    final t = target;
+    if (t == null || busy) return;
+    final state = await _run(() async {
+      final backend = await _session!.channel(t.chatId);
+      return storagePasswordState(channel: backend);
+    });
+    if (state == null) return;
+    passwordStates[t.chatId] = state;
+    _choose();
+    if (state == StoragePasswordState.set) {
+      _unlockAll([t]);
+    } else {
+      problem = FirstRunProblem.stillNoPassword;
       notifyListeners();
-      return;
     }
-    keyState = RecoveryKeyState.saved;
-    await _create();
   }
 
-  /// «Проверить позже» (owner's decision 17.12.2026): the storage now, the
-  /// key stays «не проверен» until checked from the settings.
-  Future<void> verifyLater() async {
-    if (busy || stage != FirstRunStage.verifyKey) return;
-    keyState = RecoveryKeyState.unverified;
-    await _create();
+  /// «Первого устройства больше нет».
+  void firstDeviceGone() => _go(FirstRunStage.firstDeviceGone);
+
+  /// The explanation read: the screen of «Начать заново».
+  void toStartOver() => _go(FirstRunStage.startOver);
+
+  /// «Удалить и начать заново» (requirements 4.1, question 3 «б»): every
+  /// `keys.bin` copy is read again right before; a password found means
+  /// nothing is deleted and its screen opens. Otherwise the channel is
+  /// deleted (the account owns it) or kept (it does not; the screen said
+  /// how to delete it in Telegram), and a new storage is made the usual
+  /// way. The screen asks for the typed word before it calls this.
+  Future<void> startOver() async {
+    final t = target;
+    if (t == null || busy || stage != FirstRunStage.startOver) return;
+    final route = await _run(() async {
+      final session = _session!;
+      final backend = await session.channel(t.chatId);
+      final state = await storagePasswordState(channel: backend);
+      passwordStates[t.chatId] = state;
+      if (state == StoragePasswordState.set) return _Route.unlock;
+      if (t.isOwner) {
+        try {
+          await session.deleteStorage(t);
+        } on StateError {
+          problem = FirstRunProblem.notDeleted;
+          return _Route.none;
+        }
+      } else {
+        keptChannel = t;
+      }
+      _channels = [
+        for (final o in _channels)
+          if (o.chatId != t.chatId) o,
+      ];
+      return _Route.create;
+    });
+    switch (route) {
+      case _Route.unlock:
+        _choose();
+        _unlockAll([t]);
+      case _Route.create:
+        target = null;
+        createdHere = true;
+        await _create();
+      case _Route.none || null:
+        break;
+    }
   }
 
+  // ------------------------------------------------------------ create
+
+  /// The storage ids of [createdStoragesFile].
+  Future<Set<String>> _createdStorages() async {
+    final f = File('$supportDir${Platform.pathSeparator}$createdStoragesFile');
+    if (!f.existsSync()) return {};
+    try {
+      return {
+        for (final l in await f.readAsLines())
+          if (l.trim().isNotEmpty) l.trim(),
+      };
+    } on FileSystemException {
+      return {};
+    }
+  }
+
+  /// A new storage without a password: keys first, MK on the device, then
+  /// `keys.bin` into the channel (CRYPTO_SPEC.md 10, CRYPTO-4.1-f). The
+  /// recovery key is never shown (CRYPTO-4.2-e): wiped with the draft.
   Future<void> _create() async {
     if (stage == FirstRunStage.working) return;
     final back = stage;
     _go(FirstRunStage.working);
     final opened = await _run(() async {
+      final session = _session!;
+      final id = _profileId!;
+      final draft = _draft ??= prepareStorage(
+        crypto: crypto,
+        keysService: keysService,
+      );
       final t = target;
       int chatId;
       if (t == null && _createdChat != null) {
         chatId = _createdChat!;
       } else if (t == null) {
         try {
-          chatId = await _session!.createChannel();
+          chatId = await session.createChannel();
           _createdChat = chatId;
         } on AccountRestricted {
           restricted = true;
-          channels = await _session!.findChannels();
+          channels = await session.findChannels();
+          await _classify(session);
+          _listShown = true;
           stage = FirstRunStage.storages;
           problem = FirstRunProblem.cannotCreateChannel;
           return null;
@@ -747,77 +811,106 @@ final class FirstRun extends ChangeNotifier {
       } else {
         chatId = t.chatId;
       }
-      final backend = await _session!.channel(chatId);
+      final backend = await session.channel(chatId);
+      // The only copy of MK, before anything names it in the channel; a
+      // failure here publishes nothing.
+      await keys.saveMasters(id, draft.keyRing, strict: false);
+      final sep = Platform.pathSeparator;
+      await File('$supportDir$sep$createdStoragesFile').writeAsString(
+        '${hexOf(draft.keysFile.storageId)}\n',
+        mode: FileMode.append,
+        flush: true,
+      );
       try {
         final s = await createStorage(
           crypto: crypto,
           channel: backend,
-          prepared: _draft,
+          prepared: draft,
           reuseNotice:
               t?.kind == StorageChannelKind.unfinished ||
               chatId == _createdChat,
         );
+        await _markPublished(id, s, chatId, session);
         return (s, chatId);
       } on StateError {
+        _listShown = true;
         stage = FirstRunStage.storages;
         problem = FirstRunProblem.channelNotEmpty;
         return null;
       }
     });
     if (opened == null) {
-      if (stage == FirstRunStage.working) stage = back;
+      if (stage == FirstRunStage.working) {
+        // A failure before the list: the search screen offers «Повторить»
+        // (the draft and the channel made are reused).
+        stage = back == FirstRunStage.signedIn
+            ? FirstRunStage.searchFailed
+            : back;
+      }
       notifyListeners();
       return;
     }
     await _hold(opened.$1, opened.$2);
   }
 
+  /// The profile of a published storage, for [finishInterrupted].
+  Future<void> _markPublished(
+    String id,
+    OpenedStorage s,
+    int chatId,
+    TelegramSession session,
+  ) async {
+    final sep = Platform.pathSeparator;
+    await File('${_dir(id)}$sep$publishedMarker').writeAsString(
+      jsonEncode({
+        'chat_id': chatId,
+        'storage_id': hexOf(s.storageId),
+        'user_id': session.userId,
+        'test_dc': session.testDc,
+        'keys_hash': hexOf(s.keysHash),
+        'key_version': s.keys.currentVersion,
+        'flags': s.flags,
+      }),
+      flush: true,
+    );
+  }
+
   /// The storage is there: the profile is written at once (keys, then
-  /// `profiles.json`; a killed app opens it at the next start), the
-  /// wizard's session stays open for «Безопасность аккаунта» (review).
+  /// `profiles.json`); more checked storages next, else the app.
   Future<void> _hold(OpenedStorage s, int chatId, {String? name}) async {
     _openedName = name;
     _opened = s;
     _openedChat = chatId;
-    // The recovery key is not needed any more (review).
+    // The recovery key is not needed any more: never shown (CRYPTO-4.2-e).
     _dropDraft(keepRing: true);
-    if (security == null) {
-      try {
-        security = await _session?.security();
-      } on Object {
-        // The step shows what it has.
-      }
-    }
     final ok = await _persist();
-    // More storages checked: their passwords next (4d-2). A failed write is
-    // retried when «Безопасность аккаунта» is left; the rest wait.
-    if (ok && _queue.isNotEmpty) return _nextStorage();
-    deferred.addAll(_queue);
-    _queue = [];
-    // Quick setup: «Настройка» is skipped, its defaults written (8.4).
-    if (ok && createdHere && quick) return _quickDefaults();
-    _go(FirstRunStage.security);
     if (!ok) {
       problem = FirstRunProblem.other;
       notifyListeners();
+      return;
     }
+    // More storages checked: their passwords next (4d-2).
+    if (_queue.isNotEmpty) return _nextStorage();
+    await _end();
   }
 
-  /// The quick setup's «Настройка»: photo backup yes on a phone (by its
-  /// defaults, Wi-Fi and charging), the mirror later, no app lock; then
-  /// the final screen.
-  Future<void> _quickDefaults() async {
-    final set = setSetting;
-    try {
-      if (askBackup) await set?.call('first_run_backup', 'yes');
-      await set?.call('first_run_mirror', 'later');
-    } on Object {
-      // The questions stay «ask»: the settings ask them later.
+  /// «Повторить» when writing the profile failed.
+  Future<void> retryWrite() async {
+    if (busy || _written || _opened == null) return;
+    if (!await _persist()) {
+      problem = FirstRunProblem.other;
+      notifyListeners();
+      return;
     }
-    backupOn = askBackup ? true : null;
-    mirrorOn = false;
-    lockOn = false;
-    await _leaveSecurity(FirstRunStage.ready);
+    if (_queue.isNotEmpty) return _nextStorage();
+    await _end();
+  }
+
+  /// The wizard's session is closed (the profile opens its own client in
+  /// the same folder), then the app.
+  Future<void> _end() async {
+    await _closeSession();
+    _go(FirstRunStage.done);
   }
 
   /// The name of the storage being written (its channel's title).
@@ -826,30 +919,6 @@ final class FirstRun extends ChangeNotifier {
   /// The profile is in `profiles.json`: the storage is this device's.
   bool get profileWritten => _written;
   bool _written = false;
-
-  /// «Безопасность аккаунта» left: the wizard's session is closed (the
-  /// profile opens its own client), then the rest of «Настройка».
-  Future<void> afterSecurity() => _leaveSecurity(FirstRunStage.protect);
-
-  /// «Закончить позже»: what is skipped stays for the settings; the final
-  /// screen next.
-  Future<void> finishLater() async {
-    if (stage == FirstRunStage.security) {
-      return _leaveSecurity(FirstRunStage.ready);
-    }
-    _go(FirstRunStage.ready);
-  }
-
-  Future<void> _leaveSecurity(FirstRunStage next) async {
-    if (busy) return;
-    if (!_written && !await _persist()) {
-      problem = FirstRunProblem.other;
-      notifyListeners();
-      return;
-    }
-    await _closeSession();
-    _go(next);
-  }
 
   Future<void> _closeSession() async {
     await _steps?.cancel();
@@ -1094,9 +1163,10 @@ final class FirstRun extends ChangeNotifier {
   }
 
   /// ARCHITECTURE.md 10: keys to the system store first, `profiles.json`
-  /// last; a crash before that leaves an orphan [cleanupOrphans] removes.
-  /// The profile is opened by the app when the wizard is left (the
-  /// start-up path); the wizard's session is closed before that.
+  /// last; a crash before that leaves an orphan [cleanupOrphans] removes,
+  /// or (its `keys.bin` published) [finishInterrupted] finishes. The
+  /// profile is opened by the app when the wizard is left (the start-up
+  /// path); the wizard's session is closed before that.
   Future<bool> _persist() async {
     final s = _opened;
     final session = _session;
@@ -1105,7 +1175,8 @@ final class FirstRun extends ChangeNotifier {
     busy = true;
     notifyListeners();
     try {
-      await keys.saveMasters(id, s.keys, strict: false);
+      // A new storage's MK is stored already, before its keys.bin.
+      if (!createdHere) await keys.saveMasters(id, s.keys, strict: false);
       await keys.databaseKey(id, create: true);
       final record = ProfileRecord(
         id: id,
@@ -1115,8 +1186,6 @@ final class FirstRun extends ChangeNotifier {
         deviceId: crypto.randomBytes(16),
         userId: session.userId,
         testDc: session.testDc,
-        // A connected storage's key was saved when it was made.
-        recoveryKey: createdHere ? keyState : RecoveryKeyState.saved,
       );
       await finish(record, s, newStorage: createdHere);
     } on Object {
@@ -1132,15 +1201,21 @@ final class FirstRun extends ChangeNotifier {
     _opened = null;
     _openedChat = null;
     s.keys.dispose();
-    try {
-      await File('${_dir(id)}${Platform.pathSeparator}$unfinishedMarker')
-          .delete();
-    } on FileSystemException {
-      // Gone already.
+    final sep = Platform.pathSeparator;
+    for (final m in const [publishedMarker, unfinishedMarker]) {
+      try {
+        await File('${_dir(id)}$sep$m').delete();
+      } on FileSystemException {
+        // Gone already.
+      }
     }
     notifyListeners();
     return true;
   }
+
+  /// A storage is being made (the draft exists): a failure says «Не удалось
+  /// создать хранилище», not «проверить».
+  bool get creating => _draft != null || _createdChat != null;
 
   /// Wipes the prepared keys. [keepRing]: the ring became the opened
   /// storage's and is wiped with it.
@@ -1152,28 +1227,9 @@ final class FirstRun extends ChangeNotifier {
     if (!keepRing) d.keyRing.dispose();
   }
 
-  /// «Защитите приложение» left ([on]: a lock was set).
-  void afterProtect({required bool on}) {
-    lockOn = on;
-    _go(askBackup ? FirstRunStage.backup : FirstRunStage.mirror);
-  }
-
-  void afterBackup({required bool on}) {
-    backupOn = on;
-    _go(FirstRunStage.mirror);
-  }
-
-  void afterMirror({required bool on}) {
-    mirrorOn = on;
-    _go(FirstRunStage.ready);
-  }
-
-  /// «Открыть Mnemos» on the final screen.
-  void done() => _go(FirstRunStage.done);
-
-  /// The system «Назад»: one step back. While the profile or the channel
-  /// is being written (busy, «Работаю…») it does nothing, like the hidden
-  /// «Прервать» button; once the storage is ready there is no way back.
+  /// The system «Назад»: one step back. While a storage is being made or
+  /// written («Готовим хранилище…») it does nothing; once it is ready there
+  /// is no way back.
   WizardBack back() {
     if (busy) return WizardBack.ignored;
     switch (stage) {
@@ -1192,7 +1248,16 @@ final class FirstRun extends ChangeNotifier {
         return WizardBack.confirmLeave;
       case FirstRunStage.signedIn:
       case FirstRunStage.storages:
+      case FirstRunStage.searchFailed:
         return WizardBack.confirmLeave;
+      case FirstRunStage.secondDevice:
+        if (!_listShown) return WizardBack.confirmLeave;
+        target = null;
+        _go(FirstRunStage.storages);
+      case FirstRunStage.firstDeviceGone:
+        _go(FirstRunStage.secondDevice);
+      case FirstRunStage.startOver:
+        _go(FirstRunStage.firstDeviceGone);
       case FirstRunStage.extraLogin:
         if (changingPhone) {
           changePhone(on: false);
@@ -1208,40 +1273,20 @@ final class FirstRun extends ChangeNotifier {
         // A storage of this run is written already: the others are put off
         // with «Подключить позже», not by going back (4d-2).
         if (_written) return WizardBack.ignored;
+        if (!_listShown) return WizardBack.confirmLeave;
         _queue = [];
         queueTotal = 0;
         deferred.clear();
         _go(FirstRunStage.storages);
-      case FirstRunStage.mode:
-        // Nothing found: the choice was the first step after the login.
-        if (_listSkipped) return WizardBack.confirmLeave;
-        _go(FirstRunStage.storages);
-      case FirstRunStage.password:
-        _go(FirstRunStage.mode);
-      case FirstRunStage.recoveryKey:
-        // The key was shown once: going back means a new one.
-        _dropDraft();
-        checkWords = const [];
-        _go(FirstRunStage.password);
-      case FirstRunStage.verifyKey:
-        _go(FirstRunStage.recoveryKey);
-      case FirstRunStage.mirror:
-        _go(askBackup ? FirstRunStage.backup : FirstRunStage.protect);
-      case FirstRunStage.backup:
-        _go(FirstRunStage.protect);
       case FirstRunStage.working:
-      case FirstRunStage.security:
-      case FirstRunStage.protect:
-      case FirstRunStage.ready:
       case FirstRunStage.done:
         return WizardBack.ignored;
     }
     return WizardBack.stepped;
   }
 
-  /// The wizard is left before the end: the session is logged out and
-  /// everything of the unfinished profile removed.
-  /// «Начать заново» on the login screen: a new session from the start.
+  /// «Начать заново» on the login screen, «Войти другим аккаунтом»: the
+  /// session is logged out and a new login starts.
   Future<void> restart() async {
     // Closing TDLib takes seconds: a second tap is not a second session
     // (review of D4).
@@ -1263,6 +1308,9 @@ final class FirstRun extends ChangeNotifier {
 
   bool _restarting = false;
 
+  /// The wizard is left before the end: the session is logged out and
+  /// everything of the unfinished profile removed — but never a profile
+  /// folder whose storage was published ([finishInterrupted] finishes it).
   Future<void> abandon() async {
     // A written profile is the user's storage: never logged out or removed
     // here; only the wizard's session is closed.
@@ -1283,9 +1331,16 @@ final class FirstRun extends ChangeNotifier {
     }
     final s = _session;
     final id = _profileId;
+    final sep = Platform.pathSeparator;
+    final published =
+        id != null && File('${_dir(id)}$sep$publishedMarker').existsSync();
     await _steps?.cancel();
     _session = null;
-    if (s != null) await s.close(logOut: s.step is LoginReady);
+    // A published storage keeps its session: the profile is finished at
+    // the next start with it.
+    if (s != null) {
+      await s.close(logOut: s.step is LoginReady && !published);
+    }
     _dropDraft();
     _opened?.keys.dispose();
     _opened = null;
@@ -1293,12 +1348,11 @@ final class FirstRun extends ChangeNotifier {
     _createdChat = null;
     createdHere = true;
     restricted = false;
-    _listSkipped = false;
+    _listShown = false;
     target = null;
+    keptChannel = null;
     channels = const [];
-    security = null;
-    _ttlLengthened = false;
-    checkWords = const [];
+    passwordStates.clear();
     alreadyHere = 0;
     chosen = {};
     _queue = [];
@@ -1311,7 +1365,7 @@ final class FirstRun extends ChangeNotifier {
     loginMethod = null;
     changingPhone = false;
     _ended = false;
-    if (id != null) {
+    if (id != null && !published) {
       await keys.deleteAll(id);
       final d = Directory(_dir(id));
       if (d.existsSync()) await d.delete(recursive: true);
@@ -1336,23 +1390,92 @@ final class FirstRun extends ChangeNotifier {
 
 /// Removes what an interrupted first run left: profile folders marked
 /// [FirstRun.unfinishedMarker] (and their keys) that `profiles.json` does
-/// not list. Unmarked folders are never touched.
+/// not list. Unmarked folders are never touched, and neither is a folder
+/// whose storage was published ([FirstRun.publishedMarker]): its MK may be
+/// the only copy (CRYPTO_SPEC.md 10); [finishInterrupted] lists it.
 Future<void> cleanupOrphans(
   String supportDir,
   ProfileList list,
   ProfileKeyStore keys,
 ) async {
-  final root = Directory('$supportDir${Platform.pathSeparator}profiles');
+  final sep = Platform.pathSeparator;
+  final root = Directory('$supportDir${sep}profiles');
   if (!root.existsSync()) return;
   for (final e in root.listSync()) {
     if (e is! Directory) continue;
     final id = e.uri.pathSegments.where((s) => s.isNotEmpty).last;
     if (list.byId(id) != null) continue;
-    final marker = File(
-      '${e.path}${Platform.pathSeparator}${FirstRun.unfinishedMarker}',
-    );
-    if (!marker.existsSync()) continue;
+    if (!File('${e.path}$sep${FirstRun.unfinishedMarker}').existsSync()) {
+      continue;
+    }
+    if (File('${e.path}$sep${FirstRun.publishedMarker}').existsSync()) {
+      continue;
+    }
     await keys.deleteAll(id);
     await e.delete(recursive: true);
   }
+}
+
+/// ARCHITECTURE.md 10, CRYPTO_SPEC.md 10: a first run killed after its
+/// storage's `keys.bin` was published, before the profile was listed. The
+/// profile is finished from [FirstRun.publishedMarker] (its MK and TDLib
+/// session are in place) and handed to [put]. Returns how many.
+Future<int> finishInterrupted(
+  String supportDir,
+  ProfileList list,
+  ProfileKeyStore keys,
+  CryptoPrimitives crypto,
+  Future<void> Function(ProfileRecord record) put,
+) async {
+  final sep = Platform.pathSeparator;
+  final root = Directory('$supportDir${sep}profiles');
+  if (!root.existsSync()) return 0;
+  var n = 0;
+  for (final e in root.listSync()) {
+    if (e is! Directory) continue;
+    final id = e.uri.pathSegments.where((s) => s.isNotEmpty).last;
+    if (list.byId(id) != null) continue;
+    final marker = File('${e.path}$sep${FirstRun.publishedMarker}');
+    if (!marker.existsSync()) continue;
+    final ProfileRecord record;
+    try {
+      final j = jsonDecode(await marker.readAsString()) as Map;
+      final ring = await keys.loadMasters(id);
+      if (ring == null) continue;
+      ring.dispose();
+      await keys.databaseKey(id, create: true);
+      record = ProfileRecord(
+        id: id,
+        name: 'Mnemos',
+        chatId: j['chat_id'] as int,
+        storageId: hexDecode(j['storage_id'] as String),
+        deviceId: crypto.randomBytes(16),
+        userId: j['user_id'] as int,
+        testDc: j['test_dc'] == true,
+        loginKeys: AcceptedKeys(
+          hash: hexDecode(j['keys_hash'] as String),
+          keyVersion: j['key_version'] as int,
+          flags: j['flags'] as int,
+        ),
+      );
+    } on Object {
+      // Unreadable: kept as it is (never its MK removed); said in the
+      // debug log only.
+      debugPrint('first run of $id not finished: unreadable marker');
+      continue;
+    }
+    await put(record);
+    for (final m in const [
+      FirstRun.publishedMarker,
+      FirstRun.unfinishedMarker,
+    ]) {
+      try {
+        await File('${e.path}$sep$m').delete();
+      } on FileSystemException {
+        // Gone already.
+      }
+    }
+    n++;
+  }
+  return n;
 }

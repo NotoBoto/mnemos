@@ -2725,4 +2725,153 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get secVerifyDone => 'Готово';
+
+  @override
+  String get frSearchFailedTitle =>
+      'Не удалось проверить, есть ли у аккаунта хранилище';
+
+  @override
+  String get frSearchFailedText =>
+      'Пока это не ясно, новое хранилище не создаётся: иначе у аккаунта появилось бы второе. Проверьте связь и повторите.';
+
+  @override
+  String get frCreateFailedTitle => 'Не удалось создать хранилище';
+
+  @override
+  String get frCreateFailedText =>
+      'Проверьте связь и повторите: уже начатое хранилище будет достроено.';
+
+  @override
+  String get frOtherAccountLogin => 'Войти другим аккаунтом';
+
+  @override
+  String get frSecondDeviceTitle =>
+      'Откройте Mnemos на первом устройстве и нажмите «Защитить»';
+
+  @override
+  String frSecondDeviceText(String title) {
+    return 'У хранилища «$title» ещё нет пароля: ключ к нему есть только на устройстве, где его создали. Задайте там пароль — и здесь можно будет войти с ним.';
+  }
+
+  @override
+  String get frCheckAgain => 'Проверить снова';
+
+  @override
+  String get frStillNoPassword =>
+      'Пароль ещё не задан. Нажмите «Защитить» на первом устройстве и проверьте снова.';
+
+  @override
+  String get frFirstDeviceGoneLink => 'Первого устройства больше нет';
+
+  @override
+  String get frFirstDeviceGoneTitle =>
+      'Без первого устройства файлы не открыть';
+
+  @override
+  String get frFirstDeviceGoneText =>
+      'Ключ к этому хранилищу был только на первом устройстве. Если Mnemos там переустановили или устройство сбросили, ключ пропал вместе с ним, и файлы этого хранилища не открыть ничем. Можно начать заново: удалить старое хранилище и создать новое.';
+
+  @override
+  String frStartOverText(String title) {
+    return 'Канал «$title» и все файлы в нём будут удалены. Если первое устройство на самом деле есть — например, ПК выключен, — файлы пропадут. Это нельзя отменить.';
+  }
+
+  @override
+  String get frStartOverWord => 'удалить';
+
+  @override
+  String frStartOverType(String word) {
+    return 'Чтобы продолжить, введите слово «$word»';
+  }
+
+  @override
+  String get frStartOverButton => 'Удалить и начать заново';
+
+  @override
+  String frStartOverNotOwner(String title) {
+    return 'Канал «$title» нельзя удалить из Mnemos: этот аккаунт в нём не владелец. Канал останется в Telegram; удалить его может владелец (канал → ⋮ → «Удалить канал»). Новое хранилище создадим сейчас.';
+  }
+
+  @override
+  String get frNoPasswordMark =>
+      'Пароль не задан — открывается только на первом устройстве';
+
+  @override
+  String get frNotDeleted =>
+      'Не удалось удалить канал. Ничего не изменилось — повторите.';
+
+  @override
+  String get frWriteFailed =>
+      'Не удалось записать профиль на это устройство. Повторите.';
+
+  @override
+  String get pwUnsetBanner => 'Файлы можно потерять';
+
+  @override
+  String pwUnsetBannerNamed(String name) {
+    return '«$name»: файлы можно потерять';
+  }
+
+  @override
+  String get pwUnsetDetailsTitle => 'Почему файлы можно потерять';
+
+  @override
+  String get pwUnsetDetails =>
+      'Ключ к файлам сейчас только на этом устройстве. Удаление приложения, сброс или потеря телефона, переустановка системы — и файлы не открыть ничем. Задайте пароль — и файлы не пропадут.';
+
+  @override
+  String get protectAction => 'Защитить';
+
+  @override
+  String get rkUnseenBanner => 'Сохраните ключ на случай, если забудете пароль';
+
+  @override
+  String rkUnseenBannerNamed(String name) {
+    return '«$name»: сохраните ключ на случай, если забудете пароль';
+  }
+
+  @override
+  String get rkSaveShort => 'Сохранить';
+
+  @override
+  String get protectTitle => 'Защитить хранилище';
+
+  @override
+  String get protectText =>
+      'Ключ к файлам сейчас только на этом устройстве. Задайте пароль — и файлы не пропадут.';
+
+  @override
+  String get protectLockFirst =>
+      'Сначала введите PIN-код или пароль приложения.';
+
+  @override
+  String get protectDone =>
+      'Пароль задан. Теперь сохраните ключ восстановления — на случай, если забудете пароль.';
+
+  @override
+  String get protectFirstText =>
+      'Сначала защитите хранилище: задайте пароль. Без него это недоступно — ключ к файлам только на этом устройстве.';
+
+  @override
+  String pwMoreChars(int count) {
+    return 'Ещё $count символов';
+  }
+
+  @override
+  String get photosQuestionTitle => 'Сохранять фото с телефона?';
+
+  @override
+  String get photosQuestionText =>
+      'Фото и видео с этого телефона будут сохраняться в хранилище — по Wi-Fi и на зарядке. Папки и сеть можно изменить в настройках.';
+
+  @override
+  String get photosEnable => 'Включить';
+
+  @override
+  String get sSetPassword => 'Задать пароль хранилища';
+
+  @override
+  String keyMissingNoPassword(String name) {
+    return 'Ключ к хранилищу «$name» на этом устройстве не прочитать. Если у хранилища есть пароль, удалите профиль и подключите хранилище заново с паролем. Если пароля не было, файлы этого хранилища открыть нечем — можно начать заново с новым хранилищем.';
+  }
 }

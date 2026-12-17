@@ -66,9 +66,7 @@ final firstRunProvider = FutureProvider.autoDispose<FirstRun>((ref) async {
     supportDir: support,
     existing: list,
     keysService: ref.watch(firstRunKeysServiceProvider),
-    askBackup: !ref.read(platformProvider).isDesktop,
     desktop: ref.read(platformProvider).isDesktop,
-    setSetting: ref.read(settingsStoreProvider).set,
     finish: (record, storage, {required newStorage, makeCurrent = true}) =>
         openNewProfile(
           ref,
@@ -102,8 +100,16 @@ Future<void> openNewProfile(
   final login = AcceptedKeys(
     hash: storage.keysHash,
     keyVersion: storage.keys.currentVersion,
+    flags: storage.flags,
   );
   if (newStorage) ref.read(newStorageIdsProvider).add(record.id);
+  // A storage without a password: the wipe after wrong tries goes off
+  // while it has none (requirements 8.5, 4.1).
+  if (storage.passwordUnset) {
+    final lock = await ref.read(appLockProvider.future);
+    if (lock.wipeArmed) await lock.disarmWipe();
+    await ref.read(settingsStoreProvider).set('wipe_after_failures', false);
+  }
   final profiles = ref.read(profilesProvider.notifier);
   if (!makeCurrent) {
     // Opened on a switch, maybe after a restart: the keys it logged in
@@ -132,6 +138,9 @@ Future<void> openNewProfile(
   if (list.defaultId != record.id) await profiles.setDefault(record.id);
 }
 
+/// [finishInterrupted] runs once per process.
+bool _interruptedChecked = false;
+
 /// Profiles whose storage this device just created (their settings start
 /// from the local values, ProfileSessions.openProfile).
 final newStorageIdsProvider = Provider<Set<String>>((ref) => {});
@@ -147,6 +156,30 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
   await ref.watch(profilesProvider.future);
   final profiles = ref.read(profilesProvider.notifier);
   final sessions = await ref.read(sessionsProvider.future);
+  // A first run killed after its keys.bin was published: the profile is
+  // listed now (CRYPTO_SPEC.md 10).
+  if (!_interruptedChecked) {
+    _interruptedChecked = true;
+    final keys = await ref.read(profileKeysProvider.future);
+    final crypto = await ref.read(cryptoProvider.future);
+    final made = <String>[];
+    await finishInterrupted(
+      ref.read(supportDirProvider),
+      await profiles.latest(),
+      keys,
+      crypto,
+      (r) async {
+        await profiles.put(r);
+        made.add(r.id);
+      },
+    );
+    if (made.isNotEmpty) {
+      final list = await profiles.latest();
+      if (list.defaultId == null) await profiles.setDefault(made.first);
+      ref.invalidateSelf();
+      return null;
+    }
+  }
   final pending = ref.read(pendingLoginKeysProvider);
   final fresh = ref.read(newStorageIdsProvider);
   final strictSecrets = ref.read(strictSecretsProvider);

@@ -13,6 +13,7 @@ import '../providers.dart';
 import 'app_lock.dart';
 import 'biometric.dart';
 import 'lock_providers.dart';
+import '../security/recovery_key_state.dart' show storageUnprotectedProvider;
 import 'strict_mode_ui.dart';
 
 class AppLockScreen extends ConsumerWidget {
@@ -368,6 +369,14 @@ Future<void> editWipeSetting(BuildContext context) async {
     return;
   }
   if (!context.mounted) return;
+  // The wipe stays off while the storage has no password (requirements
+  // 8.5, 4.1): after it, nothing would open the files.
+  if (container.read(storageUnprotectedProvider)) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(l.protectFirstText)));
+    return;
+  }
   if (!lock.enabled) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()

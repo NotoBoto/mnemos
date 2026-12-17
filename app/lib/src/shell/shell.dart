@@ -6,6 +6,7 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 import '../account/account_state.dart';
 import '../core/core_providers.dart';
 import '../security/recovery_key_state.dart';
+import '../core/profile_keys.dart' show ProfileKeyMissing;
 import '../core/profile_opener.dart';
 import '../first_run/first_run_providers.dart';
 import '../lock/profile_lock.dart';
@@ -142,11 +143,21 @@ class AccountBannerArea extends ConsumerWidget {
     if (startup.hasError && !startup.isLoading) {
       final l = MnemosL10n.of(context);
       final lost = startup.error is SessionLost;
+      // The MK is gone: no «введите пароль» promise — a storage without a
+      // password cannot be opened at all (CRYPTO_SPEC.md 10, honest text).
+      final keyGone = startup.error is ProfileKeyMissing;
+      final list = ref.watch(profilesProvider).value;
       return Column(
         children: [
           MaterialBanner(
             key: const ValueKey('startup-error'),
-            content: Text(lost ? l.frSessionLost : l.frOpenFailed),
+            content: Text(
+              lost
+                  ? l.frSessionLost
+                  : keyGone
+                  ? l.keyMissingNoPassword(list?.defaultProfile?.name ?? '')
+                  : l.frOpenFailed,
+            ),
             actions: [
               TextButton(
                 onPressed: () => ref.invalidate(startupProvider),

@@ -203,6 +203,10 @@ final class ProfileSessions extends ChangeNotifier {
         } else if (_opening.contains(profile)) {
           _keysChanged.add(profile);
         }
+      // CRYPTO-4.3-g: a password set or the recovery key shown, here or
+      // on another device — the banners follow (requirements 4.1).
+      case KeysFlagsChanged(:final profile) when _open.containsKey(profile):
+        notifyListeners();
       case SyncProgress(:final profile) when profile == _defaultId:
         final p = _open[profile]?.profile;
         if (p == null) return;
