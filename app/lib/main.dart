@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,6 +10,7 @@ import 'src/app.dart';
 import 'src/brand/brand.dart';
 import 'src/core/core_providers.dart';
 import 'src/core/profiles.dart';
+import 'src/core/windows_key_vault.dart';
 import 'src/first_run/first_run_providers.dart';
 import 'src/providers.dart';
 import 'src/settings/settings_file.dart';
@@ -26,6 +29,16 @@ Future<void> main() async {
       overrides: [
         settingsStoreProvider.overrideWithValue(store),
         supportDirProvider.overrideWithValue(dir.path),
+        // Windows: one DPAPI file per key, written atomically (stage 3
+        // review, B5); the plugin's single file is moved over once.
+        if (Platform.isWindows)
+          keyVaultProvider.overrideWithValue(
+            FileKeyVault(
+              '${dir.path}${_sep}keys',
+              legacyFile: '${dir.path}${_sep}flutter_secure_storage.dat',
+              readLegacy: readPluginFile,
+            ),
+          ),
         profilesFileProvider.overrideWithValue(
           JsonProfilesFile('${dir.path}${_sep}profiles.json'),
         ),

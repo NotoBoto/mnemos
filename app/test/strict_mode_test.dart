@@ -639,6 +639,25 @@ void main() {
     await ProfileKeyStore(vault, crypto).deleteAll('p-1');
     expect(vault.values, isEmpty);
   });
+
+  test(
+    'a profile lock whose kind was lost stays locked (fail closed)',
+    () async {
+      final vault = MemoryKeyVault();
+      ProfileLocks locks() => ProfileLocks(
+        vault: vault,
+        hasher: () async => FakeHasher(),
+        random: (n) async => crypto.randomBytes(n),
+      );
+      await locks().set('p-1', LockKind.pin, pw('246813'));
+      await vault.delete(ProfileLocks.kindName('p-1'));
+      final again = locks();
+      expect(await again.load('p-1'), LockKind.password);
+      expect(again.locked('p-1'), isTrue);
+      // No hash either: no lock.
+      expect(await locks().load('p-2'), isNull);
+    },
+  );
 }
 
 /// A network failure as the opener sees it.
@@ -666,4 +685,7 @@ final class _LockReadFails implements KeyVault {
 
   @override
   Future<void> deletePrefix(String prefix) => _inner.deletePrefix(prefix);
+
+  @override
+  Future<List<String>> names() => _inner.names();
 }

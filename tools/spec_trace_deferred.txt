@@ -2,7 +2,11 @@
 # Format: <ID> <stage> — <why>. Every line must be removed when its stage
 # adds the test. The reviewer of each stage checks this list. An ID that
 # already has a test here is shown as "partial": the rest comes later.
-CRYPTO-10-a stage 3b PR 4b — app lock done (app/test/lock); strict mode, profile lock and Linux without Secret Service remain
+CRYPTO-10-a stage 13 — app lock, strict mode and profile lock done (app/test/lock, app/test/strict_mode_test.dart); Linux without Secret Service remains
+CRYPTO-4.2-c stage 3b — partial: the old two-word check is tested; the optional check of all 24 words against wrap_rk comes with PR #64
+CRYPTO-4.1-f stage 3b — storage without a password (PR #64, first run)
+CRYPTO-4.2-e stage 3b — the recovery key is not shown at creation (PR #64)
+CRYPTO-4.3-g stage 3b — keys.bin flags pw_unset / rk_unseen (PR #64, core and web reader)
 CRYPTO-11-a stage 6a — same FK only for files shared unchanged (sharing flows)
 # SHARING_SPEC.md: IDs given 16.12.2026 before the v1 format freeze. Format rules
 # (SHARE-4-a, SHARE-4-b, SHARE-5.1-a) and the shared vectors (SHARE-9.2-b) are tested;
@@ -89,3 +93,7 @@ SHARE-9.2-j stage 6b — strict CSP in <meta> and SRI
 SHARE-9.2-k stage 6b — GitHub: 2FA, protected main, pages environment, pinned actions
 SHARE-9.2-l stage 6b — login page explains the risks
 SHARE-9.2-m stage 6b — "What is Mnemos" page
+SYNC-14-a stage 7a — whole-storage deletion: storage.delete and the read-only state (MNEMOS_REQUIREMENTS.md 3.6)
+SYNC-14-b stage 7a — storage.undelete before the deadline
+SYNC-14-c stage 7a — execution after 7 days by Telegram time, or now
+SYNC-14-d stage 7a — other devices wipe only after they applied storage.delete
