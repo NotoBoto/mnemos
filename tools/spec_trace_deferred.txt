@@ -92,3 +92,7 @@ SHARE-9.2-j stage 6b — strict CSP in <meta> and SRI
 SHARE-9.2-k stage 6b — GitHub: 2FA, protected main, pages environment, pinned actions
 SHARE-9.2-l stage 6b — login page explains the risks
 SHARE-9.2-m stage 6b — "What is Mnemos" page
+SYNC-14-a stage 7a — whole-storage deletion: storage.delete and the read-only state (MNEMOS_REQUIREMENTS.md 3.6)
+SYNC-14-b stage 7a — storage.undelete before the deadline
+SYNC-14-c stage 7a — execution after 7 days by Telegram time, or now
+SYNC-14-d stage 7a — other devices wipe only after they applied storage.delete
