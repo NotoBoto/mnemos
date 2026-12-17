@@ -223,6 +223,31 @@ Future<StoragePasswordState> storagePasswordState({
   return unset ? StoragePasswordState.unset : StoragePasswordState.none;
 }
 
+/// CRYPTO_SPEC.md 10: the `storage_id` of a storage without a password
+/// that holds nothing to lose — only the notice and `keys.bin` copies of
+/// one storage, every one with `pw_unset`. Null otherwise (a file, a
+/// journal record, a copy with a password, two storages, an unreadable
+/// copy). The first run of the device that made it recreates it silently
+/// when its MK is gone (the app was killed before the profile was written).
+Future<Uint8List?> emptyStorageWithoutPassword(ChannelBackend channel) async {
+  Uint8List? id;
+  await for (final e in readWholeChannel(channel)) {
+    if (!isMnemosMessage(e) || e.text == storageNotice) continue;
+    if (e.fileName != keysFileName) return null;
+    if (await channel.documentSize(e.id) > maxKeysFileBytes) return null;
+    final KeysFile file;
+    try {
+      file = KeysFile.parse(await channel.downloadDocument(e.id));
+    } on MnemosCryptoException {
+      return null;
+    }
+    if (!file.passwordUnset) return null;
+    if (id != null && !bytesEqual(id, file.storageId)) return null;
+    id = file.storageId;
+  }
+  return id;
+}
+
 /// CRYPTO-4.3-f: at most this many candidates are tried at login (each
 /// costs one Argon2id); planted files cannot make a login endless.
 const int maxKeysAttempts = 16;

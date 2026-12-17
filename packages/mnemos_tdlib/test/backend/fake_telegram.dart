@@ -113,6 +113,9 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   // Other chats of the account (StorageFinder): id → chat.
   final chats = <int, FakeChat>{};
   final deletedChats = <int>[];
+
+  /// `loadChats` never answers 404: the chat lists never end.
+  bool endlessChats = false;
   var accountTtl = 180;
 
   /// `setAccountTtl` above this is refused (a server with a lower limit).
@@ -456,6 +459,8 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
           'is_forum': false,
         };
       case 'loadChats':
+        // [endlessChats]: the lists never end (a search cut short).
+        if (endlessChats) return {'@type': 'ok'};
         throw _Err(404, 'Not Found');
       case 'getChats':
         final list = (r['chat_list'] as Map)['@type'];

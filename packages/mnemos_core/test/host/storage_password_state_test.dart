@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:test/test.dart';
 
@@ -67,6 +69,43 @@ void main() {
     expect(
       await storagePasswordState(channel: channel, storageId: s.storageId),
       StoragePasswordState.unset,
+    );
+  });
+
+  test('CRYPTO_SPEC.md 10: an empty storage without a password is told by '
+      'its storage_id; a journal record, a file or a copy with a password '
+      'is not empty', () async {
+    final channel = InMemoryChannelBackend(random: null);
+    final svc = fastKeys();
+    final prepared = prepareStorage(crypto: crypto, keysService: svc);
+    final s = await createStorage(
+      crypto: crypto,
+      channel: channel,
+      prepared: prepared,
+    );
+    addTearDown(s.keys.dispose);
+    s.recoveryKey?.dispose();
+    await channel.sendText('a post of the user');
+    expect(
+      hexOf((await emptyStorageWithoutPassword(channel))!),
+      hexOf(s.storageId),
+    );
+    final withFile = InMemoryChannelBackend(random: null);
+    final s2 = await createStorage(
+      crypto: crypto,
+      channel: withFile,
+      prepared: prepareStorage(crypto: crypto, keysService: svc),
+    );
+    addTearDown(s2.keys.dispose);
+    s2.recoveryKey?.dispose();
+    await withFile.sendDocumentMessage('0001.mnm', Uint8List(10));
+    expect(await emptyStorageWithoutPassword(withFile), isNull);
+    final next = svc.changePassword(prepared.keysFile, s.keys, pw('pass'));
+    await channel.sendDocumentMessage(keysFileName, next.encode());
+    expect(await emptyStorageWithoutPassword(channel), isNull);
+    expect(
+      await emptyStorageWithoutPassword(InMemoryChannelBackend(random: null)),
+      isNull,
     );
   });
 }

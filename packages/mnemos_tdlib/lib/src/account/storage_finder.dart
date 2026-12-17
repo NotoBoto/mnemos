@@ -29,10 +29,19 @@ final class FoundChannel {
   final ChannelCheck check;
 }
 
+/// The chat lists were not loaded to the end: the search cannot say that
+/// the account has no storage, so nothing is created (requirements 8.4,
+/// finding В6 of the stage 3 review).
+final class StorageSearchIncomplete implements Exception {
+  const StorageSearchIncomplete();
+  @override
+  String toString() => 'StorageSearchIncomplete';
+}
+
 /// Finds the channels of the account (main list and archive) where it is
 /// the owner or an administrator, and what each of them holds.
 final class StorageFinder {
-  StorageFinder(this.client, {this.maxChats = 500});
+  StorageFinder(this.client, {this.maxChats = 5000});
 
   final TdClient client;
 
@@ -48,17 +57,23 @@ final class StorageFinder {
   }
 
   /// The chat ids of [list] (`chatListMain` or `chatListArchive`): chats
-  /// are loaded until TDLib says there are no more (404) or [maxChats].
+  /// are loaded until TDLib says there are no more (404); past [maxChats]
+  /// the search is [StorageSearchIncomplete].
   Future<List<int>> _chatIds(String list) async {
     final l = {'@type': list};
+    var all = false;
     for (var loaded = 0; loaded < maxChats; loaded += 100) {
       try {
         await client.send({'@type': 'loadChats', 'chat_list': l, 'limit': 100});
       } on TdError catch (e) {
-        if (e.code == 404) break; // all chats are known
+        if (e.code == 404) {
+          all = true; // all chats are known
+          break;
+        }
         throw channelErrorOf(e);
       }
     }
+    if (!all) throw const StorageSearchIncomplete();
     final chats = await _call({
       '@type': 'getChats',
       'chat_list': l,
@@ -68,6 +83,8 @@ final class StorageFinder {
   }
 
   /// Every channel the account owns or administers, storages first.
+  /// Throws [StorageSearchIncomplete] or a channel error: never a partial
+  /// list.
   Future<List<FoundChannel>> find() async {
     final ids = <int>{
       ...await _chatIds('chatListMain'),
@@ -192,6 +209,35 @@ final class StorageFinder {
       }
     }
     if (!notice) throw StateError('no notice of Mnemos');
+    await _call({'@type': 'deleteChat', 'chat_id': id});
+  }
+
+  /// «Начать заново» (requirements 4.1): deletes a storage channel of this
+  /// account whose storage nobody can open. The caller has re-read every
+  /// `keys.bin` copy just before (no password anywhere); here the account
+  /// is checked to own the channel and a `keys.bin` to be pinned in it
+  /// (INVARIANTS.md #38: only a channel of Mnemos). Throws [StateError]
+  /// otherwise: the channel stays.
+  Future<void> deleteStorage(FoundChannel channel) async {
+    if (channel.kind != StorageChannelKind.storage) {
+      throw ArgumentError('only a storage channel');
+    }
+    final id = channel.chatId;
+    final chat = await _call({'@type': 'getChat', 'chat_id': id});
+    final type = chat['type'] as TdObject?;
+    if (type?['@type'] != 'chatTypeSupergroup' || type?['is_channel'] != true) {
+      throw StateError('not a channel');
+    }
+    final sg = await _call({
+      '@type': 'getSupergroup',
+      'supergroup_id': type!['supergroup_id'],
+    });
+    if ((sg['status'] as TdObject?)?['@type'] != 'chatMemberStatusCreator') {
+      throw StateError('the account does not own the channel');
+    }
+    if (await _kind(id) != StorageChannelKind.storage) {
+      throw StateError('no keys.bin of Mnemos pinned');
+    }
     await _call({'@type': 'deleteChat', 'chat_id': id});
   }
 }

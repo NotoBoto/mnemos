@@ -147,6 +147,62 @@ void main() {
     expect(tg.deletedChats, [-2001]);
   });
 
+  test('finding В6: chat lists not loaded to the end are '
+      'StorageSearchIncomplete, never a partial list', () async {
+    tg.endlessChats = true;
+    await expectLater(
+      StorageFinder(client, maxChats: 300).find(),
+      throwsA(isA<StorageSearchIncomplete>()),
+    );
+  });
+
+  test('«Начать заново» (requirements 4.1): only a storage channel the '
+      'account owns, with keys.bin pinned, is deleted', () async {
+    tg.chats[-2005] = FakeChat(
+      title: 'storage of ours',
+      supergroupId: 2005,
+      pinned: [text(storageNotice, -2005), keysDoc(-2005)],
+    );
+    tg.chats[-2006] = FakeChat(
+      title: 'storage, admin only',
+      supergroupId: 2006,
+      pinned: [text(storageNotice, -2006), keysDoc(-2006)],
+      status: FakeTelegram.adminWith({'can_post_messages'}),
+    );
+    tg.chats[-2007] = FakeChat(
+      title: 'unfinished',
+      supergroupId: 2007,
+      pinned: [text(storageNotice, -2007)],
+    );
+    final found = {
+      for (final f in await StorageFinder(client).find()) f.chatId: f,
+    };
+    expect(
+      () => StorageFinder(client).deleteStorage(found[-2007]!),
+      throwsArgumentError,
+    );
+    await expectLater(
+      StorageFinder(client).deleteStorage(found[-2006]!),
+      throwsStateError,
+    );
+    // A stale «storage» whose keys.bin is gone is checked again.
+    await expectLater(
+      StorageFinder(client).deleteStorage(
+        FoundChannel(
+          chatId: -2007,
+          title: '',
+          kind: StorageChannelKind.storage,
+          isOwner: true,
+          check: ChannelCheck.fine,
+        ),
+      ),
+      throwsStateError,
+    );
+    expect(tg.deletedChats, isEmpty);
+    await StorageFinder(client).deleteStorage(found[-2005]!);
+    expect(tg.deletedChats, [-2005]);
+  });
+
   test(
     'review of PR 2: keys.bin sent but not pinned (a crash, or '
     'unpinned by hand) still counts as a storage and is never deleted',
