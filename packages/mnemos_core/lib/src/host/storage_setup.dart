@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import '../backend/channel_backend.dart';
 import '../backend/storage_channel.dart';
+import '../crypto/bytes.dart';
 import '../crypto/envelope.dart';
 import '../crypto/errors.dart';
 import '../crypto/key_hierarchy.dart';
@@ -76,11 +77,14 @@ StorageChannelKind storageKindOf(Iterable<ChannelEntry> pinned) {
   return notice ? StorageChannelKind.unfinished : StorageChannelKind.other;
 }
 
-/// New keys before the channel exists: the first run shows the
-/// [NewStorage.recoveryKey] and only then creates the channel.
+/// New keys before the channel exists. With a [password] the caller shows
+/// [NewStorage.recoveryKey]; without one (CRYPTO-4.1-f, CRYPTO-4.2-e) the
+/// storage has no password and the key must be disposed unseen. The caller
+/// stores MK on the device BEFORE [createStorage] publishes `keys.bin`
+/// (CRYPTO_SPEC.md 10).
 NewStorage prepareStorage({
   required CryptoPrimitives crypto,
-  required Uint8List password,
+  Uint8List? password,
   KeysService? keysService,
 }) => (keysService ?? KeysService(crypto)).create(password);
 
@@ -118,7 +122,7 @@ Future<OpenedStorage> createStorage({
       prepared ??
       prepareStorage(
         crypto: crypto,
-        password: password!,
+        password: password,
         keysService: keysService,
       );
   if (oldNotice == null) {
@@ -138,9 +142,68 @@ Future<OpenedStorage> createStorage({
   );
 }
 
-/// Largest `keys.bin` worth downloading: the header and MAC (233 bytes)
-/// plus 1000 `old_keys` entries of 76 bytes (CRYPTO-4.3-b, CRYPTO-4.3-f).
-const int maxKeysFileBytes = 233 + 76 * 1000;
+/// Largest `keys.bin` worth downloading: the header, flags and MAC
+/// (234 bytes) plus 1000 `old_keys` entries of 76 bytes (CRYPTO-4.3-b,
+/// CRYPTO-4.3-f, CRYPTO-4.3-g).
+const int maxKeysFileBytes = KeysFormat.maxSize;
+
+/// What a device without MK can tell about the storage password from the
+/// `keys.bin` copies in the channel (CRYPTO-4.3-g).
+enum StoragePasswordState {
+  /// At least one copy has `pw_unset` cleared: ask for the password.
+  set,
+
+  /// Every readable copy of this storage has `pw_unset`: no password
+  /// exists yet, only the first device opens the storage.
+  unset,
+
+  /// No readable `keys.bin` in the channel.
+  none,
+}
+
+/// CRYPTO-4.3-g: reads every `keys.bin` copy (pinned and in the history) of
+/// [storageId] (or of any storage, when null) WITHOUT opening it and says
+/// whether a password exists. A planted copy with `pw_unset` cannot hide
+/// the password field: one copy without the flag is enough for
+/// [StoragePasswordState.set]. "Start over" calls this again right before
+/// it deletes the channel (MNEMOS_REQUIREMENTS.md 4.1).
+Future<StoragePasswordState> storagePasswordState({
+  required ChannelBackend channel,
+  Uint8List? storageId,
+}) async {
+  var unset = false;
+  final seen = <int>{};
+  Future<bool> look(ChannelEntry e) async {
+    if (e.fileName != keysFileName || !seen.add(e.id)) return false;
+    if (await channel.documentSize(e.id) > maxKeysFileBytes) return false;
+    final KeysFile file;
+    try {
+      file = KeysFile.parse(await channel.downloadDocument(e.id));
+    } on MnemosCryptoException {
+      return false;
+    }
+    if (storageId != null && !bytesEqual(file.storageId, storageId)) {
+      return false;
+    }
+    if (!file.passwordUnset) return true;
+    unset = true;
+    return false;
+  }
+
+  final pinned = await channel.pinnedMessages();
+  for (var i = 0; i < pinned.length; i += StorageChannel.batch) {
+    final end = i + StorageChannel.batch < pinned.length
+        ? i + StorageChannel.batch
+        : pinned.length;
+    for (final e in await channel.getMessages(pinned.sublist(i, end))) {
+      if (e != null && await look(e)) return StoragePasswordState.set;
+    }
+  }
+  await for (final e in readWholeChannel(channel)) {
+    if (await look(e)) return StoragePasswordState.set;
+  }
+  return unset ? StoragePasswordState.unset : StoragePasswordState.none;
+}
 
 /// CRYPTO-4.3-f: at most this many candidates are tried at login (each
 /// costs one Argon2id); planted files cannot make a login endless.

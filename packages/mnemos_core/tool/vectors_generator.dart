@@ -144,11 +144,44 @@ Map<String, Object?> _keysBin(SodiumSumo sodium) {
           'old_keys': {'1': mk1},
           'keys_bin': _hex(rot.keysFile.encode()),
         },
+        ..._keysBinNoPassword(sodium),
       };
     } finally {
       rot.recoveryKey.dispose();
       rot.newMasterKey!.dispose();
     }
+  } finally {
+    s.keyRing.dispose();
+    s.recoveryKey.dispose();
+  }
+}
+
+/// CRYPTO-4.1-f, CRYPTO-4.2-e, CRYPTO-4.3-g: a storage created without a
+/// password (flags pw_unset | rk_unseen), then the same storage after its
+/// first password (pw_unset cleared, rk_unseen kept). The recovery entropy
+/// is written only for the vectors; the app never shows or keeps it.
+Map<String, Object?> _keysBinNoPassword(SodiumSumo sodium) {
+  final c = _det(sodium, 102);
+  final svc = KeysService(c, opsLimit: 2, memLimitKiB: 65536);
+  final s = svc.create();
+  try {
+    const pw = 'first password set later';
+    final pwBytes = Uint8List.fromList(utf8.encode(pw));
+    final withPw = svc.changePassword(s.keysFile, s.keyRing, pwBytes);
+    return {
+      'v1_no_password': {
+        'flags': s.keysFile.flags,
+        'recovery_entropy': _hex(s.recoveryKey.entropy.extractBytes()),
+        'mk': _hex(s.keyRing.master(1).extractBytes()),
+        'keys_bin': _hex(s.keysFile.encode()),
+      },
+      'v1_password_set': {
+        'flags': withPw.flags,
+        'password_utf8': _hex(pwBytes),
+        'mk': _hex(s.keyRing.master(1).extractBytes()),
+        'keys_bin': _hex(withPw.encode()),
+      },
+    };
   } finally {
     s.keyRing.dispose();
     s.recoveryKey.dispose();

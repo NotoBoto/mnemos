@@ -1101,7 +1101,22 @@ void _keysBin(_Add add, CryptoPrimitives c) {
       ),
       'reject',
     );
-    k('keys-short', _hex(Uint8List.sublistView(good, 0, 232)), 'reject');
+    k(
+      'keys-short',
+      _hex(Uint8List.sublistView(good, 0, 233)),
+      'reject',
+      'the length before the flags byte (CRYPTO-4.3-g)',
+    );
+    // CRYPTO-4.3-g: the flags byte sits right before keys_mac (offset 201
+    // with no old keys); an unknown bit rejects the file before Argon2id.
+    add(
+      'keys-flag-unknown',
+      'CRYPTO-4.3-g',
+      'keys_bin',
+      m((b) => b[201] = 0x04),
+      'reject',
+      'unknown flag bit',
+    );
   } finally {
     s.keyRing.dispose();
     s.recoveryKey.dispose();

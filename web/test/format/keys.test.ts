@@ -5,6 +5,8 @@ import { initSodium, kdf, blake2b256 } from '../../src/format/primitives';
 import {
   entropyToWords,
   KeyRing,
+  KEYS_FLAG_PW_UNSET,
+  KEYS_FLAG_RK_UNSEEN,
   openKeysWithPassword,
   openKeysWithRecovery,
   parseKeysBin,
@@ -86,6 +88,19 @@ describe('keys.bin (CRYPTO-4.3)', () => {
     expect(toHex(ring.mk(1))).toBe(v2.old_keys['1']);
     const ring2 = openKeysWithRecovery(k, fromHex(v2.recovery_entropy));
     expect(toHex(ring2.mk(1))).toBe(v2.old_keys['1']);
+  });
+  it('without a password: flags, recovery key opens, a password never does (CRYPTO-4.3-g, CRYPTO-4.1-f)', () => {
+    const none = V.keysBin.v1_no_password;
+    const k = parseKeysBin(fromHex(none.keys_bin));
+    expect(k.flags).toBe(none.flags);
+    expect(k.flags & KEYS_FLAG_PW_UNSET).toBe(KEYS_FLAG_PW_UNSET);
+    expect(k.flags & KEYS_FLAG_RK_UNSEEN).toBe(KEYS_FLAG_RK_UNSEEN);
+    expect(toHex(openKeysWithRecovery(k, fromHex(none.recovery_entropy)).mk(1))).toBe(none.mk);
+    expect(() => openKeysWithPassword(k, utf8(''))).toThrow(/wrong-password/);
+    const set = V.keysBin.v1_password_set;
+    const k2 = parseKeysBin(fromHex(set.keys_bin));
+    expect(k2.flags).toBe(set.flags);
+    expect(toHex(openKeysWithPassword(k2, fromHex(set.password_utf8)).mk(1))).toBe(set.mk);
   });
   it('wrong password and wrong recovery key (CRYPTO-4.3-d)', () => {
     const k = parseKeysBin(fromHex(v1.keys_bin));
