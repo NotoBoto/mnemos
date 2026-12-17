@@ -79,6 +79,7 @@ void main() {
         loginKeys: AcceptedKeys(
           hash: s.keysHash,
           keyVersion: s.keys.currentVersion,
+          flags: s.flags,
         ),
       ),
     );
@@ -983,6 +984,75 @@ void main() {
     await a.sync();
     expect(a.engine.readOnly, isTrue);
     expect(a.engine.readOnlyReason, contains('no snapshot left'));
+  });
+
+  group('CRYPTO-4.3-g flags of the accepted keys.bin (CRYPTO-4.1-f, '
+      'CRYPTO-4.2-e)', () {
+    test('a storage without a password: both flags until a password is set '
+        'here; the other device logs in with it and sees the recovery key '
+        'still unseen; a new recovery key clears it on both, each told '
+        'by KeysFlagsChanged', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+      );
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      expect(a.passwordUnset, isTrue, reason: 'login flags before the sync');
+      expect(a.recoveryKeyUnseen, isTrue);
+      await a.flush();
+      expect(a.engine.acceptedKeys!.passwordUnset, isTrue);
+      expect(a.passwordUnset, isTrue);
+      expect(
+        await storagePasswordState(channel: channel),
+        StoragePasswordState.unset,
+      );
+      events.clear();
+      final r = await a.changePassword(
+        pw('a long storage password'),
+        keysService: fastKeys(),
+      );
+      expect(r, KeysUpdateResult.done);
+      expect(a.passwordUnset, isFalse);
+      expect(a.recoveryKeyUnseen, isTrue);
+      expect(events.whereType<KeysFlagsChanged>(), hasLength(1));
+      expect(
+        await storagePasswordState(channel: channel),
+        StoragePasswordState.set,
+      );
+      final b = await open('B', await login('a long storage password'));
+      await b.flush();
+      expect(b.passwordUnset, isFalse);
+      expect(b.recoveryKeyUnseen, isTrue);
+      events.clear();
+      final (r2, key) = await a.newRecoveryKey(keysService: fastKeys());
+      key.dispose();
+      expect(r2, KeysUpdateResult.done);
+      expect(a.recoveryKeyUnseen, isFalse);
+      await b.flush();
+      expect(b.recoveryKeyUnseen, isFalse);
+      expect(
+        events.whereType<KeysFlagsChanged>().map((e) => e.profile).toSet(),
+        {'A', 'B'},
+      );
+    });
+
+    test('a rotation is refused while no password is set', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+      );
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      await a.flush();
+      await expectLater(
+        a.rotate(pw('a long storage password'), keysService: fastKeys()),
+        throwsA(anything),
+      );
+      expect(a.passwordUnset, isTrue);
+    });
   });
 
   group('keys flows (CRYPTO-4.3-f, 4.4, 4.5; decision 6 of the stage 2 '

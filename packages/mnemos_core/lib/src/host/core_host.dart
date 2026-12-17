@@ -21,7 +21,7 @@ import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
 import '../crypto/errors.dart';
 import '../crypto/key_hierarchy.dart';
-import '../crypto/keys_file.dart' show KeysFile, KeysService;
+import '../crypto/keys_file.dart' show KeysFile, KeysFormat, KeysService;
 import '../crypto/keys_selection.dart';
 import '../crypto/primitives.dart';
 import '../crypto/recovery_key.dart';
@@ -135,6 +135,13 @@ final class PasswordNeeded extends HostEvent {
 /// still the working one.
 final class KeysChanged extends HostEvent {
   const KeysChanged(super.profile);
+}
+
+/// The `flags` of the accepted `keys.bin` changed (CRYPTO-4.3-g): a
+/// password was set here or on another device, or the recovery key was
+/// shown. The app redraws its banners ([Profile.acceptedKeysFlags]).
+final class KeysFlagsChanged extends HostEvent {
+  const KeysFlagsChanged(super.profile);
 }
 
 /// SYNC-5.5-g: records of these devices (hex id → count) are missing for
@@ -574,6 +581,7 @@ final class Profile {
     if (login != null) {
       engine.sql.setLocal('login_keys_hash', login.hash);
       engine.sql.setLocal('login_keys_version', login.keyVersion);
+      engine.sql.setLocal('login_keys_flags', login.flags);
     }
     _ensureRegistered();
     _live = backend.newMessages.listen((e) {
@@ -818,8 +826,13 @@ final class Profile {
     final accepted = engine.acceptedKeys;
     final loginHash = engine.sql.local('login_keys_hash');
     final loginVersion = engine.sql.local('login_keys_version');
+    final loginFlags = engine.sql.local('login_keys_flags');
     if (loginHash is Uint8List && loginVersion is int) {
-      final login = AcceptedKeys(hash: loginHash, keyVersion: loginVersion);
+      final login = AcceptedKeys(
+        hash: loginHash,
+        keyVersion: loginVersion,
+        flags: loginFlags is int ? loginFlags : 0,
+      );
       final d = decideKeysAcceptanceOf(
         crypto: crypto,
         main: login,
@@ -829,13 +842,14 @@ final class Profile {
       // The hold is set before the login is forgotten: a crash in between
       // decides again at the next start.
       if (d == KeysDecision.accept || d == KeysDecision.unchanged) {
-        engine.acceptedKeys = login;
+        _accept(login);
         engine.keysHeld = false;
       } else {
         _hold(d, loginHash);
       }
       engine.sql.setLocal('login_keys_hash', null);
       engine.sql.setLocal('login_keys_version', null);
+      engine.sql.setLocal('login_keys_flags', null);
       return;
     }
     if (latest == null) return;
@@ -848,9 +862,12 @@ final class Profile {
         if (found != null &&
             (accepted == null ||
                 found.$3.currentKeyVersion >= accepted.keyVersion)) {
-          engine.acceptedKeys = AcceptedKeys(
-            hash: latest,
-            keyVersion: found.$3.currentKeyVersion,
+          _accept(
+            AcceptedKeys(
+              hash: latest,
+              keyVersion: found.$3.currentKeyVersion,
+              flags: found.$3.flags,
+            ),
           );
           engine.keysHeld = false;
         }
@@ -876,14 +893,41 @@ final class Profile {
       latestAnnouncedHash: latest,
     );
     if (d == KeysDecision.accept || d == KeysDecision.unchanged) {
-      engine.acceptedKeys = AcceptedKeys(
-        hash: latest,
-        keyVersion: found.$3.currentKeyVersion,
+      _accept(
+        AcceptedKeys(
+          hash: latest,
+          keyVersion: found.$3.currentKeyVersion,
+          flags: found.$3.flags,
+        ),
       );
     } else {
       _hold(d, latest);
     }
   }
+
+  /// Accepts [k]; a change of its flags is told to the app.
+  void _accept(AcceptedKeys k) {
+    final before = engine.acceptedKeys?.flags;
+    engine.acceptedKeys = k;
+    if (before != k.flags) host._emit(KeysFlagsChanged(id));
+  }
+
+  /// `flags` of the accepted `keys.bin` (CRYPTO-4.3-g). Until the journal
+  /// is read, those of the file this device logged in with (it made or
+  /// opened that file itself); 0 before either.
+  int get acceptedKeysFlags {
+    final a = engine.acceptedKeys;
+    if (a != null) return a.flags;
+    final login = engine.sql.local('login_keys_flags');
+    return login is int ? login : 0;
+  }
+
+  /// No storage password yet (CRYPTO-4.1-f): the red banner.
+  bool get passwordUnset => acceptedKeysFlags & KeysFormat.flagPwUnset != 0;
+
+  /// The recovery key was never shown (CRYPTO-4.2-e): the yellow banner.
+  bool get recoveryKeyUnseen =>
+      acceptedKeysFlags & KeysFormat.flagRkUnseen != 0;
 
   /// The `keys.bin` copies of the channel, pinned first, at most
   /// [maxKeysFileBytes] each; [history] adds the unpinned ones.
@@ -993,13 +1037,17 @@ final class Profile {
     } finally {
       ring.dispose();
     }
-    engine.acceptedKeys = AcceptedKeys(
-      hash: keysFileHash(host.crypto, bytes),
-      keyVersion: file.currentKeyVersion,
+    _accept(
+      AcceptedKeys(
+        hash: keysFileHash(host.crypto, bytes),
+        keyVersion: file.currentKeyVersion,
+        flags: file.flags,
+      ),
     );
     // The file entered is the current one: the login check is settled.
     engine.sql.setLocal('login_keys_hash', null);
     engine.sql.setLocal('login_keys_version', null);
+    engine.sql.setLocal('login_keys_flags', null);
     engine.keysHeld = false;
     _passwordAsked = false;
     host._emit(KeysChanged(id));
@@ -1175,9 +1223,13 @@ final class Profile {
       return KeysUpdateResult.pending;
     }
     if (!verify(down)) return KeysUpdateResult.verifyFailed;
-    engine.acceptedKeys = AcceptedKeys(
-      hash: hash,
-      keyVersion: KeysFile.parse(bytes).currentKeyVersion,
+    final published = KeysFile.parse(bytes);
+    _accept(
+      AcceptedKeys(
+        hash: hash,
+        keyVersion: published.currentKeyVersion,
+        flags: published.flags,
+      ),
     );
     try {
       await _deleteOlderKeysCopies(oldMsg, hash);
@@ -1333,7 +1385,8 @@ final class Profile {
         engine.keys.addMaster(v, crypto.secureCopy(mkBytes));
       }
       engine.keys.switchCurrent(v);
-      engine.acceptedKeys = AcceptedKeys(hash: hash, keyVersion: v);
+      // A rotation needs a password: its file has no flags (CRYPTO-4.3-g).
+      _accept(AcceptedKeys(hash: hash, keyVersion: v));
       _passwordAsked = false;
       if (changed) host._emit(KeysChanged(id));
       // SYNC-13-c: the pin is a write; the rotation stays remembered until

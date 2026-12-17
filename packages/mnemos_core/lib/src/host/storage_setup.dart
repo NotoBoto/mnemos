@@ -26,7 +26,13 @@ const String storageNotice =
 
 /// An opened storage: what a profile needs.
 final class OpenedStorage {
-  OpenedStorage(this.storageId, this.keys, this.keysHash, {this.recoveryKey});
+  OpenedStorage(
+    this.storageId,
+    this.keys,
+    this.keysHash, {
+    this.recoveryKey,
+    this.flags = 0,
+  });
   final Uint8List storageId;
   final KeyRing keys;
 
@@ -35,6 +41,17 @@ final class OpenedStorage {
 
   /// Only right after [createStorage]: shown once, then disposed.
   final RecoveryKey? recoveryKey;
+
+  /// `flags` of the `keys.bin` it was opened with (CRYPTO-4.3-g). Trusted
+  /// only once the file is accepted ([decideKeysAcceptance]); the first run
+  /// uses it for the banners of a storage it just made or opened.
+  final int flags;
+
+  /// No storage password yet (CRYPTO-4.1-f).
+  bool get passwordUnset => flags & KeysFormat.flagPwUnset != 0;
+
+  /// Nobody has seen the recovery key (CRYPTO-4.2-e).
+  bool get recoveryKeyUnseen => flags & KeysFormat.flagRkUnseen != 0;
 }
 
 /// SYNC-13-a: a message Mnemos writes (a journal record, a part or block
@@ -139,6 +156,7 @@ Future<OpenedStorage> createStorage({
     s.keyRing,
     keysFileHash(crypto, bytes),
     recoveryKey: s.recoveryKey,
+    flags: s.keysFile.flags,
   );
 }
 
@@ -260,6 +278,7 @@ Future<OpenedStorage> openStorage({
           file.storageId,
           ring,
           keysFileHash(crypto, c.bytes),
+          flags: file.flags,
         );
       } on MnemosCryptoException catch (e) {
         // A wrong password is reported over a damaged or planted file.

@@ -1040,14 +1040,16 @@ final class SyncEngine {
   AcceptedKeys? get acceptedKeys {
     final h = _sql.local('accepted_keys_hash');
     final v = _sql.local('accepted_keys_version');
+    final f = _sql.local('accepted_keys_flags');
     return h is Uint8List && v is int
-        ? AcceptedKeys(hash: h, keyVersion: v)
+        ? AcceptedKeys(hash: h, keyVersion: v, flags: f is int ? f : 0)
         : null;
   }
 
   set acceptedKeys(AcceptedKeys? k) => _tx(() {
     _sql.setLocal('accepted_keys_hash', k?.hash);
     _sql.setLocal('accepted_keys_version', k?.keyVersion);
+    _sql.setLocal('accepted_keys_flags', k?.flags);
   });
 
   /// `keys_hash` of the last `keys.update` or winning `keys.rotate` of the
