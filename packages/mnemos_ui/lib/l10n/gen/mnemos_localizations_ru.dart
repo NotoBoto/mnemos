@@ -2788,6 +2788,9 @@ class MnemosL10nRu extends MnemosL10n {
   String get frStartOverButton => 'Удалить и начать заново';
 
   @override
+  String get frStartOverKeep => 'Оставить';
+
+  @override
   String frStartOverNotOwner(String title) {
     return 'Канал «$title» нельзя удалить из Mnemos: этот аккаунт в нём не владелец. Канал останется в Telegram; удалить его может владелец (канал → ⋮ → «Удалить канал»). Новое хранилище создадим сейчас.';
   }

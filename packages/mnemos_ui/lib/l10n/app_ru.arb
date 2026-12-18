@@ -1290,6 +1290,7 @@
     }
   },
   "frStartOverButton": "Удалить и начать заново",
+  "frStartOverKeep": "Оставить",
   "frStartOverNotOwner": "Канал «{title}» нельзя удалить из Mnemos: этот аккаунт в нём не владелец. Канал останется в Telegram; удалить его может владелец (канал → ⋮ → «Удалить канал»). Новое хранилище создадим сейчас.",
   "@frStartOverNotOwner": {
     "placeholders": {
