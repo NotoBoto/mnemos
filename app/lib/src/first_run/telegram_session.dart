@@ -65,7 +65,16 @@ abstract interface class TelegramSession {
 
   /// «Начать заново» (requirements 4.1): deletes a storage channel this
   /// account owns; [StateError] when it may not ([StorageFinder]).
-  Future<void> deleteStorage(FoundChannel channel);
+  /// [beforeDelete]: called right before `deleteChat`, after every check.
+  Future<void> deleteStorage(
+    FoundChannel channel, {
+    void Function()? beforeDelete,
+  });
+
+  /// Whether the chat [chatId] itself is gone for this account (deleted,
+  /// or the account no longer in it); a message not found never says so
+  /// ([StorageFinder.isChatGone]).
+  Future<bool> isChatGone(int chatId);
 
   /// Creates the channel «Mnemos»; [AccountRestricted] when Telegram
   /// refuses (the «cannot create» branch).
@@ -176,8 +185,11 @@ final class _TdlibSession implements TelegramSession {
   Future<void> deleteUnfinished(FoundChannel c) =>
       StorageFinder(client).deleteUnfinished(c);
   @override
-  Future<void> deleteStorage(FoundChannel c) =>
-      StorageFinder(client).deleteStorage(c);
+  Future<void> deleteStorage(FoundChannel c, {void Function()? beforeDelete}) =>
+      StorageFinder(client).deleteStorage(c, beforeDelete: beforeDelete);
+  @override
+  Future<bool> isChatGone(int chatId) =>
+      StorageFinder(client).isChatGone(chatId);
   @override
   Future<int> createChannel() => createStorageChannel(client, 'Mnemos');
 

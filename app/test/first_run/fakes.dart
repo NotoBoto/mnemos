@@ -140,11 +140,22 @@ class FakeSession implements TelegramSession {
   /// Chats deleted in Telegram: [channel] says [ChannelNotFound].
   final gone = <int>{};
 
+  /// The next `deleteChat` itself fails so, the channel kept (minor 2).
+  Object? deleteChatFails;
+
+  /// As `StorageFinder.isChatGone`: the chat itself, never a message.
+  @override
+  Future<bool> isChatGone(int chatId) async =>
+      gone.contains(chatId) && !channels.containsKey(chatId);
+
   /// As `StorageFinder.deleteStorage` (review of PR 64, minor 11): the
   /// owner only, and right before the deletion EVERY `keys.bin` copy of
   /// the channel, pinned and in the history, readable with `pw_unset`.
   @override
-  Future<void> deleteStorage(FoundChannel c) async {
+  Future<void> deleteStorage(
+    FoundChannel c, {
+    void Function()? beforeDelete,
+  }) async {
     if (gone.contains(c.chatId) && !channels.containsKey(c.chatId)) {
       throw const ChannelNotFound('Chat not found');
     }
@@ -153,6 +164,10 @@ class FakeSession implements TelegramSession {
     if (ch != null && !await allKeysCopiesUnset(ch)) {
       throw StateError('a keys.bin copy has a password or cannot be read');
     }
+    beforeDelete?.call();
+    final f = deleteChatFails;
+    deleteChatFails = null;
+    if (f != null) throw f;
     deletedStorages.add(c.chatId);
     channels.remove(c.chatId);
     gone.add(c.chatId);

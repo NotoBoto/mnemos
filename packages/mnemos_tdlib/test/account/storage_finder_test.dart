@@ -327,6 +327,42 @@ void main() {
     expect(tg.deletedChats, [-2014]);
   });
 
+  test('review of PR 64, minor 2: beforeDelete is called only right before '
+      'deleteChat; isChatGone is true only for the chat itself gone, never '
+      'for a message not found', () async {
+    final chat = FakeChat(
+      title: 'storage of ours',
+      supergroupId: 2020,
+      pinned: [text(storageNotice, -2020), keysDoc(-2020, pinned: true)],
+      unpinned: [keysDoc(-2020, unset: false)],
+    );
+    tg.chats[-2020] = chat;
+    final finder = StorageFinder(client);
+    final f = (await finder.find()).where((f) => f.chatId == -2020).single;
+    var asked = 0;
+    // A check stops it: deleteChat never asked.
+    await expectLater(
+      finder.deleteStorage(f, beforeDelete: () => asked++),
+      throwsStateError,
+    );
+    expect(asked, 0);
+    // The chat is there: a message not found does not make it gone.
+    await expectLater(
+      main.downloadDocument(-2020 << 20 | 1),
+      throwsA(isA<ChannelNotFound>()),
+    );
+    expect(await finder.isChatGone(-2020), isFalse);
+    chat.history.removeLast();
+    tg.deletedChatsStayKnown = true;
+    await finder.deleteStorage(f, beforeDelete: () => asked++);
+    expect(asked, 1);
+    // TDLib keeps the deleted channel, the account «left»: gone.
+    expect(await finder.isChatGone(-2020), isTrue);
+    // TDLib forgets it: gone too.
+    tg.chats.remove(-2020);
+    expect(await finder.isChatGone(-2020), isTrue);
+  });
+
   test('CRYPTO_SPEC.md 10: keys.bin sent but not pinned (a crash between '
       'the two) with pw_unset is deleted like a pinned one — the silent '
       'recreation and «Начать заново» do not loop', () async {

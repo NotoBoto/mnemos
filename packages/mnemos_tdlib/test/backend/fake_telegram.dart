@@ -114,6 +114,10 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   final chats = <int, FakeChat>{};
   final deletedChats = <int>[];
 
+  /// `deleteChat` keeps the chat known, the account's status «left» (as
+  /// TDLib keeps a deleted channel); otherwise TDLib forgets it.
+  bool deletedChatsStayKnown = false;
+
   /// `loadChats` never answers 404: the chat lists never end.
   bool endlessChats = false;
 
@@ -486,8 +490,14 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
         return {'@type': 'chats', 'total_count': ids.length, 'chat_ids': ids};
       case 'deleteChat':
         deletedChats.add(r['chat_id'] as int);
-        chats.remove(r['chat_id']);
+        if (deletedChatsStayKnown) {
+          chats[r['chat_id']]?.status = {'@type': 'chatMemberStatusLeft'};
+        } else {
+          chats.remove(r['chat_id']);
+        }
         return {'@type': 'ok'};
+      case 'getChat' when r['chat_id'] != chatId:
+        throw _Err(400, 'Chat not found');
       case 'getAccountTtl':
         return {'@type': 'accountTtl', 'days': accountTtl};
       case 'setAccountTtl':
@@ -722,7 +732,7 @@ final class FakeChat {
   final bool isChannel;
   final bool archived;
   final int autoDelete;
-  final Map<String, dynamic> status;
+  Map<String, dynamic> status;
 
   /// Pinned messages, newest first (TDLib `message` objects).
   final List<Map<String, dynamic>> pinned;

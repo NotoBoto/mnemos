@@ -860,14 +860,15 @@ final class FirstRun extends ChangeNotifier {
       final session = _session!;
       // Review of PR 64, minor 2: a `deleteChat` whose answer was lost
       // (the channel is gone, the call failed) is retried: the channel
-      // not found counts as deleted — only after this screen asked to
-      // delete it.
-      final asked = _deleteAsked.contains(t.chatId);
+      // counts as deleted only when this screen asked Telegram to delete
+      // it (every check passed, `deleteChat` sent) and the chat ITSELF is
+      // gone — a message not found (a copy deleted by «Защитить» on the
+      // first device) is ChannelNotFound too and never counts.
       final StoragePasswordState state;
       try {
         state = await _passwordState(session, t.chatId);
       } on ChannelNotFound {
-        if (!asked) rethrow;
+        if (!await _deletedHere(session, t.chatId)) rethrow;
         return _startedOver(t);
       }
       passwordStates[t.chatId] = state;
@@ -884,19 +885,23 @@ final class FirstRun extends ChangeNotifier {
         return _Route.none;
       }
       if (t.isOwner) {
-        _deleteAsked.add(t.chatId);
         try {
           // The last check reads every keys.bin copy, pinned and in the
           // history, of any storage, right before `deleteChat`: a password
           // set meanwhile on the first device (its copy sent, not pinned
           // yet) stops it (StorageFinder.deleteStorage; review of PR 64,
-          // В1).
-          await session.deleteStorage(t);
+          // В1). Marked as asked only once every check passed.
+          await session.deleteStorage(
+            t,
+            beforeDelete: () => _deleteAsked.add(t.chatId),
+          );
         } on StateError {
           problem = FirstRunProblem.notDeleted;
           return _Route.none;
         } on ChannelNotFound {
-          // Deleted by the earlier try whose answer was lost.
+          // Deleted by an earlier try whose answer was lost, or by this
+          // one; anything else (a copy not found) is not a deletion.
+          if (!await _deletedHere(session, t.chatId)) rethrow;
         }
       } else {
         keptChannel = t;
@@ -916,8 +921,14 @@ final class FirstRun extends ChangeNotifier {
     }
   }
 
-  /// Channels «Начать заново» asked Telegram to delete (minor 2).
+  /// Channels «Начать заново» asked Telegram to delete (minor 2): marked
+  /// right before `deleteChat`, after every check passed.
   final _deleteAsked = <int>{};
+
+  /// Whether [chatId] was deleted by «Начать заново»: `deleteChat` was
+  /// asked and the chat itself is gone (minor 2).
+  Future<bool> _deletedHere(TelegramSession session, int chatId) async =>
+      _deleteAsked.contains(chatId) && await session.isChatGone(chatId);
 
   /// The old storage of «Начать заново» is gone (or kept): a new one next.
   _Route _startedOver(FoundChannel t) {

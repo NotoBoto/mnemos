@@ -63,11 +63,14 @@ class ProbeSession extends FakeSession {
   }
 
   @override
-  Future<void> deleteStorage(FoundChannel c) async {
+  Future<void> deleteStorage(
+    FoundChannel c, {
+    void Function()? beforeDelete,
+  }) async {
     final f = deleteFails;
     deleteFails = null;
     if (f != null) throw f;
-    return super.deleteStorage(c);
+    return super.deleteStorage(c, beforeDelete: beforeDelete);
   }
 
   @override
@@ -1030,6 +1033,55 @@ void main() {
       await w.abandon();
     });
 
+    test('minor 2 (verifier): the first try failed on the network before '
+        'deleteChat, then a copy is not found (deleted by «Защитить» on the '
+        'first device) — nothing taken as deleted, no new storage', () async {
+      final ch = channels[-400] = FlakyDownloads(chatId: -400);
+      await withoutPassword(-400);
+      tg.found = [found(-400)];
+      final w = await signIn(until: FirstRunStage.secondDevice);
+      w
+        ..firstDeviceGone()
+        ..toStartOver();
+      // A network failure while the last check reads the copies.
+      tg.deleteFails = const NetworkError('offline');
+      await w.startOver();
+      expect(w.problem, FirstRunProblem.network);
+      expect(tg.deletedStorages, isEmpty);
+      // The retry: a copy is gone (a message, not the chat).
+      ch.failDownload = const ChannelNotFound('message has no document');
+      await w.startOver();
+      expect(w.stage, FirstRunStage.startOver);
+      expect(w.problem, FirstRunProblem.other);
+      expect(tg.created, 0);
+      expect(tg.deletedStorages, isEmpty);
+      await w.abandon();
+    });
+
+    test(
+      'minor 2 (verifier): deleteChat asked but failed, the channel '
+      'kept — a copy not found on the retry is not taken as deleted',
+      () async {
+        final ch = channels[-400] = FlakyDownloads(chatId: -400);
+        await withoutPassword(-400);
+        tg.found = [found(-400)];
+        final w = await signIn(until: FirstRunStage.secondDevice);
+        w
+          ..firstDeviceGone()
+          ..toStartOver();
+        tg.deleteChatFails = const NetworkError('offline');
+        await w.startOver();
+        expect(w.problem, FirstRunProblem.network);
+        expect(tg.deletedStorages, isEmpty);
+        ch.failDownload = const ChannelNotFound('Message not found');
+        await w.startOver();
+        expect(w.stage, FirstRunStage.startOver);
+        expect(w.problem, FirstRunProblem.other);
+        expect(tg.created, 0);
+        await w.abandon();
+      },
+    );
+
     test('В1, minor 5, minor 11: «Начать заново» when the history holds a '
         'copy with a password of another storage_id: the last check before '
         'deleteChat reads every copy — nothing deleted', () async {
@@ -1871,4 +1923,19 @@ Future<void> pumpUntil(bool Function() done) async {
     await Future<void>.delayed(const Duration(milliseconds: 5));
   }
   expect(done(), isTrue);
+}
+
+/// A channel whose next document download fails so (a message gone).
+class FlakyDownloads extends InMemoryChannelBackend {
+  FlakyDownloads({required super.chatId});
+
+  Object? failDownload;
+
+  @override
+  Future<Uint8List> downloadDocument(int msgId) async {
+    final f = failDownload;
+    failDownload = null;
+    if (f != null) throw f;
+    return super.downloadDocument(msgId);
+  }
 }

@@ -263,8 +263,13 @@ final class StorageFinder {
   /// storage, to be readable with `pw_unset` ([allKeysCopiesUnset];
   /// review of PR 64, В1: «Защитить» on the first device sends its copy
   /// before it pins it, and that copy must stop this too). Throws
-  /// [StateError] otherwise: the channel stays.
-  Future<void> deleteStorage(FoundChannel channel) async {
+  /// [StateError] otherwise: the channel stays. [beforeDelete] is called
+  /// right before `deleteChat` (after every check): the caller may then
+  /// take a later [isChatGone] as this deletion (review of PR 64, minor 2).
+  Future<void> deleteStorage(
+    FoundChannel channel, {
+    void Function()? beforeDelete,
+  }) async {
     if (channel.kind != StorageChannelKind.storage) {
       throw ArgumentError('only a storage channel');
     }
@@ -301,8 +306,46 @@ final class StorageFinder {
     } finally {
       await b.close();
     }
+    beforeDelete?.call();
     await _call({'@type': 'deleteChat', 'chat_id': id});
   }
+
+  /// Whether the chat [chatId] itself is gone for this account: TDLib does
+  /// not know it, Telegram refuses the channel (`CHANNEL_INVALID`,
+  /// `CHANNEL_PRIVATE`), or the account is no longer in it (left or
+  /// banned: TDLib keeps a deleted channel with that status). A message
+  /// not found (404, `Message not found`, a message without its document)
+  /// never says so: those are [ChannelNotFound] too, but the chat is there
+  /// (review of PR 64, minor 2).
+  Future<bool> isChatGone(int chatId) async {
+    final TdObject chat;
+    try {
+      chat = await client.send({'@type': 'getChat', 'chat_id': chatId});
+    } on TdError catch (e) {
+      if (_chatRefused(e)) return true;
+      throw channelErrorOf(e);
+    }
+    final type = chat['type'] as TdObject?;
+    if (type?['@type'] != 'chatTypeSupergroup') return false;
+    final TdObject sg;
+    try {
+      sg = await client.send({
+        '@type': 'getSupergroup',
+        'supergroup_id': type!['supergroup_id'],
+      });
+    } on TdError catch (e) {
+      if (_chatRefused(e)) return true;
+      throw channelErrorOf(e);
+    }
+    final status = (sg['status'] as TdObject?)?['@type'];
+    return status == 'chatMemberStatusLeft' ||
+        status == 'chatMemberStatusBanned';
+  }
+
+  static bool _chatRefused(TdError e) =>
+      e.message == 'Chat not found' ||
+      e.message.contains('CHANNEL_INVALID') ||
+      e.message.contains('CHANNEL_PRIVATE');
 
   /// Every pinned message of [chatId] (at most [maxPinned]).
   Future<List<ChannelEntry>> _pinned(int chatId) async {
