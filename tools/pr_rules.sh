@@ -7,8 +7,9 @@
 # Exit 1 with a message on the first broken rule.
 set -u
 
-# "Claude" as a word, its tools and trailers; ".claude/", "claude/" and "CLAUDE.md" are paths, not mentions.
-ATTRIBUTION='co-authored-by|anthropic|generated with|claude code|(^|[^./a-z_-])claude([^./a-z_-]|$)'
+# "Claude" as a word (also "Claude." and "Claude-made"), its tools and trailers;
+# ".claude/", "claude/" and "CLAUDE.md" are paths, not mentions.
+ATTRIBUTION='co-?authored[- ]by|anthropic|generated with|claude code|(^|[^./a-z_-])claude([^/a-z.]|[.]([^a-z]|$)|$)'
 
 fail() { echo "pr_rules: $*" >&2; exit 1; }
 
@@ -19,6 +20,7 @@ case "${1:-}" in
       main) fail "direct push to main needs the user's yes; open a pull request" ;;
     esac ;;
   commits)
+    git rev-list "$2" >/dev/null 2>&1 || fail "bad commit range '$2'"
     bad=$(git log --format='%h %B' "$2" | grep -inE "$ATTRIBUTION" | head -5)
     [ -z "$bad" ] || fail "attribution in commit messages (CLAUDE.md, no mentions of Claude):
 $bad" ;;
@@ -30,7 +32,7 @@ $bad"
     for s in 'Summary' 'Decisions' 'User checks' 'After merge'; do
       grep -qiE "^##+[[:space:]]*$s[[:space:]]*\$" "$f" || fail "PR description has no '## $s' section (empty one says 'none')"
     done
-    grep -qiE 'review level[^A-Za-z]{0,6}(А|Б|В|A|B|V)([^A-Za-z]|$)' "$f" ||
+    grep -qiE '(review level|уровень ревью|Уровень ревью)[^A-Za-z]{0,6}(А|Б|В|A|B|V)([^A-Za-z]|$)' "$f" ||
       fail "PR description has no 'Review level: А, Б or В' line" ;;
   *) fail "usage: pr_rules.sh branch|commits|body <arg>" ;;
 esac

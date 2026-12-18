@@ -22,8 +22,9 @@ if (-not $pr) { Stop-Cleanup "no pull request for branch $branch" }
 if ($pr.state -ne 'MERGED') { Stop-Cleanup "PR #$($pr.number) is $($pr.state)" }
 $head = (git rev-parse HEAD).Trim()
 if ($head -ne $pr.headRefOid) {
-  git cat-file -e "$($pr.headRefOid)^{commit}" 2>$null
-  if ($LASTEXITCODE -ne 0) { Stop-Cleanup "HEAD differs from the merged PR head and that commit is not here" }
+  $known = $true
+  try { git cat-file -e "$($pr.headRefOid)^{commit}" 2>$null; if ($LASTEXITCODE -ne 0) { $known = $false } } catch { $known = $false }
+  if (-not $known) { Stop-Cleanup "HEAD differs from the merged PR head and that commit is not here" }
   $extra = git rev-list --count "$($pr.headRefOid)..HEAD"
   if ([int]$extra -gt 0) { Stop-Cleanup "$extra commit(s) after the merged PR head" }
 }

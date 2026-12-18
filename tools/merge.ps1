@@ -7,7 +7,7 @@ param([Parameter(Mandatory = $true)][int]$Number)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $OutputEncoding = [Text.Encoding]::UTF8
-$attribution = '(?i)co-authored-by|anthropic|generated with|claude code|(^|[^./a-z_-])claude([^./a-z_-]|$)'
+$attribution = '(?i)co-?authored[- ]by|anthropic|generated with|claude code|(^|[^./a-z_-])claude([^/a-z.]|[.]([^a-z]|$)|$)'
 
 function Stop-Merge([string]$Message) {
   Write-Host "merge: $Message" -ForegroundColor Red
@@ -28,7 +28,7 @@ if (-not $rules -or ($rules | Where-Object { $_.bucket -ne 'pass' })) {
 }
 
 $summary = ''
-if ($pr.body -match '(?ms)^##+\s*Summary\s*\r?\n(.*?)(?=^##+\s|\z)') { $summary = $Matches[1].Trim() }
+if ($pr.body -match '(?ms)^##+\s*Summary\s*\r?\n(.*?)(?=^##\s|\z)') { $summary = $Matches[1].Trim() }
 if (-not $summary) { Stop-Merge "PR #$Number has an empty '## Summary' section" }
 $summary = (($summary -split '\r?\n') | Where-Object { $_ -notmatch '(?i)^\s*co-authored-by:' }) -join "`n"
 $subject = "$($pr.title) (#$Number)"
@@ -36,12 +36,12 @@ if ($subject -match $attribution -or $summary -match $attribution) {
   Stop-Merge 'title or Summary mentions Claude (CLAUDE.md): fix the PR description first'
 }
 
-$bodyFile = Join-Path ([IO.Path]::GetTempPath()) "mnemos-merge-$Pr.txt"
+$bodyFile = Join-Path ([IO.Path]::GetTempPath()) "mnemos-merge-$Number.txt"
 [IO.File]::WriteAllText($bodyFile, $summary + "`n", (New-Object Text.UTF8Encoding $false))
 try {
-  gh pr merge $Number --squash --match-head-commit $pr.headRefOid --subject ($subject -replace '"', '\"') --body-file $bodyFile
+  gh pr merge $Number --squash --match-head-commit $pr.headRefOid --subject ($subject -replace '(\\*)"', '$1$1\"') --body-file $bodyFile
   if ($LASTEXITCODE -ne 0) { Stop-Merge 'gh pr merge failed (head changed or merge blocked)' }
 } finally {
   Remove-Item $bodyFile -ErrorAction SilentlyContinue
 }
-Write-Host "merge: PR #$Number merged; the branch is deleted by the repository setting. Next: step 8 (tools\cleanup.ps1)." -ForegroundColor Green
+Write-Host "merge: PR #$Number merged; the repository setting deletes the branch. Next: step 8 (tools\cleanup.ps1)." -ForegroundColor Green

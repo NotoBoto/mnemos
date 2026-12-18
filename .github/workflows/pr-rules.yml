@@ -33,7 +33,12 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          # The rules of main, not the PR's own copy (a PR could switch them off);
+          # the PR's copy only while main has none (the PR that adds them).
+          rules="$RUNNER_TEMP/pr_rules.sh"
+          git show "$BASE_SHA:tools/pr_rules.sh" > "$rules" 2>/dev/null || cp tools/pr_rules.sh "$rules"
           printf '%s\n%s\n' "$TITLE" "$BODY" > "$RUNNER_TEMP/pr.md"
-          sh tools/pr_rules.sh branch "$HEAD_REF"
-          sh tools/pr_rules.sh body "$RUNNER_TEMP/pr.md"
-          sh tools/pr_rules.sh commits "$BASE_SHA..$HEAD_SHA"
+          sh "$rules" branch "$HEAD_REF"
+          sh "$rules" body "$RUNNER_TEMP/pr.md"
+          # Only the branch's own commits: main commits brought in by `git merge origin/main` are excluded.
+          sh "$rules" commits "origin/main..$HEAD_SHA"
