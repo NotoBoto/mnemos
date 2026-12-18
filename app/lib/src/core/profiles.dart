@@ -27,6 +27,7 @@ final class ProfileRecord {
     this.loginKeys,
     this.passwordUnset,
     this.recoveryLaterAt,
+    this.recoveryKeyPending = false,
   });
 
   /// The storage has no password (CRYPTO-4.1-f), as last known on this
@@ -39,6 +40,13 @@ final class ProfileRecord {
   /// When «Позже» hid the yellow banner on this device (seconds since the
   /// epoch); it comes back after the reminder period (requirements 4.1).
   final int? recoveryLaterAt;
+
+  /// A new recovery key was asked for on this device and «Записал» was not
+  /// pressed yet (finding В4 of the PR 64 review): the key went out, but
+  /// the user may never have seen its words (the app was closed or killed
+  /// during the operation). The yellow banner stays and offers a new key
+  /// until one is confirmed (requirements 4.1, ПР-10, ПР-14).
+  final bool recoveryKeyPending;
 
   /// Whether the storage has no password: true, false, or null when not
   /// known. A strict profile always has one (requirements 8.5).
@@ -84,6 +92,8 @@ final class ProfileRecord {
     AcceptedKeys? loginKeys,
     bool? passwordUnset,
     int? recoveryLaterAt,
+    bool clearRecoveryLater = false,
+    bool? recoveryKeyPending,
   }) => ProfileRecord(
     id: id,
     name: name ?? this.name,
@@ -95,7 +105,10 @@ final class ProfileRecord {
     strict: strict ?? this.strict,
     loginKeys: dropLoginKeys ? null : (loginKeys ?? this.loginKeys),
     passwordUnset: passwordUnset ?? this.passwordUnset,
-    recoveryLaterAt: recoveryLaterAt ?? this.recoveryLaterAt,
+    recoveryLaterAt: clearRecoveryLater
+        ? null
+        : (recoveryLaterAt ?? this.recoveryLaterAt),
+    recoveryKeyPending: recoveryKeyPending ?? this.recoveryKeyPending,
   );
 
   Map<String, Object?> toJson() => {
@@ -115,6 +128,7 @@ final class ProfileRecord {
       },
     'password_unset': ?passwordUnset,
     'recovery_later_at': ?recoveryLaterAt,
+    if (recoveryKeyPending) 'recovery_key_pending': true,
   };
 
   static ProfileRecord? fromJson(Object? j) {
@@ -149,6 +163,7 @@ final class ProfileRecord {
           final int t => t,
           _ => null,
         },
+        recoveryKeyPending: j['recovery_key_pending'] == true,
       );
     } on Object {
       return null;

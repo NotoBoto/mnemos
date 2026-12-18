@@ -221,33 +221,52 @@ Widget? recoveryKeyBanner(BuildContext context, WidgetRef ref) {
   final several = (list?.profiles.length ?? 0) > 1;
   if (passwords.unset.isNotEmpty) {
     final first = passwords.unset.first;
-    return SeverityBanner(
-      key: const ValueKey('pw-unset'),
-      // Red although «риск» is amber (requirements 4.1: the owner's
-      // decision, «плашка обязательно должна содержать информацию о
-      // рисках»).
-      severity: Severity.error,
-      text: several ? l.pwUnsetBannerNamed(passwords.names) : l.pwUnsetBanner,
-      actions: [
-        TextButton(
-          key: const ValueKey('pw-details'),
-          onPressed: () => showUnprotectedDetails(
-            context,
-            protect: () => protectProfile(context, ref, first),
+    void details() => showUnprotectedDetails(
+      context,
+      protect: () => protectProfile(context, ref, first),
+    );
+    // One button (ПР-10, requirements 4.1): «Защитить»; the details open
+    // by a tap on the text, «Подробности» for a screen reader.
+    return Semantics(
+      onTap: details,
+      onTapHint: l.accDetails,
+      child: GestureDetector(
+        key: const ValueKey('pw-details'),
+        excludeFromSemantics: true,
+        behavior: HitTestBehavior.opaque,
+        onTap: details,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: SeverityBanner(
+            key: const ValueKey('pw-unset'),
+            // Red although «риск» is amber (requirements 4.1: the owner's
+            // decision, «плашка обязательно должна содержать информацию о
+            // рисках»).
+            severity: Severity.error,
+            text: several
+                ? l.pwUnsetBannerNamed(passwords.names)
+                : l.pwUnsetBanner,
+            actions: [
+              FilledButton(
+                key: const ValueKey('pw-protect'),
+                onPressed: () => protectProfile(context, ref, first),
+                child: Text(l.protectAction),
+              ),
+            ],
           ),
-          child: Text(l.accDetails),
         ),
-        FilledButton(
-          key: const ValueKey('pw-protect'),
-          onPressed: () => protectProfile(context, ref, first),
-          child: Text(l.protectAction),
-        ),
-      ],
+      ),
     );
   }
   final keys = ref.watch(keyChangesProvider);
   final r = list?.defaultProfile;
-  if (keys == null || r == null || !keys.recoveryKeyUnseen) return null;
+  // Also a key made on this device whose words were not confirmed
+  // (finding В4 of the PR 64 review): the user may never have seen it.
+  if (keys == null ||
+      r == null ||
+      !(keys.recoveryKeyUnseen || r.recoveryKeyPending)) {
+    return null;
+  }
   final store = ref.watch(settingsStoreProvider);
   if (recoveryBannerHidden(r, store, ref.watch(clockProvider)())) return null;
   final name = several ? r.name : null;

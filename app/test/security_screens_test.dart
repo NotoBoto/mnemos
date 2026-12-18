@@ -3,6 +3,8 @@
 // tried, each result has its banner, the new key is shown once out of
 // captures, the rotation goes to its progress and re-encrypts only with
 // the account free.
+import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -75,9 +77,14 @@ final class FakeKeys implements KeyChanges {
   int remaining = 5;
   int reencryptCalls = 0;
 
+  /// Holds a password change or a new recovery key until completed: the
+  /// operation is on its way (finding В4 of the PR 64 review).
+  Completer<void>? hold;
+
   @override
   Future<KeysUpdateResult> changePassword(Uint8List password) async {
     if (throwing case final e?) throw e;
+    await hold?.future;
     passwords.add(String.fromCharCodes(password));
     // The new keys.bin has no `pw_unset` (CRYPTO-4.4-b).
     if (result == KeysUpdateResult.done && passwordUnset) {
@@ -90,6 +97,7 @@ final class FakeKeys implements KeyChanges {
   @override
   Future<(KeysUpdateResult, RecoveryKey)> newRecoveryKey() async {
     newKeys++;
+    await hold?.future;
     if (result == KeysUpdateResult.done && recoveryKeyUnseen) {
       recoveryKeyUnseen = false;
       flagsChanged?.call();
@@ -368,6 +376,113 @@ void main() {
     expect(find.text(l.secNewKeyUnsaved), findsOneWidget);
   });
 
+  group('finding В4 of the PR 64 review: «Сохранить ключ» keeps the '
+      'banner until «Записал»', () {
+    Future<void> back(WidgetTester tester) async {
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+    }
+
+    MemoryProfilesFile profiles() =>
+        MemoryProfilesFile(ProfileList([record], defaultId: record.id));
+
+    test('the mark goes through profiles.json and back; «Позже» is '
+        'cleared with it', () {
+      final marked = record
+          .copyWith(recoveryLaterAt: 5)
+          .copyWith(recoveryKeyPending: true, clearRecoveryLater: true);
+      final again = ProfileRecord.fromJson(
+        jsonDecode(jsonEncode(marked.toJson())),
+      )!;
+      expect(again.recoveryKeyPending, isTrue);
+      expect(again.recoveryLaterAt, isNull);
+      final cleared = again.copyWith(recoveryKeyPending: false);
+      expect(cleared.toJson().containsKey('recovery_key_pending'), isFalse);
+      expect(
+        ProfileRecord.fromJson(cleared.toJson())!.recoveryKeyPending,
+        isFalse,
+      );
+    });
+
+    testWidgets('ПР-14: «Назад» does nothing while the key is made or its '
+        'words are shown; «Записал» clears the mark and the banner', (
+      tester,
+    ) async {
+      final file = profiles();
+      final keys = FakeKeys()
+        ..recoveryKeyUnseen = true
+        ..hold = Completer<void>();
+      await open(
+        tester,
+        keys,
+        '/more/settings/new-recovery-key',
+        profiles: file,
+      );
+      await tester.tap(find.byKey(const ValueKey('sec-new-key')));
+      await settle(tester);
+      expect(keys.newKeys, 1);
+      expect(file.list.byId(record.id)!.recoveryKeyPending, isTrue);
+      await back(tester);
+      expect(find.byType(NewRecoveryKeyScreen), findsOneWidget);
+      keys.hold!.complete();
+      await settle(tester);
+      expect(find.byType(RecoveryWordsGrid), findsOneWidget);
+      // The flag is off in keys.bin, the words not confirmed yet.
+      expect(keys.recoveryKeyUnseen, isFalse);
+      await back(tester);
+      expect(find.byType(RecoveryWordsGrid), findsOneWidget);
+      expect(file.list.byId(record.id)!.recoveryKeyPending, isTrue);
+      await tap(tester, 'sec-key-done');
+      expect(find.byType(NewRecoveryKeyScreen), findsNothing);
+      expect(file.list.byId(record.id)!.recoveryKeyPending, isFalse);
+      await home(tester);
+      expect(find.byKey(const ValueKey('rk-unseen')), findsNothing);
+    });
+
+    testWidgets('ПР-14: the app killed while the key is made: after the '
+        'restart the yellow banner is there (also after «Позже»), its new '
+        'key asks no «old key» question; «Записал» ends it', (tester) async {
+      final now = DateTime(2027, 1, 10);
+      final file = MemoryProfilesFile(
+        ProfileList([
+          record.copyWith(recoveryLaterAt: now.millisecondsSinceEpoch ~/ 1000),
+        ], defaultId: record.id),
+      );
+      final keys = FakeKeys()
+        ..recoveryKeyUnseen = true
+        ..hold = Completer<void>();
+      await open(
+        tester,
+        keys,
+        '/more/settings/new-recovery-key',
+        profiles: file,
+        clock: () => now,
+      );
+      await tester.tap(find.byKey(const ValueKey('sec-new-key')));
+      await settle(tester);
+      expect(file.list.byId(record.id)!.recoveryLaterAt, isNull);
+      // Killed: the change went out (the flag is off), the words are lost.
+      await tester.pumpWidget(const SizedBox());
+      keys.hold!.complete();
+      keys.hold = null;
+      await settle(tester);
+      expect(keys.recoveryKeyUnseen, isFalse);
+      await open(tester, keys, '/photos', profiles: file, clock: () => now);
+      expect(find.byKey(const ValueKey('rk-unseen')), findsOneWidget);
+      await tap(tester, 'rk-save');
+      await passGate(tester);
+      expect(find.text(l.secNewKeyUnsaved), findsOneWidget);
+      await tap(tester, 'sec-new-key');
+      expect(find.text(l.secNewKeyConfirm), findsNothing);
+      expect(keys.newKeys, 2);
+      expect(find.byType(RecoveryWordsGrid), findsOneWidget);
+      await tap(tester, 'sec-key-done');
+      expect(file.list.byId(record.id)!.recoveryKeyPending, isFalse);
+      await home(tester);
+      expect(find.byKey(const ValueKey('rk-unseen')), findsNothing);
+    });
+  });
+
   testWidgets('a new key over a shown one: the warning first', (tester) async {
     final keys = FakeKeys();
     await open(tester, keys, '/more/settings/new-recovery-key');
@@ -430,7 +545,28 @@ void main() {
       expect(find.text(l.pwUnsetBanner), findsOneWidget);
       expect(find.byKey(const ValueKey('rk-later')), findsNothing);
       expect(find.byKey(const ValueKey('rk-unseen')), findsNothing);
-      await tap(tester, 'pw-details');
+      // One button (ПР-10, requirements 4.1): the details open by a tap on
+      // the text; a screen reader gets it as the banner's action.
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('pw-unset')),
+          matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+        ),
+        findsOneWidget,
+      );
+      final semantics = tester.ensureSemantics();
+      expect(
+        tester.getSemantics(find.byKey(const ValueKey('pw-details'))),
+        matchesSemantics(
+          hasTapAction: true,
+          onTapHint: l.accDetails,
+          isLiveRegion: true,
+          label: l.pwUnsetBanner,
+        ),
+      );
+      semantics.dispose();
+      await tester.tap(find.text(l.pwUnsetBanner));
+      await settle(tester);
       expect(find.text(l.pwUnsetDetails), findsOneWidget);
       await tester.tap(
         find.descendant(
@@ -489,6 +625,48 @@ void main() {
       await home(tester);
       expect(find.byKey(const ValueKey('pw-unset')), findsNothing);
       expect(find.byKey(const ValueKey('rk-unseen')), findsOneWidget);
+    });
+
+    testWidgets('review of PR 64: «Защитить» keeps its name for a screen '
+        'reader while the progress replaces the text; the red banner at '
+        '200% font: one labelled button, nothing overflows', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final handle = tester.ensureSemantics();
+      final keys = FakeKeys()
+        ..passwordUnset = true
+        ..hold = Completer<void>();
+      await open(tester, keys, '/photos');
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey('pw-unset')), findsOneWidget);
+      await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+      await tap(tester, 'pw-protect');
+      await password(tester, 'a brand new long password');
+      await tester.ensureVisible(find.byKey(const ValueKey('protect-go')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('protect-go')));
+      await tester.pump();
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('protect-go')),
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        tester.getSemantics(find.byKey(const ValueKey('protect-go'))),
+        matchesSemantics(
+          label: l.protectAction,
+          isButton: true,
+          hasEnabledState: true,
+          isFocusable: true,
+          hasFocusAction: true,
+        ),
+      );
+      keys.hold!.complete();
+      await settle(tester);
+      expect(find.byKey(const ValueKey('protect-done')), findsOneWidget);
+      handle.dispose();
     });
 
     testWidgets('«Защитить» on a PC: no photo question; a refused change '
@@ -807,13 +985,20 @@ void main() {
     expect(clip.secret, isEmpty);
   });
 
-  testWidgets('a new key that did not go out is not shown', (tester) async {
+  testWidgets('a new key that did not go out is not shown; the old key '
+      'stands, so no «not confirmed» mark is left (finding В4)', (
+    tester,
+  ) async {
     final keys = FakeKeys()..result = KeysUpdateResult.verifyFailed;
-    await open(tester, keys, '/more/settings/new-recovery-key');
+    final file = MemoryProfilesFile(
+      ProfileList([record], defaultId: record.id),
+    );
+    await open(tester, keys, '/more/settings/new-recovery-key', profiles: file);
     await tap(tester, 'sec-new-key');
     await tap(tester, 'sec-new-key-confirm');
     expect(find.byType(RecoveryWordsGrid), findsNothing);
     expect(find.byKey(const ValueKey('sec-verify-failed')), findsOneWidget);
+    expect(file.list.byId(record.id)!.recoveryKeyPending, isFalse);
   });
 
   testWidgets('the main key: password, the new key, then the progress that '
@@ -985,9 +1170,12 @@ void main() {
     await tap(tester, 'sec-new-key-confirm');
     expect(find.text(l.secSupersededKeys), findsOneWidget);
     expect(find.byType(RecoveryWordsGrid), findsNothing);
+    // The superseding file may keep this key's wrap_rk (a password changed
+    // on the other device): its words are lost, so the next key is made
+    // without the «old key» question (finding В4 of the PR 64 review).
     keys.result = KeysUpdateResult.pending;
     await tap(tester, 'sec-new-key');
-    await tap(tester, 'sec-new-key-confirm');
+    expect(find.text(l.secNewKeyConfirm), findsNothing);
     expect(find.byKey(const ValueKey('sec-offline')), findsOneWidget);
     expect(find.byType(RecoveryWordsGrid), findsOneWidget);
   });

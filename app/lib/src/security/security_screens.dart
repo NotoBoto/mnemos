@@ -566,12 +566,57 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
     if (ok == true && mounted) await _go(keys);
   }
 
+  /// The profile whose key is changed (the default one, as
+  /// [keyChangesProvider]); its record keeps [ProfileRecord.recoveryKeyPending].
+  String? _profileId;
+
+  /// Marks or clears «a new key, not confirmed» in the record (finding В4
+  /// of the PR 64 review). False: it could not be written.
+  Future<bool> _pending(bool on) async {
+    final id = _profileId;
+    if (id == null) return true;
+    try {
+      await ref
+          .read(profilesProvider.notifier)
+          .updateRecord(
+            id,
+            (r) => r.copyWith(
+              recoveryKeyPending: on,
+              // The banner must come back even if «Позже» hid it.
+              clearRecoveryLater: on,
+            ),
+          );
+      return true;
+    } on Object catch (e) {
+      debugPrint('recovery key mark: ${e.runtimeType}');
+      return false;
+    }
+  }
+
   Future<void> _go(KeyChanges keys) async {
     setState(() {
       _busy = true;
       _outcome = null;
     });
+    // Before anything goes out: a kill or a close from here on leaves the
+    // yellow banner, which offers a new key (finding В4, ПР-14).
+    _profileId = ref.read(profilesProvider).value?.defaultProfile?.id;
+    if (!await _pending(true)) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _outcome = KeyChangeOutcome.failed;
+      });
+      return;
+    }
+    // The mark stays until «Записал»: a failure may come after the file
+    // went out, and a file superseded by another device may still carry
+    // this key (a password changed there keeps wrap_rk). Only a file that
+    // did not verify left the old one in force.
     final (o, r) = await runKeyChange(keys, keys.newRecoveryKey);
+    if (r != null && r.$1 == KeysUpdateResult.verifyFailed) {
+      await _pending(false);
+    }
     if (r != null) {
       final (result, key) = r;
       final outcome = outcomeOf(result);
@@ -600,6 +645,15 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
   @override
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
+    final pending =
+        ref.watch(profilesProvider).value?.defaultProfile?.recoveryKeyPending ??
+        false;
+    // ПР-14 (finding В4): no way back while the key is being made or its
+    // words are on screen; «Записал» ends it.
+    return PopScope(canPop: !_busy && _words == null, child: _page(l, pending));
+  }
+
+  Widget _page(MnemosL10n l, bool pending) {
     return _Page(
       title: l.sNewRecoveryKey,
       // No password yet: a recovery key needs one first (CRYPTO-4.2-e).
@@ -612,14 +666,18 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
             if (banner != null) ...[banner, const SizedBox(height: 16)],
             _KeyShown(
               words: words,
-              onDone: () {
+              onDone: () async {
+                await _pending(false);
+                if (!context.mounted) return;
                 setState(() => _words = null);
                 context.pop();
               },
             ),
           ];
         }
-        final unsaved = keys.recoveryKeyUnseen;
+        // A key made here before whose words were not confirmed is as
+        // unseen as the first one: nothing to lose, nothing to confirm.
+        final unsaved = keys.recoveryKeyUnseen || pending;
         return [
           Text(unsaved ? l.secNewKeyUnsaved : l.secNewKeyText),
           if (banner != null && !_shownByPage(keys, _outcome)) ...[
@@ -1316,10 +1374,15 @@ class _ProtectScreenState extends ConsumerState<ProtectScreen> {
                         keys.accountStatus != AccountStatus.ok
                     ? null
                     : () => _go(keys),
+                // The name stays for a screen reader while the progress
+                // is shown in place of the text (review of PR 64).
                 child: _busy
-                    ? const SizedBox.square(
-                        dimension: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                    ? Semantics(
+                        label: l.protectAction,
+                        child: const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
                       )
                     : Text(l.protectAction),
               ),
