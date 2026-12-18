@@ -360,10 +360,20 @@ final class FirstRun extends ChangeNotifier {
   static const publishedMarker = 'first-run.published';
 
   /// `<support>/created-storages`: `storage_id`s of storages without a
-  /// password this device made (hex, one per line), written before their
-  /// `keys.bin` is published. Only such a storage, left empty and without
-  /// its MK, is recreated silently (CRYPTO_SPEC.md 10).
+  /// password this device made in a channel it created itself (hex, one
+  /// per line), written before their `keys.bin` is published. Only such a
+  /// storage, left empty and without its MK, is recreated silently: the
+  /// channel deleted and made again (CRYPTO_SPEC.md 10). Never a channel of
+  /// the user (review of PR 64, В3: [createdInPlaceFile]). An id leaves the
+  /// file once its profile is written, or its channel deleted (В2).
   static const createdStoragesFile = 'created-storages';
+
+  /// `<support>/created-in-place`: the same for a storage made in a channel
+  /// the user made (Telegram refused to create one, [useChannel]) or an
+  /// unfinished channel finished: left empty and without its MK, it is
+  /// rebuilt in that channel — its `keys.bin` copies deleted, the channel
+  /// kept (review of PR 64, В3; INVARIANTS.md #38).
+  static const createdInPlaceFile = 'created-in-place';
 
   @override
   void notifyListeners() {
@@ -487,15 +497,36 @@ final class FirstRun extends ChangeNotifier {
       channels = found;
       await _resumeCreated(session);
       if (gone()) return _Route.none;
-      final recreate = await _classify(session);
+      final (recreate, rebuild) = await _classify(session);
       if (gone()) return _Route.none;
       // Ours, empty, without its MK: recreated silently (CRYPTO_SPEC.md 10).
-      for (final c in recreate) {
+      for (final (c, id) in recreate) {
         await session.deleteStorage(c);
+        await _forgetCreated({id});
         _channels = [
           for (final o in _channels)
             if (o.chatId != c.chatId) o,
         ];
+      }
+      // The same in a channel of the user: rebuilt there, never deleted
+      // (review of PR 64, В3).
+      for (final (c, id) in rebuild) {
+        await _clearKeysCopies(await session.channel(c.chatId));
+        await _forgetCreated({id});
+        _rebuiltChat = c.chatId;
+        _channels = [
+          for (final o in _channels)
+            o.chatId != c.chatId
+                ? o
+                : FoundChannel(
+                    chatId: o.chatId,
+                    title: o.title,
+                    kind: StorageChannelKind.unfinished,
+                    isOwner: o.isOwner,
+                    check: o.check,
+                  ),
+        ];
+        passwordStates.remove(c.chatId);
       }
       return _route();
     });
@@ -550,28 +581,69 @@ final class FirstRun extends ChangeNotifier {
     );
   }
 
-  /// Fills [passwordStates]; returns the storages to recreate silently.
-  Future<List<FoundChannel>> _classify(TelegramSession session) async {
+  /// Fills [passwordStates]; returns the storages to recreate silently
+  /// (a channel this device created: deleted and made again) and those to
+  /// rebuild in their channel (a channel of the user, review of PR 64, В3),
+  /// each with its `storage_id` in hex.
+  Future<(List<(FoundChannel, String)>, List<(FoundChannel, String)>)>
+  _classify(TelegramSession session) async {
     passwordStates.clear();
-    final made = await _createdStorages();
-    final recreate = <FoundChannel>[];
+    final made = await _createdStorages(createdStoragesFile);
+    final inPlace = await _createdStorages(createdInPlaceFile);
+    final recreate = <(FoundChannel, String)>[];
+    final rebuild = <(FoundChannel, String)>[];
     for (final c in _channels) {
       if (c.kind != StorageChannelKind.storage) continue;
       final state = await _passwordState(session, c.chatId);
       passwordStates[c.chatId] = state;
       // Only «unset» may be recreated; «unknown» (a copy it cannot read,
       // perhaps a newer format with a password) never (CRYPTO-4.3-g).
-      if (state != StoragePasswordState.unset || !c.isOwner) continue;
+      if (state != StoragePasswordState.unset) continue;
       // The channel this run made: its MK is on the device, it is finished
       // ([_published]), never recreated (CRYPTO_SPEC.md 10).
       if (c.chatId == _createdChat) continue;
+      if (!c.isOwner && c.check.holdsWrites) continue;
       final id = await emptyStorageWithoutPassword(
         await session.channel(c.chatId),
       );
-      if (id != null && made.contains(hexOf(id))) recreate.add(c);
+      if (id == null) continue;
+      final hex = hexOf(id);
+      if (c.isOwner && made.contains(hex)) {
+        recreate.add((c, hex));
+      } else if (inPlace.contains(hex)) {
+        rebuild.add((c, hex));
+      }
     }
     _choose();
-    return recreate;
+    return (recreate, rebuild);
+  }
+
+  /// A channel of the user whose storage is rebuilt in it ([_classify]):
+  /// finished silently like an unfinished channel of this account.
+  int? _rebuiltChat;
+
+  /// Unpins and deletes every `keys.bin` copy of [channel]: an empty
+  /// storage without a password whose MK is gone nowhere
+  /// ([emptyStorageWithoutPassword] said so right before), so the notice is
+  /// all that stays and [createStorage] with `reuseNotice` finishes it.
+  Future<void> _clearKeysCopies(ChannelBackend channel) async {
+    final ids = [
+      await for (final e in readWholeChannel(channel))
+        if (e.fileName == keysFileName) e.id,
+    ];
+    for (final id in ids) {
+      await channel.setPinned(id, pinned: false);
+    }
+    for (var i = 0; i < ids.length; i += StorageChannel.batch) {
+      await channel.deleteMessages(
+        ids.sublist(
+          i,
+          i + StorageChannel.batch < ids.length
+              ? i + StorageChannel.batch
+              : ids.length,
+        ),
+      );
+    }
   }
 
   /// Where the search leads (requirements 8.4, «После входа»).
@@ -595,10 +667,17 @@ final class FirstRun extends ChangeNotifier {
       }
       // An unfinished channel of this account is finished silently
       // (requirements 8.4: «молча достраивает»).
-      target = [
+      final unfinished = [
         for (final c in _channels)
-          if (c.kind == StorageChannelKind.unfinished && c.isOwner) c,
-      ].firstOrNull;
+          if (c.kind == StorageChannelKind.unfinished &&
+              (c.isOwner || c.chatId == _rebuiltChat))
+            c,
+      ];
+      // A storage rebuilt in a channel of the user first (review of PR 64,
+      // В3).
+      target =
+          unfinished.where((c) => c.chatId == _rebuiltChat).firstOrNull ??
+          unfinished.firstOrNull;
       createdHere = true;
       return _Route.create;
     }
@@ -779,7 +858,18 @@ final class FirstRun extends ChangeNotifier {
     if (t == null || busy || stage != FirstRunStage.startOver) return;
     final route = await _run(() async {
       final session = _session!;
-      final state = await _passwordState(session, t.chatId);
+      // Review of PR 64, minor 2: a `deleteChat` whose answer was lost
+      // (the channel is gone, the call failed) is retried: the channel
+      // not found counts as deleted — only after this screen asked to
+      // delete it.
+      final asked = _deleteAsked.contains(t.chatId);
+      final StoragePasswordState state;
+      try {
+        state = await _passwordState(session, t.chatId);
+      } on ChannelNotFound {
+        if (!asked) rethrow;
+        return _startedOver(t);
+      }
       passwordStates[t.chatId] = state;
       // Deleted ONLY when every copy has pw_unset (CRYPTO-4.3-g,
       // requirements 4.1). A copy it cannot read (a newer format) may hold
@@ -794,22 +884,24 @@ final class FirstRun extends ChangeNotifier {
         return _Route.none;
       }
       if (t.isOwner) {
+        _deleteAsked.add(t.chatId);
         try {
+          // The last check reads every keys.bin copy, pinned and in the
+          // history, of any storage, right before `deleteChat`: a password
+          // set meanwhile on the first device (its copy sent, not pinned
+          // yet) stops it (StorageFinder.deleteStorage; review of PR 64,
+          // В1).
           await session.deleteStorage(t);
         } on StateError {
           problem = FirstRunProblem.notDeleted;
           return _Route.none;
+        } on ChannelNotFound {
+          // Deleted by the earlier try whose answer was lost.
         }
       } else {
         keptChannel = t;
       }
-      // The channel this run made is gone (or kept): never reused.
-      if (_createdChat == t.chatId) _createdChat = null;
-      _channels = [
-        for (final o in _channels)
-          if (o.chatId != t.chatId) o,
-      ];
-      return _Route.create;
+      return _startedOver(t);
     });
     switch (route) {
       case _Route.unlock:
@@ -824,19 +916,71 @@ final class FirstRun extends ChangeNotifier {
     }
   }
 
+  /// Channels «Начать заново» asked Telegram to delete (minor 2).
+  final _deleteAsked = <int>{};
+
+  /// The old storage of «Начать заново» is gone (or kept): a new one next.
+  _Route _startedOver(FoundChannel t) {
+    // The channel this run made is gone (or kept): never reused.
+    if (_createdChat == t.chatId) _createdChat = null;
+    if (_rebuiltChat == t.chatId) _rebuiltChat = null;
+    _channels = [
+      for (final o in _channels)
+        if (o.chatId != t.chatId) o,
+    ];
+    return _Route.create;
+  }
+
   // ------------------------------------------------------------ create
 
-  /// The storage ids of [createdStoragesFile].
-  Future<Set<String>> _createdStorages() async {
-    final f = File('$supportDir${Platform.pathSeparator}$createdStoragesFile');
+  /// The storage ids of [name] ([createdStoragesFile] or
+  /// [createdInPlaceFile]). A storage a listed profile holds is never
+  /// recreated: its id is dropped from the file (a profile finished by
+  /// [finishInterrupted]; review of PR 64, В2).
+  Future<Set<String>> _createdStorages(String name) async {
+    final f = File('$supportDir${Platform.pathSeparator}$name');
     if (!f.existsSync()) return {};
+    final Set<String> ids;
     try {
-      return {
+      ids = {
         for (final l in await f.readAsLines())
           if (l.trim().isNotEmpty) l.trim(),
       };
     } on FileSystemException {
       return {};
+    }
+    final held = {for (final p in existing.profiles) hexOf(p.storageId)};
+    final ready = ids.intersection(held);
+    if (ready.isNotEmpty) await _forgetCreated(ready);
+    return ids.difference(ready);
+  }
+
+  /// Removes [ids] from [createdStoragesFile] and [createdInPlaceFile]:
+  /// the profile is written, or the channel deleted or rebuilt (review of
+  /// PR 64, В2). A failure leaves them: the next check of the channel
+  /// still has to find it empty and without its MK.
+  Future<void> _forgetCreated(Set<String> ids) async {
+    final sep = Platform.pathSeparator;
+    for (final name in const [createdStoragesFile, createdInPlaceFile]) {
+      final f = File('$supportDir$sep$name');
+      try {
+        if (!f.existsSync()) continue;
+        final lines = await f.readAsLines();
+        final left = [
+          for (final l in lines)
+            if (l.trim().isNotEmpty && !ids.contains(l.trim())) l.trim(),
+        ];
+        if (left.length == lines.length) continue;
+        if (left.isEmpty) {
+          await f.delete();
+        } else {
+          final tmp = File('${f.path}.tmp');
+          await tmp.writeAsString('${left.join('\n')}\n', flush: true);
+          await tmp.rename(f.path);
+        }
+      } on FileSystemException {
+        // Kept: see above.
+      }
     }
   }
 
@@ -902,7 +1046,12 @@ final class FirstRun extends ChangeNotifier {
       // failure here publishes nothing.
       await keys.saveMasters(id, draft.keyRing, strict: false);
       final sep = Platform.pathSeparator;
-      await File('$supportDir$sep$createdStoragesFile').writeAsString(
+      // Only the channel this run created may be deleted and made again;
+      // a channel of the user is rebuilt in place (review of PR 64, В3).
+      final list = chatId == _createdChat
+          ? createdStoragesFile
+          : createdInPlaceFile;
+      await File('$supportDir$sep$list').writeAsString(
         '${hexOf(draft.keysFile.storageId)}\n',
         mode: FileMode.append,
         flush: true,
@@ -1290,6 +1439,9 @@ final class FirstRun extends ChangeNotifier {
     _written = true;
     _profileId = null;
     _createdChat = null;
+    _rebuiltChat = null;
+    // The profile holds the MK now: never recreated (review of PR 64, В2).
+    if (createdHere) await _forgetCreated({hexOf(s.storageId)});
     _opened = null;
     _openedChat = null;
     s.keys.dispose();
@@ -1449,6 +1601,8 @@ final class FirstRun extends ChangeNotifier {
     _opened = null;
     _openedChat = null;
     _createdChat = null;
+    _rebuiltChat = null;
+    _deleteAsked.clear();
     createdHere = true;
     restricted = false;
     _listShown = false;

@@ -133,15 +133,37 @@ class FakeSession implements TelegramSession {
   /// Channels deleted by «Начать заново» or a silent recreation.
   final deletedStorages = <int>[];
 
+  /// The next [deleteStorage] deletes the channel, but its answer is lost
+  /// (review of PR 64, minor 2).
+  bool loseDeleteAnswer = false;
+
+  /// Chats deleted in Telegram: [channel] says [ChannelNotFound].
+  final gone = <int>{};
+
+  /// As `StorageFinder.deleteStorage` (review of PR 64, minor 11): the
+  /// owner only, and right before the deletion EVERY `keys.bin` copy of
+  /// the channel, pinned and in the history, readable with `pw_unset`.
   @override
   Future<void> deleteStorage(FoundChannel c) async {
+    if (gone.contains(c.chatId) && !channels.containsKey(c.chatId)) {
+      throw const ChannelNotFound('Chat not found');
+    }
     if (!c.isOwner) throw StateError('not the owner');
+    final ch = channels[c.chatId];
+    if (ch != null && !await allKeysCopiesUnset(ch)) {
+      throw StateError('a keys.bin copy has a password or cannot be read');
+    }
     deletedStorages.add(c.chatId);
     channels.remove(c.chatId);
+    gone.add(c.chatId);
     found = [
       for (final f in found)
         if (f.chatId != c.chatId) f,
     ];
+    if (loseDeleteAnswer) {
+      loseDeleteAnswer = false;
+      throw const NetworkError('the answer was lost');
+    }
   }
 
   @override
@@ -157,6 +179,9 @@ class FakeSession implements TelegramSession {
   Future<ChannelBackend> channel(int chatId) async {
     final f = failChannel;
     if (f != null) throw f;
+    if (gone.contains(chatId) && !channels.containsKey(chatId)) {
+      throw const ChannelNotFound('Chat not found');
+    }
     // A channel the test did not fill: an empty one.
     return channels.putIfAbsent(
       chatId,

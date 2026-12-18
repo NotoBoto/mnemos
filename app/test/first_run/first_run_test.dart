@@ -342,8 +342,9 @@ void main() {
         await storagePasswordState(channel: ch),
         StoragePasswordState.unset,
       );
-      // CRYPTO_SPEC.md 10: only a storage this device made is recreated.
-      expect(createdStorages().readAsLinesSync(), [hexOf(r.storageId)]);
+      // CRYPTO_SPEC.md 10: only a storage this device made is recreated,
+      // and only until its profile is written (review of PR 64, В2).
+      expect(createdStorages().existsSync(), isFalse);
       // Finished: no markers, the MK stays, the session is closed for the
       // profile's own client, not logged out.
       expect(vault.hasMasters(r.id), isTrue);
@@ -876,6 +877,184 @@ void main() {
       await pumpUntil(() => w.stage == FirstRunStage.done);
       expect(keysFiles(channels[-200]!), hasLength(1));
       expect(tg.created, 1);
+    });
+
+    File inPlace() => File('${support.path}$sep${FirstRun.createdInPlaceFile}');
+
+    test('В3: killed after keys.bin was published in a channel the user '
+        'made (Telegram refused one), before its marker: the next run never '
+        'deletes that channel — the storage is rebuilt in it', () async {
+      tg
+        ..restricted = true
+        ..found = [found(-301, kind: StorageChannelKind.other)];
+      final w = wizard();
+      await w.begin();
+      final id = profileDirId(support)!;
+      // The marker cannot be written: as if killed right before it.
+      Directory('${profileDir(id)}$sep${FirstRun.publishedMarker}')
+          .createSync(recursive: true);
+      await signIn(w: w, begun: true, until: FirstRunStage.storages);
+      await w.useChannel(tg.found.single);
+      await pumpUntil(() => !w.busy);
+      final ch = channels[-301]!;
+      final old = keysFiles(ch).single;
+      expect(old.passwordUnset, isTrue);
+      expect(finished, isEmpty);
+      expect(createdStorages().existsSync(), isFalse, reason: 'not ours');
+      expect(inPlace().readAsLinesSync(), [hexOf(old.storageId)]);
+      w.dispose();
+      expect(await restartApp(), isEmpty);
+      expect(vault.hasMasters(id), isFalse, reason: 'no marker: MK removed');
+      // The next run: Telegram still refuses a channel.
+      tg = ProbeSession(channels)
+        ..restricted = true
+        ..found = [found(-301)];
+      await signIn();
+      expect(tg.deletedStorages, isEmpty);
+      expect(tg.created, 0);
+      final r = finished.single.$1;
+      expect(r.chatId, -301);
+      final now = keysFiles(ch).single;
+      expect(r.storageId, now.storageId);
+      expect(now.storageId, isNot(old.storageId));
+      expect(ch.messages.where((m) => m.text == storageNotice), hasLength(1));
+      final k = ch.messages.firstWhere((m) => m.fileName == keysFileName);
+      expect(await ch.pinnedMessages(), contains(k.id));
+      expect(inPlace().existsSync(), isFalse);
+    });
+
+    test('В3: a channel of the user listed in created-in-place but holding '
+        'a post of the user is neither deleted nor rebuilt', () async {
+      final d = await withoutPassword(-301);
+      inPlace().writeAsStringSync('${hexOf(d.keysFile.storageId)}\n');
+      await channels[-301]!.sendText('my notes');
+      tg.found = [found(-301)];
+      final w = await signIn(until: FirstRunStage.secondDevice);
+      expect(tg.deletedStorages, isEmpty);
+      expect(keysFiles(channels[-301]!), hasLength(1));
+      await w.abandon();
+    });
+
+    for (final (what, post)
+        in <(String, void Function(InMemoryChannelBackend))>[
+          ('a photo', (c) => c.post(null, service: false)),
+          (
+            'a video with a caption',
+            (c) => c.post(null, caption: 'x', service: false),
+          ),
+          ('a poll or a sticker', (c) => c.post(null, service: false)),
+        ]) {
+      test('В2: $what of the user in a channel of ours: never recreated '
+          'silently', () async {
+        final d = await withoutPassword(-400);
+        createdStorages().writeAsStringSync('${hexOf(d.keysFile.storageId)}\n');
+        post(channels[-400]!);
+        tg.found = [found(-400)];
+        final w = await signIn(until: FirstRunStage.secondDevice);
+        expect(tg.deletedStorages, isEmpty);
+        expect(tg.created, 0);
+        await w.abandon();
+      });
+    }
+
+    test('В2: Telegram service messages ("channel created") do not stop the '
+        'silent recreation', () async {
+      final d = await withoutPassword(-400);
+      channels[-400]!.post(null); // messageSupergroupChatCreate
+      createdStorages().writeAsStringSync('${hexOf(d.keysFile.storageId)}\n');
+      tg.found = [found(-400)];
+      await signIn();
+      expect(tg.deletedStorages, [-400]);
+      expect(createdStorages().existsSync(), isFalse);
+    });
+
+    test('В2: created-storages drops a storage a listed profile holds (a '
+        'profile finished by finishInterrupted)', () async {
+      final d = await withoutPassword(-400);
+      final hex = hexOf(d.keysFile.storageId);
+      createdStorages().writeAsStringSync('$hex\n');
+      final held = ProfileList([
+        ProfileRecord(
+          id: 'p-00000001',
+          name: 'Mnemos',
+          chatId: -400,
+          storageId: d.keysFile.storageId,
+          deviceId: Uint8List(16),
+          userId: 777,
+          testDc: true,
+        ),
+      ]);
+      tg.found = [found(-400)];
+      await signIn(
+        w: wizard(existing: held),
+        until: FirstRunStage.storages,
+      );
+      expect(createdStorages().existsSync(), isFalse);
+      expect(tg.deletedStorages, isEmpty);
+    });
+
+    test('minor 2: «Начать заново» whose deleteChat answer was lost — '
+        '«Повторить» takes the missing channel as deleted and makes the new '
+        'storage', () async {
+      await withoutPassword(-400);
+      tg.found = [found(-400)];
+      final w = await signIn(until: FirstRunStage.secondDevice);
+      w
+        ..firstDeviceGone()
+        ..toStartOver();
+      tg.loseDeleteAnswer = true;
+      await w.startOver();
+      expect(w.problem, FirstRunProblem.network);
+      expect(w.stage, FirstRunStage.startOver);
+      expect(tg.deletedStorages, [-400]);
+      await w.startOver();
+      await pumpUntil(() => w.stage == FirstRunStage.done);
+      expect(tg.created, 1);
+      expect(finished.single.$1.chatId, -200);
+    });
+
+    test('minor 2: a channel not found is NOT taken as deleted before this '
+        'screen asked to delete it', () async {
+      await withoutPassword(-400);
+      tg.found = [found(-400)];
+      final w = await signIn(until: FirstRunStage.secondDevice);
+      w
+        ..firstDeviceGone()
+        ..toStartOver();
+      tg.failChannel = const ChannelNotFound('Chat not found');
+      await w.startOver();
+      expect(w.stage, FirstRunStage.startOver);
+      expect(w.problem, FirstRunProblem.other);
+      expect(tg.created, 0);
+      tg.failChannel = null;
+      await w.abandon();
+    });
+
+    test('В1, minor 5, minor 11: «Начать заново» when the history holds a '
+        'copy with a password of another storage_id: the last check before '
+        'deleteChat reads every copy — nothing deleted', () async {
+      await withoutPassword(-400);
+      tg.found = [found(-400)];
+      final w = await signIn(until: FirstRunStage.secondDevice);
+      w
+        ..firstDeviceGone()
+        ..toStartOver();
+      final other = prepareStorage(
+        crypto: crypto,
+        password: pw('password of B!'),
+        keysService: fastKeys(),
+      );
+      addTearDown(other.keyRing.dispose);
+      addTearDown(other.recoveryKey.dispose);
+      await channels[-400]!.sendDocumentMessage(
+        keysFileName,
+        other.keysFile.encode(),
+      );
+      await w.startOver();
+      expect(w.problem, FirstRunProblem.notDeleted);
+      expect(tg.deletedStorages, isEmpty);
+      expect(tg.created, 0);
+      await w.abandon();
     });
 
     test('«Начать заново» of the channel this run made: it is not reused '
