@@ -215,7 +215,7 @@ void main() {
     expect(n, length);
     final encRate = 100 * 1000 / (encMs == 0 ? 1 : encMs);
     final decRate = 100 * 1000 / (decMs == 0 ? 1 : decMs);
-    // Recorded in plan/PROGRESS.md; printed for CI logs.
+    // Recorded in plan/JOURNAL.md; printed for CI logs.
     // ignore: avoid_print
     print(
       '100 MiB: encrypt $encMs ms (${encRate.toStringAsFixed(0)} MiB/s), '
