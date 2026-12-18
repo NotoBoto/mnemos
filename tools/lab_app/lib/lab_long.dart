@@ -238,6 +238,7 @@ final class ReadFromZeroCheck extends LabCheck {
     // Which whitelisted production account must be logged in (1-based, in
     // the order of test_accounts.json). Another one is logged out at once,
     // before anything is read.
+    // allowedUsers is a set literal (a LinkedHashSet): file order is kept.
     final ids = LabConfig.allowedUsers.toList();
     final n = ids.indexOf(s.userId!) + 1;
     c.log('logged in: production test account #$n');
@@ -306,6 +307,8 @@ final class ReadFromZeroCheck extends LabCheck {
             texts++;
         }
       }
+      // With offset 0 the page holds messages older than from_message_id,
+      // without it: no message is counted twice.
       fromId = list.last['id'] as int;
       if (pages % 10 == 0) {
         c.log('read from zero: $messages messages, ${total.elapsed}');
