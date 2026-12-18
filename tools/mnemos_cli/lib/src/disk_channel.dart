@@ -90,6 +90,7 @@ final class DiskChannelBackend extends InMemoryChannelBackend {
     String? fileName,
     String? caption,
     Uint8List? bytes,
+    bool? service,
   }) {
     final id = super.post(
       text,
@@ -97,6 +98,7 @@ final class DiskChannelBackend extends InMemoryChannelBackend {
       fileName: fileName,
       caption: caption,
       bytes: bytes,
+      service: service,
     );
     _save();
     return id;
