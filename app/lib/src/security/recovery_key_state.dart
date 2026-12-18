@@ -4,6 +4,7 @@
 // «Сохраните ключ… · Сохранить · Позже» while its recovery key was never
 // shown. Both follow the flags of the accepted keys.bin (CRYPTO-4.3-g).
 // No mockups yet: built from SeverityBanner (docs/design/DEVIATIONS.md).
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -251,7 +252,7 @@ Future<void> showUnprotectedDetails(
             if (protect != null) {
               protect();
             } else {
-              context.go('/more/settings/protect');
+              context.push('/more/settings/protect');
             }
           },
           child: Text(l.protectAction),
@@ -274,7 +275,7 @@ Future<void> protectProfile(
     if (!await confirmLeave(context, ref, current)) return;
     await ref.read(profilesProvider.notifier).setDefault(r.id);
   }
-  if (context.mounted) context.go('/more/settings/protect');
+  if (context.mounted) unawaited(context.push('/more/settings/protect'));
 }
 
 /// The banner over the main screen, or null when there is nothing to warn

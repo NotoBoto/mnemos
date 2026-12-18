@@ -489,7 +489,9 @@ void main() {
     expect(find.byType(FirstRunScreen), findsNothing);
     await tapKey(tester, 'pw-protect');
     expect(find.byType(ProtectScreen), findsOneWidget);
-    expect(at(), '/more/settings/protect');
+    // Pushed over the main screen: «Готово» comes back here (owner's live
+    // pass of PR 64).
+    expect(at(), '/photos');
     await closeHost(tester, opener);
   });
   testWidgets('the phone number goes once: «OK» on the keyboard and '

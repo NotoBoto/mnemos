@@ -714,6 +714,94 @@ void main() {
       expect(find.byKey(const ValueKey('rk-unseen')), findsOneWidget);
     });
 
+    testWidgets('owner\'s live pass of PR 64: after «Защитить» on a phone '
+        'the user is back on the main screen, where the banner was tapped', (
+      tester,
+    ) async {
+      String at() =>
+          ProviderScope.containerOf(tester.element(find.byType(MnemosApp)))
+              .read(routerProvider)
+              .routerDelegate
+              .currentConfiguration
+              .uri
+              .toString();
+      Future<void> protect() async {
+        expect(find.byType(ProtectScreen), findsOneWidget);
+        await password(tester, 'a brand new long password');
+        await tap(tester, 'protect-go');
+        expect(find.byKey(const ValueKey('protect-done')), findsOneWidget);
+      }
+
+      // Phone, from the banner on the main screen.
+      final keys = FakeKeys()..passwordUnset = true;
+      await open(tester, keys, '/photos');
+      await tap(tester, 'pw-protect');
+      await protect();
+      await tap(tester, 'photos-later');
+      expect(at(), '/photos');
+      expect(find.byType(ProtectScreen), findsNothing);
+    });
+
+    testWidgets('owner\'s live pass of PR 64, PC: «Готово» after «Защитить» '
+        'opened through «Подробнее» goes back to the main screen; opened '
+        'in the settings, back to the settings', (tester) async {
+      String at() =>
+          ProviderScope.containerOf(tester.element(find.byType(MnemosApp)))
+              .read(routerProvider)
+              .routerDelegate
+              .currentConfiguration
+              .uri
+              .toString();
+      Future<void> protect() async {
+        expect(find.byType(ProtectScreen), findsOneWidget);
+        await password(tester, 'a brand new long password');
+        await tap(tester, 'protect-go');
+        expect(find.byKey(const ValueKey('protect-done')), findsOneWidget);
+      }
+
+      final keys = FakeKeys()..passwordUnset = true;
+      await open(tester, keys, '/photos', platform: UiPlatform.windows);
+      await tester.tap(find.text(l.pwUnsetBanner));
+      await settle(tester);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text(l.protectAction),
+        ),
+      );
+      await settle(tester);
+      await protect();
+      await tap(tester, 'protect-close');
+      expect(at(), '/photos');
+    });
+
+    testWidgets('owner\'s live pass of PR 64: «Задать пароль» in the '
+        'settings opens «Защитить»; «Готово» goes back to the settings (the '
+        'gate on «Замок приложения»: the test «…ProtectFirst… on a PC»)', (
+      tester,
+    ) async {
+      final keys = FakeKeys()..passwordUnset = true;
+      await open(
+        tester,
+        keys,
+        '/more/settings/change-password',
+        platform: UiPlatform.windows,
+      );
+      expect(find.byType(ProtectScreen), findsOneWidget);
+      await password(tester, 'a brand new long password');
+      await tap(tester, 'protect-go');
+      await tap(tester, 'protect-close');
+      expect(
+        ProviderScope.containerOf(tester.element(find.byType(MnemosApp)))
+            .read(routerProvider)
+            .routerDelegate
+            .currentConfiguration
+            .uri
+            .toString(),
+        '/more/settings',
+      );
+    });
+
     testWidgets('review of PR 64: «Защитить» keeps its name for a screen '
         'reader while the progress replaces the text; the red banner at '
         '200% font: one labelled button, nothing overflows', (tester) async {

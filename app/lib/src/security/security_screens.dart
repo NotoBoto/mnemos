@@ -385,6 +385,9 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
   KeyChangeOutcome? _outcome;
   int _form = 0;
 
+  /// «Защитить» took this screen: it stays until it is closed.
+  bool _protecting = false;
+
   Future<void> _go(KeyChanges keys) async {
     final p = _password;
     if (p == null) return;
@@ -414,8 +417,12 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
     return _Page(
       title: l.sChangePassword,
       // No password yet: «Задать пароль» is «Защитить» (requirements 4.1).
-      replace: (keys) =>
-          keys.passwordUnset != false ? const ProtectScreen() : null,
+      // Once shown, it stays to its «Готово»: the password it sets must
+      // not swap it for this form (owner's live pass of PR 64).
+      replace: (keys) {
+        if (keys.passwordUnset != false) _protecting = true;
+        return _protecting ? const ProtectScreen() : null;
+      },
       builder: (context, keys) {
         final banner = outcomeBanner(l, _outcome);
         return [
