@@ -57,6 +57,21 @@ final firstRunProvider = FutureProvider.autoDispose<FirstRun>((ref) async {
   final keys = await ref.watch(profileKeysProvider.future);
   final crypto = await ref.watch(cryptoProvider.future);
   final support = ref.watch(supportDirProvider);
+  // A first run killed after its keys.bin was published, with no other
+  // profile: the router opens the wizard before the shell, so the profile
+  // is finished here, before any search could recreate its storage over
+  // the only MK (CRYPTO_SPEC.md 10). The listed profile leaves the wizard.
+  final profiles = ref.read(profilesProvider.notifier);
+  final made = <String>[];
+  await finishInterrupted(support, await profiles.latest(), keys, crypto, (
+    r,
+  ) async {
+    await profiles.put(r);
+    made.add(r.id);
+  });
+  if (made.isNotEmpty && (await profiles.latest()).defaultId == null) {
+    await profiles.setDefault(made.first);
+  }
   final list = await ref.read(profilesProvider.future);
   await cleanupOrphans(support, list, keys);
   final w = FirstRun(
