@@ -324,6 +324,11 @@ final class FirstRun extends ChangeNotifier {
   /// says how to delete it in Telegram.
   FoundChannel? keptChannel;
 
+  /// The channel of «Начать заново» holds messages of the user: it stays,
+  /// only the messages of Mnemos go, and the screen says so (owner's
+  /// decision 5б of 18.12.2026). Read when that screen opens.
+  bool startOverKeepsChannel = false;
+
   /// Where the wizard is, for the header.
   WizardPlace get place => switch (stage) {
     FirstRunStage.welcome => (phase: WizardPhase.intro, step: 0, of: 0),
@@ -374,6 +379,14 @@ final class FirstRun extends ChangeNotifier {
   /// rebuilt in that channel — its `keys.bin` copies deleted, the channel
   /// kept (review of PR 64, В3; INVARIANTS.md #38).
   static const createdInPlaceFile = 'created-in-place';
+
+  /// `<support>/started-over`: chat ids «Начать заново» began to delete
+  /// (one per line), written right before the first deletion, after every
+  /// check. A process killed while it deleted only the messages of Mnemos
+  /// in a channel of the user (owner's decision 5б) leaves its journal
+  /// and files there: the next search deletes the rest, once no `keys.bin`
+  /// copy is in the channel (ПР-14). An id leaves the file once done.
+  static const startedOverFile = 'started-over';
 
   @override
   void notifyListeners() {
@@ -495,6 +508,8 @@ final class FirstRun extends ChangeNotifier {
       final found = await session.findChannels();
       if (gone()) return _Route.none;
       channels = found;
+      await _finishStartedOver(session);
+      if (gone()) return _Route.none;
       await _resumeCreated(session);
       if (gone()) return _Route.none;
       final (recreate, rebuild) = await _classify(session);
@@ -844,20 +859,55 @@ final class FirstRun extends ChangeNotifier {
   /// «Первого устройства больше нет».
   void firstDeviceGone() => _go(FirstRunStage.firstDeviceGone);
 
-  /// The explanation read: the screen of «Начать заново».
-  void toStartOver() => _go(FirstRunStage.startOver);
+  /// The explanation read: the screen of «Начать заново». For a channel
+  /// the account owns, whether it holds messages of the user is read
+  /// first: the screen then says that only the messages of Mnemos go
+  /// ([startOverKeepsChannel]; owner's decision 5б). A failure stays here.
+  Future<void> toStartOver() async {
+    final t = target;
+    if (t == null || busy) return;
+    if (!t.isOwner) {
+      startOverKeepsChannel = false;
+      return _go(FirstRunStage.startOver);
+    }
+    final keeps = await _run(
+      () async => holdsUserMessages(await _session!.channel(t.chatId)),
+    );
+    if (keeps == null || stage != FirstRunStage.firstDeviceGone) return;
+    startOverKeepsChannel = keeps;
+    _go(FirstRunStage.startOver);
+  }
 
   /// «Удалить и начать заново» (requirements 4.1, question 3 «б»): every
   /// `keys.bin` copy is read again right before; a password found means
   /// nothing is deleted and its screen opens. Otherwise the channel is
-  /// deleted (the account owns it) or kept (it does not; the screen said
-  /// how to delete it in Telegram), and a new storage is made the usual
-  /// way. The screen asks for the typed word before it calls this.
+  /// deleted (the account owns it), or only the messages of Mnemos in it
+  /// (it holds messages of the user, owner's decision 5б), or it is kept
+  /// (the account does not own it; the screen said how to delete it in
+  /// Telegram), and a new storage is made the usual way, in a new channel.
+  /// The screen asks for the typed word before it calls this.
   Future<void> startOver() async {
     final t = target;
     if (t == null || busy || stage != FirstRunStage.startOver) return;
     final route = await _run(() async {
       final session = _session!;
+      // ПР-14, decision 5б: a deletion of the messages of Mnemos cut short
+      // (its answer lost) goes on — its keys.bin copies are gone, so the
+      // checks below could no longer pass. While a keys.bin copy is there
+      // (none was deleted yet), everything below runs again.
+      if (_deleteAsked.contains(t.chatId)) {
+        try {
+          if (await session.finishStorageDeletion(t.chatId)) {
+            return await _startedOver(t);
+          }
+        } on StateError {
+          // The account no longer owns it (a deleted channel kept by
+          // TDLib, «left»): the checks below say what it is.
+        } on ChannelNotFound {
+          if (!await _deletedHere(session, t.chatId)) rethrow;
+          return _startedOver(t);
+        }
+      }
       // Review of PR 64, minor 2: a `deleteChat` whose answer was lost
       // (the channel is gone, the call failed) is retried: the channel
       // counts as deleted only when this screen asked Telegram to delete
@@ -893,7 +943,8 @@ final class FirstRun extends ChangeNotifier {
           // В1). Marked as asked only once every check passed.
           await session.deleteStorage(
             t,
-            beforeDelete: () => _deleteAsked.add(t.chatId),
+            keepChannel: startOverKeepsChannel,
+            beforeDelete: () => _askedToDelete(t.chatId),
           );
         } on StateError {
           problem = FirstRunProblem.notDeleted;
@@ -922,8 +973,72 @@ final class FirstRun extends ChangeNotifier {
   }
 
   /// Channels «Начать заново» asked Telegram to delete (minor 2): marked
-  /// right before `deleteChat`, after every check passed.
+  /// right before the first deletion, after every check passed.
   final _deleteAsked = <int>{};
+
+  /// Marks [chatId] as asked to delete, here and in [startedOverFile]
+  /// (for a process killed meanwhile). A failure to write deletes nothing.
+  Future<void> _askedToDelete(int chatId) async {
+    _deleteAsked.add(chatId);
+    final f = File('$supportDir${Platform.pathSeparator}$startedOverFile');
+    await f.writeAsString('$chatId\n', mode: FileMode.append, flush: true);
+  }
+
+  /// The chat ids of [startedOverFile].
+  Future<Set<int>> _startedOverChats() async {
+    final f = File('$supportDir${Platform.pathSeparator}$startedOverFile');
+    try {
+      if (!f.existsSync()) return {};
+      return {for (final l in await f.readAsLines()) ?int.tryParse(l.trim())};
+    } on FileSystemException {
+      return {};
+    }
+  }
+
+  /// Removes [chatId] from [startedOverFile]. A failure leaves it: the
+  /// next search deletes nothing while a keys.bin copy is there.
+  Future<void> _forgetStartedOver(int chatId) async {
+    final f = File('$supportDir${Platform.pathSeparator}$startedOverFile');
+    try {
+      final left = (await _startedOverChats())..remove(chatId);
+      if (left.isEmpty) {
+        if (f.existsSync()) await f.delete();
+        return;
+      }
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsString('${left.join('\n')}\n', flush: true);
+      await tmp.rename(f.path);
+    } on FileSystemException {
+      // Kept: see above.
+    }
+  }
+
+  /// ПР-14, decision 5б: «Начать заново» in a channel of the user cut
+  /// short by a killed process. Its channel, still the account's and no
+  /// longer a storage (its keys.bin copies gone), loses the rest of the
+  /// messages of Mnemos and leaves the list; a channel still a storage, or
+  /// gone, is left as it is. A network failure keeps the mark (the search
+  /// fails and is retried).
+  Future<void> _finishStartedOver(TelegramSession session) async {
+    for (final id in await _startedOverChats()) {
+      final c = _channels.where((c) => c.chatId == id).firstOrNull;
+      if (c != null && c.isOwner && c.kind != StorageChannelKind.storage) {
+        try {
+          if (await session.finishStorageDeletion(id)) {
+            _channels = [
+              for (final o in _channels)
+                if (o.chatId != id) o,
+            ];
+          }
+        } on StateError {
+          // Not the account's to delete in: left as it is.
+        } on ChannelNotFound {
+          // Gone meanwhile.
+        }
+      }
+      await _forgetStartedOver(id);
+    }
+  }
 
   /// Whether [chatId] was deleted by «Начать заново»: `deleteChat` was
   /// asked and the chat itself is gone (minor 2).
@@ -931,7 +1046,8 @@ final class FirstRun extends ChangeNotifier {
       _deleteAsked.contains(chatId) && await session.isChatGone(chatId);
 
   /// The old storage of «Начать заново» is gone (or kept): a new one next.
-  _Route _startedOver(FoundChannel t) {
+  Future<_Route> _startedOver(FoundChannel t) async {
+    await _forgetStartedOver(t.chatId);
     // The channel this run made is gone (or kept): never reused.
     if (_createdChat == t.chatId) _createdChat = null;
     if (_rebuiltChat == t.chatId) _rebuiltChat = null;
@@ -1619,6 +1735,7 @@ final class FirstRun extends ChangeNotifier {
     _listShown = false;
     target = null;
     keptChannel = null;
+    startOverKeepsChannel = false;
     channels = const [];
     passwordStates.clear();
     alreadyHere = 0;

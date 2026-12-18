@@ -1741,8 +1741,10 @@ class _FirstDeviceGone extends StatelessWidget {
 }
 
 /// «Начать заново» (requirements 4.1, ПР-11): the consequences, the word
-/// typed, the button naming the action. A channel the account does not own
-/// is kept: nothing to confirm, the text says how to delete it.
+/// typed, the button naming the action. A channel with messages of the
+/// user: the text says only the messages of Mnemos go (owner's decision
+/// 5б). A channel the account does not own is kept: nothing to confirm,
+/// the text says how to delete it.
 class _StartOver extends StatefulWidget {
   const _StartOver(this.w);
   final FirstRun w;
@@ -1780,7 +1782,12 @@ class _StartOverState extends State<_StartOver> {
       children: [
         _title(context, l.frStartOver),
         if (owner) ...[
-          Text(l.frStartOverText(t?.title ?? '')),
+          Text(
+            w.startOverKeepsChannel
+                ? l.frStartOverTextKeep(t?.title ?? '')
+                : l.frStartOverText(t?.title ?? ''),
+            key: const ValueKey('fr-start-over-text'),
+          ),
           const SizedBox(height: 16),
           TextField(
             key: const ValueKey('fr-start-over-word'),

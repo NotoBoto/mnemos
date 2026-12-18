@@ -64,12 +64,21 @@ abstract interface class TelegramSession {
   Future<void> deleteUnfinished(FoundChannel channel);
 
   /// «Начать заново» (requirements 4.1): deletes a storage channel this
-  /// account owns; [StateError] when it may not ([StorageFinder]).
-  /// [beforeDelete]: called right before `deleteChat`, after every check.
-  Future<void> deleteStorage(
+  /// account owns; [StateError] when it may not ([StorageFinder]). A
+  /// channel with messages of the user, or any with [keepChannel], is
+  /// kept and only the messages of Mnemos go (owner's decision 5б).
+  /// [beforeDelete]: awaited right before the first deletion, after every
+  /// check.
+  Future<StorageDeletion> deleteStorage(
     FoundChannel channel, {
-    void Function()? beforeDelete,
+    Future<void> Function()? beforeDelete,
+    bool keepChannel = false,
   });
+
+  /// The retry of a [deleteStorage] that kept the channel and was cut
+  /// short ([StorageFinder.finishStorageDeletion]): false, deleting
+  /// nothing, while a `keys.bin` copy is in [chatId].
+  Future<bool> finishStorageDeletion(int chatId);
 
   /// Whether the chat [chatId] itself is gone for this account (deleted,
   /// or the account no longer in it); a message not found never says so
@@ -185,8 +194,16 @@ final class _TdlibSession implements TelegramSession {
   Future<void> deleteUnfinished(FoundChannel c) =>
       StorageFinder(client).deleteUnfinished(c);
   @override
-  Future<void> deleteStorage(FoundChannel c, {void Function()? beforeDelete}) =>
-      StorageFinder(client).deleteStorage(c, beforeDelete: beforeDelete);
+  Future<StorageDeletion> deleteStorage(
+    FoundChannel c, {
+    Future<void> Function()? beforeDelete,
+    bool keepChannel = false,
+  }) => StorageFinder(client)
+      .deleteStorage(c, beforeDelete: beforeDelete, keepChannel: keepChannel);
+
+  @override
+  Future<bool> finishStorageDeletion(int chatId) =>
+      StorageFinder(client).finishStorageDeletion(chatId);
   @override
   Future<bool> isChatGone(int chatId) =>
       StorageFinder(client).isChatGone(chatId);

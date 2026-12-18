@@ -150,21 +150,31 @@ class FakeSession implements TelegramSession {
 
   /// As `StorageFinder.deleteStorage` (review of PR 64, minor 11): the
   /// owner only, and right before the deletion EVERY `keys.bin` copy of
-  /// the channel, pinned and in the history, readable with `pw_unset`.
+  /// the channel, pinned and in the history, readable with `pw_unset`. A
+  /// channel with messages of the user (or [keepChannel]) is kept: only
+  /// the messages of Mnemos go (owner's decision 5б), with the real
+  /// [deleteStorageMessages].
   @override
-  Future<void> deleteStorage(
+  Future<StorageDeletion> deleteStorage(
     FoundChannel c, {
-    void Function()? beforeDelete,
+    Future<void> Function()? beforeDelete,
+    bool keepChannel = false,
   }) async {
     if (gone.contains(c.chatId) && !channels.containsKey(c.chatId)) {
       throw const ChannelNotFound('Chat not found');
     }
     if (!c.isOwner) throw StateError('not the owner');
     final ch = channels[c.chatId];
+    final keep = ch != null && (keepChannel || await holdsUserMessages(ch));
     if (ch != null && !await allKeysCopiesUnset(ch)) {
       throw StateError('a keys.bin copy has a password or cannot be read');
     }
-    beforeDelete?.call();
+    await beforeDelete?.call();
+    if (keep) {
+      await deleteStorageMessages(ch);
+      keptStorages.add(c.chatId);
+      return StorageDeletion.messages;
+    }
     final f = deleteChatFails;
     deleteChatFails = null;
     if (f != null) throw f;
@@ -179,6 +189,24 @@ class FakeSession implements TelegramSession {
       loseDeleteAnswer = false;
       throw const NetworkError('the answer was lost');
     }
+    return StorageDeletion.channel;
+  }
+
+  /// Channels whose messages of Mnemos [deleteStorage] deleted, kept.
+  final keptStorages = <int>[];
+
+  /// Calls of [finishStorageDeletion].
+  final finished = <int>[];
+
+  @override
+  Future<bool> finishStorageDeletion(int chatId) async {
+    finished.add(chatId);
+    if (gone.contains(chatId) && !channels.containsKey(chatId)) {
+      throw const ChannelNotFound('Chat not found');
+    }
+    final ch = channels[chatId];
+    if (ch == null) throw StateError('not the owner');
+    return finishMnemosDeletion(ch);
   }
 
   @override

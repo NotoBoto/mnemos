@@ -1206,6 +1206,52 @@ void main() {
       await closeHost(tester, opener);
     });
 
+    testWidgets('owner\'s decision 5б: a channel with posts of the user — the '
+        'screen says only the messages of Mnemos go; Back and «Оставить» '
+        'leave it (ПР-14); then only they are deleted, the posts and the '
+        'channel stay, a new storage is made in a new channel', (tester) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      await storageIn(tester, tg, -300);
+      final ch = tg.channels[-300]!;
+      final post = ch.post('my own post');
+      final photo = ch.post(null, service: false);
+      ch.post('μj1:a journal record');
+      tg.found = [channelOf(-300, 'Notes')];
+      await logIn(tester);
+      await waitFor(tester, find.byKey(const ValueKey('fr-second-device')));
+      await tapKey(tester, 'fr-first-gone');
+      await tapKey(tester, 'fr-to-start-over');
+      expect(find.text(l.frStartOverTextKeep('Notes')), findsOneWidget);
+      expect(find.text(l.frStartOverText('Notes')), findsNothing);
+      // ПР-14: Back leaves it, nothing deleted.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text(l.frFirstDeviceGoneTitle), findsOneWidget);
+      await tapKey(tester, 'fr-to-start-over');
+      await tapKey(tester, 'fr-start-over-keep');
+      expect(find.text(l.frFirstDeviceGoneTitle), findsOneWidget);
+      expect(tg.keptStorages, isEmpty);
+      expect(tg.deletedStorages, isEmpty);
+      await tapKey(tester, 'fr-to-start-over');
+      expect(find.text(l.frStartOverTextKeep('Notes')), findsOneWidget);
+      final go = find.byKey(const ValueKey('fr-start-over-go'));
+      expect(tester.widget<ButtonStyleButton>(go), isNot(isA<FilledButton>()));
+      expect(tester.widget<ButtonStyleButton>(go).onPressed, isNull);
+      await tester.enterText(
+        find.byKey(const ValueKey('fr-start-over-word')),
+        l.frStartOverWord,
+      );
+      await tester.pump();
+      await tapGo(tester, go);
+      await appOpened(tester, opener);
+      expect(tg.deletedStorages, isEmpty);
+      expect(tg.keptStorages, [-300]);
+      expect(ch.messages.map((m) => m.id), [post, photo]);
+      expect(tg.created, 1);
+      expect((await profiles.read()).profiles.single.chatId, -200);
+      await closeHost(tester, opener);
+    });
+
     testWidgets('requirements 4.1, second device: a password set meanwhile '
         'opens its field — from «Проверить снова», and from «Начать '
         'заново» right before deleting (nothing deleted)', (tester) async {

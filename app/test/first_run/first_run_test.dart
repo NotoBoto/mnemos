@@ -63,14 +63,19 @@ class ProbeSession extends FakeSession {
   }
 
   @override
-  Future<void> deleteStorage(
+  Future<StorageDeletion> deleteStorage(
     FoundChannel c, {
-    void Function()? beforeDelete,
+    Future<void> Function()? beforeDelete,
+    bool keepChannel = false,
   }) async {
     final f = deleteFails;
     deleteFails = null;
     if (f != null) throw f;
-    return super.deleteStorage(c, beforeDelete: beforeDelete);
+    return super.deleteStorage(
+      c,
+      beforeDelete: beforeDelete,
+      keepChannel: keepChannel,
+    );
   }
 
   @override
@@ -601,7 +606,7 @@ void main() {
       final w = await signIn(until: FirstRunStage.secondDevice);
       w.firstDeviceGone();
       expect(w.stage, FirstRunStage.firstDeviceGone);
-      w.toStartOver();
+      await w.toStartOver();
       expect(w.stage, FirstRunStage.startOver);
       return (w, first);
     }
@@ -616,9 +621,8 @@ void main() {
       // Only from its own screen (after the typed word).
       await w.startOver();
       expect(tg.deletedStorages, isEmpty);
-      w
-        ..firstDeviceGone()
-        ..toStartOver();
+      w.firstDeviceGone();
+      await w.toStartOver();
       await w.startOver();
       expect(tg.deletedStorages, [-400]);
       expect(w.keptChannel, isNull);
@@ -751,9 +755,8 @@ void main() {
       final first = await withoutPassword(-400);
       tg.found = [found(-400)];
       final w = await signIn(until: FirstRunStage.secondDevice);
-      w
-        ..firstDeviceGone()
-        ..toStartOver();
+      w.firstDeviceGone();
+      await w.toStartOver();
       await newerCopy(-400, first);
       await w.startOver();
       expect(tg.deletedStorages, isEmpty);
@@ -787,9 +790,8 @@ void main() {
       await withoutPassword(-400);
       tg.found = [found(-400)];
       final w = await signIn(until: FirstRunStage.secondDevice);
-      w
-        ..firstDeviceGone()
-        ..toStartOver();
+      w.firstDeviceGone();
+      await w.toStartOver();
       final ch = channels[-400]!;
       await ch.deleteMessages([
         for (final m in ch.messages)
@@ -996,15 +998,152 @@ void main() {
       expect(tg.deletedStorages, isEmpty);
     });
 
+    // Owner's decision 5б of 18.12.2026: a channel with messages of the
+    // user keeps them and itself; only the messages of Mnemos go.
+    File startedOver() =>
+        File('${support.path}$sep${FirstRun.startedOverFile}');
+
+    /// A storage without a password in channel [id] among the user's own
+    /// post and photo, with a journal record: the ids of the two.
+    Future<(int, int)> amongPosts(int id, {InMemoryChannelBackend? ch}) async {
+      if (ch != null) channels[id] = ch;
+      await withoutPassword(id);
+      final c = channels[id]!;
+      final post = c.post('my own post');
+      final photo = c.post(null, service: false);
+      c.post('μj1:a journal record');
+      return (post, photo);
+    }
+
+    Future<FirstRun> atKeptStartOver() async {
+      tg.found = [found(-400)];
+      final w = await signIn(until: FirstRunStage.secondDevice);
+      w.firstDeviceGone();
+      await w.toStartOver();
+      expect(w.stage, FirstRunStage.startOver);
+      expect(w.startOverKeepsChannel, isTrue);
+      return w;
+    }
+
+    test('decision 5б: a channel with posts of the user — only the messages '
+        'of Mnemos are deleted, the posts and the channel stay, a new '
+        'storage is made in a new channel', () async {
+      final (post, photo) = await amongPosts(-400);
+      final w = await atKeptStartOver();
+      await w.startOver();
+      await pumpUntil(() => w.stage == FirstRunStage.done);
+      expect(tg.deletedStorages, isEmpty);
+      expect(tg.keptStorages, [-400]);
+      expect(channels[-400]!.messages.map((m) => m.id), [post, photo]);
+      expect(channels[-400]!.pinned, isEmpty);
+      expect(tg.created, 1);
+      expect(finished.single.$1.chatId, -200);
+      expect(startedOver().existsSync(), isFalse);
+    });
+
+    test('decision 5б: a channel of Mnemos only is deleted whole, as '
+        'before', () async {
+      await withoutPassword(-400);
+      tg.found = [found(-400)];
+      final w = await signIn(until: FirstRunStage.secondDevice);
+      w.firstDeviceGone();
+      await w.toStartOver();
+      expect(w.startOverKeepsChannel, isFalse);
+      await w.startOver();
+      await pumpUntil(() => w.stage == FirstRunStage.done);
+      expect(tg.deletedStorages, [-400]);
+      expect(tg.keptStorages, isEmpty);
+      expect(startedOver().existsSync(), isFalse);
+    });
+
+    test('decision 5б: a password copy appears meanwhile — nothing is '
+        'deleted, the password screen opens', () async {
+      final ch = channels[-400] = InMemoryChannelBackend(chatId: -400);
+      final first = prepareStorage(crypto: crypto, keysService: fastKeys());
+      await createStorage(crypto: crypto, channel: ch, prepared: first);
+      ch.post('my own post');
+      final w = await atKeptStartOver();
+      final before = ch.messages.length;
+      await protect(-400, first, 'correct horse battery');
+      await w.startOver();
+      expect((w.stage, w.target!.chatId), (FirstRunStage.unlock, -400));
+      expect(ch.messages, hasLength(before + 1));
+      expect(ch.deleted, isEmpty);
+      expect(tg.keptStorages, isEmpty);
+      expect(tg.created, 0);
+      expect(startedOver().existsSync(), isFalse);
+      await w.abandon();
+    });
+
+    test('decision 5б, ПР-14: the answer of the first deletion (keys.bin and '
+        'the notice) lost — «Повторить» deletes the rest, no check refuses '
+        'a storage already gone', () async {
+      final ch = LossyDeletes(chatId: -400)..loseAt = 1;
+      final (post, photo) = await amongPosts(-400, ch: ch);
+      final w = await atKeptStartOver();
+      await w.startOver();
+      expect(w.problem, FirstRunProblem.network);
+      expect(w.stage, FirstRunStage.startOver);
+      expect(keysFiles(ch), isEmpty);
+      expect(ch.messages, hasLength(3), reason: 'the journal record is left');
+      expect(startedOver().readAsStringSync().trim(), '-400');
+      await w.startOver();
+      await pumpUntil(() => w.stage == FirstRunStage.done);
+      expect(ch.messages.map((m) => m.id), [post, photo]);
+      expect(tg.created, 1);
+      expect(finished.single.$1.chatId, -200);
+      expect(startedOver().existsSync(), isFalse);
+    });
+
+    test('decision 5б, ПР-14: the app killed after keys.bin went, before the '
+        'journal — the next search deletes the rest and makes the new '
+        'storage', () async {
+      final ch = LossyDeletes(chatId: -400)..failAt = 2;
+      final (post, photo) = await amongPosts(-400, ch: ch);
+      final w = await atKeptStartOver();
+      await w.startOver();
+      expect(w.problem, FirstRunProblem.other);
+      expect(keysFiles(ch), isEmpty);
+      expect(ch.messages, hasLength(3));
+      // Killed: a new run, the channel no longer a storage.
+      await w.abandon();
+      tg = ProbeSession(channels)
+        ..found = [found(-400, kind: StorageChannelKind.other)];
+      final w2 = await signIn();
+      expect(tg.finished, [-400]);
+      expect(ch.messages.map((m) => m.id), [post, photo]);
+      expect(tg.created, 1);
+      expect(finished.single.$1.chatId, -200);
+      expect(startedOver().existsSync(), isFalse);
+      await w2.abandon();
+    });
+
+    test('decision 5б, ПР-14: the app killed after the checks, before any '
+        'deletion — the next search leaves the storage as it is', () async {
+      final ch = LossyDeletes(chatId: -400)..failAt = 1;
+      await amongPosts(-400, ch: ch);
+      final w = await atKeptStartOver();
+      await w.startOver();
+      expect(w.problem, FirstRunProblem.other);
+      expect(ch.messages, hasLength(5));
+      expect(startedOver().existsSync(), isTrue);
+      await w.abandon();
+      tg = ProbeSession(channels)..found = [found(-400)];
+      final w2 = await signIn(until: FirstRunStage.secondDevice);
+      expect(tg.finished, isEmpty);
+      expect(ch.messages, hasLength(5));
+      expect(startedOver().existsSync(), isFalse);
+      await w2.abandon();
+    });
+
     test('minor 2: «Начать заново» whose deleteChat answer was lost — '
         '«Повторить» takes the missing channel as deleted and makes the new '
         'storage', () async {
       await withoutPassword(-400);
       tg.found = [found(-400)];
       final w = await signIn(until: FirstRunStage.secondDevice);
-      w
-        ..firstDeviceGone()
-        ..toStartOver();
+      w.firstDeviceGone();
+      await w.toStartOver();
       tg.loseDeleteAnswer = true;
       await w.startOver();
       expect(w.problem, FirstRunProblem.network);
@@ -1021,9 +1160,8 @@ void main() {
       await withoutPassword(-400);
       tg.found = [found(-400)];
       final w = await signIn(until: FirstRunStage.secondDevice);
-      w
-        ..firstDeviceGone()
-        ..toStartOver();
+      w.firstDeviceGone();
+      await w.toStartOver();
       tg.failChannel = const ChannelNotFound('Chat not found');
       await w.startOver();
       expect(w.stage, FirstRunStage.startOver);
@@ -1040,9 +1178,8 @@ void main() {
       await withoutPassword(-400);
       tg.found = [found(-400)];
       final w = await signIn(until: FirstRunStage.secondDevice);
-      w
-        ..firstDeviceGone()
-        ..toStartOver();
+      w.firstDeviceGone();
+      await w.toStartOver();
       // A network failure while the last check reads the copies.
       tg.deleteFails = const NetworkError('offline');
       await w.startOver();
@@ -1066,9 +1203,8 @@ void main() {
         await withoutPassword(-400);
         tg.found = [found(-400)];
         final w = await signIn(until: FirstRunStage.secondDevice);
-        w
-          ..firstDeviceGone()
-          ..toStartOver();
+        w.firstDeviceGone();
+        await w.toStartOver();
         tg.deleteChatFails = const NetworkError('offline');
         await w.startOver();
         expect(w.problem, FirstRunProblem.network);
@@ -1088,9 +1224,8 @@ void main() {
       await withoutPassword(-400);
       tg.found = [found(-400)];
       final w = await signIn(until: FirstRunStage.secondDevice);
-      w
-        ..firstDeviceGone()
-        ..toStartOver();
+      w.firstDeviceGone();
+      await w.toStartOver();
       final other = prepareStorage(
         crypto: crypto,
         password: pw('password of B!'),
@@ -1128,9 +1263,8 @@ void main() {
       tg.found = [found(-200)];
       await w.findStorages();
       expect(w.stage, FirstRunStage.secondDevice);
-      w
-        ..firstDeviceGone()
-        ..toStartOver();
+      w.firstDeviceGone();
+      await w.toStartOver();
       await w.startOver();
       expect(tg.deletedStorages, [-200]);
       await pumpUntil(() => w.stage == FirstRunStage.done);
@@ -1926,6 +2060,25 @@ Future<void> pumpUntil(bool Function() done) async {
 }
 
 /// A channel whose next document download fails so (a message gone).
+/// A channel whose `deleteMessages` calls can fail: [failAt] (counted from
+/// 1) is refused before it deletes (the app killed there), [loseAt]
+/// deletes and then loses its answer.
+class LossyDeletes extends InMemoryChannelBackend {
+  LossyDeletes({required super.chatId});
+
+  int deletes = 0;
+  int? failAt;
+  int? loseAt;
+
+  @override
+  Future<void> deleteMessages(List<int> ids) async {
+    deletes++;
+    if (deletes == failAt) throw Exception('the app was killed');
+    await super.deleteMessages(ids);
+    if (deletes == loseAt) throw const NetworkError('the answer was lost');
+  }
+}
+
 class FlakyDownloads extends InMemoryChannelBackend {
   FlakyDownloads({required super.chatId});
 
