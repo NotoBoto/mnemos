@@ -67,7 +67,7 @@ bool isMnemosMessage(ChannelEntry e) {
               text.startsWith(EnvelopeFormat.captionPrefix) ||
               text == storageNotice)) ||
       name == keysFileName ||
-      (name != null && name.endsWith('.mnm')) ||
+      parsePartFileName(name) != null ||
       (caption != null && caption.startsWith(EnvelopeFormat.captionPrefix));
 }
 
@@ -324,7 +324,13 @@ Future<Uint8List?> channelStorageId(ChannelBackend channel) async {
 /// malformed, a newer format, an unknown flag): false. Journal records are
 /// sealed, so a `keys.update`/`keys.rotate` cannot be told without MK; each
 /// of them names a `keys.bin` copy published before it, which is read here.
-Future<bool> allKeysCopiesUnset(ChannelBackend channel) async {
+Future<bool> allKeysCopiesUnset(ChannelBackend channel) async =>
+    await unsetKeysCopies(channel) != null;
+
+/// [allKeysCopiesUnset] with the ids of the copies it read: null when it
+/// is false. Only these ids may be deleted by [deleteStorageMessages]
+/// (review of PR 64, 5б: a copy sent after this read is never deleted).
+Future<Set<int>?> unsetKeysCopies(ChannelBackend channel) async {
   var any = false;
   final seen = <int>{};
   Future<bool> look(ChannelEntry e) async {
@@ -346,13 +352,13 @@ Future<bool> allKeysCopiesUnset(ChannelBackend channel) async {
         ? i + StorageChannel.batch
         : pinned.length;
     for (final e in await channel.getMessages(pinned.sublist(i, end))) {
-      if (e != null && !await look(e)) return false;
+      if (e != null && !await look(e)) return null;
     }
   }
   await for (final e in readWholeChannel(channel)) {
-    if (!await look(e)) return false;
+    if (!await look(e)) return null;
   }
-  return any;
+  return any ? seen : null;
 }
 
 /// A message of the user: neither one Mnemos writes ([isMnemosMessage])
@@ -375,18 +381,34 @@ Future<bool> holdsUserMessages(ChannelBackend channel) async {
 /// decision 5б of 18.12.2026): the channel stays, only the messages of
 /// Mnemos ([isMnemosMessage]) are deleted. Called only once every check of
 /// deleting the storage passed (`StorageFinder.deleteStorage`: the owner,
-/// a storage, every `keys.bin` copy with `pw_unset`). The `keys.bin`
+/// a storage, every `keys.bin` copy with `pw_unset`): [verified] are the
+/// ids of the copies that check read ([unsetKeysCopies]). The `keys.bin`
 /// copies and the notice go first, so that the storage is gone at once,
-/// as with `deleteChat`; a copy sent meanwhile (a password set on the
-/// first device a moment after the check) then stops the rest
-/// ([StateError]): its journal and files are never deleted. Then
-/// [finishMnemosDeletion].
-Future<void> deleteStorageMessages(ChannelBackend channel) async {
-  final first = [
-    await for (final e in readWholeChannel(channel))
-      if (e.fileName == keysFileName || e.text == storageNotice) e.id,
-  ];
-  await _deleteAll(channel, first);
+/// as with `deleteChat`. Only [verified] copies are ever deleted: a copy
+/// that is not among them (a password set on the first device a moment
+/// after the check), found by the read here or sent before any batch,
+/// stops everything ([StateError]) — that copy, the journal and the files
+/// stay. Then [finishMnemosDeletion].
+Future<void> deleteStorageMessages(
+  ChannelBackend channel, {
+  required Set<int> verified,
+}) async {
+  final first = <int>[];
+  var last = 0;
+  await for (final e in readWholeChannel(channel)) {
+    if (e.id > last) last = e.id;
+    if (e.fileName == keysFileName) {
+      if (!verified.contains(e.id)) {
+        throw StateError('a keys.bin copy not checked');
+      }
+      first.add(e.id);
+    } else if (e.text == storageNotice) {
+      first.add(e.id);
+    }
+  }
+  if (!await _deleteGuarded(channel, first, last)) {
+    throw StateError('a keys.bin copy was sent meanwhile');
+  }
   if (!await finishMnemosDeletion(channel)) {
     throw StateError('a keys.bin copy was sent meanwhile');
   }
@@ -398,23 +420,38 @@ Future<void> deleteStorageMessages(ChannelBackend channel) async {
 /// checks must run again. Otherwise every message of Mnemos left (the
 /// journal, the files, the notice) is deleted; messages of the user and
 /// Telegram service messages stay. True.
+/// A `keys.bin` copy sent while it deletes stops it before the next
+/// batch: false, the rest stays.
 Future<bool> finishMnemosDeletion(ChannelBackend channel) async {
   final ids = <int>[];
+  var last = 0;
   await for (final e in readWholeChannel(channel)) {
+    if (e.id > last) last = e.id;
     if (e.fileName == keysFileName) return false;
     if (isMnemosMessage(e)) ids.add(e.id);
   }
-  await _deleteAll(channel, ids);
-  return true;
+  return _deleteGuarded(channel, ids, last);
 }
 
-Future<void> _deleteAll(ChannelBackend channel, List<int> ids) async {
+/// Deletes [ids] in batches; before EACH batch the messages sent after
+/// [last] (new messages only get larger ids) are read: a `keys.bin` copy
+/// among them stops it, false. True when all went.
+Future<bool> _deleteGuarded(
+  ChannelBackend channel,
+  List<int> ids,
+  int last,
+) async {
   for (var i = 0; i < ids.length; i += StorageChannel.batch) {
+    await for (final e in readWholeChannel(channel, afterId: last)) {
+      if (e.id > last) last = e.id;
+      if (e.fileName == keysFileName) return false;
+    }
     final end = i + StorageChannel.batch < ids.length
         ? i + StorageChannel.batch
         : ids.length;
     await channel.deleteMessages(ids.sublist(i, end));
   }
+  return true;
 }
 
 /// CRYPTO_SPEC.md 10: the `storage_id` of a storage without a password

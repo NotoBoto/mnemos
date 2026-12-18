@@ -166,12 +166,13 @@ class FakeSession implements TelegramSession {
     if (!c.isOwner) throw StateError('not the owner');
     final ch = channels[c.chatId];
     final keep = ch != null && (keepChannel || await holdsUserMessages(ch));
-    if (ch != null && !await allKeysCopiesUnset(ch)) {
+    final verified = ch == null ? null : await unsetKeysCopies(ch);
+    if (ch != null && verified == null) {
       throw StateError('a keys.bin copy has a password or cannot be read');
     }
     await beforeDelete?.call();
     if (keep) {
-      await deleteStorageMessages(ch);
+      await deleteStorageMessages(ch, verified: verified!);
       keptStorages.add(c.chatId);
       return StorageDeletion.messages;
     }

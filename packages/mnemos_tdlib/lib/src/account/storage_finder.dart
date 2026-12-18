@@ -317,14 +317,15 @@ final class StorageFinder {
         throw StateError('no keys.bin of Mnemos pinned');
       }
       final keep = keepChannel || await holdsUserMessages(b);
-      if (!await allKeysCopiesUnset(b)) {
+      final verified = await unsetKeysCopies(b);
+      if (verified == null) {
         throw StateError(
           'no keys.bin, or a copy has a password or cannot be read',
         );
       }
       await beforeDelete?.call();
       if (keep) {
-        await deleteStorageMessages(b);
+        await deleteStorageMessages(b, verified: verified);
         return StorageDeletion.messages;
       }
     } finally {

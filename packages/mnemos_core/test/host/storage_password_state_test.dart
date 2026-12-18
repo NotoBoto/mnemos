@@ -97,7 +97,7 @@ void main() {
     );
     addTearDown(s2.keys.dispose);
     s2.recoveryKey?.dispose();
-    await withFile.sendDocumentMessage('0001.mnm', Uint8List(10));
+    await withFile.sendDocumentMessage('${'ef' * 16}.1.mnm', Uint8List(10));
     expect(await emptyStorageWithoutPassword(withFile), isNull);
     final next = svc.changePassword(prepared.keysFile, s.keys, pw('pass'));
     await channel.sendDocumentMessage(keysFileName, next.encode());
@@ -311,7 +311,10 @@ void main() {
     expect(await holdsUserMessages(channel), isTrue);
     expect(await finishMnemosDeletion(channel), isFalse);
     expect(channel.deleted, isEmpty);
-    await deleteStorageMessages(channel);
+    await deleteStorageMessages(
+      channel,
+      verified: (await unsetKeysCopies(channel))!,
+    );
     expect(channel.deleted.take(2).toSet(), isNot(contains(record)));
     expect(channel.deleted, containsAll([record, part]));
     expect(
@@ -328,4 +331,156 @@ void main() {
     expect(await finishMnemosDeletion(channel), isFalse);
     expect(channel.messages.any((m) => m.text == 'μj1:late'), isTrue);
   });
+
+  group('decision 5б: a copy with a password sent during the deletion', () {
+    late _Racy channel;
+    late Uint8List protectedCopy;
+    late int record;
+    late int part;
+
+    setUp(() async {
+      channel = _Racy();
+      final svc = fastKeys();
+      final prepared = prepareStorage(crypto: crypto, keysService: svc);
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepared,
+      );
+      addTearDown(s.keys.dispose);
+      s.recoveryKey?.dispose();
+      protectedCopy = svc
+          .changePassword(prepared.keysFile, s.keys, pw('pass'))
+          .encode();
+      record = channel.post('μj1:record');
+      part = channel.post(
+        null,
+        fileName: '${'ab' * 16}.0.mnm',
+        caption: 'μ1:x',
+        bytes: Uint8List(4),
+      );
+      channel.post('my own post');
+    });
+
+    bool left(int id) => channel.messages.any((m) => m.id == id);
+    bool protectedLeft() => channel.messages.any(
+      (m) =>
+          m.fileName == keysFileName &&
+          hexOf(channel.documents[m.id]!) == hexOf(protectedCopy),
+    );
+
+    test('after the check, during the read of the deletion: nothing is '
+        'deleted', () async {
+      final verified = (await unsetKeysCopies(channel))!;
+      channel.onHistory = () =>
+          channel.post(null, fileName: keysFileName, bytes: protectedCopy);
+      await expectLater(
+        deleteStorageMessages(channel, verified: verified),
+        throwsStateError,
+      );
+      expect(channel.deleted, isEmpty);
+      expect(left(record) && left(part) && protectedLeft(), isTrue);
+    });
+
+    test('between the batches: the journal and the files stay', () async {
+      final verified = (await unsetKeysCopies(channel))!;
+      channel.onDelete = () =>
+          channel.post(null, fileName: keysFileName, bytes: protectedCopy);
+      await expectLater(
+        deleteStorageMessages(channel, verified: verified),
+        throwsStateError,
+      );
+      expect(channel.deletes, 1, reason: 'keys.bin and the notice only');
+      expect(left(record) && left(part) && protectedLeft(), isTrue);
+      expect(await finishMnemosDeletion(channel), isFalse);
+      expect(left(record) && left(part), isTrue);
+    });
+
+    test('between the batches of the journal: the rest stays', () async {
+      final records = [for (var i = 0; i < 250; i++) channel.post('μj1:$i')];
+      final verified = (await unsetKeysCopies(channel))!;
+      channel.deleteHook = 2;
+      channel.onDelete = () =>
+          channel.post(null, fileName: keysFileName, bytes: protectedCopy);
+      await expectLater(
+        deleteStorageMessages(channel, verified: verified),
+        throwsStateError,
+      );
+      expect(channel.deletes, 2);
+      expect(records.where(left), isNotEmpty);
+      expect(protectedLeft(), isTrue);
+    });
+  });
+
+  test('decision 5б: a document of the user named *.mnm is not of Mnemos', () {
+    expect(
+      isMnemosMessage(
+        const ChannelEntry(id: 1, date: 1, fileName: 'notes.mnm'),
+      ),
+      isFalse,
+    );
+    expect(
+      isMnemosMessage(
+        ChannelEntry(id: 1, date: 1, fileName: '${'ab' * 16}.3.mnm'),
+      ),
+      isTrue,
+    );
+  });
+
+  test(
+    'decision 5б: a channel with a notes.mnm of the user keeps it',
+    () async {
+      final channel = InMemoryChannelBackend(random: null);
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+      );
+      addTearDown(s.keys.dispose);
+      s.recoveryKey?.dispose();
+      final notes = channel.post(
+        null,
+        fileName: 'notes.mnm',
+        bytes: Uint8List(3),
+      );
+      expect(await holdsUserMessages(channel), isTrue);
+      await deleteStorageMessages(
+        channel,
+        verified: (await unsetKeysCopies(channel))!,
+      );
+      expect([for (final m in channel.messages) m.id], [notes]);
+    },
+  );
+}
+
+/// Runs [onHistory] once on the next history read, [onDelete] once after
+/// the [deleteHook]-th `deleteMessages`.
+final class _Racy extends InMemoryChannelBackend {
+  _Racy() : super(random: null);
+
+  void Function()? onHistory;
+  void Function()? onDelete;
+  int deleteHook = 1;
+  int deletes = 0;
+
+  @override
+  Future<List<ChannelEntry>> history({
+    int afterId = 0,
+    int limit = StorageChannel.batch,
+  }) async {
+    final f = onHistory;
+    onHistory = null;
+    f?.call();
+    return super.history(afterId: afterId, limit: limit);
+  }
+
+  @override
+  Future<void> deleteMessages(List<int> ids) async {
+    await super.deleteMessages(ids);
+    if (++deletes == deleteHook) {
+      final f = onDelete;
+      onDelete = null;
+      f?.call();
+    }
+  }
 }
