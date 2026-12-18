@@ -258,7 +258,7 @@ void main() {
       (c) => c.post('μj1:AAAA'),
       (c) => c.post(storageNotice),
       (c) => c.post(null, fileName: keysFileName, bytes: Uint8List(10)),
-      (c) => c.post(null, fileName: '00.0.mnm', bytes: Uint8List(10)),
+      (c) => c.post(null, fileName: '${'00' * 16}.0.mnm', bytes: Uint8List(10)),
       (c) => c.post(null, fileName: 'x', caption: 'μ1:AAAA'),
     ]) {
       final other = InMemoryChannelBackend(random: null, chatId: -1009);

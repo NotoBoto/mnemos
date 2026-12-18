@@ -549,7 +549,7 @@ void main() {
           ];
         // -302 already holds a Mnemos file.
         final busyCh = channels[-302] = InMemoryChannelBackend(chatId: -302);
-        await busyCh.sendDocumentMessage('x.mnm', Uint8List(8));
+        await busyCh.sendDocumentMessage('${'ab' * 16}.0.mnm', Uint8List(8));
         final w = await signIn(until: FirstRunStage.storages);
         expect(w.problem, FirstRunProblem.cannotCreateChannel);
         expect(w.restricted, isTrue);
@@ -721,7 +721,10 @@ void main() {
       // Made here, but it holds a file now.
       channels.clear();
       await ours(-401);
-      await channels[-401]!.sendDocumentMessage('a.mnm', Uint8List(4));
+      await channels[-401]!.sendDocumentMessage(
+        '${'cd' * 16}.0.mnm',
+        Uint8List(4),
+      );
       tg = ProbeSession(channels)..found = [found(-401)];
       w = await signIn(until: FirstRunStage.secondDevice);
       await w.abandon();
