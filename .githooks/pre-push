@@ -1,0 +1,16 @@
+#!/bin/sh
+# Mnemos pre-push hook: process mechanics (plan/README.md, step 6, item 5).
+# Enable once per clone:  git config core.hooksPath .githooks
+z=0000000000000000000000000000000000000000
+rules=tools/pr_rules.sh
+if [ ! -f "$rules" ]; then
+  echo "pre-push: $rules not found in this branch (merge origin/main); skipping checks." >&2
+  exit 0
+fi
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$z" ] && continue # branch deletion
+  sh "$rules" branch "${remote_ref#refs/heads/}" || exit 1
+  if [ "$remote_sha" = "$z" ]; then range="origin/main..$local_sha"; else range="$remote_sha..$local_sha"; fi
+  sh "$rules" commits "$range" || exit 1
+done
+exit 0
