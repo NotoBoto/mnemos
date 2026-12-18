@@ -36,23 +36,54 @@ void main() {
   });
 
   var nextId = 1 << 20;
-  Map<String, dynamic> keysDoc(int chat) => {
-    '@type': 'message',
-    'id': nextId += 1 << 20,
-    'chat_id': chat,
-    'date': 1,
-    'is_pinned': false,
-    'content': {
-      '@type': 'messageDocument',
-      'document': {
-        '@type': 'document',
-        'file_name': keysFileName,
-        'mime_type': 'application/octet-stream',
-        'document': {'@type': 'file', 'id': 9, 'size': 300},
+  var nextFile = 100000;
+
+  /// A `keys.bin` (CRYPTO-4.3): with `pw_unset` unless [unset] is false;
+  /// [bytes] replace it (an unreadable copy).
+  Uint8List keysBin({bool unset = true}) => KeysFile(
+    storageId: Uint8List(16)..[0] = 7,
+    currentKeyVersion: 1,
+    opsLimit: KeysFormat.minOpsLimit,
+    memLimitKiB: KeysFormat.minMemLimitKiB,
+    salt: Uint8List(16),
+    wrapPw: Uint8List(KeysFormat.wrapSize),
+    wrapRk: Uint8List(KeysFormat.wrapSize),
+    oldKeys: const [],
+    keysMac: Uint8List(KeysFormat.macSize),
+    flags: unset ? KeysFormat.flagPwUnset : 0,
+  ).encode();
+
+  Map<String, dynamic> keysDoc(
+    int chat, {
+    bool unset = true,
+    bool pinned = false,
+    Uint8List? bytes,
+  }) {
+    final file = nextFile++;
+    final b = bytes ?? keysBin(unset: unset);
+    tg.files[file] = b;
+    return {
+      '@type': 'message',
+      'id': nextId += 1 << 20,
+      'chat_id': chat,
+      'date': 1,
+      'is_pinned': pinned,
+      'content': {
+        '@type': 'messageDocument',
+        'document': {
+          '@type': 'document',
+          'file_name': keysFileName,
+          'mime_type': 'application/octet-stream',
+          'document': {'@type': 'file', 'id': file, 'size': b.length},
+        },
+        'caption': {
+          '@type': 'formattedText',
+          'text': '',
+          'entities': <Object>[],
+        },
       },
-      'caption': {'@type': 'formattedText', 'text': '', 'entities': <Object>[]},
-    },
-  };
+    };
+  }
 
   Map<String, dynamic> text(String t, int chat, {bool pinned = true}) => {
     '@type': 'message',
@@ -161,7 +192,7 @@ void main() {
     tg.chats[-2005] = FakeChat(
       title: 'storage of ours',
       supergroupId: 2005,
-      pinned: [text(storageNotice, -2005), keysDoc(-2005)],
+      pinned: [text(storageNotice, -2005), keysDoc(-2005, pinned: true)],
     );
     tg.chats[-2006] = FakeChat(
       title: 'storage, admin only',
@@ -202,6 +233,72 @@ void main() {
     await StorageFinder(client).deleteStorage(found[-2005]!);
     expect(tg.deletedChats, [-2005]);
   });
+
+  test('CRYPTO-4.3-g, requirements 4.1: «Начать заново» re-reads the '
+      'pinned keys.bin right before deleteChat — a password set meanwhile, '
+      'or a copy it cannot read (a newer format), stops it', () async {
+    final chat = FakeChat(
+      title: 'storage of ours',
+      supergroupId: 2010,
+      pinned: [text(storageNotice, -2010), keysDoc(-2010, pinned: true)],
+    );
+    tg.chats[-2010] = chat;
+    final f = (await StorageFinder(
+      client,
+    ).find()).where((f) => f.chatId == -2010).single;
+    // The first device taps «Защитить» meanwhile.
+    chat.pinned.insert(0, keysDoc(-2010, unset: false, pinned: true));
+    chat.history.insert(0, chat.pinned.first);
+    await expectLater(StorageFinder(client).deleteStorage(f), throwsStateError);
+    // A newer keys.bin format the app cannot read.
+    final newer = Uint8List.fromList(keysBin())..[9] += 1;
+    chat.pinned[0] = keysDoc(-2010, pinned: true, bytes: newer);
+    chat.history[0] = chat.pinned[0];
+    await expectLater(StorageFinder(client).deleteStorage(f), throwsStateError);
+    expect(tg.deletedChats, isEmpty);
+  });
+
+  test('CRYPTO_SPEC.md 10: keys.bin sent but not pinned (a crash between '
+      'the two) with pw_unset is deleted like a pinned one — the silent '
+      'recreation and «Начать заново» do not loop', () async {
+    tg.chats[-2011] = FakeChat(
+      title: 'storage, keys unpinned',
+      supergroupId: 2011,
+      pinned: [text(storageNotice, -2011)],
+      unpinned: [keysDoc(-2011)],
+    );
+    tg.chats[-2012] = FakeChat(
+      title: 'storage with a password, keys unpinned',
+      supergroupId: 2012,
+      pinned: [text(storageNotice, -2012)],
+      unpinned: [keysDoc(-2012, unset: false)],
+    );
+    final found = {
+      for (final f in await StorageFinder(client).find()) f.chatId: f,
+    };
+    expect(found[-2011]!.kind, StorageChannelKind.storage);
+    await expectLater(
+      StorageFinder(client).deleteStorage(found[-2012]!),
+      throwsStateError,
+    );
+    await StorageFinder(client).deleteStorage(found[-2011]!);
+    expect(tg.deletedChats, [-2011]);
+  });
+
+  test(
+    'finding В6 (review of PR 64): TDLib loading fewer chats per call '
+    'than asked still reaches the end — counted by chats, not calls',
+    () async {
+      tg.slowChatLoads = 120; // more than 5000 / 100 calls
+      tg.chats[-2013] = FakeChat(
+        title: 'storage of ours',
+        supergroupId: 2013,
+        pinned: [keysDoc(-2013, pinned: true)],
+      );
+      final found = await StorageFinder(client).find();
+      expect(found.map((f) => f.chatId), contains(-2013));
+    },
+  );
 
   test(
     'review of PR 2: keys.bin sent but not pinned (a crash, or '

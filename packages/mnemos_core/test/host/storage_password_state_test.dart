@@ -85,7 +85,6 @@ void main() {
     );
     addTearDown(s.keys.dispose);
     s.recoveryKey?.dispose();
-    await channel.sendText('a post of the user');
     expect(
       hexOf((await emptyStorageWithoutPassword(channel))!),
       hexOf(s.storageId),
@@ -107,5 +106,156 @@ void main() {
       await emptyStorageWithoutPassword(InMemoryChannelBackend(random: null)),
       isNull,
     );
+  });
+
+  Future<(InMemoryChannelBackend, OpenedStorage)> unsetStorage() async {
+    final channel = InMemoryChannelBackend(random: null);
+    final s = await createStorage(
+      crypto: crypto,
+      channel: channel,
+      prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+    );
+    addTearDown(s.keys.dispose);
+    s.recoveryKey?.dispose();
+    return (channel, s);
+  }
+
+  Uint8List keysBytes(InMemoryChannelBackend channel) =>
+      channel.documents[channel.messages
+          .firstWhere((m) => m.fileName == keysFileName)
+          .id]!;
+
+  test('CRYPTO-4.3-g a copy that cannot be read (a newer format, an unknown '
+      'flag, too large) is unknown, never unset: nothing may delete the '
+      'storage', () async {
+    final variants = <Uint8List Function(Uint8List)>[
+      // A newer keys.bin format (NeedsNewerVersionException).
+      (b) => Uint8List.fromList(b)..[9] = b[9] + 1,
+      // An unknown flag bit (flags sit right before the 32-byte keys_mac).
+      (b) => Uint8List.fromList(b)..[b.length - 33] |= 0x80,
+      // Larger than any keys.bin of this version.
+      (b) => Uint8List(maxKeysFileBytes + 1),
+    ];
+    for (final change in variants) {
+      final (channel, s) = await unsetStorage();
+      await channel.sendDocumentMessage(
+        keysFileName,
+        change(keysBytes(channel)),
+      );
+      expect(
+        await storagePasswordState(channel: channel, storageId: s.storageId),
+        StoragePasswordState.unknown,
+      );
+      expect(
+        await storagePasswordState(channel: channel),
+        StoragePasswordState.unknown,
+      );
+      expect(await emptyStorageWithoutPassword(channel), isNull);
+      // Only an unreadable copy: still unknown, not none.
+      final only = InMemoryChannelBackend(random: null);
+      await only.sendDocumentMessage(keysFileName, change(keysBytes(channel)));
+      expect(
+        await storagePasswordState(channel: only),
+        StoragePasswordState.unknown,
+      );
+    }
+  });
+
+  test('CRYPTO-4.3-g channelStorageId: the pinned copy, else the history; '
+      'null for two storages', () async {
+    final (channel, s) = await unsetStorage();
+    expect(hexOf((await channelStorageId(channel))!), hexOf(s.storageId));
+    final k = channel.messages.firstWhere((m) => m.fileName == keysFileName);
+    await channel.setPinned(k.id, pinned: false);
+    expect(hexOf((await channelStorageId(channel))!), hexOf(s.storageId));
+    final other = fastKeys().create(pw('other storage'));
+    addTearDown(other.keyRing.dispose);
+    addTearDown(other.recoveryKey.dispose);
+    await channel.sendDocumentMessage(keysFileName, other.keysFile.encode());
+    expect(await channelStorageId(channel), isNull);
+    expect(
+      await channelStorageId(InMemoryChannelBackend(random: null)),
+      isNull,
+    );
+  });
+
+  test('CRYPTO-4.3-g keysCopiesUnset: every copy readable with pw_unset, '
+      'at least one', () async {
+    final svc = fastKeys();
+    final channel = InMemoryChannelBackend(random: null);
+    final prepared = prepareStorage(crypto: crypto, keysService: svc);
+    final s = await createStorage(
+      crypto: crypto,
+      channel: channel,
+      prepared: prepared,
+    );
+    addTearDown(s.keys.dispose);
+    s.recoveryKey?.dispose();
+    Future<List<ChannelEntry>> all() => readWholeChannel(channel).toList();
+    expect(await keysCopiesUnset(channel, await all()), isTrue);
+    expect(await keysCopiesUnset(channel, const []), isFalse);
+    final next = svc.changePassword(prepared.keysFile, s.keys, pw('pass'));
+    await channel.sendDocumentMessage(keysFileName, next.encode());
+    expect(await keysCopiesUnset(channel, await all()), isFalse);
+    final (bad, _) = await unsetStorage();
+    await bad.sendDocumentMessage(
+      keysFileName,
+      Uint8List.fromList(keysBytes(bad))..[9] += 1,
+    );
+    expect(
+      await keysCopiesUnset(bad, await readWholeChannel(bad).toList()),
+      isFalse,
+    );
+  });
+
+  test(
+    'CRYPTO_SPEC.md 10: a post of the user makes the channel not empty',
+    () async {
+      final (channel, _) = await unsetStorage();
+      await channel.sendText('a post of the user');
+      expect(await emptyStorageWithoutPassword(channel), isNull);
+    },
+  );
+
+  test('ПР-14 resumeCreatedStorage: keys.bin sent, the pin failed — it is '
+      'pinned and the storage returned; not sent — null', () async {
+    final channel = InMemoryChannelBackend(random: null);
+    final draft = prepareStorage(crypto: crypto, keysService: fastKeys());
+    addTearDown(draft.keyRing.dispose);
+    addTearDown(draft.recoveryKey.dispose);
+    expect(
+      await resumeCreatedStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: draft,
+      ),
+      isNull,
+    );
+    channel.injectFailure(const NetworkError('offline'), op: 'pin');
+    await expectLater(
+      createStorage(crypto: crypto, channel: channel, prepared: draft),
+      throwsA(isA<NetworkError>()),
+    );
+    // The notice pin failed: nothing sent yet.
+    expect(
+      await resumeCreatedStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: draft,
+      ),
+      isNull,
+    );
+    final sent = await channel.sendDocumentMessage(
+      keysFileName,
+      draft.keysFile.encode(),
+    );
+    final s = (await resumeCreatedStorage(
+      crypto: crypto,
+      channel: channel,
+      prepared: draft,
+    ))!;
+    expect(hexOf(s.storageId), hexOf(draft.keysFile.storageId));
+    expect(s.passwordUnset, isTrue);
+    expect(await channel.pinnedMessages(), contains(sent.id));
   });
 }

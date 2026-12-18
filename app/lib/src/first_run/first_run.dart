@@ -485,6 +485,8 @@ final class FirstRun extends ChangeNotifier {
       final found = await session.findChannels();
       if (gone()) return _Route.none;
       channels = found;
+      await _resumeCreated(session);
+      if (gone()) return _Route.none;
       final recreate = await _classify(session);
       if (gone()) return _Route.none;
       // Ours, empty, without its MK: recreated silently (CRYPTO_SPEC.md 10).
@@ -512,6 +514,42 @@ final class FirstRun extends ChangeNotifier {
     }
   }
 
+  /// ПР-14: a `keys.bin` of this run's draft was sent into the channel it
+  /// made, but the pin or the answer failed: the storage is published (its
+  /// MK is here), finished as such, never shown as another device's.
+  Future<void> _resumeCreated(TelegramSession session) async {
+    final chat = _createdChat;
+    final draft = _draft;
+    if (_published != null || chat == null || draft == null) return;
+    final ChannelBackend backend;
+    try {
+      backend = await session.channel(chat);
+    } on ChannelNotFound {
+      // Deleted in Telegram meanwhile: a new one is made when needed.
+      _createdChat = null;
+      return;
+    }
+    final s = await resumeCreatedStorage(
+      crypto: crypto,
+      channel: backend,
+      prepared: draft,
+    );
+    if (s != null) _published = (s, chat);
+  }
+
+  /// What the `keys.bin` copies of [chatId] say, only those of its storage
+  /// counted (CRYPTO-4.3-g).
+  Future<StoragePasswordState> _passwordState(
+    TelegramSession session,
+    int chatId,
+  ) async {
+    final backend = await session.channel(chatId);
+    return storagePasswordState(
+      channel: backend,
+      storageId: await channelStorageId(backend),
+    );
+  }
+
   /// Fills [passwordStates]; returns the storages to recreate silently.
   Future<List<FoundChannel>> _classify(TelegramSession session) async {
     passwordStates.clear();
@@ -519,14 +557,17 @@ final class FirstRun extends ChangeNotifier {
     final recreate = <FoundChannel>[];
     for (final c in _channels) {
       if (c.kind != StorageChannelKind.storage) continue;
-      final backend = await session.channel(c.chatId);
-      final state = await storagePasswordState(channel: backend);
+      final state = await _passwordState(session, c.chatId);
       passwordStates[c.chatId] = state;
+      // Only «unset» may be recreated; «unknown» (a copy it cannot read,
+      // perhaps a newer format with a password) never (CRYPTO-4.3-g).
       if (state != StoragePasswordState.unset || !c.isOwner) continue;
       // The channel this run made: its MK is on the device, it is finished
       // ([_published]), never recreated (CRYPTO_SPEC.md 10).
       if (c.chatId == _createdChat) continue;
-      final id = await emptyStorageWithoutPassword(backend);
+      final id = await emptyStorageWithoutPassword(
+        await session.channel(c.chatId),
+      );
       if (id != null && made.contains(hexOf(id))) recreate.add(c);
     }
     _choose();
@@ -706,14 +747,14 @@ final class FirstRun extends ChangeNotifier {
   Future<void> checkAgain() async {
     final t = target;
     if (t == null || busy) return;
-    final state = await _run(() async {
-      final backend = await _session!.channel(t.chatId);
-      return storagePasswordState(channel: backend);
-    });
+    final state = await _run(() => _passwordState(_session!, t.chatId));
     if (state == null) return;
     passwordStates[t.chatId] = state;
     _choose();
-    if (state == StoragePasswordState.set) {
+    // A copy it cannot read may hold the password: its screen, as for one
+    // with a password (CRYPTO-4.3-g).
+    if (state == StoragePasswordState.set ||
+        state == StoragePasswordState.unknown) {
       _unlockAll([t]);
     } else {
       problem = FirstRunProblem.stillNoPassword;
@@ -738,10 +779,20 @@ final class FirstRun extends ChangeNotifier {
     if (t == null || busy || stage != FirstRunStage.startOver) return;
     final route = await _run(() async {
       final session = _session!;
-      final backend = await session.channel(t.chatId);
-      final state = await storagePasswordState(channel: backend);
+      final state = await _passwordState(session, t.chatId);
       passwordStates[t.chatId] = state;
-      if (state == StoragePasswordState.set) return _Route.unlock;
+      // Deleted ONLY when every copy has pw_unset (CRYPTO-4.3-g,
+      // requirements 4.1). A copy it cannot read (a newer format) may hold
+      // the password: its screen, as for «set». No copy at all: nothing is
+      // deleted.
+      if (state == StoragePasswordState.set ||
+          state == StoragePasswordState.unknown) {
+        return _Route.unlock;
+      }
+      if (state != StoragePasswordState.unset) {
+        problem = FirstRunProblem.notDeleted;
+        return _Route.none;
+      }
       if (t.isOwner) {
         try {
           await session.deleteStorage(t);
@@ -752,6 +803,8 @@ final class FirstRun extends ChangeNotifier {
       } else {
         keptChannel = t;
       }
+      // The channel this run made is gone (or kept): never reused.
+      if (_createdChat == t.chatId) _createdChat = null;
       _channels = [
         for (final o in _channels)
           if (o.chatId != t.chatId) o,
@@ -830,6 +883,21 @@ final class FirstRun extends ChangeNotifier {
         chatId = t.chatId;
       }
       final backend = await session.channel(chatId);
+      // ПР-14: keys.bin was sent there by an earlier try (the pin or the
+      // answer failed): finished, not sent twice.
+      final resumed = chatId == _createdChat
+          ? await resumeCreatedStorage(
+              crypto: crypto,
+              channel: backend,
+              prepared: draft,
+            )
+          : null;
+      if (resumed != null) {
+        _published = (resumed, chatId);
+        await _markPublished(id, resumed, chatId, session);
+        _published = null;
+        return (resumed, chatId);
+      }
       // The only copy of MK, before anything names it in the channel; a
       // failure here publishes nothing.
       await keys.saveMasters(id, draft.keyRing, strict: false);

@@ -41,12 +41,24 @@ final class StorageSearchIncomplete implements Exception {
 /// Finds the channels of the account (main list and archive) where it is
 /// the owner or an administrator, and what each of them holds.
 final class StorageFinder {
-  StorageFinder(this.client, {this.maxChats = 5000});
+  StorageFinder(
+    this.client, {
+    this.maxChats = 5000,
+    this.maxLoadCalls = 1000,
+    this.maxLoadTime = const Duration(minutes: 3),
+  });
 
   final TdClient client;
 
   /// The search stops after this many chats of each list.
   final int maxChats;
+
+  /// `loadChats` calls per list at most: TDLib may load fewer chats than
+  /// asked (even none) per call, so the calls are not the measure; this
+  /// and [maxLoadTime] only keep a list that never ends from running
+  /// forever.
+  final int maxLoadCalls;
+  final Duration maxLoadTime;
 
   Future<TdObject> _call(TdObject r) async {
     try {
@@ -56,30 +68,40 @@ final class StorageFinder {
     }
   }
 
+  Future<List<int>> _known(TdObject list) async {
+    final chats = await _call({
+      '@type': 'getChats',
+      'chat_list': list,
+      'limit': maxChats + 1,
+    });
+    return (chats['chat_ids'] as List).cast<int>();
+  }
+
   /// The chat ids of [list] (`chatListMain` or `chatListArchive`): chats
-  /// are loaded until TDLib says there are no more (404); past [maxChats]
-  /// the search is [StorageSearchIncomplete].
+  /// are loaded until TDLib says there are no more (404). More than
+  /// [maxChats] chats loaded, or [maxLoadCalls] calls or [maxLoadTime]
+  /// spent first: [StorageSearchIncomplete].
   Future<List<int>> _chatIds(String list) async {
     final l = {'@type': list};
-    var all = false;
-    for (var loaded = 0; loaded < maxChats; loaded += 100) {
+    final time = Stopwatch()..start();
+    for (var calls = 0; ; calls++) {
+      if (calls >= maxLoadCalls || time.elapsed > maxLoadTime) {
+        throw const StorageSearchIncomplete();
+      }
       try {
         await client.send({'@type': 'loadChats', 'chat_list': l, 'limit': 100});
       } on TdError catch (e) {
-        if (e.code == 404) {
-          all = true; // all chats are known
-          break;
-        }
+        if (e.code == 404) break; // all chats are known
         throw channelErrorOf(e);
       }
+      // Counted by the chats actually loaded, not by the calls.
+      if ((await _known(l)).length > maxChats) {
+        throw const StorageSearchIncomplete();
+      }
     }
-    if (!all) throw const StorageSearchIncomplete();
-    final chats = await _call({
-      '@type': 'getChats',
-      'chat_list': l,
-      'limit': maxChats,
-    });
-    return (chats['chat_ids'] as List).cast<int>();
+    final ids = await _known(l);
+    if (ids.length > maxChats) throw const StorageSearchIncomplete();
+    return ids;
   }
 
   /// Every channel the account owns or administers, storages first.
@@ -214,9 +236,13 @@ final class StorageFinder {
 
   /// «Начать заново» (requirements 4.1): deletes a storage channel of this
   /// account whose storage nobody can open. The caller has re-read every
-  /// `keys.bin` copy just before (no password anywhere); here the account
-  /// is checked to own the channel and a `keys.bin` to be pinned in it
-  /// (INVARIANTS.md #38: only a channel of Mnemos). Throws [StateError]
+  /// `keys.bin` copy just before (no password anywhere); here, right before
+  /// `deleteChat`, the account is checked to own the channel, the channel
+  /// to be a storage as [find] tells it (INVARIANTS.md #38: only a channel
+  /// of Mnemos) — a pinned `keys.bin`, or the pinned notice with `keys.bin`
+  /// sent but not pinned (a crash between the two) — and every such
+  /// `keys.bin` to be readable with `pw_unset` (CRYPTO-4.3-g: a password
+  /// set meanwhile on the first device stops it). Throws [StateError]
   /// otherwise: the channel stays.
   Future<void> deleteStorage(FoundChannel channel) async {
     if (channel.kind != StorageChannelKind.storage) {
@@ -235,10 +261,61 @@ final class StorageFinder {
     if ((sg['status'] as TdObject?)?['@type'] != 'chatMemberStatusCreator') {
       throw StateError('the account does not own the channel');
     }
-    if (await _kind(id) != StorageChannelKind.storage) {
-      throw StateError('no keys.bin of Mnemos pinned');
+    final b = TdlibChannelBackend(
+      client,
+      chatId: id,
+      tempDir: Directory.systemTemp,
+      ownsClient: false,
+    );
+    try {
+      final pinned = await _pinned(id);
+      var copies = [
+        for (final e in pinned)
+          if (e.fileName == keysFileName) e,
+      ];
+      if (copies.isEmpty) {
+        if (storageKindOf(pinned) != StorageChannelKind.unfinished) {
+          throw StateError('no keys.bin of Mnemos pinned');
+        }
+        copies = [
+          for (final e in await readWholeChannel(b).toList())
+            if (e.fileName == keysFileName) e,
+        ];
+        if (copies.isEmpty) throw StateError('no keys.bin of Mnemos');
+      }
+      if (!await keysCopiesUnset(b, copies)) {
+        throw StateError('a keys.bin copy has a password or cannot be read');
+      }
+    } finally {
+      await b.close();
     }
     await _call({'@type': 'deleteChat', 'chat_id': id});
+  }
+
+  /// Every pinned message of [chatId] (at most [maxPinned]).
+  Future<List<ChannelEntry>> _pinned(int chatId) async {
+    final seen = <ChannelEntry>[];
+    var from = 0;
+    while (seen.length < maxPinned) {
+      final r = await _call({
+        '@type': 'searchChatMessages',
+        'chat_id': chatId,
+        'query': '',
+        'from_message_id': from,
+        'offset': 0,
+        'limit': 20,
+        'filter': {'@type': 'searchMessagesFilterPinned'},
+      });
+      final page = [
+        for (final m in (r['messages'] as List).cast<TdObject>())
+          TdlibChannelBackend.entryOf(m),
+      ];
+      seen.addAll(page);
+      final next = (r['next_from_message_id'] ?? 0) as int;
+      if (page.isEmpty || next == 0 || next == from) break;
+      from = next;
+    }
+    return seen;
   }
 }
 

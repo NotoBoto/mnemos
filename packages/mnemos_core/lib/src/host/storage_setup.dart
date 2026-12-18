@@ -160,6 +160,33 @@ Future<OpenedStorage> createStorage({
   );
 }
 
+/// ПР-14: [createStorage] of [prepared] into [channel] failed after
+/// `keys.bin` was sent (the pin failed, or the answer was lost). The copy
+/// whose bytes are exactly the prepared file is pinned if it is not, and
+/// the storage is returned as [createStorage] would have (its MK is on
+/// this device already, CRYPTO_SPEC.md 10). Null: it was not sent.
+Future<OpenedStorage?> resumeCreatedStorage({
+  required CryptoPrimitives crypto,
+  required ChannelBackend channel,
+  required NewStorage prepared,
+}) async {
+  final bytes = prepared.keysFile.encode();
+  await for (final e in readWholeChannel(channel)) {
+    if (e.fileName != keysFileName) continue;
+    if (await channel.documentSize(e.id) != bytes.length) continue;
+    if (!bytesEqual(await channel.downloadDocument(e.id), bytes)) continue;
+    if (!e.pinned) await channel.setPinned(e.id, pinned: true);
+    return OpenedStorage(
+      prepared.keysFile.storageId,
+      prepared.keyRing,
+      keysFileHash(crypto, bytes),
+      recoveryKey: prepared.recoveryKey,
+      flags: prepared.keysFile.flags,
+    );
+  }
+  return null;
+}
+
 /// Largest `keys.bin` worth downloading: the header, flags and MAC
 /// (234 bytes) plus 1000 `old_keys` entries of 76 bytes (CRYPTO-4.3-b,
 /// CRYPTO-4.3-f, CRYPTO-4.3-g).
@@ -171,33 +198,48 @@ enum StoragePasswordState {
   /// At least one copy has `pw_unset` cleared: ask for the password.
   set,
 
-  /// Every readable copy of this storage has `pw_unset`: no password
-  /// exists yet, only the first device opens the storage.
+  /// Every copy of this storage has `pw_unset`: no password exists yet,
+  /// only the first device opens the storage. The only state in which
+  /// «Начать заново» or a silent recreation may delete the channel.
   unset,
 
-  /// No readable `keys.bin` in the channel.
+  /// No `keys.bin` copy in the channel at all.
   none,
+
+  /// No copy has `pw_unset` cleared, but a copy could not be read (too
+  /// large, malformed, a newer format, an unknown flag): it may hold a
+  /// password, so it counts as one — never deleted (CRYPTO-4.3-g: the
+  /// second-device screen only when EVERY candidate has `pw_unset`).
+  unknown,
 }
 
 /// CRYPTO-4.3-g: reads every `keys.bin` copy (pinned and in the history) of
 /// [storageId] (or of any storage, when null) WITHOUT opening it and says
 /// whether a password exists. A planted copy with `pw_unset` cannot hide
 /// the password field: one copy without the flag is enough for
-/// [StoragePasswordState.set]. "Start over" calls this again right before
-/// it deletes the channel (MNEMOS_REQUIREMENTS.md 4.1).
+/// [StoragePasswordState.set]; one copy that cannot be read (its
+/// `storage_id` is unknown too) makes it [StoragePasswordState.unknown].
+/// "Start over" calls this again right before it deletes the channel
+/// (MNEMOS_REQUIREMENTS.md 4.1) and deletes only on
+/// [StoragePasswordState.unset].
 Future<StoragePasswordState> storagePasswordState({
   required ChannelBackend channel,
   Uint8List? storageId,
 }) async {
   var unset = false;
+  var unknown = false;
   final seen = <int>{};
   Future<bool> look(ChannelEntry e) async {
     if (e.fileName != keysFileName || !seen.add(e.id)) return false;
-    if (await channel.documentSize(e.id) > maxKeysFileBytes) return false;
+    if (await channel.documentSize(e.id) > maxKeysFileBytes) {
+      unknown = true;
+      return false;
+    }
     final KeysFile file;
     try {
       file = KeysFile.parse(await channel.downloadDocument(e.id));
     } on MnemosCryptoException {
+      unknown = true;
       return false;
     }
     if (storageId != null && !bytesEqual(file.storageId, storageId)) {
@@ -220,19 +262,88 @@ Future<StoragePasswordState> storagePasswordState({
   await for (final e in readWholeChannel(channel)) {
     if (await look(e)) return StoragePasswordState.set;
   }
+  if (unknown) return StoragePasswordState.unknown;
   return unset ? StoragePasswordState.unset : StoragePasswordState.none;
 }
 
+/// The `storage_id` of the storage in [channel] for
+/// [storagePasswordState] (CRYPTO-4.3-g: only candidates of this storage
+/// count): the one of the readable pinned `keys.bin` copies; when none is
+/// pinned (sent, not pinned yet), the one of the copies in the history.
+/// Null when there is none or the copies name more than one storage: then
+/// every copy counts, whatever its storage.
+Future<Uint8List?> channelStorageId(ChannelBackend channel) async {
+  Uint8List? id;
+  var many = false;
+  Future<void> look(ChannelEntry e) async {
+    if (e.fileName != keysFileName) return;
+    if (await channel.documentSize(e.id) > maxKeysFileBytes) return;
+    final KeysFile file;
+    try {
+      file = KeysFile.parse(await channel.downloadDocument(e.id));
+    } on MnemosCryptoException {
+      return;
+    }
+    if (id == null) {
+      id = file.storageId;
+    } else if (!bytesEqual(id!, file.storageId)) {
+      many = true;
+    }
+  }
+
+  final pinned = await channel.pinnedMessages();
+  for (var i = 0; i < pinned.length; i += StorageChannel.batch) {
+    final end = i + StorageChannel.batch < pinned.length
+        ? i + StorageChannel.batch
+        : pinned.length;
+    for (final e in await channel.getMessages(pinned.sublist(i, end))) {
+      if (e != null) await look(e);
+    }
+  }
+  if (id == null) {
+    await for (final e in readWholeChannel(channel)) {
+      await look(e);
+    }
+  }
+  return many ? null : id;
+}
+
+/// Every `keys.bin` among [copies] is readable and has `pw_unset`, and
+/// there is at least one. The last check of «Начать заново» right before
+/// the channel is deleted (CRYPTO-4.3-g, MNEMOS_REQUIREMENTS.md 4.1).
+Future<bool> keysCopiesUnset(
+  ChannelBackend channel,
+  Iterable<ChannelEntry> copies,
+) async {
+  var any = false;
+  for (final e in copies) {
+    if (e.fileName != keysFileName) continue;
+    if (await channel.documentSize(e.id) > maxKeysFileBytes) return false;
+    try {
+      final file = KeysFile.parse(await channel.downloadDocument(e.id));
+      if (!file.passwordUnset) return false;
+    } on MnemosCryptoException {
+      return false;
+    }
+    any = true;
+  }
+  return any;
+}
+
 /// CRYPTO_SPEC.md 10: the `storage_id` of a storage without a password
-/// that holds nothing to lose — only the notice and `keys.bin` copies of
-/// one storage, every one with `pw_unset`. Null otherwise (a file, a
-/// journal record, a copy with a password, two storages, an unreadable
-/// copy). The first run of the device that made it recreates it silently
-/// when its MK is gone (the app was killed before the profile was written).
+/// that holds nothing to lose — only the notice, `keys.bin` copies of one
+/// storage, every one with `pw_unset`, and Telegram service messages (the
+/// rule of `StorageFinder.deleteUnfinished`). Null otherwise (a file, a
+/// journal record, a post or file of the user, a copy with a password, two
+/// storages, an unreadable copy). The first run of the device that made it
+/// recreates it silently when its MK is gone (the app was killed before
+/// the profile was written).
 Future<Uint8List?> emptyStorageWithoutPassword(ChannelBackend channel) async {
   Uint8List? id;
   await for (final e in readWholeChannel(channel)) {
-    if (!isMnemosMessage(e) || e.text == storageNotice) continue;
+    if (e.text == storageNotice) continue;
+    // A service message: no text, no file, no caption.
+    if (e.text == null && e.fileName == null && e.caption == null) continue;
     if (e.fileName != keysFileName) return null;
     if (await channel.documentSize(e.id) > maxKeysFileBytes) return null;
     final KeysFile file;

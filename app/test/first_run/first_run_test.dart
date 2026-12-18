@@ -93,6 +93,24 @@ class ProbeChannel extends InMemoryChannelBackend {
   /// The next upload fails so (the app killed while it ran).
   Object? failDocument;
 
+  /// ПР-14: the next `keys.bin` is sent, then this is thrown instead of
+  /// the answer (the answer was lost).
+  Object? failAfterKeys;
+
+  /// ПР-14: pinning the next `keys.bin` sent fails so.
+  Object? failKeysPin;
+  int? _keysToFail;
+
+  @override
+  Future<void> setPinned(int msgId, {required bool pinned}) async {
+    final f = failKeysPin;
+    if (f != null && msgId == _keysToFail) {
+      failKeysPin = null;
+      throw f;
+    }
+    return super.setPinned(msgId, pinned: pinned);
+  }
+
   @override
   Future<SentMessage> sendDocumentMessage(
     String fileName,
@@ -104,7 +122,18 @@ class ProbeChannel extends InMemoryChannelBackend {
     final f = failDocument;
     failDocument = null;
     if (f != null) throw f;
-    return super.sendDocumentMessage(fileName, bytes, caption: caption);
+    final sent = await super.sendDocumentMessage(
+      fileName,
+      bytes,
+      caption: caption,
+    );
+    if (fileName == keysFileName) {
+      _keysToFail = sent.id;
+      final lost = failAfterKeys;
+      failAfterKeys = null;
+      if (lost != null) throw lost;
+    }
+    return sent;
   }
 }
 
@@ -696,6 +725,186 @@ void main() {
       expect(tg.deletedStorages, isEmpty);
       expect(finished, isEmpty);
       await w.abandon();
+    });
+  });
+
+  // ------------------------------------------------------------------
+  group('review of PR 64', () {
+    /// A copy of [first]'s `keys.bin` in a newer format (this version
+    /// cannot read it), pinned in [id]: the first device on a newer app
+    /// set a password.
+    Future<void> newerCopy(int id, NewStorage first) async {
+      final ch = channels[id]!;
+      final b = Uint8List.fromList(first.keysFile.encode())..[9] += 1;
+      final m = await ch.sendDocumentMessage(keysFileName, b);
+      await ch.setPinned(m.id, pinned: true);
+    }
+
+    test('CRYPTO-4.3-g, requirements 4.1: a keys.bin copy it cannot read (a '
+        'newer format) — «Начать заново» deletes nothing and opens the '
+        'password screen; a search shows the password, not the '
+        'second-device screen', () async {
+      final first = await withoutPassword(-400);
+      tg.found = [found(-400)];
+      final w = await signIn(until: FirstRunStage.secondDevice);
+      w
+        ..firstDeviceGone()
+        ..toStartOver();
+      await newerCopy(-400, first);
+      await w.startOver();
+      expect(tg.deletedStorages, isEmpty);
+      expect(tg.created, 0);
+      expect(w.passwordStates[-400], StoragePasswordState.unknown);
+      expect((w.stage, w.target!.chatId), (FirstRunStage.unlock, -400));
+      await w.abandon();
+      // A new search: the password screen at once.
+      tg = ProbeSession(channels)..found = [found(-400)];
+      final w2 = await signIn(until: FirstRunStage.unlock);
+      expect(w2.passwordUnset(w2.target!), isFalse);
+      // «Проверить снова» sends there too.
+      expect(tg.deletedStorages, isEmpty);
+      await w2.abandon();
+    });
+
+    test('CRYPTO-4.3-g: an unreadable copy in a channel of ours is never '
+        'recreated silently', () async {
+      final d = await withoutPassword(-400);
+      createdStorages().writeAsStringSync('${hexOf(d.keysFile.storageId)}\n');
+      await newerCopy(-400, d);
+      tg.found = [found(-400)];
+      final w = await signIn(until: FirstRunStage.unlock);
+      expect(tg.deletedStorages, isEmpty);
+      expect(tg.created, 0);
+      await w.abandon();
+    });
+
+    test('CRYPTO-4.3-g: «Начать заново» with no keys.bin left deletes '
+        'nothing', () async {
+      await withoutPassword(-400);
+      tg.found = [found(-400)];
+      final w = await signIn(until: FirstRunStage.secondDevice);
+      w
+        ..firstDeviceGone()
+        ..toStartOver();
+      final ch = channels[-400]!;
+      await ch.deleteMessages([
+        for (final m in ch.messages)
+          if (m.fileName == keysFileName) m.id,
+      ]);
+      await w.startOver();
+      expect(w.problem, FirstRunProblem.notDeleted);
+      expect(tg.deletedStorages, isEmpty);
+      expect(tg.created, 0);
+      await w.abandon();
+    });
+
+    test('CRYPTO-4.3-g: only copies of this storage count — a copy of '
+        'another storage with a password does not hide the second-device '
+        'screen', () async {
+      await withoutPassword(-400);
+      final other = prepareStorage(
+        crypto: crypto,
+        password: pw('password of B!'),
+        keysService: fastKeys(),
+      );
+      addTearDown(other.keyRing.dispose);
+      addTearDown(other.recoveryKey.dispose);
+      await channels[-400]!.sendDocumentMessage(
+        keysFileName,
+        other.keysFile.encode(),
+      );
+      tg.found = [found(-400)];
+      final w = await signIn(until: FirstRunStage.secondDevice);
+      expect(w.passwordStates[-400], StoragePasswordState.unset);
+      await w.abandon();
+    });
+
+    test('CRYPTO_SPEC.md 10: a post of the user in a channel of ours: never '
+        'recreated silently', () async {
+      final d = await withoutPassword(-400);
+      createdStorages().writeAsStringSync('${hexOf(d.keysFile.storageId)}\n');
+      await channels[-400]!.sendText('my notes');
+      tg.found = [found(-400)];
+      final w = await signIn(until: FirstRunStage.secondDevice);
+      expect(tg.deletedStorages, isEmpty);
+      expect(tg.created, 0);
+      await w.abandon();
+    });
+
+    for (final (what, channel) in [
+      (
+        'the answer to keys.bin was lost',
+        (int id) =>
+            ProbeChannel(chatId: id)
+              ..failAfterKeys = const NetworkError('offline'),
+      ),
+      (
+        'pinning keys.bin failed',
+        (int id) =>
+            ProbeChannel(chatId: id)
+              ..failKeysPin = const NetworkError('offline'),
+      ),
+    ]) {
+      test('ПР-14: $what — «Повторить» finishes the storage it sent (its MK '
+          'is here): no second-device screen, no «канал не пуст», one '
+          'keys.bin, pinned', () async {
+        tg.made = channel;
+        final w = await signIn(until: FirstRunStage.searchFailed);
+        expect(w.problem, FirstRunProblem.network);
+        final ch = channels[-200]!;
+        expect(keysFiles(ch), hasLength(1));
+        // The search now finds the channel as a storage without a password.
+        tg.found = [found(-200)];
+        await w.findStorages();
+        await pumpUntil(() => w.stage == FirstRunStage.done);
+        expect(tg.created, 1);
+        expect(tg.deletedStorages, isEmpty);
+        final file = keysFiles(ch).single;
+        expect(finished.single.$1.storageId, file.storageId);
+        expect(finished.single.$2, isTrue);
+        final k = ch.messages.firstWhere((m) => m.fileName == keysFileName);
+        expect(await ch.pinnedMessages(), contains(k.id));
+      });
+    }
+
+    test('ПР-14: «Создать новое хранилище» after keys.bin was sent finishes '
+        'that storage too', () async {
+      tg.made = (id) =>
+          ProbeChannel(chatId: id)..failKeysPin = const NetworkError('offline');
+      final w = await signIn(until: FirstRunStage.searchFailed);
+      await w.createNew();
+      await pumpUntil(() => w.stage == FirstRunStage.done);
+      expect(keysFiles(channels[-200]!), hasLength(1));
+      expect(tg.created, 1);
+    });
+
+    test('«Начать заново» of the channel this run made: it is not reused '
+        'after its deletion', () async {
+      // The run made -200 but could not store the MK: nothing published.
+      vault.failMasters = true;
+      final w = await signIn(until: FirstRunStage.searchFailed);
+      expect(w.leavesChannel, isTrue);
+      vault.failMasters = false;
+      // Meanwhile -200 holds a storage without a password of another
+      // device.
+      final other = prepareStorage(crypto: crypto, keysService: fastKeys());
+      await createStorage(
+        crypto: crypto,
+        channel: channels[-200]!,
+        prepared: other,
+        reuseNotice: true,
+      );
+      tg.found = [found(-200)];
+      await w.findStorages();
+      expect(w.stage, FirstRunStage.secondDevice);
+      w
+        ..firstDeviceGone()
+        ..toStartOver();
+      await w.startOver();
+      expect(tg.deletedStorages, [-200]);
+      await pumpUntil(() => w.stage == FirstRunStage.done);
+      expect(finished.single.$1.chatId, -201);
+      expect(tg.created, 2);
     });
   });
 

@@ -116,6 +116,10 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
 
   /// `loadChats` never answers 404: the chat lists never end.
   bool endlessChats = false;
+
+  /// `loadChats` answers `ok` (loading little or nothing) this many times
+  /// before its 404: TDLib loads fewer chats than asked per call.
+  int slowChatLoads = 0;
   var accountTtl = 180;
 
   /// `setAccountTtl` above this is refused (a server with a lower limit).
@@ -426,6 +430,12 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
           'messages': page,
           'next_from_message_id': page.length < 2 ? 0 : page.last['id'],
         };
+      case 'getMessage' when chats.containsKey(r['chat_id']):
+        final m = chats[r['chat_id']]!.history
+            .where((m) => m['id'] == r['message_id'])
+            .firstOrNull;
+        if (m == null) throw _Err(404, 'Message not found');
+        return m;
       case 'getChat' when chats.containsKey(r['chat_id']):
         final c = chats[r['chat_id']]!;
         return {
@@ -461,6 +471,10 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
       case 'loadChats':
         // [endlessChats]: the lists never end (a search cut short).
         if (endlessChats) return {'@type': 'ok'};
+        if (slowChatLoads > 0) {
+          slowChatLoads--;
+          return {'@type': 'ok'};
+        }
         throw _Err(404, 'Not Found');
       case 'getChats':
         final list = (r['chat_list'] as Map)['@type'];
