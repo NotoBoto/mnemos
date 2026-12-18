@@ -2760,7 +2760,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String frStartOverText(String title) {
-    return 'The channel «$title» and all files in it will be deleted. If the first device does exist after all — say, the PC is off — the files will be lost. This cannot be undone.';
+    return 'The channel «$title» and all files in it will be deleted. If the first device does exist after all — say, the PC is off — the files will be lost. This cannot be undone.';
   }
 
   @override
@@ -2781,11 +2781,11 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get frNoPasswordMark =>
-      'No password yet — opens only on the first device';
+      'No password yet — opens only on the first device';
 
   @override
   String get frNotDeleted =>
-      'The channel could not be deleted. Nothing changed — try again.';
+      'The channel could not be deleted. Nothing changed — try again.';
 
   @override
   String get frWriteFailed =>
@@ -2804,7 +2804,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get pwUnsetDetails =>
-      'The key to the files is only on this device now. Remove the app, reset or lose the phone, reinstall the system — and nothing opens the files. Set a password and the files will not be lost.';
+      'The key to the files is only on this device now. Remove the app, reset or lose the phone, reinstall the system — and nothing opens the files. Set a password and the files will not be lost.';
 
   @override
   String get protectAction => 'Protect';
@@ -2832,11 +2832,11 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get protectDone =>
-      'The password is set. Now save the recovery key — in case you forget the password.';
+      'The password is set. Now save the recovery key — in case you forget the password.';
 
   @override
   String get protectFirstText =>
-      'Protect the storage first: set a password. Without it this is not available — the key to the files is only on this device.';
+      'Protect the storage first: set a password. Without it this is not available — the key to the files is only on this device.';
 
   @override
   String pwMoreChars(int count) {
@@ -2848,7 +2848,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get photosQuestionText =>
-      'Photos and videos of this phone will be saved to the storage — on Wi-Fi and while charging. Folders and network can be changed in the settings.';
+      'Photos and videos of this phone will be saved to the storage — on Wi-Fi and while charging. Folders and network can be changed in the settings.';
 
   @override
   String get photosEnable => 'Turn on';
@@ -2858,6 +2858,6 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String keyMissingNoPassword(String name) {
-    return 'The key of the storage «$name» cannot be read on this device. If the storage has a password, remove the profile and connect the storage again with it. If it had no password, nothing can open its files — you can start over with a new storage.';
+    return 'The key of the storage «$name» cannot be read on this device. If the storage has a password, remove the profile and connect the storage again with it. If it had no password, nothing can open its files — you can start over with a new storage.';
   }
 }

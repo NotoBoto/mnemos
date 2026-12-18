@@ -4826,13 +4826,13 @@ abstract class MnemosL10n {
   /// No description provided for @dVerifyRecoveryKey.
   ///
   /// In ru, this message translates to:
-  /// **'Ввести 24 слова и убедиться, что ключ подходит'**
+  /// **'Ввести 24 слова и убедиться, что ключ подходит'**
   String get dVerifyRecoveryKey;
 
   /// No description provided for @secVerifyText.
   ///
   /// In ru, this message translates to:
-  /// **'Введите все 24 слова ключа восстановления — через пробел или вставкой. Ключ сверяется с файлом ключей хранилища и нигде не сохраняется.'**
+  /// **'Введите все 24 слова ключа восстановления — через пробел или вставкой. Ключ сверяется с файлом ключей хранилища и нигде не сохраняется.'**
   String get secVerifyText;
 
   /// No description provided for @secVerifyCheck.
@@ -4868,13 +4868,13 @@ abstract class MnemosL10n {
   /// No description provided for @frSearchFailedTitle.
   ///
   /// In ru, this message translates to:
-  /// **'Не удалось проверить, есть ли у аккаунта хранилище'**
+  /// **'Не удалось проверить, есть ли у аккаунта хранилище'**
   String get frSearchFailedTitle;
 
   /// No description provided for @frSearchFailedText.
   ///
   /// In ru, this message translates to:
-  /// **'Пока это не ясно, новое хранилище не создаётся: иначе у аккаунта появилось бы второе. Проверьте связь и повторите.'**
+  /// **'Пока это не ясно, новое хранилище не создаётся: иначе у аккаунта появилось бы второе. Проверьте связь и повторите.'**
   String get frSearchFailedText;
 
   /// No description provided for @frCreateFailedTitle.
@@ -4886,7 +4886,7 @@ abstract class MnemosL10n {
   /// No description provided for @frCreateFailedText.
   ///
   /// In ru, this message translates to:
-  /// **'Проверьте связь и повторите: уже начатое хранилище будет достроено.'**
+  /// **'Проверьте связь и повторите: уже начатое хранилище будет достроено.'**
   String get frCreateFailedText;
 
   /// No description provided for @frOtherAccountLogin.
@@ -4898,13 +4898,13 @@ abstract class MnemosL10n {
   /// No description provided for @frSecondDeviceTitle.
   ///
   /// In ru, this message translates to:
-  /// **'Откройте Mnemos на первом устройстве и нажмите «Защитить»'**
+  /// **'Откройте Mnemos на первом устройстве и нажмите «Защитить»'**
   String get frSecondDeviceTitle;
 
   /// No description provided for @frSecondDeviceText.
   ///
   /// In ru, this message translates to:
-  /// **'У хранилища «{title}» ещё нет пароля: ключ к нему есть только на устройстве, где его создали. Задайте там пароль — и здесь можно будет войти с ним.'**
+  /// **'У хранилища «{title}» ещё нет пароля: ключ к нему есть только на устройстве, где его создали. Задайте там пароль — и здесь можно будет войти с ним.'**
   String frSecondDeviceText(String title);
 
   /// No description provided for @frCheckAgain.
@@ -4916,7 +4916,7 @@ abstract class MnemosL10n {
   /// No description provided for @frStillNoPassword.
   ///
   /// In ru, this message translates to:
-  /// **'Пароль ещё не задан. Нажмите «Защитить» на первом устройстве и проверьте снова.'**
+  /// **'Пароль ещё не задан. Нажмите «Защитить» на первом устройстве и проверьте снова.'**
   String get frStillNoPassword;
 
   /// No description provided for @frFirstDeviceGoneLink.
@@ -4934,13 +4934,13 @@ abstract class MnemosL10n {
   /// No description provided for @frFirstDeviceGoneText.
   ///
   /// In ru, this message translates to:
-  /// **'Ключ к этому хранилищу был только на первом устройстве. Если Mnemos там переустановили или устройство сбросили, ключ пропал вместе с ним, и файлы этого хранилища не открыть ничем. Можно начать заново: удалить старое хранилище и создать новое.'**
+  /// **'Ключ к этому хранилищу был только на первом устройстве. Если Mnemos там переустановили или устройство сбросили, ключ пропал вместе с ним, и файлы этого хранилища не открыть ничем. Можно начать заново: удалить старое хранилище и создать новое.'**
   String get frFirstDeviceGoneText;
 
   /// No description provided for @frStartOverText.
   ///
   /// In ru, this message translates to:
-  /// **'Канал «{title}» и все файлы в нём будут удалены. Если первое устройство на самом деле есть — например, ПК выключен, — файлы пропадут. Это нельзя отменить.'**
+  /// **'Канал «{title}» и все файлы в нём будут удалены. Если первое устройство на самом деле есть — например, ПК выключен, — файлы пропадут. Это нельзя отменить.'**
   String frStartOverText(String title);
 
   /// No description provided for @frStartOverWord.
@@ -4958,25 +4958,25 @@ abstract class MnemosL10n {
   /// No description provided for @frStartOverButton.
   ///
   /// In ru, this message translates to:
-  /// **'Удалить и начать заново'**
+  /// **'Удалить и начать заново'**
   String get frStartOverButton;
 
   /// No description provided for @frStartOverNotOwner.
   ///
   /// In ru, this message translates to:
-  /// **'Канал «{title}» нельзя удалить из Mnemos: этот аккаунт в нём не владелец. Канал останется в Telegram; удалить его может владелец (канал → ⋮ → «Удалить канал»). Новое хранилище создадим сейчас.'**
+  /// **'Канал «{title}» нельзя удалить из Mnemos: этот аккаунт в нём не владелец. Канал останется в Telegram; удалить его может владелец (канал → ⋮ → «Удалить канал»). Новое хранилище создадим сейчас.'**
   String frStartOverNotOwner(String title);
 
   /// No description provided for @frNoPasswordMark.
   ///
   /// In ru, this message translates to:
-  /// **'Пароль не задан — открывается только на первом устройстве'**
+  /// **'Пароль не задан — открывается только на первом устройстве'**
   String get frNoPasswordMark;
 
   /// No description provided for @frNotDeleted.
   ///
   /// In ru, this message translates to:
-  /// **'Не удалось удалить канал. Ничего не изменилось — повторите.'**
+  /// **'Не удалось удалить канал. Ничего не изменилось — повторите.'**
   String get frNotDeleted;
 
   /// No description provided for @frWriteFailed.
@@ -5006,7 +5006,7 @@ abstract class MnemosL10n {
   /// No description provided for @pwUnsetDetails.
   ///
   /// In ru, this message translates to:
-  /// **'Ключ к файлам сейчас только на этом устройстве. Удаление приложения, сброс или потеря телефона, переустановка системы — и файлы не открыть ничем. Задайте пароль — и файлы не пропадут.'**
+  /// **'Ключ к файлам сейчас только на этом устройстве. Удаление приложения, сброс или потеря телефона, переустановка системы — и файлы не открыть ничем. Задайте пароль — и файлы не пропадут.'**
   String get pwUnsetDetails;
 
   /// No description provided for @protectAction.
@@ -5042,7 +5042,7 @@ abstract class MnemosL10n {
   /// No description provided for @protectText.
   ///
   /// In ru, this message translates to:
-  /// **'Ключ к файлам сейчас только на этом устройстве. Задайте пароль — и файлы не пропадут.'**
+  /// **'Ключ к файлам сейчас только на этом устройстве. Задайте пароль — и файлы не пропадут.'**
   String get protectText;
 
   /// No description provided for @protectLockFirst.
@@ -5054,13 +5054,13 @@ abstract class MnemosL10n {
   /// No description provided for @protectDone.
   ///
   /// In ru, this message translates to:
-  /// **'Пароль задан. Теперь сохраните ключ восстановления — на случай, если забудете пароль.'**
+  /// **'Пароль задан. Теперь сохраните ключ восстановления — на случай, если забудете пароль.'**
   String get protectDone;
 
   /// No description provided for @protectFirstText.
   ///
   /// In ru, this message translates to:
-  /// **'Сначала защитите хранилище: задайте пароль. Без него это недоступно — ключ к файлам только на этом устройстве.'**
+  /// **'Сначала защитите хранилище: задайте пароль. Без него это недоступно — ключ к файлам только на этом устройстве.'**
   String get protectFirstText;
 
   /// No description provided for @pwMoreChars.
@@ -5072,13 +5072,13 @@ abstract class MnemosL10n {
   /// No description provided for @photosQuestionTitle.
   ///
   /// In ru, this message translates to:
-  /// **'Сохранять фото с телефона?'**
+  /// **'Сохранять фото с телефона?'**
   String get photosQuestionTitle;
 
   /// No description provided for @photosQuestionText.
   ///
   /// In ru, this message translates to:
-  /// **'Фото и видео с этого телефона будут сохраняться в хранилище — по Wi-Fi и на зарядке. Папки и сеть можно изменить в настройках.'**
+  /// **'Фото и видео с этого телефона будут сохраняться в хранилище — по Wi-Fi и на зарядке. Папки и сеть можно изменить в настройках.'**
   String get photosQuestionText;
 
   /// No description provided for @photosEnable.
@@ -5096,7 +5096,7 @@ abstract class MnemosL10n {
   /// No description provided for @keyMissingNoPassword.
   ///
   /// In ru, this message translates to:
-  /// **'Ключ к хранилищу «{name}» на этом устройстве не прочитать. Если у хранилища есть пароль, удалите профиль и подключите хранилище заново с паролем. Если пароля не было, файлы этого хранилища открыть нечем — можно начать заново с новым хранилищем.'**
+  /// **'Ключ к хранилищу «{name}» на этом устройстве не прочитать. Если у хранилища есть пароль, удалите профиль и подключите хранилище заново с паролем. Если пароля не было, файлы этого хранилища открыть нечем — можно начать заново с новым хранилищем.'**
   String keyMissingNoPassword(String name);
 }
 
