@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -467,6 +468,62 @@ void main() {
       expect(file.list.byId(record.id)!.recoveryKeyPending, isFalse);
       await home(tester);
       expect(find.byKey(const ValueKey('rk-unseen')), findsNothing);
+    });
+
+    testWidgets('ПР-14 on a PC: the side mouse button «back» does nothing '
+        'while the key is made or its words are shown either; after '
+        '«Записал» it goes back again', (tester) async {
+      final file = profiles();
+      final keys = FakeKeys()
+        ..recoveryKeyUnseen = true
+        ..hold = Completer<void>();
+      await open(
+        tester,
+        keys,
+        '/more/settings/new-recovery-key',
+        profiles: file,
+        platform: UiPlatform.windows,
+        size: const Size(1280, 2400),
+      );
+      Future<void> mouseBack() async {
+        final g = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+          buttons: kBackMouseButton,
+        );
+        await g.down(tester.getCenter(find.byType(Scaffold).last));
+        await g.up();
+        await g.removePointer();
+        await settle(tester);
+      }
+
+      String at() =>
+          ProviderScope.containerOf(tester.element(find.byType(MnemosApp)))
+              .read(routerProvider)
+              .routerDelegate
+              .currentConfiguration
+              .uri
+              .toString();
+
+      await tester.tap(find.byKey(const ValueKey('sec-new-key')));
+      await settle(tester);
+      await mouseBack();
+      expect(find.byType(NewRecoveryKeyScreen), findsOneWidget);
+      expect(at(), '/more/settings/new-recovery-key');
+      keys.hold!.complete();
+      await settle(tester);
+      expect(find.byType(RecoveryWordsGrid), findsOneWidget);
+      await mouseBack();
+      expect(find.byType(RecoveryWordsGrid), findsOneWidget);
+      expect(at(), '/more/settings/new-recovery-key');
+      expect(file.list.byId(record.id)!.recoveryKeyPending, isTrue);
+      await tap(tester, 'sec-key-done');
+      expect(find.byType(NewRecoveryKeyScreen), findsNothing);
+      // Nothing holds the pages now: the side button goes back as before.
+      final before = at();
+      go(tester, '/more/about');
+      await settle(tester);
+      await mouseBack();
+      expect(at(), before);
     });
 
     testWidgets('ПР-14: the app killed while the key is made: after the '
