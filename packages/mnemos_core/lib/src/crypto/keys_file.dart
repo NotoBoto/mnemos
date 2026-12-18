@@ -402,40 +402,44 @@ final class KeysService {
       flags: flags,
     );
     // CRYPTO-4.1-f: no password — a random KEK nobody keeps, no Argon2id.
+    // Its plain bytes are wiped by randomKey(); the key itself is wiped
+    // (sodium_free zeroes it) right after wrap_pw, as KEK_pw is (review of
+    // PR 64, minor 7).
     final kekPw = password == null
         ? _crypto.randomKey()
         : _kekPw(password, salt, opsLimit, memLimitKiB);
+    final Uint8List wPw;
     try {
-      final wPw = _crypto.wrapKey(kek: kekPw, key: mk, ad: draft.adPw());
-      final Uint8List wRk;
-      if (wrapRk != null) {
-        wRk = wrapRk;
-      } else {
-        final kekRk = _kekRk(rk!);
-        try {
-          wRk = _crypto.wrapKey(kek: kekRk, key: mk, ad: draft.adRk());
-        } finally {
-          kekRk.dispose();
-        }
-      }
-      return _sealed(
-        KeysFile(
-          storageId: storageId,
-          currentKeyVersion: version,
-          opsLimit: opsLimit,
-          memLimitKiB: memLimitKiB,
-          salt: salt,
-          wrapPw: wPw,
-          wrapRk: wRk,
-          oldKeys: oldKeys,
-          keysMac: Uint8List(KeysFormat.macSize),
-          flags: flags,
-        ),
-        mk,
-      );
+      wPw = _crypto.wrapKey(kek: kekPw, key: mk, ad: draft.adPw());
     } finally {
       kekPw.dispose();
     }
+    final Uint8List wRk;
+    if (wrapRk != null) {
+      wRk = wrapRk;
+    } else {
+      final kekRk = _kekRk(rk!);
+      try {
+        wRk = _crypto.wrapKey(kek: kekRk, key: mk, ad: draft.adRk());
+      } finally {
+        kekRk.dispose();
+      }
+    }
+    return _sealed(
+      KeysFile(
+        storageId: storageId,
+        currentKeyVersion: version,
+        opsLimit: opsLimit,
+        memLimitKiB: memLimitKiB,
+        salt: salt,
+        wrapPw: wPw,
+        wrapRk: wRk,
+        oldKeys: oldKeys,
+        keysMac: Uint8List(KeysFormat.macSize),
+        flags: flags,
+      ),
+      mk,
+    );
   }
 
   /// Opens `keys.bin` with a password. The file must already be parsed
