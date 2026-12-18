@@ -811,6 +811,7 @@
   "frStartOverWord": "delete",
   "frStartOverType": "To go on, type the word «{word}»",
   "frStartOverButton": "Delete and start over",
+  "frStartOverKeep": "Keep",
   "frStartOverNotOwner": "The channel «{title}» cannot be deleted from Mnemos: this account does not own it. It stays in Telegram; its owner can delete it (channel → ⋮ → «Delete channel»). A new storage is made now.",
   "frNoPasswordMark": "No password yet — opens only on the first device",
   "frNotDeleted": "The channel could not be deleted. Nothing changed — try again.",

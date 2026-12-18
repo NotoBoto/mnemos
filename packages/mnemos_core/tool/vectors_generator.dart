@@ -168,25 +168,78 @@ Map<String, Object?> _keysBinNoPassword(SodiumSumo sodium) {
     const pw = 'first password set later';
     final pwBytes = Uint8List.fromList(utf8.encode(pw));
     final withPw = svc.changePassword(s.keysFile, s.keyRing, pwBytes);
+    final mk = s.keyRing.master(1);
+    final entropy = _hex(s.recoveryKey.entropy.extractBytes());
+    // Review of PR 64, minor 9: pw_unset without rk_unseen (no app makes
+    // it, every reader takes it as it is), sealed by hand per CRYPTO-4.3-e:
+    // keys_mac = BLAKE2b-256(mac input, key = KDF(MK, "mnms_kbf")).
+    final unsetSeen = _withFlags(s.keysFile, KeysFormat.flagPwUnset);
+    final kbk = c.deriveKey(mk, KdfContext.keysMac);
+    final Uint8List unsetSeenMac;
+    try {
+      unsetSeenMac = c.blake2b(unsetSeen.macInput(), key: kbk);
+    } finally {
+      kbk.dispose();
+    }
+    // The flags byte changed, keys_mac left as it was: the file parses,
+    // MK opens, keys_mac fails (CRYPTO-4.3-e, CRYPTO-4.3-g).
+    Uint8List flipped(KeysFile f, int flags) =>
+        _withFlags(f, flags).withMac(f.keysMac).encode();
     return {
       'v1_no_password': {
         'flags': s.keysFile.flags,
-        'recovery_entropy': _hex(s.recoveryKey.entropy.extractBytes()),
-        'mk': _hex(s.keyRing.master(1).extractBytes()),
+        'recovery_entropy': entropy,
+        'mk': _hex(mk.extractBytes()),
         'keys_bin': _hex(s.keysFile.encode()),
       },
       'v1_password_set': {
         'flags': withPw.flags,
         'password_utf8': _hex(pwBytes),
-        'mk': _hex(s.keyRing.master(1).extractBytes()),
+        'mk': _hex(mk.extractBytes()),
         'keys_bin': _hex(withPw.encode()),
       },
+      'v1_pw_unset_rk_seen': {
+        'flags': KeysFormat.flagPwUnset,
+        'recovery_entropy': entropy,
+        'mk': _hex(mk.extractBytes()),
+        'keys_bin': _hex(unsetSeen.withMac(unsetSeenMac).encode()),
+      },
+      'flag_flipped': [
+        {
+          'note': 'v1_password_set with rk_unseen cleared (2 -> 0)',
+          'flags': 0,
+          'password_utf8': _hex(pwBytes),
+          'keys_bin': _hex(flipped(withPw, 0)),
+          'expect': 'keys_mac',
+        },
+        {
+          'note': 'v1_no_password with pw_unset cleared (3 -> 2)',
+          'flags': KeysFormat.flagRkUnseen,
+          'recovery_entropy': entropy,
+          'keys_bin': _hex(flipped(s.keysFile, KeysFormat.flagRkUnseen)),
+          'expect': 'keys_mac',
+        },
+      ],
     };
   } finally {
     s.keyRing.dispose();
     s.recoveryKey.dispose();
   }
 }
+
+/// [f] with other flags (keys_mac as it was).
+KeysFile _withFlags(KeysFile f, int flags) => KeysFile(
+  storageId: f.storageId,
+  currentKeyVersion: f.currentKeyVersion,
+  opsLimit: f.opsLimit,
+  memLimitKiB: f.memLimitKiB,
+  salt: f.salt,
+  wrapPw: f.wrapPw,
+  wrapRk: f.wrapRk,
+  oldKeys: f.oldKeys,
+  keysMac: f.keysMac,
+  flags: flags,
+);
 
 Future<List<Object?>> _objects(SodiumSumo sodium) async {
   const mib = 1048576;

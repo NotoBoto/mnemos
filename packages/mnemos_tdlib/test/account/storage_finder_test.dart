@@ -182,9 +182,50 @@ void main() {
       'StorageSearchIncomplete, never a partial list', () async {
     tg.endlessChats = true;
     await expectLater(
-      StorageFinder(client, maxChats: 300).find(),
+      StorageFinder(client, maxLoadCalls: 300).find(),
       throwsA(isA<StorageSearchIncomplete>()),
     );
+  });
+
+  test('finding В6 (review of PR 64): an account with more than 5000 '
+      'chats is searched to the end, its storage found among them', () async {
+    for (var i = 0; i < 6000; i++) {
+      tg.chats[-100000 - i] = FakeChat(
+        title: 'chat $i',
+        supergroupId: 100000 + i,
+        isChannel: i.isEven ? false : true,
+        archived: i % 3 == 0,
+        status: {'@type': 'chatMemberStatusMember', 'member_until_date': 0},
+      );
+    }
+    tg.chats[-2014] = FakeChat(
+      title: 'storage of ours',
+      supergroupId: 2014,
+      archived: true,
+      pinned: [keysDoc(-2014, pinned: true)],
+    );
+    final found = await StorageFinder(client).find();
+    expect(found.map((f) => f.chatId), contains(-2014));
+    expect(found.first.chatId, anyOf(tg.chatId, -2014));
+  });
+
+  test('finding В6 (review of PR 64): a search cut short by its budget is '
+      'not a dead end — «Повторить» goes on where TDLib stopped', () async {
+    tg.slowChatLoads = 30;
+    tg.chats[-2015] = FakeChat(
+      title: 'storage of ours',
+      supergroupId: 2015,
+      pinned: [keysDoc(-2015, pinned: true)],
+    );
+    // The first try runs out of calls on the way…
+    await expectLater(
+      StorageFinder(client, maxLoadCalls: 20).find(),
+      throwsA(isA<StorageSearchIncomplete>()),
+    );
+    // …the retry starts where the first one stopped and reaches the end
+    // with the same budget.
+    final found = await StorageFinder(client, maxLoadCalls: 20).find();
+    expect(found.map((f) => f.chatId), contains(-2015));
   });
 
   test('«Начать заново» (requirements 4.1): only a storage channel the '
@@ -289,7 +330,7 @@ void main() {
     'finding В6 (review of PR 64): TDLib loading fewer chats per call '
     'than asked still reaches the end — counted by chats, not calls',
     () async {
-      tg.slowChatLoads = 120; // more than 5000 / 100 calls
+      tg.slowChatLoads = 120; // more calls than chats / 100
       tg.chats[-2013] = FakeChat(
         title: 'storage of ours',
         supergroupId: 2013,

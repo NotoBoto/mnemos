@@ -254,6 +254,25 @@ void main() {
       expect(storageKindOf(const []), StorageChannelKind.other);
     });
 
+    test('CRYPTO-4.2-e (review of PR 64, minor 6): without a password the '
+        'recovery key is wiped as soon as wrap_rk is made, before any '
+        'network step; the storage still opens', () async {
+      final draft = prepareStorage(crypto: crypto, keysService: fastKeys());
+      expect(
+        () => draft.recoveryKey.toWords(),
+        throwsA(isA<CryptoUsageError>()),
+      );
+      expect(draft.keysFile.recoveryKeyUnseen, isTrue);
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: draft,
+      );
+      expect(s.storageId, draft.keysFile.storageId);
+      expect(s.passwordUnset, isTrue);
+      s.keys.dispose();
+    });
+
     test('the recovery key exists before the channel is touched; the '
         'storage made from it opens with the key and the password', () async {
       final draft = prepareStorage(

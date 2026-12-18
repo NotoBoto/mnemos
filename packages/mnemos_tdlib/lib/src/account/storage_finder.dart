@@ -31,7 +31,9 @@ final class FoundChannel {
 
 /// The chat lists were not loaded to the end: the search cannot say that
 /// the account has no storage, so nothing is created (requirements 8.4,
-/// finding В6 of the stage 3 review).
+/// finding В6 of the stage 3 review). Not a dead end: TDLib keeps what it
+/// loaded, so «Повторить» goes on from there (finding В6 of the PR 64
+/// review).
 final class StorageSearchIncomplete implements Exception {
   const StorageSearchIncomplete();
   @override
@@ -43,22 +45,25 @@ final class StorageSearchIncomplete implements Exception {
 final class StorageFinder {
   StorageFinder(
     this.client, {
-    this.maxChats = 5000,
     this.maxLoadCalls = 1000,
     this.maxLoadTime = const Duration(minutes: 3),
   });
 
   final TdClient client;
 
-  /// The search stops after this many chats of each list.
-  final int maxChats;
-
-  /// `loadChats` calls per list at most: TDLib may load fewer chats than
-  /// asked (even none) per call, so the calls are not the measure; this
-  /// and [maxLoadTime] only keep a list that never ends from running
-  /// forever.
+  /// `loadChats` calls per list and search at most: TDLib may load fewer
+  /// chats than asked (even none) per call, so the calls are not the
+  /// measure; this and [maxLoadTime] only keep a list that never ends
+  /// from running forever. There is no limit on the number of chats
+  /// (finding В6 of the PR 64 review: an account with many chats could
+  /// never get a storage); a search cut short by these is resumed by the
+  /// next one, since TDLib keeps the chats it loaded.
   final int maxLoadCalls;
   final Duration maxLoadTime;
+
+  /// `getChat` and `getSupergroup` asked at once while sorting the chats
+  /// (all local to TDLib after `loadChats`).
+  static const _batch = 64;
 
   Future<TdObject> _call(TdObject r) async {
     try {
@@ -68,19 +73,10 @@ final class StorageFinder {
     }
   }
 
-  Future<List<int>> _known(TdObject list) async {
-    final chats = await _call({
-      '@type': 'getChats',
-      'chat_list': list,
-      'limit': maxChats + 1,
-    });
-    return (chats['chat_ids'] as List).cast<int>();
-  }
-
   /// The chat ids of [list] (`chatListMain` or `chatListArchive`): chats
-  /// are loaded until TDLib says there are no more (404). More than
-  /// [maxChats] chats loaded, or [maxLoadCalls] calls or [maxLoadTime]
-  /// spent first: [StorageSearchIncomplete].
+  /// are loaded until TDLib says there are no more (404), then all of them
+  /// are read. [maxLoadCalls] calls or [maxLoadTime] spent first:
+  /// [StorageSearchIncomplete].
   Future<List<int>> _chatIds(String list) async {
     final l = {'@type': list};
     final time = Stopwatch()..start();
@@ -94,14 +90,39 @@ final class StorageFinder {
         if (e.code == 404) break; // all chats are known
         throw channelErrorOf(e);
       }
-      // Counted by the chats actually loaded, not by the calls.
-      if ((await _known(l)).length > maxChats) {
-        throw const StorageSearchIncomplete();
-      }
     }
-    final ids = await _known(l);
-    if (ids.length > maxChats) throw const StorageSearchIncomplete();
-    return ids;
+    final chats = await _call({
+      '@type': 'getChats',
+      'chat_list': l,
+      'limit': _allChats,
+    });
+    return (chats['chat_ids'] as List).cast<int>();
+  }
+
+  /// `getChats` limit far over any real account (Telegram caps the
+  /// channels and groups of an account at a few thousand; private chats
+  /// are not capped, but not in the millions); not int32 max, so that
+  /// nothing is sized by it.
+  static const _allChats = 1 << 20;
+
+  /// [id] if it is a channel the account owns or administers: its chat and
+  /// supergroup.
+  Future<(TdObject, TdObject)?> _channel(int id) async {
+    final chat = await _call({'@type': 'getChat', 'chat_id': id});
+    final type = chat['type'] as TdObject?;
+    if (type?['@type'] != 'chatTypeSupergroup' || type?['is_channel'] != true) {
+      return null;
+    }
+    final sg = await _call({
+      '@type': 'getSupergroup',
+      'supergroup_id': type!['supergroup_id'],
+    });
+    final status = (sg['status'] as TdObject?)?['@type'];
+    if (status != 'chatMemberStatusCreator' &&
+        status != 'chatMemberStatusAdministrator') {
+      return null;
+    }
+    return (chat, sg);
   }
 
   /// Every channel the account owns or administers, storages first.
@@ -112,23 +133,19 @@ final class StorageFinder {
       ...await _chatIds('chatListMain'),
       ...await _chatIds('chatListArchive'),
     };
+    final channels = <(int, TdObject, TdObject)>[];
+    final all = ids.toList();
+    for (var i = 0; i < all.length; i += _batch) {
+      final part = all.sublist(i, (i + _batch).clamp(0, all.length));
+      final got = await Future.wait(part.map(_channel));
+      for (var j = 0; j < part.length; j++) {
+        if (got[j] case (final chat, final sg)) {
+          channels.add((part[j], chat, sg));
+        }
+      }
+    }
     final found = <FoundChannel>[];
-    for (final id in ids) {
-      final chat = await _call({'@type': 'getChat', 'chat_id': id});
-      final type = chat['type'] as TdObject?;
-      if (type?['@type'] != 'chatTypeSupergroup' ||
-          type?['is_channel'] != true) {
-        continue;
-      }
-      final sg = await _call({
-        '@type': 'getSupergroup',
-        'supergroup_id': type!['supergroup_id'],
-      });
-      final status = (sg['status'] as TdObject?)?['@type'];
-      if (status != 'chatMemberStatusCreator' &&
-          status != 'chatMemberStatusAdministrator') {
-        continue;
-      }
+    for (final (id, chat, sg) in channels) {
       final check = TdlibChannelBackend.channelCheckOf(chat, sg);
       var kind = await _kind(id);
       // Review of PR 2: keys.bin sent but not pinned (a crash between the

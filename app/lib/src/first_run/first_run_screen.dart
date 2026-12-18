@@ -1789,10 +1789,33 @@ class _StartOverState extends State<_StartOver> {
             enableSuggestions: false,
             decoration: InputDecoration(labelText: l.frStartOverType(word)),
           ),
-          _next(
-            l.frStartOverButton,
-            w.busy || !typed ? null : w.startOver,
-            key: const ValueKey('fr-start-over-go'),
+          // ПР-11, ПР-12: the deletion is not the main button and not the
+          // default; «Оставить» is next to it.
+          Padding(
+            padding: const EdgeInsets.only(top: 24),
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                TextButton(
+                  key: const ValueKey('fr-start-over-keep'),
+                  onPressed: w.busy ? null : w.back,
+                  child: Text(l.frStartOverKeep),
+                ),
+                OutlinedButton(
+                  key: const ValueKey('fr-start-over-go'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.error,
+                    side: BorderSide(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                  onPressed: w.busy || !typed ? null : w.startOver,
+                  child: Text(l.frStartOverButton),
+                ),
+              ],
+            ),
           ),
         ] else ...[
           Text(l.frStartOverNotOwner(t?.title ?? '')),

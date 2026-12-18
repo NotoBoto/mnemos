@@ -1117,6 +1117,24 @@ void _keysBin(_Add add, CryptoPrimitives c) {
       'reject',
       'unknown flag bit',
     );
+    // Review of PR 64, minor 9: the top bit too (no sign games), and an
+    // unknown bit next to known ones.
+    add(
+      'keys-flag-unknown-0x80',
+      'CRYPTO-4.3-g',
+      'keys_bin',
+      m((b) => b[201] = 0x80),
+      'reject',
+      'unknown flag bit (the top one)',
+    );
+    add(
+      'keys-flag-unknown-with-known',
+      'CRYPTO-4.3-g',
+      'keys_bin',
+      m((b) => b[201] = 0x07),
+      'reject',
+      'pw_unset | rk_unseen | an unknown bit',
+    );
   } finally {
     s.keyRing.dispose();
     s.recoveryKey.dispose();

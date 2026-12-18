@@ -96,14 +96,20 @@ StorageChannelKind storageKindOf(Iterable<ChannelEntry> pinned) {
 
 /// New keys before the channel exists. With a [password] the caller shows
 /// [NewStorage.recoveryKey]; without one (CRYPTO-4.1-f, CRYPTO-4.2-e) the
-/// storage has no password and the key must be disposed unseen. The caller
-/// stores MK on the device BEFORE [createStorage] publishes `keys.bin`
-/// (CRYPTO_SPEC.md 10).
+/// storage has no password and the key is wiped here, right after
+/// `wrap_rk` (review of PR 64, minor 6): it is never shown, so it does not
+/// wait in the draft through the network steps; [NewStorage.recoveryKey]
+/// is then disposed. The caller stores MK on the device BEFORE
+/// [createStorage] publishes `keys.bin` (CRYPTO_SPEC.md 10).
 NewStorage prepareStorage({
   required CryptoPrimitives crypto,
   Uint8List? password,
   KeysService? keysService,
-}) => (keysService ?? KeysService(crypto)).create(password);
+}) {
+  final s = (keysService ?? KeysService(crypto)).create(password);
+  if (password == null) s.recoveryKey.dispose();
+  return s;
+}
 
 /// Creates a storage in an empty channel: `keys.bin` (pinned) and the
 /// notice (pinned first). Empty means without Mnemos messages (SYNC-13-a):

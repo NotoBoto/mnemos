@@ -4961,6 +4961,12 @@ abstract class MnemosL10n {
   /// **'Удалить и начать заново'**
   String get frStartOverButton;
 
+  /// No description provided for @frStartOverKeep.
+  ///
+  /// In ru, this message translates to:
+  /// **'Оставить'**
+  String get frStartOverKeep;
+
   /// No description provided for @frStartOverNotOwner.
   ///
   /// In ru, this message translates to:

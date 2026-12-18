@@ -1167,11 +1167,24 @@ void main() {
       await tapKey(tester, 'fr-first-gone');
       await tapKey(tester, 'fr-to-start-over');
       expect(find.text(l.frStartOverText('Mnemos')), findsOneWidget);
-      FilledButton go() => tester.widget<FilledButton>(
+      // ПР-11, ПР-12 (review of PR 64): the deletion is not the main
+      // button; «Оставить» is next to it and goes back.
+      ButtonStyleButton go() => tester.widget<ButtonStyleButton>(
         find.byKey(const ValueKey('fr-start-over-go')),
       );
+      expect(go(), isNot(isA<FilledButton>()));
       expect(find.text(l.frStartOverButton), findsOneWidget);
       expect(go().onPressed, isNull);
+      await tapKey(tester, 'fr-start-over-keep');
+      expect(find.text(l.frFirstDeviceGoneTitle), findsOneWidget);
+      await tapKey(tester, 'fr-to-start-over');
+      // 200% font: the two buttons wrap, nothing overflows.
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey('fr-start-over-keep')), findsOneWidget);
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('fr-start-over-word')),
         'удали',
