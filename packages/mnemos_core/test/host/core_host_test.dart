@@ -1299,6 +1299,32 @@ void main() {
       oldRk.dispose();
     });
 
+    test('review of PR 64 (verifier): newRecoveryKey calls beforeSend only '
+        'when its keys.bin is about to go out — a sync failing before it '
+        'leaves nothing sent and beforeSend not called', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      await a.flush();
+      final sentBefore = channel.messages.length;
+      channel.online = false;
+      var called = 0;
+      await expectLater(
+        a.newRecoveryKey(keysService: fastKeys(), beforeSend: () => called++),
+        throwsA(isA<NetworkError>()),
+      );
+      expect(called, 0);
+      expect(channel.messages.length, sentBefore);
+      channel.online = true;
+      final (r, rk) = await a.newRecoveryKey(
+        keysService: fastKeys(),
+        beforeSend: () => called++,
+      );
+      rk.dispose();
+      expect(r, KeysUpdateResult.done);
+      expect(called, 1);
+    });
+
     test(
       'CRYPTO-4.3-f: a login with an old copy (rollback) is held after '
       'catch-up and sends nothing until the current password; ATTACK',

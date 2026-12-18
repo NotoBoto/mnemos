@@ -107,10 +107,24 @@ final class FakeKeys implements KeyChanges {
     return result;
   }
 
+  /// The next new recovery key fails so before its keys.bin is sent (a
+  /// network error in the sync before it), or after (the outcome unknown).
+  Object? failBeforeSend;
+  Object? failAfterSend;
+
   @override
-  Future<(KeysUpdateResult, RecoveryKey)> newRecoveryKey() async {
+  Future<(KeysUpdateResult, RecoveryKey)> newRecoveryKey({
+    void Function()? beforeSend,
+  }) async {
     newKeys++;
     await hold?.future;
+    final before = failBeforeSend;
+    failBeforeSend = null;
+    if (before != null) throw before;
+    beforeSend?.call();
+    final after = failAfterSend;
+    failAfterSend = null;
+    if (after != null) throw after;
     if (result == KeysUpdateResult.done && recoveryKeyUnseen) {
       recoveryKeyUnseen = false;
       flagsChanged?.call();
@@ -183,8 +197,9 @@ final class _View implements KeyChanges {
   @override
   Future<KeysUpdateResult> changePassword(Uint8List p) => k.changePassword(p);
   @override
-  Future<(KeysUpdateResult, RecoveryKey)> newRecoveryKey() =>
-      k.newRecoveryKey();
+  Future<(KeysUpdateResult, RecoveryKey)> newRecoveryKey({
+    void Function()? beforeSend,
+  }) => k.newRecoveryKey(beforeSend: beforeSend);
   @override
   Future<RotationResult> rotate(Uint8List p) => k.rotate(p);
   @override
@@ -1022,6 +1037,59 @@ void main() {
     expect(find.byType(RecoveryWordsGrid), findsNothing);
     expect(find.byKey(const ValueKey('sec-verify-failed')), findsOneWidget);
     expect(file.list.byId(record.id)!.recoveryKeyPending, isFalse);
+  });
+
+  testWidgets('a new key failing before its keys.bin was sent leaves no '
+      '«not confirmed» mark: no yellow banner, and the next try asks «Старый '
+      'ключ перестанет работать» again (verifier of PR 64)', (tester) async {
+    final keys = FakeKeys()..failBeforeSend = const NetworkError('offline');
+    final file = MemoryProfilesFile(
+      ProfileList([record], defaultId: record.id),
+    );
+    await open(tester, keys, '/more/settings/new-recovery-key', profiles: file);
+    await tap(tester, 'sec-new-key');
+    await tap(tester, 'sec-new-key-confirm');
+    expect(keys.newKeys, 1);
+    expect(find.byType(RecoveryWordsGrid), findsNothing);
+    expect(file.list.byId(record.id)!.recoveryKeyPending, isFalse);
+    await tap(tester, 'sec-new-key');
+    expect(find.text(l.secNewKeyConfirm), findsOneWidget);
+    await tap(tester, 'sec-new-key-confirm');
+    expect(find.byType(RecoveryWordsGrid), findsOneWidget);
+    await tap(tester, 'sec-key-done');
+    await home(tester);
+    expect(find.byKey(const ValueKey('rk-unseen')), findsNothing);
+  });
+
+  testWidgets('a new key failing after its keys.bin may have gone out keeps '
+      'the mark: the yellow banner offers a new key (finding В4)', (
+    tester,
+  ) async {
+    final keys = FakeKeys()..failAfterSend = const NetworkError('offline');
+    final file = MemoryProfilesFile(
+      ProfileList([record], defaultId: record.id),
+    );
+    await open(tester, keys, '/more/settings/new-recovery-key', profiles: file);
+    await tap(tester, 'sec-new-key');
+    await tap(tester, 'sec-new-key-confirm');
+    expect(file.list.byId(record.id)!.recoveryKeyPending, isTrue);
+    await home(tester);
+    expect(find.byKey(const ValueKey('rk-unseen')), findsOneWidget);
+  });
+
+  testWidgets('an earlier mark stays when a later try fails before sending '
+      '(verifier of PR 64)', (tester) async {
+    final keys = FakeKeys()..failBeforeSend = const NetworkError('offline');
+    final file = MemoryProfilesFile(
+      ProfileList([
+        record.copyWith(recoveryKeyPending: true),
+      ], defaultId: record.id),
+    );
+    await open(tester, keys, '/more/settings/new-recovery-key', profiles: file);
+    // Unsaved: no «old key» question.
+    await tap(tester, 'sec-new-key');
+    expect(keys.newKeys, 1);
+    expect(file.list.byId(record.id)!.recoveryKeyPending, isTrue);
   });
 
   testWidgets('the main key: password, the new key, then the progress that '

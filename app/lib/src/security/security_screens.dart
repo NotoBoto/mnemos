@@ -16,6 +16,7 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../account/account_state.dart';
 import '../core/core_providers.dart';
+import '../core/profiles.dart' show ProfileRecord;
 import '../providers.dart';
 import '../first_run/first_run.dart' show minPasswordLength;
 import '../first_run/key_clipboard.dart';
@@ -612,6 +613,23 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
     }
   }
 
+  /// Puts back the mark and «Позже» of [before]: nothing was sent.
+  Future<void> _restore(ProfileRecord before) async {
+    try {
+      await ref
+          .read(profilesProvider.notifier)
+          .updateRecord(
+            before.id,
+            (r) => r.copyWith(
+              recoveryKeyPending: before.recoveryKeyPending,
+              recoveryLaterAt: before.recoveryLaterAt,
+            ),
+          );
+    } on Object catch (e) {
+      debugPrint('recovery key mark: ${e.runtimeType}');
+    }
+  }
+
   Future<void> _go(KeyChanges keys) async {
     setState(() {
       _busy = true;
@@ -619,7 +637,8 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
     });
     // Before anything goes out: a kill or a close from here on leaves the
     // yellow banner, which offers a new key (finding В4, ПР-14).
-    _profileId = ref.read(profilesProvider).value?.defaultProfile?.id;
+    final before = ref.read(profilesProvider).value?.defaultProfile;
+    _profileId = before?.id;
     if (!await _pending(true)) {
       if (!mounted) return;
       setState(() {
@@ -631,10 +650,18 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
     // The mark stays until «Записал»: a failure may come after the file
     // went out, and a file superseded by another device may still carry
     // this key (a password changed there keeps wrap_rk). Only a file that
-    // did not verify left the old one in force.
-    final (o, r) = await runKeyChange(keys, keys.newRecoveryKey);
+    // did not verify left the old one in force; so did a failure before
+    // the file was sent (the verifier of PR 64: a network error in the
+    // sync before it): the record is as it was.
+    var sending = false;
+    final (o, r) = await runKeyChange(
+      keys,
+      () => keys.newRecoveryKey(beforeSend: () => sending = true),
+    );
     if (r != null && r.$1 == KeysUpdateResult.verifyFailed) {
       await _pending(false);
+    } else if (r == null && !sending && before != null) {
+      await _restore(before);
     }
     if (r != null) {
       final (result, key) = r;

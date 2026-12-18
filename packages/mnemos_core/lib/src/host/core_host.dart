@@ -1162,9 +1162,11 @@ final class Profile {
 
   /// CRYPTO-4.4-c: a new recovery key, returned to be shown once (the
   /// caller disposes it). The old one stops working when the old copies
-  /// are deleted.
+  /// are deleted. [beforeSend] is called right before the new `keys.bin`
+  /// is sent: a failure before it left nothing in the channel.
   Future<(KeysUpdateResult, RecoveryKey)> newRecoveryKey({
     KeysService? keysService,
+    void Function()? beforeSend,
   }) => _withoutLive(() async {
     final (oldMsg, _, file) = await _readyForKeys();
     final ks = keysService ?? KeysService(host.crypto);
@@ -1172,7 +1174,7 @@ final class Profile {
     final bytes = change.keysFile.encode();
     final KeysUpdateResult r;
     try {
-      r = await _publishUpdate(oldMsg, bytes, (down) {
+      r = await _publishUpdate(oldMsg, bytes, beforeSend: beforeSend, (down) {
         if (!host.crypto.constantTimeEquals(down, bytes)) return false;
         try {
           ks
@@ -1193,11 +1195,13 @@ final class Profile {
   Future<KeysUpdateResult> _publishUpdate(
     int oldMsg,
     Uint8List bytes,
-    bool Function(Uint8List downloaded) verify,
-  ) async {
+    bool Function(Uint8List downloaded) verify, {
+    void Function()? beforeSend,
+  }) async {
     final crypto = host.crypto;
     final hash = keysFileHash(crypto, bytes);
     await _dropUnannouncedOwnCopy();
+    beforeSend?.call();
     // Written before the copy is sent: a kill before `keys.update` is
     // queued leaves a copy nobody announces; the next change deletes it
     // ([_dropUnannouncedOwnCopy]; review of PR 64, minor 3).

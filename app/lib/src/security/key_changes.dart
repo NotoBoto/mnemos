@@ -22,8 +22,12 @@ abstract interface class KeyChanges {
 
   Future<KeysUpdateResult> changePassword(Uint8List password);
 
-  /// The new key is shown once; the caller disposes it.
-  Future<(KeysUpdateResult, RecoveryKey)> newRecoveryKey();
+  /// The new key is shown once; the caller disposes it. [beforeSend] is
+  /// called right before the new `keys.bin` is sent (nothing went out
+  /// when it was not).
+  Future<(KeysUpdateResult, RecoveryKey)> newRecoveryKey({
+    void Function()? beforeSend,
+  });
 
   Future<RotationResult> rotate(Uint8List password);
 
@@ -62,8 +66,9 @@ final class ProfileKeyChanges implements KeyChanges {
       profile.changePassword(password);
 
   @override
-  Future<(KeysUpdateResult, RecoveryKey)> newRecoveryKey() =>
-      profile.newRecoveryKey();
+  Future<(KeysUpdateResult, RecoveryKey)> newRecoveryKey({
+    void Function()? beforeSend,
+  }) => profile.newRecoveryKey(beforeSend: beforeSend);
 
   @override
   Future<RotationResult> rotate(Uint8List password) => profile.rotate(password);
