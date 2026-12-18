@@ -1,0 +1,44 @@
+# Process mechanics of a pull request (plan/README.md, step 6, item 5): branch name,
+# no attribution, PR description sections and review level. Re-runs when the
+# description is edited. Security rules: docs/INVARIANTS.md #27 (pinned actions,
+# minimal permissions, never pull_request_target, untrusted text only via env).
+name: PR rules
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-rules-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  rules:
+    name: PR rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check branch, commits and description
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # The rules of main, not the PR's own copy (a PR could switch them off);
+          # the PR's copy only while main has none (the PR that adds them).
+          rules="$RUNNER_TEMP/pr_rules.sh"
+          git show "$BASE_SHA:tools/pr_rules.sh" > "$rules" 2>/dev/null || cp tools/pr_rules.sh "$rules"
+          printf '%s\n%s\n' "$TITLE" "$BODY" > "$RUNNER_TEMP/pr.md"
+          sh "$rules" branch "$HEAD_REF"
+          sh "$rules" body "$RUNNER_TEMP/pr.md"
+          # Only the branch's own commits: main commits brought in by `git merge origin/main` are excluded.
+          sh "$rules" commits "origin/main..$HEAD_SHA"

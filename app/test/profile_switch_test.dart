@@ -1,0 +1,322 @@
+// The profile switcher (requirements 3.6, PR 4d-1): the avatar in the
+// section headers, the «Профили» sheet, switching, «Добавить профиль»;
+// until stage 7 only the current profile is open.
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mnemos/src/core/core_providers.dart';
+import 'package:mnemos/src/core/profile_opener.dart';
+import 'package:mnemos/src/core/profile_switcher.dart';
+import 'package:mnemos/src/core/profiles.dart';
+import 'package:mnemos/src/first_run/first_run_providers.dart';
+import 'package:mnemos/src/first_run/telegram_session.dart';
+import 'package:mnemos/src/providers.dart';
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+import 'package:sodium/sodium_sumo.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+import 'first_run/fakes.dart';
+import 'support.dart';
+
+late CryptoPrimitives crypto;
+
+ProfileRecord record(String id, String name, int chatId) => ProfileRecord(
+  id: id,
+  name: name,
+  chatId: chatId,
+  storageId: Uint8List(16),
+  deviceId: Uint8List(16),
+);
+
+/// Opens storages made in memory, one channel per profile.
+final class MemoryOpener implements ProfileOpener {
+  @override
+  Future<bool> checkStrict(ProfileRecord r, Uint8List password) async => false;
+
+  final channels = <int, InMemoryChannelBackend>{};
+  final storages = <int, OpenedStorage>{};
+  final dbs = <Database>[];
+  final files = <String, MemorySource>{};
+
+  /// The `loginKeys` each profile was opened with.
+  final seen = <String, AcceptedKeys?>{};
+
+  Future<void> make(int chatId) async {
+    final ch = InMemoryChannelBackend(chatId: chatId);
+    channels[chatId] = ch;
+    storages[chatId] = await createStorage(
+      crypto: crypto,
+      channel: ch,
+      password: Uint8List.fromList(utf8.encode('correct horse battery')),
+      keysService: KeysService(
+        crypto,
+        opsLimit: KeysFormat.minOpsLimit,
+        memLimitKiB: KeysFormat.minMemLimitKiB,
+      ),
+    );
+    storages[chatId]!.recoveryKey?.dispose();
+  }
+
+  @override
+  Future<ProfileConfig> config(
+    ProfileRecord r, {
+    AcceptedKeys? loginKeys,
+    StrictSecret? secret,
+  }) async {
+    final s = storages[r.chatId]!;
+    seen[r.id] = loginKeys;
+    final db = sqlite3.openInMemory();
+    dbs.add(db);
+    return ProfileConfig(
+      id: r.id,
+      db: db,
+      sqlite: sqlite3,
+      backend: channels[r.chatId]!,
+      keys: s.keys,
+      storageId: s.storageId,
+      deviceId: r.deviceId,
+      deviceName: 'test',
+      sources: (k) => files[k],
+      sinks: (k, {required resumeAt}) async => MemorySink(),
+      batchDelay: Duration.zero,
+      loginKeys: AcceptedKeys(
+        hash: s.keysHash,
+        keyVersion: s.keys.currentVersion,
+      ),
+    );
+  }
+}
+
+void main() {
+  setUpAll(() async {
+    crypto = CryptoPrimitives(await SodiumSumoInit.init());
+  });
+
+  final a = record('p-0000000a', 'Личное', -11);
+  final b = record('p-0000000b', 'работа', -12);
+
+  testWidgets('the avatar shows the current profile; the sheet switches '
+      'with one tap', (tester) async {
+    final file = MemoryProfilesFile(ProfileList([a, b], defaultId: a.id));
+    await pumpApp(tester, profiles: file);
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    final avatar = find.byKey(const ValueKey('profile-avatar'));
+    expect(avatar, findsOneWidget);
+    expect(
+      find.descendant(of: avatar, matching: find.text('Л')),
+      findsOneWidget,
+    );
+    await tester.tap(avatar);
+    await tester.pumpAndSettle();
+    expect(find.text(l.pfTitle), findsOneWidget);
+    expect(find.text(l.pfOneOpen), findsOneWidget);
+    // A build without Telegram keys cannot add one.
+    expect(find.byKey(const ValueKey('profile-add')), findsNothing);
+    await tester.tap(find.byKey(ValueKey('profile-${b.id}')));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pumpAndSettle();
+    expect((await file.read()).defaultId, b.id);
+    expect(
+      find.descendant(of: avatar, matching: find.text('Р')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('no profiles: no avatar', (tester) async {
+    await pumpApp(tester);
+    expect(find.byKey(const ValueKey('profile-avatar')), findsNothing);
+  });
+
+  testWidgets('«Добавить профиль» opens the wizard; its welcome leads back '
+      'to the app', (tester) async {
+    final file = MemoryProfilesFile(ProfileList([a], defaultId: a.id));
+    final support = await tester.runAsync(
+      () => Directory.systemTemp.createTemp('mnemos_pf'),
+    );
+    addTearDown(() => support!.deleteSync(recursive: true));
+    await pumpApp(
+      tester,
+      profiles: file,
+      overrides: [
+        telegramBuildProvider.overrideWithValue(
+          const TelegramBuild(apiId: 1, apiHash: 'test', testDc: true),
+        ),
+        telegramSessionsProvider.overrideWithValue(
+          FakeSessions(FakeSession({})),
+        ),
+        supportDirProvider.overrideWithValue(support!.path),
+        cryptoProvider.overrideWith((ref) async => crypto),
+        // Nothing opens here: the switcher is under test.
+        profileOpenerProvider.overrideWith((ref) async => null),
+      ],
+    );
+    await tester.tap(find.byKey(const ValueKey('profile-avatar')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('profile-add')));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 200)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('fr-back-to-app')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('fr-back-to-app')));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('fr-back-to-app')), findsNothing);
+    expect(find.byKey(const ValueKey('profile-avatar')), findsOneWidget);
+    expect((await file.read()).profiles, [a], reason: 'nothing added');
+  });
+
+  test('switching: the profile switched away from closes, the new current '
+      'one opens (one at a time until stage 7)', () async {
+    final opener = MemoryOpener();
+    await opener.make(-11);
+    await opener.make(-12);
+    final file = MemoryProfilesFile(ProfileList([a, b], defaultId: a.id));
+    final store = await newStore();
+    final support = await Directory.systemTemp.createTemp('mnemos_ps');
+    addTearDown(() => support.deleteSync(recursive: true));
+    final c = ProviderContainer(
+      overrides: [
+        settingsStoreProvider.overrideWithValue(store),
+        supportDirProvider.overrideWithValue(support.path),
+        profilesFileProvider.overrideWithValue(file),
+        cryptoProvider.overrideWith((ref) async => crypto),
+        telegramBuildProvider.overrideWithValue(
+          const TelegramBuild(apiId: 1, apiHash: 'test', testDc: true),
+        ),
+        profileOpenerProvider.overrideWith((ref) async => opener),
+      ],
+    );
+    addTearDown(() async {
+      final s = await c.read(sessionsProvider.future);
+      await s.closeAll();
+      c.dispose();
+      for (final d in opener.dbs) {
+        d.close();
+      }
+    });
+    final sub = c.listen(startupProvider, (_, _) {});
+    addTearDown(sub.close);
+    expect(await c.read(startupProvider.future), a.id);
+    final sessions = await c.read(sessionsProvider.future);
+    expect(sessions.open.map((o) => o.record.id), [a.id]);
+    await c.read(profilesProvider.notifier).setDefault(b.id);
+    expect(await c.read(startupProvider.future), b.id);
+    expect(sessions.open.map((o) => o.record.id), [b.id]);
+    expect(sessions[a.id], isNull);
+    // Two quick switches, the second while the first is opening: the
+    // last wins, one profile open (review of 4d-1).
+    final notifier = c.read(profilesProvider.notifier);
+    final first = notifier.setDefault(a.id);
+    await Future<void>.delayed(Duration.zero);
+    final second = notifier.setDefault(b.id);
+    final third = notifier.setDefault(a.id);
+    await Future.wait([first, second, third]);
+    expect(await c.read(startupProvider.future), a.id);
+    // Queued runs finish in order.
+    await sessions.exclusive(() async {});
+    expect(sessions.open.map((o) => o.record.id), [a.id]);
+  });
+
+  test('4d-2: a storage connected along with another keeps the keys it '
+      'logged in with in its record until its first opening', () async {
+    final opener = MemoryOpener();
+    await opener.make(-11);
+    await opener.make(-12);
+    final st = opener.storages[-12]!;
+    final login = AcceptedKeys(
+      hash: st.keysHash,
+      keyVersion: st.keys.currentVersion,
+    );
+    final withKeys = ProfileRecord(
+      id: b.id,
+      name: b.name,
+      chatId: b.chatId,
+      storageId: b.storageId,
+      deviceId: b.deviceId,
+      loginKeys: login,
+    );
+    // Through profiles.json and back.
+    final again = ProfileRecord.fromJson(
+      jsonDecode(jsonEncode(withKeys.toJson())),
+    )!;
+    expect(again.loginKeys!.hash, login.hash);
+    expect(again.loginKeys!.keyVersion, login.keyVersion);
+    final file = MemoryProfilesFile(ProfileList([a, again], defaultId: a.id));
+    final c = ProviderContainer(
+      overrides: [
+        settingsStoreProvider.overrideWithValue(await newStore()),
+        profilesFileProvider.overrideWithValue(file),
+        cryptoProvider.overrideWith((ref) async => crypto),
+        telegramBuildProvider.overrideWithValue(
+          const TelegramBuild(apiId: 1, apiHash: 'test', testDc: true),
+        ),
+        profileOpenerProvider.overrideWith((ref) async => opener),
+      ],
+    );
+    addTearDown(() async {
+      final s = await c.read(sessionsProvider.future);
+      await s.closeAll();
+      c.dispose();
+      for (final d in opener.dbs) {
+        d.close();
+      }
+    });
+    final sub = c.listen(startupProvider, (_, _) {});
+    addTearDown(sub.close);
+    await c.read(startupProvider.future);
+    expect(opener.seen[a.id], isNull);
+    await c.read(profilesProvider.notifier).setDefault(b.id);
+    expect(await c.read(startupProvider.future), b.id);
+    expect(opener.seen[b.id]!.hash, login.hash);
+    final sessions = await c.read(sessionsProvider.future);
+    await sessions.exclusive(() async {});
+    expect((await file.read()).byId(b.id)!.loginKeys, isNull);
+  });
+
+  test('a profile is busy while a main key change is not re-encrypted '
+      'yet: switching asks first', () async {
+    final opener = MemoryOpener();
+    await opener.make(-11);
+    final host = CoreHost(crypto: crypto, sleep: (_) async {});
+    addTearDown(() async {
+      await host.dispose();
+      for (final d in opener.dbs) {
+        d.close();
+      }
+    });
+    final p = await host.openProfile(await opener.config(a));
+    await p.flush();
+    // The last timers of the profile run out.
+    for (var i = 0; i < 50 && !p.isIdle; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(profileBusy(p), isFalse);
+    opener.files['f'] = MemorySource(Uint8List.fromList(List.filled(700, 3)));
+    p.putFile('f', 'f.bin');
+    expect(await p.runTransfers(), 1);
+    final r = await p.rotate(
+      Uint8List.fromList(utf8.encode('another good password')),
+    );
+    r.recoveryKey?.dispose();
+    expect(profileBusy(p), isTrue);
+    while (!p.rotationStatus().reencrypted) {
+      await p.reencrypt(limit: 1);
+    }
+    await p.flush();
+    // The last timers of the profile run out.
+    for (var i = 0; i < 50 && !p.isIdle; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(profileBusy(p), isFalse);
+  });
+}

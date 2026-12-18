@@ -1,0 +1,39 @@
+{
+ "format": "mnemos-journal-corpus",
+ "corpus_version": 1,
+ "name": "journal-v1-rules1-unknown-op",
+ "journal_record_version": 1,
+ "rules_version": 1,
+ "unicode": "15.1.0",
+ "storage_id": "9d6224c9fa657a255b5a28b7edd89420",
+ "masters": {
+  "1": "e2c993e66db4de6948ddb41d54921ef6256f5ac243e24bd0adcbc8447a7ec489"
+ },
+ "messages": [
+  {
+   "id": 3,
+   "date": 1765700001,
+   "text": "μj1:AQAAAAEMdCyG7YqFac5cimGtfrusPSl06HGvbh0e9Y66XpXWiDp8RPQf70EzH313Y5pyhFrlfWpQJqgxW04Dnu5jq4Z8mLtEP_3dFBCel0gyC9oQpFpP8ZhgwS_WnKdztec_2jQngDWnUEi-CgjZxhT-Dat5pn_f--R5h1jUARCa9cmqCOjLAN6vOBGI-EantvNiFTnMGbay68WbRArVWxkc8CcKMW6ENAACaxkaO_fNwnO3NNiVkR_9voXSAMwBX1Rz5QL_94bJ2zEkWEw-RcG3UojaT5Bz9OzjhWfroJShrzoEVBoKkSSv6f6f50BkGBjxANjozAAOR9E1zX8MF_ycm6cIEnDz8i-RoCtzNiweWeySQX8FHgmls43tAIQuVyCMMtnCBNlODym9eA"
+  },
+  {
+   "id": 6,
+   "date": 1765700002,
+   "text": "μj1:AQAAAAFTw2cKfEC7uC_cNaK4hWgdoEZEzARdFYAEl3Za7LzkH_F8PPg4L4_Jy2esEW5eqipiQ--yuPhkxi0LxRBwbNjvfSbsCCBN2sFN3SuABLmBPPbU7fMbhgKULy8BdEJ8EqtwKJPn4YThHyjsOic8bFehju4xzbTdJmN5nEKd3pWBAZ4B3PqeQeCpX6IdKcszi2-5UZwC9ivTChjEj0R15qGBWLMe8KPP6tWKVWKXAslGJdwhoKmb1VM5QoYEHEmIQUe-uTppLNmae3FHKVlAAZj_Q7I49EEYpSqb_KA5NISMYhpFpk-ExGyEI2z5y5CBB2QR8EaYboO2icbidPtOy2xc8RUmJG-M-RlAmsvaZ0JdtjP83gLSYBH1yQfCF8DNVW8xb0DGcdRo_Q"
+  },
+  {
+   "id": 9,
+   "date": 1765700003,
+   "text": "μj1:AQAAAAFNIiWvePyd9cUtEnS4IHMu06pyibsR2Md2snmNjpoRpFLz4NcR6Xy3WUOcfGa_7vg3IBpTjqG0Wt6i4HUv73uga6BsmDjIK6SbHXZziVeO8MQu7wDC2X56lxkZ0Ez3u6lgCagKidZ5atO8WIDU1zWCCfX31yorQQGJ8QmRhkFk6OqZcckIadaRyL8ln-EAzVof-D_Ne7N7-Oumkeqc5ulnoxAukcmQbBPpXMuWdKMCQcaBX2nS1MpcBjmD3S6dMBQ9L0pcMwffGMJZaImLlPLKbH4grLmJkvBkOzzzh8E3dt1jM6KDsJsGHsPMfxHUPIfhqUqHSRzs7P3FpG9Sx-H8TgJeOl6t116OQ1XXdFYuaaeeHUflvkMa2Qw8jnG3bkdKLLvF2GtFqQ"
+  }
+ ],
+ "blocks": {},
+ "expect": {
+  "hashes": {
+   "3": "1afc4e12c799fdc78705acd39f6cf2e49cad8fb9435a97b6b47755dbab9dac3b"
+  },
+  "final_state_hash": "1afc4e12c799fdc78705acd39f6cf2e49cad8fb9435a97b6b47755dbab9dac3b",
+  "stopped_at": "6:readOnly",
+  "key_version": 1,
+  "rules_version": 1
+ }
+}

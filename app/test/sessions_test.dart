@@ -1,0 +1,700 @@
+// The core host connected to the app (plan/STAGE_03.md, 3b «Подключить
+// 3d»; docs/ARCHITECTURE.md 10), through the same ProfileSessions the app
+// uses, with the real core over an in-memory channel:
+//   - AccountStateChanged → the account notices; «ok» resumes transfers;
+//   - the user's own logout is not «сеанс завершён»;
+//   - «Передача и сеть» reach an open profile at once;
+//   - «Данные и обслуживание» → MaintenanceSchedule;
+//   - synced settings ↔ the default profile;
+//   - a changed key ring is stored (CRYPTO-10-a).
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mnemos/src/account/account_state.dart';
+import 'package:mnemos/src/core/core_providers.dart';
+import 'package:mnemos/src/core/key_vault.dart';
+import 'package:mnemos/src/core/profile_keys.dart';
+import 'package:mnemos/src/core/profiles.dart';
+import 'package:mnemos/src/core/sessions.dart';
+import 'package:mnemos/src/transfer_settings.dart';
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+import 'package:sodium/sodium_sumo.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+late CryptoPrimitives crypto;
+
+KeysService fastKeys() => KeysService(
+  crypto,
+  opsLimit: KeysFormat.minOpsLimit,
+  memLimitKiB: KeysFormat.minMemLimitKiB,
+);
+
+Uint8List pw(String s) => Uint8List.fromList(utf8.encode(s));
+
+void main() {
+  setUpAll(() async {
+    crypto = CryptoPrimitives(await SodiumSumoInit.init());
+  });
+
+  late InMemoryChannelBackend channel;
+  late CoreHost host;
+  late SettingsStore store;
+  late ProfileSessions sessions;
+  late List<AccountStateChanged> account;
+  final dbs = <Database>[];
+  Future<void> Function(OpenProfile o)? keysHook;
+
+  setUp(() async {
+    channel = InMemoryChannelBackend();
+    host = CoreHost(crypto: crypto, sleep: (_) async {});
+    store = SettingsStore(MemorySettingsFile());
+    await store.load();
+    account = [];
+    sessions = ProfileSessions(
+      host: host,
+      settings: store,
+      onAccountState: account.add,
+      onKeysChanged: (o) async => keysHook?.call(o),
+    );
+    keysHook = null;
+  });
+
+  tearDown(() async {
+    sessions.dispose();
+    await host.dispose();
+    for (final d in dbs) {
+      d.close();
+    }
+    dbs.clear();
+  });
+
+  Future<(ProfileRecord, ProfileConfig)> newProfile(String id) async {
+    final s = await createStorage(
+      crypto: crypto,
+      channel: channel,
+      password: pw('correct horse battery staple'),
+      keysService: fastKeys(),
+    );
+    s.recoveryKey?.dispose();
+    final db = sqlite3.openInMemory();
+    dbs.add(db);
+    final record = ProfileRecord(
+      id: id,
+      name: 'Личное',
+      chatId: channel.chatId,
+      storageId: s.storageId,
+      deviceId: crypto.randomBytes(16),
+    );
+    return (
+      record,
+      ProfileConfig(
+        id: id,
+        db: db,
+        sqlite: sqlite3,
+        backend: channel,
+        keys: s.keys,
+        storageId: s.storageId,
+        deviceId: record.deviceId,
+        deviceName: 'test',
+        sources: (_) => null,
+        sinks: (k, {required resumeAt}) async => MemorySink(),
+        batchDelay: Duration.zero,
+        loginKeys: AcceptedKeys(
+          hash: s.keysHash,
+          keyVersion: s.keys.currentVersion,
+        ),
+      ),
+    );
+  }
+
+  Future<void> settle() async {
+    for (var i = 0; i < 20; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+
+  test('AccountStateChanged reaches the notices; «ok» clears them', () async {
+    final (r, c) = await newProfile('p1');
+    final p = await sessions.openProfile(r, c, isDefault: true);
+    await p.flush();
+    channel.restrict(
+      RestrictionKind.frozen,
+      signal: true,
+      appealLink: 'https://t.me/x',
+    );
+    await settle();
+    expect(account.map((e) => e.status), [AccountStatus.frozen]);
+    expect(account.single.profile, 'p1');
+    expect(account.single.appealLink, 'https://t.me/x');
+
+    // The same events drive the notices provider of the interface.
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notices = container.read(accountNoticesProvider.notifier);
+    for (final e in account) {
+      notices.onEvent(e);
+    }
+    expect(
+      container.read(accountNoticesProvider)['p1']!.kind,
+      AccountNoticeKind.frozen,
+    );
+
+    channel.lift(signal: true);
+    await settle();
+    expect(account.last.status, AccountStatus.ok);
+    notices.onEvent(account.last);
+    expect(container.read(accountNoticesProvider), isEmpty);
+  });
+
+  test('a lift resumes waiting transfers (runTransfers on «ok»)', () async {
+    final (r, c) = await newProfile('p1');
+    final p = await sessions.openProfile(r, c, isDefault: true);
+    await p.flush();
+    channel.restrict(RestrictionKind.frozen, signal: true);
+    await settle();
+    // A folder made while frozen waits on the device.
+    p.mkdirs('/Фото');
+    await settle();
+    expect(p.hasPendingWork, isFalse, reason: 'held writes are not work');
+    final before = channel.calls['sendText'] ?? 0;
+    channel.lift(signal: true);
+    await settle();
+    await p.flush();
+    expect((channel.calls['sendText'] ?? 0) > before, isTrue);
+  });
+
+  test('the user\'s own logout is not shown as «сеанс завершён» '
+      '(review of 3d); a revoked session is', () async {
+    final (r, c) = await newProfile('p1');
+    await sessions.openProfile(r, c, isDefault: true);
+    sessions.expectLogout('p1');
+    channel.endSession();
+    await settle();
+    expect(account, isEmpty);
+  });
+
+  test('after the logout ends (or fails), a revoke is shown again', () async {
+    final (r, c) = await newProfile('p1');
+    await sessions.openProfile(r, c, isDefault: true);
+    sessions
+      ..expectLogout('p1')
+      ..logoutEnded('p1');
+    channel.endSession();
+    await settle();
+    expect(account.map((e) => e.status), [AccountStatus.sessionEnded]);
+  });
+
+  test('events of a closed profile are dropped; closing clears its '
+      'notice', () async {
+    final closed = <String>[];
+    sessions.dispose();
+    sessions = ProfileSessions(
+      host: host,
+      settings: store,
+      onAccountState: account.add,
+      onClosed: closed.add,
+    );
+    final (r, c) = await newProfile('p1');
+    await sessions.openProfile(r, c, isDefault: true);
+    // The user's logout: the session ends and the profile closes before
+    // the host's event is delivered.
+    sessions.expectLogout('p1');
+    channel.endSession();
+    await sessions.closeProfile('p1');
+    expect(closed, ['p1']);
+    await settle();
+    expect(account, isEmpty);
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final n = container.read(accountNoticesProvider.notifier)
+      ..onEvent(const AccountStateChanged('p1', AccountStatus.spam))
+      ..clear('p1');
+    expect(container.read(accountNoticesProvider), isEmpty);
+    n.clear('p1'); // nothing to clear: fine
+  });
+
+  test('«Данные и обслуживание» apply to the open profile at once', () async {
+    final (r, c) = await newProfile('p1');
+    final p = await sessions.openProfile(r, c, isDefault: true);
+    expect(p.schedule.integrityEveryDays, 7);
+    await store.set('integrity_every_days', 0);
+    await store.set('compact_yearly', false);
+    expect(p.schedule.integrityEveryDays, 0);
+    expect(p.schedule.compactEveryDays, 0);
+  });
+
+  test('settings are re-read only when synced values changed, not after '
+      'every sync pass (review)', () async {
+    final (r, c) = await newProfile('p1');
+    final p = await sessions.openProfile(r, c, isDefault: true);
+    var notified = 0;
+    store.addListener(() => notified++);
+    for (var i = 0; i < 5; i++) {
+      await p.sync();
+    }
+    await settle();
+    expect(notified, 0);
+    // Another device changes a synced setting: it arrives.
+    p.setSetting('profile', 'trash_days', 90);
+    await p.flush();
+    await p.sync();
+    await settle();
+    expect(store.value('trash_days'), 90);
+  });
+
+  test('a revoked session is shown', () async {
+    final (r, c) = await newProfile('p1');
+    await sessions.openProfile(r, c, isDefault: true);
+    channel.endSession();
+    await settle();
+    expect(account.map((e) => e.status), [AccountStatus.sessionEnded]);
+  });
+
+  test('«Передача и сеть» apply to the open profile at once', () async {
+    final (r, c) = await newProfile('p1');
+    final p = await sessions.openProfile(r, c, isDefault: true);
+    expect(p.scheduler.policy.parallel, 2);
+    expect(p.guard.recheck, const Duration(hours: 6));
+    await store.set('parallel_transfers', 3);
+    await store.set('upload_speed_limit', 5);
+    await store.set('restriction_recheck_hours', 12);
+    expect(p.scheduler.policy.parallel, 3);
+    expect(p.scheduler.policy.uploadBytesPerSecond, 625000);
+    expect(p.guard.recheck, const Duration(hours: 12));
+    await store.set('caution_mode', 'gentle');
+    expect(p.scheduler.policy.parallel, 1);
+  });
+
+  test('a profile opens with the policy, recheck and maintenance schedule '
+      'of the settings', () async {
+    await store.set('parallel_transfers', 4);
+    await store.set('restriction_recheck_hours', 24);
+    await store.set('integrity_every_days', 30);
+    await store.set('compact_yearly', false);
+    final (r, c) = await newProfile('p1');
+    final p = await sessions.openProfile(r, c, isDefault: false);
+    expect(p.scheduler.policy.parallel, 4);
+    expect(p.guard.recheck, const Duration(hours: 24));
+    expect(p.schedule.integrityEveryDays, 30);
+    expect(p.schedule.compactEveryDays, 0);
+  });
+
+  test('maintenanceScheduleOf: defaults are 7 days and once a year', () {
+    final s = maintenanceScheduleOf(store);
+    expect(s.integrityEveryDays, 7);
+    expect(s.compactEveryDays, 365);
+  });
+
+  test('synced settings: a new storage receives the local «app» values; '
+      'profile settings become editable', () async {
+    await store.set('theme', 'clio');
+    expect(store.canEdit(store.definition('trash_days')!), isFalse);
+    final (r, c) = await newProfile('p1');
+    final p = await sessions.openProfile(
+      r,
+      c,
+      isDefault: true,
+      newStorage: true,
+    );
+    expect(p.settings('app')['theme'], 'clio');
+    expect(store.canEdit(store.definition('trash_days')!), isTrue);
+    await store.set('trash_days', 60);
+    expect(p.settings('profile')['trash_days'], 60);
+    await sessions.closeProfile('p1');
+    expect(store.hasStorage, isFalse);
+  });
+
+  test('only the default profile carries synced settings', () async {
+    final (r, c) = await newProfile('p2');
+    await sessions.openProfile(r, c, isDefault: false);
+    expect(store.hasStorage, isFalse);
+  });
+
+  group('keys in the system key store (CRYPTO-10-a)', () {
+    test('MK of every version round-trips; strict mode removes them', () async {
+      final vault = MemoryKeyVault();
+      final keys = ProfileKeyStore(vault, crypto);
+      final ring = KeyRing(crypto, currentVersion: 2)
+        ..addMaster(1, crypto.randomKey())
+        ..addMaster(2, crypto.randomKey());
+      await keys.saveMasters('p1', ring, strict: false);
+      expect(
+        () => keys.saveMasters('p1', ring, strict: true),
+        throwsStateError,
+      );
+      final back = (await keys.loadMasters('p1'))!;
+      expect(back.currentVersion, 2);
+      for (final v in [1, 2]) {
+        expect(back.master(v).extractBytes(), ring.master(v).extractBytes());
+      }
+      back.dispose();
+      ring.dispose();
+      await keys.deleteMasters('p1');
+      expect(await keys.loadMasters('p1'), isNull);
+      expect(vault.values.keys.where((k) => k.contains('.mk.')), isEmpty);
+    });
+
+    test('random keys are made only for a new profile and then kept; a '
+        'missing key is an error, never silently a new key (review: a '
+        'restored backup without the key store); deleting a profile removes '
+        'all of its keys and no other', () async {
+      final vault = MemoryKeyVault();
+      final keys = ProfileKeyStore(vault, crypto);
+      await expectLater(
+        keys.databaseKey('p1'),
+        throwsA(isA<ProfileKeyMissing>()),
+      );
+      await expectLater(keys.tdlibKey('p1'), throwsA(isA<ProfileKeyMissing>()));
+      final db1 = await keys.databaseKey('p1', create: true);
+      expect(await keys.databaseKey('p1'), db1);
+      expect(await keys.tdlibKey('p1', create: true), isNot(db1));
+      vault.values['mnemos.p1.tdlib'] = Uint8List(5); // damaged
+      await expectLater(keys.tdlibKey('p1'), throwsA(isA<ProfileKeyMissing>()));
+      await keys.databaseKey('p11', create: true);
+      await keys.deleteAll('p1');
+      expect(vault.values.keys, ['mnemos.p11.db']);
+    });
+
+    test('a damaged or missing current version reads as no keys', () async {
+      final vault = MemoryKeyVault();
+      final keys = ProfileKeyStore(vault, crypto);
+      vault.values['mnemos.p1.mk.current'] = Uint8List.fromList([0xff]);
+      expect(await keys.loadMasters('p1'), isNull);
+      vault.values['mnemos.p1.mk.current'] = Uint8List.fromList(
+        utf8.encode('1'),
+      );
+      expect(await keys.loadMasters('p1'), isNull);
+    });
+  });
+
+  group('profiles.json', () {
+    ProfileRecord rec(String id) => ProfileRecord(
+      id: id,
+      name: 'n$id',
+      chatId: -100,
+      storageId: Uint8List(16),
+      deviceId: Uint8List(16),
+    );
+
+    test('ids are random and never reused; the first profile is the '
+        'default; order is kept', () {
+      var l = ProfileList.empty;
+      final id = l.newId(crypto.randomBytes);
+      expect(id, matches(RegExp(r'^p-[0-9a-f]{8}$')));
+      l = l.put(rec('p-b')).put(rec('p-a')).put(rec('p-0000000b'));
+      expect(l.profiles.map((p) => p.id), ['p-b', 'p-a', 'p-0000000b']);
+      expect(l.defaultProfile!.id, 'p-b');
+      l = l.withDefault('p-a').remove('p-a');
+      expect(l.defaultProfile!.id, 'p-b');
+      // A taken id is drawn again.
+      var n = 0;
+      final again = l.newId(
+        (k) => n++ == 0 ? hexDecode('0000000b') : crypto.randomBytes(k),
+      );
+      expect(again, isNot('p-0000000b'));
+    });
+
+    test('round trip; broken entries are skipped', () {
+      final l = ProfileList.empty.put(rec('p1')).put(rec('p2'));
+      final back = ProfileList.fromJson(jsonDecode(jsonEncode(l.toJson())));
+      expect(back.profiles.map((p) => p.id), ['p1', 'p2']);
+      final j = l.toJson();
+      (j['profiles']! as List).add({'id': 'p3'});
+      expect(ProfileList.fromJson(j).profiles.length, 2);
+      // Another format or version is never «no profiles» (review).
+      expect(
+        () => ProfileList.fromJson({'x': 1}),
+        throwsA(isA<ProfilesDamaged>()),
+      );
+      expect(
+        () => ProfileList.fromJson({
+          'mnemos_profiles': 2,
+          'profiles': <Object>[],
+        }),
+        throwsA(isA<ProfilesDamaged>()),
+      );
+    });
+
+    test('a damaged or non-UTF-8 file is an error and stays on disk; a '
+        'missing file is an empty list', () async {
+      final dir = Directory.systemTemp.createTempSync('mnemos-profiles');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final path = '${dir.path}${Platform.pathSeparator}profiles.json';
+      final f = JsonProfilesFile(path);
+      expect((await f.read()).isEmpty, isTrue);
+      File(path).writeAsStringSync('{"mnemos_profiles": 1, "profiles": [');
+      await expectLater(f.read(), throwsA(isA<ProfilesDamaged>()));
+      File(path).writeAsBytesSync([0xff, 0xfe, 0x00]);
+      await expectLater(f.read(), throwsA(isA<ProfilesDamaged>()));
+      expect(File(path).existsSync(), isTrue);
+      await f.write(ProfileList.empty.put(rec('p-1')));
+      expect((await f.read()).profiles.single.id, 'p-1');
+      expect(File('$path.tmp').existsSync(), isFalse);
+    });
+  });
+
+  test('CRYPTO-4.3-g, requirements 8.5: the password state of a storage is '
+      'kept in its record — when it opens, and when «Защитить» sets the '
+      'password — so the wipe sees it while the profile is closed', () async {
+    final s = await createStorage(
+      crypto: crypto,
+      channel: channel,
+      prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+    );
+    s.recoveryKey?.dispose();
+    expect(s.passwordUnset, isTrue);
+    final db = sqlite3.openInMemory();
+    dbs.add(db);
+    final record = ProfileRecord(
+      id: 'p-0000000c',
+      name: 'Работа',
+      chatId: channel.chatId,
+      storageId: s.storageId,
+      deviceId: crypto.randomBytes(16),
+    );
+    final file = MemoryProfilesFile(ProfileList([record]));
+    final c = ProviderContainer(
+      overrides: [profilesFileProvider.overrideWithValue(file)],
+    );
+    addTearDown(c.dispose);
+    final own = ProfileSessions(
+      host: host,
+      settings: store,
+      onAccountState: account.add,
+      onFlagsChanged: (o) => rememberPasswordState(
+        c.read(profilesProvider.notifier),
+        o.record.id,
+        unset: o.profile.passwordUnset,
+        accepted: o.profile.keysAccepted,
+      ),
+    );
+    addTearDown(own.dispose);
+    expect(record.storagePasswordUnset, isNull, reason: 'not known yet');
+    final p = await own.openProfile(
+      record,
+      ProfileConfig(
+        id: record.id,
+        db: db,
+        sqlite: sqlite3,
+        backend: channel,
+        keys: s.keys,
+        storageId: s.storageId,
+        deviceId: record.deviceId,
+        deviceName: 'test',
+        sources: (_) => null,
+        sinks: (k, {required resumeAt}) async => MemorySink(),
+        batchDelay: Duration.zero,
+        loginKeys: AcceptedKeys(
+          hash: s.keysHash,
+          keyVersion: s.keys.currentVersion,
+          flags: s.flags,
+        ),
+      ),
+      isDefault: false,
+    );
+    await p.flush();
+    await settle();
+    expect(file.list.byId(record.id)!.passwordUnset, isTrue);
+    expect(
+      await p.changePassword(
+        pw('a brand new long password'),
+        keysService: fastKeys(),
+      ),
+      KeysUpdateResult.done,
+    );
+    await p.flush();
+    await settle();
+    expect(p.passwordUnset, isFalse);
+    expect(file.list.byId(record.id)!.passwordUnset, isFalse);
+    // Kept across a restart: profiles.json carries it.
+    final back = ProfileList.fromJson(
+      jsonDecode(jsonEncode(file.list.toJson())),
+    );
+    expect(back.byId(record.id)!.storagePasswordUnset, isFalse);
+    await own.closeProfile(record.id);
+  });
+
+  group('CRYPTO-10-a: a changed key ring is stored', () {
+    late MemoryKeyVault vault;
+    late ProfileKeyStore keys;
+    late MemoryProfilesFile file;
+
+    Future<(ProfileRecord, ProfileConfig)> start({bool strict = false}) async {
+      vault = MemoryKeyVault();
+      keys = ProfileKeyStore(vault, crypto);
+      final (r0, c) = await newProfile('p1');
+      final r = r0.copyWith(strict: strict);
+      file = MemoryProfilesFile(ProfileList([r], defaultId: r.id));
+      if (!strict) await keys.saveMasters(r.id, c.keys, strict: false);
+      keysHook = (o) => storeChangedKeys(keys, file, o);
+      return (r, c);
+    }
+
+    /// The app restarts: the profile opens with the ring from the vault,
+    /// on its own database.
+    Future<Profile> restart(ProfileRecord r, ProfileConfig c) async {
+      await sessions.closeProfile(r.id);
+      final ring = await keys.loadMasters(r.id);
+      expect(ring, isNotNull);
+      final again = channel.reopen();
+      final p = await sessions.openProfile(
+        r,
+        c.copyWith(backend: again, keys: ring, loginKeys: null),
+        isDefault: true,
+      );
+      await p.flush();
+      return p;
+    }
+
+    test('own rotation: stored only once decided; a restart opens '
+        'without the password', () async {
+      final (r, c) = await start();
+      final p = await sessions.openProfile(r, c, isDefault: true);
+      await p.flush();
+      channel.injectFailure(
+        const NetworkError('down'),
+        op: 'sendText',
+        times: 1000,
+      );
+      final res = await p.rotate(
+        pw('a brand new password'),
+        keysService: fastKeys(),
+      );
+      res.recoveryKey?.dispose();
+      expect(res.pending, isTrue);
+      await settle();
+      var saved = (await keys.loadMasters(r.id))!;
+      expect(saved.currentVersion, 1, reason: 'undecided: the old key works');
+      expect(saved.hasVersion(2), isFalse);
+      saved.dispose();
+      // Decided at the next opening (the network is back): stored then,
+      // while the profile was being opened.
+      final p2 = await restart(r, c);
+      await settle();
+      expect(p2.rotationPending, isFalse);
+      expect(p2.engine.keyVersion, 2);
+      saved = (await keys.loadMasters(r.id))!;
+      expect(saved.currentVersion, 2);
+      expect(saved.hasVersion(1), isTrue, reason: 'old objects still read');
+      saved.dispose();
+      final p3 = await restart(r, c);
+      expect(p3.needsPassword, isFalse);
+      expect(p3.keysHeld, isFalse);
+      expect(p3.engine.keyVersion, 2);
+    });
+
+    test('another device won the rotation: stored after its password; a '
+        'restart opens without it', () async {
+      final (r, c) = await start();
+      final p = await sessions.openProfile(r, c, isDefault: true);
+      await p.flush();
+      // Device B of the same storage, outside the app's sessions.
+      final opened = await openStorage(
+        crypto: crypto,
+        channel: channel,
+        password: pw('correct horse battery staple'),
+        keysService: fastKeys(),
+      );
+      final dbB = sqlite3.openInMemory();
+      dbs.add(dbB);
+      final b = await host.openProfile(
+        ProfileConfig(
+          id: 'B',
+          db: dbB,
+          sqlite: sqlite3,
+          backend: channel,
+          keys: opened.keys,
+          storageId: c.storageId,
+          deviceId: crypto.randomBytes(16),
+          deviceName: 'B',
+          sources: (_) => null,
+          sinks: (k, {required resumeAt}) async => MemorySink(),
+          batchDelay: Duration.zero,
+          loginKeys: AcceptedKeys(
+            hash: opened.keysHash,
+            keyVersion: opened.keys.currentVersion,
+          ),
+        ),
+      );
+      await b.flush();
+      final res = await b.rotate(
+        pw('the password of device B'),
+        keysService: fastKeys(),
+      );
+      res.recoveryKey?.dispose();
+      expect(res.won, isTrue);
+      await p.flush();
+      await settle();
+      expect(p.needsPassword, isTrue);
+      var saved = (await keys.loadMasters(r.id))!;
+      expect(saved.hasVersion(2), isFalse, reason: 'not before the password');
+      saved.dispose();
+      await p.unlock(
+        password: pw('the password of device B'),
+        keysService: fastKeys(),
+      );
+      await settle();
+      saved = (await keys.loadMasters(r.id))!;
+      expect(saved.currentVersion, 2);
+      saved.dispose();
+      await host.closeProfile('B');
+      final p2 = await restart(r, c);
+      expect(p2.needsPassword, isFalse);
+      expect(p2.engine.keyVersion, 2);
+    });
+
+    test('turned strict while written: the key goes again; a profile '
+        'gone from the list stores nothing', () async {
+      final (r, c) = await start();
+      final p = await sessions.openProfile(r, c, isDefault: true);
+      await p.flush();
+      await keys.deleteMasters(r.id);
+      final flipping = _FlipToStrict(file.list);
+      await storeChangedKeys(keys, flipping, sessions[r.id]!);
+      expect(await keys.loadMasters(r.id), isNull);
+      final gone = MemoryProfilesFile();
+      await storeChangedKeys(keys, gone, sessions[r.id]!);
+      expect(await keys.loadMasters(r.id), isNull);
+    });
+
+    test('never for a strict profile', () async {
+      final (r, c) = await start(strict: true);
+      final p = await sessions.openProfile(r, c, isDefault: true);
+      await p.flush();
+      final res = await p.rotate(
+        pw('a brand new password'),
+        keysService: fastKeys(),
+      );
+      res.recoveryKey?.dispose();
+      expect(res.won, isTrue);
+      await settle();
+      expect(await keys.loadMasters(r.id), isNull);
+    });
+  });
+}
+
+/// The list, turned strict after its first read (strict mode switched on
+/// while the keys were being stored).
+final class _FlipToStrict implements ProfilesFile {
+  _FlipToStrict(this.list);
+  ProfileList list;
+  var _reads = 0;
+
+  @override
+  Future<ProfileList> read() async {
+    final now = list;
+    if (_reads++ == 0) {
+      list = ProfileList([
+        for (final p in list.profiles) p.copyWith(strict: true),
+      ], defaultId: list.defaultId);
+    }
+    return now;
+  }
+
+  @override
+  Future<void> write(ProfileList l) async => list = l;
+}

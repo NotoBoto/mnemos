@@ -15,9 +15,11 @@ on:
 permissions:
   contents: read
 
+# A newer push cancels a branch's older run; on main every merge is checked to the end
+# (two quick merges must not cancel the first one's run: review of stage 0, V4).
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   secrets:
@@ -56,9 +58,34 @@ jobs:
         run: dart format --output=none --set-exit-if-changed .
       - name: Analyze
         run: flutter analyze
+      - name: Fetch Unicode 15.1 NormalizationTest.txt (hash pinned)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/NormalizationTest.txt" \
+            https://www.unicode.org/Public/15.1.0/ucd/NormalizationTest.txt
+          echo "871238e37e3be0696ec2bd0891119a041b052da1a84485eda05a5438724b223e  $RUNNER_TEMP/NormalizationTest.txt" | sha256sum -c -
       - name: Test mnemos_core
         working-directory: packages/mnemos_core
+        env:
+          MNEMOS_NORMALIZATION_REQUIRED: '1'
+        # Coverage costs about 5 % of the run (measured 16.12.2026).
+        run: >-
+          MNEMOS_NORMALIZATION_TEST="$RUNNER_TEMP/NormalizationTest.txt"
+          dart test -x perf --coverage-path="$RUNNER_TEMP/core.lcov"
+      - name: Line coverage of mnemos_core (stage 2 criterion, at least 90 % per module)
+        working-directory: packages/mnemos_core
+        run: dart run tool/coverage_check.dart "$RUNNER_TEMP/core.lcov" --file lib/src/sync/relocation.dart
+      - name: Test mnemos_core (process-wide measurements, one suite at a time)
+        working-directory: packages/mnemos_core
+        run: dart test -t perf --concurrency=1
+      - name: Test mnemos_cli (channel kept on disk, no network)
+        working-directory: tools/mnemos_cli
         run: dart test
+      - name: Spec trace (every CRYPTO, SYNC and SHARE rule ID has a test or is deferred)
+        run: dart run tools/spec_trace.dart --require CRYPTO,SYNC,SHARE
+      - name: TDLib release matches tools/tdlib.version and the build scripts
+        # A branch that changes TDLib or its build scripts needs a new pre-release first
+        # (plan/README.md, section 6); otherwise CI would test the old TDLib.
+        run: bash tools/tdlib/check-release.sh
       - name: Fetch TDLib (Linux, for the tdjson tests)
         run: bash tools/fetch_tdlib.sh linux
       - name: Test mnemos_tdlib (with the real tdjson)
@@ -66,6 +93,19 @@ jobs:
         env:
           MNEMOS_TDJSON: ${{ github.workspace }}/packages/mnemos_tdlib/linux/lib/libtdjson.so
         run: flutter test
+      - name: Test mnemos_ui (themes, settings, shortcuts, goldens)
+        working-directory: packages/mnemos_ui
+        run: flutter test
+      # Goldens are compared on this Linux runner only; on a mismatch the
+      # rendered images are kept so new goldens come from the same place.
+      - name: Keep golden failures
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: golden-failures
+          path: packages/mnemos_ui/test/failures/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Test app
         working-directory: app
         run: flutter test
@@ -106,15 +146,27 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '17'
-      - name: Cache Gradle
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          # The same major as Android Studio's bundled JBR on the dev machine.
+          java-version: '21'
+      # Gradle dependencies and wrapper (everything else under ~/.gradle/caches is
+      # dropped before saving), so the build does not ask Maven Central
+      # (it answers 429 to GitHub runners). Only main writes the cache; pull requests
+      # and other branches only read it. The key covers everything that decides the
+      # dependency set: our Gradle files, Flutter plugins' Gradle files (through
+      # pubspec.lock) and the Flutter version (its Gradle plugin).
+      - name: Restore Gradle cache
+        id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties', '.flutter-version') }}
-          restore-keys: gradle-${{ runner.os }}-
+          key: gradle-deps-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'packages/*/android/**/*.gradle*', 'pubspec.lock', '.flutter-version') }}
+          # The last prefix is the cache written before this key existed (same paths,
+          # so it still matches): a cold start against Maven Central fails with 429.
+          restore-keys: |
+            gradle-deps-${{ runner.os }}-
+            gradle-${{ runner.os }}-
       - uses: ./.github/actions/setup-flutter
       - name: Fetch TDLib
         run: bash tools/fetch_tdlib.sh android
@@ -122,12 +174,55 @@ jobs:
         working-directory: app
         # Maven Central sometimes answers 429 to GitHub runners; retry with a pause.
         run: |
+          count() { find ~/.gradle/caches/modules-2/files-2.1 -type f 2>/dev/null | wc -l; }
+          before=$(count)
           for attempt in 1 2 3; do
-            flutter build apk --debug && exit 0
+            if flutter build apk --debug; then
+              echo "Gradle dependency files: $before from the cache, $(( $(count) - before )) downloaded"
+              exit 0
+            fi
             echo "::warning::APK build attempt $attempt failed; retrying in $((attempt * 90))s"
             sleep $((attempt * 90))
           done
           exit 1
+      # Written only by a push to main. Pull requests (forks included), other branches
+      # and manual runs never write it.
+      # Housekeeping never fails the build (continue-on-error), but the cache is saved
+      # only if the cleanup itself succeeded (outcome, not conclusion: with
+      # continue-on-error the conclusion is always success), so a half-deleted cache
+      # is never saved.
+      # Gradle daemons must be gone before the cleanup: on 04f566c a daemon that was
+      # still shutting down wrote to ~/.gradle/caches/9.5.0 while rm deleted it.
+      - name: Keep only dependencies in the Gradle cache
+        id: gradle-prune
+        if: >-
+          steps.gradle-cache.outputs.cache-hit != 'true' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        run: |
+          (cd app/android && ./gradlew --stop) || true
+          # A polite stop first; wait up to 30 s for the daemons to exit, then kill.
+          for _ in $(seq 30); do
+            pgrep -f 'GradleDaemon|KotlinCompileDaemon' > /dev/null || break
+            sleep 1
+          done
+          if pgrep -f 'GradleDaemon|KotlinCompileDaemon' > /dev/null; then
+            echo "::warning::Gradle daemons still running after 30 s; killing them"
+            pkill -9 -f 'GradleDaemon|KotlinCompileDaemon' || true
+            sleep 2
+          fi
+          find ~/.gradle/caches -mindepth 1 -maxdepth 1 ! -name modules-2 -exec rm -rf {} +
+          find ~/.gradle/caches/modules-2 -maxdepth 1 -name '*.lock' -delete
+          du -sh ~/.gradle/caches ~/.gradle/wrapper
+      - name: Save Gradle cache
+        if: steps.gradle-prune.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
   windows:
     name: Build Windows (release)
@@ -144,6 +239,21 @@ jobs:
       - name: Build Windows
         working-directory: app
         run: flutter build windows --release
+      # Size of the release build for every PR (user's rule 15.12.2026: a
+      # new dependency states what it adds).
+      - name: Report Windows build size
+        shell: bash
+        working-directory: app/build/windows/x64/runner/Release
+        run: |
+          {
+            echo "### Windows release size"
+            echo
+            echo "Total: $(du -sb . | cut -f1) bytes"
+            echo
+            echo '```'
+            find . -type f -printf '%s\t%p\n' | sort -rn | head -25
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
   linux:
     name: Build Linux (release)

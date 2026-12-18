@@ -1,7 +1,7 @@
-# SHA-256 of the TDLib archives in GitHub release tdlib-b04fce4 (CI run 49210575628).
+# SHA-256 of the TDLib archives in GitHub release tdlib-b04fce4-r3 (CI run 49622455955).
 # Checked by tools/fetch_tdlib.sh. Update together with tools/tdlib.version.
-86890e2b67329e8f40c1d52a8728b8829a2e2b0124ef2568a14f9f39167b0c48  tdlib-android.tar.gz
-15ef3491cc8996d0d92f08d3f94322f3fa1d2fa2cc8f06196b63f14bb75f0d89  tdlib-apple.tar.gz
-1ebc8c7fb353de31e215e96fa2e96b1cb41880b811ff5b6b86fb2840b17e892d  tdlib-linux.tar.gz
-cf22f5f46a16fce5adbae0a1d96184c20fa3f414d0d328e3ff77f9c93fcb154a  tdlib-web.tar.gz
-616911fad4702bc54f8d765cce5ad03e00b35f45b8588b4edd65d11d807cb6fe  tdlib-windows.tar.gz
+384dfdec012b3b676f814db19c72715551790c9ff4ca82f373ebaf8408a4930c  tdlib-android.tar.gz
+33e047ceba8fb44410bd18dff20b6fb913711473dff2f258f3f528e608f2839b  tdlib-apple.tar.gz
+26c46e7ebd927bfa99cdb3a72134fa51a30b3d22ce7f046ef62f1fc5787ccb0b  tdlib-linux.tar.gz
+a3bf4b60ce7bdb9efa2b59e730ac61fc839e55033180952802178d60c12b8e45  tdlib-web.tar.gz
+7b69baa2708dde363cdb766c8494c3325d2829993cf0c7cc85c2c48d981bed0d  tdlib-windows.tar.gz

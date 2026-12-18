@@ -161,6 +161,10 @@ final class TdClient {
   /// Last `authorizationState` from `updateAuthorizationState`.
   TdObject? authorizationState;
 
+  /// Last `updateFreezeState` (TDLib sends it early, before a channel
+  /// backend may listen; SYNC-13-c).
+  TdObject? freezeState;
+
   bool get isClosed => _closed.isCompleted;
 
   /// Sends [request] and completes with TDLib's answer.
@@ -207,6 +211,7 @@ final class TdClient {
       if (state['@type'] == 'authorizationStateClosed') _finish();
       return;
     }
+    if (object['@type'] == 'updateFreezeState') freezeState = object;
     if (extra == null) _updates.add(object);
   }
 

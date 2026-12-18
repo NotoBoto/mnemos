@@ -1,0 +1,19 @@
+Russian word frequency list (part of lib/src/crypto/password_dicts.g.dart:
+the 'russian' dictionary of the password strength estimate)
+
+"FrequencyWords" by Hermit Dave, https://github.com/hermitdave/FrequencyWords,
+file content/2018/ru/ru_50k.txt, commit
+525f9b560de45753a5ea01069454e72e9aa541c6. Built from OpenSubtitles 2018
+(http://opus.nlpl.eu/OpenSubtitles2018.php).
+
+Licensed under Creative Commons Attribution-ShareAlike 4.0 International
+(CC BY-SA 4.0): https://creativecommons.org/licenses/by-sa/4.0/
+Full legal code: https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+Changes made by the Mnemos project: frequencies removed; only Cyrillic
+words kept, lower-cased; the 30 000 most frequent
+(tool/gen_password_dicts.dart). This derived list is distributed under CC BY-SA 4.0 as well. CC BY-SA 4.0 is a one-way compatible
+licence with GPL-3.0 (https://creativecommons.org/share-your-work/licensing-considerations/compatible-licenses),
+the licence of Mnemos.
+
+No warranties are given.

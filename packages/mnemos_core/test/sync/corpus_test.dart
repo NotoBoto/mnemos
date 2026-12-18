@@ -1,0 +1,863 @@
+// Compatibility corpus (INDEX_SYNC_SPEC.md 5.8, SYNC-5.8-c): recorded
+// journals with the expected state_hash after every journal message. The
+// current code must reproduce them exactly; a difference is either a bug or
+// a reason for a new rules version (INVARIANTS.md rules 9 and 19).
+//
+// The files in test-corpus/ are written once per format/rules version by
+// `bash tools/gen_corpus.sh` (MNEMOS_WRITE_CORPUS=1) and never rewritten
+// after the format freeze.
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:sqlite3/sqlite3.dart';
+import 'package:test/test.dart';
+
+import '../support/crypto_env.dart';
+import '../support/sync_sim.dart';
+
+const corpusDir = '../../test-corpus';
+
+void main() {
+  setUpAll(initCrypto);
+
+  final write = Platform.environment['MNEMOS_WRITE_CORPUS'] == '1';
+
+  for (final (name, scenario) in <(String, Future<SimNet> Function())>[
+    ('journal-v1-rules1-all-ops', _allOpsScenario),
+    ('journal-v1-rules1-unknown-op', _unknownOpScenario),
+    ('journal-v1-rules1-channel-switch', _channelSwitchScenario),
+  ]) {
+    final file = File('$corpusDir/$name.json');
+    test('corpus $name (SYNC-5.8-c)', () async {
+      if (write) {
+        final net = await scenario();
+        file.writeAsStringSync(await _record(net, name));
+        return;
+      }
+      expect(
+        file.existsSync(),
+        isTrue,
+        reason: 'missing corpus file: run bash tools/gen_corpus.sh',
+      );
+      await _replay(
+        (jsonDecode(file.readAsStringSync()) as Map).cast<String, Object?>(),
+      );
+    });
+  }
+
+  // A frozen v1 snapshot file (SYNC-6.1-a, SYNC-9-a): built once from the
+  // all-ops journal; every later version must open it (migrating the
+  // schema if needed) and get the recorded state_hash.
+  final snapFile = File('$corpusDir/snapshot-v1-schema1.json');
+  test('corpus snapshot-v1-schema1 opens with its state_hash (SYNC-6.1-b)', () async {
+    final journal = (jsonDecode(
+      File('$corpusDir/journal-v1-rules1-all-ops.json').readAsStringSync(),
+    ) as Map).cast<String, Object?>();
+    if (write) {
+      late Uint8List gz;
+      await _replay(
+        journal,
+        atEnd: (e) => gz = e.buildSnapshot(sqlite3, appVersion: 'corpus'),
+      );
+      final info = openSnapshotFile(sqlite: sqlite3, crypto: crypto, gz: gz);
+      try {
+        snapFile.writeAsStringSync(
+          '${const JsonEncoder.withIndent(' ').convert({'format': 'mnemos-snapshot-corpus', 'corpus_version': 1, 'from': 'journal-v1-rules1-all-ops', 'schema_version': info.info.schemaVersion, 'rules_version': info.info.rulesVersion, 'applied_upto_msg': info.info.appliedUpto, 'state_hash': hexOf(info.info.stateHash), 'snapshot_gz': base64.encode(gz)})}\n',
+        );
+      } finally {
+        info.close();
+      }
+      return;
+    }
+    expect(snapFile.existsSync(), isTrue, reason: 'run tools/gen_corpus.sh');
+    final c = (jsonDecode(snapFile.readAsStringSync()) as Map)
+        .cast<String, Object?>();
+    final opened = openSnapshotFile(
+      sqlite: sqlite3,
+      crypto: crypto,
+      gz: base64.decode(c['snapshot_gz']! as String),
+    );
+    try {
+      expect(hexOf(opened.info.stateHash), c['state_hash']);
+      expect(opened.info.appliedUpto, c['applied_upto_msg']);
+      expect(opened.info.schemaVersion, c['schema_version']);
+      // The same state the journal corpus records after that message.
+      final hashes = ((journal['expect']! as Map)['hashes']! as Map)
+          .cast<String, Object?>();
+      final at =
+          hashes['${c['applied_upto_msg']}'] ??
+          (journal['expect']! as Map)['final_state_hash'];
+      expect(c['state_hash'], at);
+    } finally {
+      opened.close();
+    }
+  });
+
+  // Snapshot files a reader refuses (SYNC-6.1-c, SYNC-6.1-d): the frozen
+  // snapshot above, changed with SQLite. The bytes depend on the SQLite
+  // version, so they are written once into the corpus, not regenerated.
+  final negFile = File('$corpusDir/snapshot-v1-schema1-negative.json');
+  test('corpus snapshot-v1-schema1-negative is refused (SYNC-6.1-c, 6.1-d)', () async {
+    if (write) {
+      final c = (jsonDecode(snapFile.readAsStringSync()) as Map)
+          .cast<String, Object?>();
+      final db = gunzipBounded(
+        base64.decode(c['snapshot_gz']! as String),
+        1 << 30,
+      );
+      final cases = <Map<String, Object?>>[];
+      for (final (id, rule, sql, _) in _snapshotMutations) {
+        cases.add({
+          'id': id,
+          'rule': rule,
+          'sql': sql,
+          'expect': 'reject',
+          'snapshot_gz': base64.encode(gzipBytes(_mutateDb(db, sql))),
+        });
+      }
+      negFile.writeAsStringSync(
+        '${const JsonEncoder.withIndent(' ').convert({'format': 'mnemos-snapshot-negative-corpus', 'corpus_version': 1, 'from': 'snapshot-v1-schema1', 'description': 'Snapshot files a reader refuses (INDEX_SYNC_SPEC.md SYNC-6.1-c, SYNC-6.1-d): the frozen snapshot changed by the given SQL', 'cases': cases})}\n',
+      );
+      return;
+    }
+    expect(negFile.existsSync(), isTrue, reason: 'run tools/gen_corpus.sh');
+    final c = (jsonDecode(negFile.readAsStringSync()) as Map)
+        .cast<String, Object?>();
+    final cases = (c['cases']! as List).cast<Map<String, Object?>>();
+    expect(cases.length, _snapshotMutations.length);
+    for (final k in cases) {
+      // The reason each case must be refused for, not just any refusal.
+      final why = _snapshotMutations.firstWhere((m) => m.$1 == k['id']).$4;
+      expect(
+        () => openSnapshotFile(
+          sqlite: sqlite3,
+          crypto: crypto,
+          gz: base64.decode(k['snapshot_gz']! as String),
+        ).close(),
+        throwsA(
+          isA<SnapshotRejected>().having(
+            (e) => e.reason,
+            'reason',
+            contains(why),
+          ),
+        ),
+        reason: '${k['rule']} ${k['id']}',
+      );
+    }
+  });
+}
+
+/// Changes of the frozen snapshot that a reader refuses, with the reason the
+/// core gives. After the change `state_hash` is recomputed where the tables
+/// still allow it, so that each case is refused by its own rule and not by
+/// a stale hash.
+const _snapshotMutations = <(String, String, String, String)>[
+  (
+    'no-rules-version',
+    'SYNC-6.1-c',
+    "DELETE FROM meta WHERE key = 'rules_version'",
+    'no rules_version',
+  ),
+  (
+    'extra-table',
+    'SYNC-6.1-d',
+    'CREATE TABLE extra(a INTEGER)',
+    'unexpected table',
+  ),
+  (
+    'view',
+    'SYNC-6.1-d',
+    'CREATE VIEW v AS SELECT 1',
+    'unexpected schema object',
+  ),
+  (
+    'trigger',
+    'SYNC-6.1-d',
+    'CREATE TRIGGER t AFTER INSERT ON meta BEGIN SELECT 1; END',
+    'unexpected schema object',
+  ),
+  (
+    'extra-column',
+    'SYNC-6.1-d',
+    'ALTER TABLE nodes ADD COLUMN extra TEXT',
+    'columns differ',
+  ),
+  (
+    'missing-column',
+    'SYNC-6.1-d',
+    'ALTER TABLE nodes DROP COLUMN conflict_of',
+    'columns differ',
+  ),
+  (
+    'generated-column',
+    'SYNC-6.1-d',
+    'ALTER TABLE texts ADD COLUMN g INTEGER GENERATED ALWAYS AS (idx + 1) VIRTUAL',
+    'columns differ',
+  ),
+  (
+    'reordered-columns',
+    'SYNC-6.1-d',
+    'ALTER TABLE texts RENAME TO texts_old; '
+        'CREATE TABLE texts(pack_id BLOB, object_id BLOB PRIMARY KEY, idx INTEGER); '
+        'INSERT INTO texts(object_id, pack_id, idx) '
+        'SELECT object_id, pack_id, idx FROM texts_old; '
+        'DROP TABLE texts_old',
+    'columns differ',
+  ),
+  (
+    'without-rowid',
+    'SYNC-6.1-d',
+    'ALTER TABLE synced_settings RENAME TO ss_old; '
+        'CREATE TABLE synced_settings(scope TEXT NOT NULL, key TEXT NOT NULL, '
+        'value BLOB, PRIMARY KEY (scope, key)) WITHOUT ROWID; '
+        'INSERT INTO synced_settings SELECT scope, key, value FROM ss_old; '
+        'DROP TABLE ss_old',
+    'not an ordinary rowid table',
+  ),
+  (
+    'virtual-table',
+    'SYNC-6.1-d',
+    'DROP TABLE texts; CREATE VIRTUAL TABLE texts USING fts5(object_id, pack_id, idx)',
+    'virtual table',
+  ),
+  ('missing-table', 'SYNC-6.1-d', 'DROP TABLE nodes', 'missing table'),
+  (
+    'real-value',
+    'SYNC-6.1-d',
+    'UPDATE nodes SET modified_at = 1.5 WHERE rowid = (SELECT min(rowid) FROM nodes)',
+    'REAL',
+  ),
+];
+
+/// Applies [sql] to a copy of the SQLite file [db] and returns the bytes.
+Uint8List _mutateDb(Uint8List db, String sql) {
+  final dir = Directory.systemTemp.createTempSync('mnemos-snap-');
+  try {
+    final f = File('${dir.path}/s.db')..writeAsBytesSync(db);
+    final d = sqlite3.open(f.path);
+    try {
+      d.execute(sql);
+    } on Object catch (e) {
+      d.close();
+      throw StateError('mutation failed: $sql: $e');
+    }
+    try {
+      final q = Sql(d);
+      final Uint8List h;
+      try {
+        h = stateHash(q, crypto);
+      } finally {
+        q.dispose();
+      }
+      d.execute("UPDATE meta SET value = ? WHERE key = 'state_hash'", [
+        cborEncode(h),
+      ]);
+    } on Object {
+      // The tables no longer allow a hash: the case is refused before it.
+    }
+    d.close();
+    return f.readAsBytesSync();
+  } finally {
+    dir.deleteSync(recursive: true);
+  }
+}
+
+/// Replays a corpus file on a fresh device and compares every hash.
+Future<Map<String, Object?>> _replay(
+  Map<String, Object?> c, {
+  void Function(SyncEngine)? atEnd,
+}) async {
+  final net = SimNet();
+  final masters = (c['masters']! as Map).cast<String, Object?>();
+  final ring = KeyRing(crypto, currentVersion: 1);
+  for (final MapEntry(:key, :value) in masters.entries) {
+    ring.addMaster(
+      int.parse(key),
+      crypto.secureCopy(hexDecode(value! as String)),
+    );
+  }
+  ring.switchCurrent(masters.keys.map(int.parse).reduce(max));
+  final blocks = {
+    for (final MapEntry(:key, :value)
+        in (c['blocks']! as Map).cast<String, Object?>().entries)
+      key: base64.decode(value! as String),
+  };
+  final db = sqlite3.openInMemory();
+  final engine = SyncEngine(
+    db: db,
+    crypto: crypto,
+    keys: ring,
+    storageId: hexDecode(c['storage_id']! as String),
+    deviceId: net.id(), // a device that never wrote to this channel
+    blockLoader: (ref) async => blocks[hexOf(ref.objectId)]!,
+  );
+  final hashes = <String, Object?>{};
+  String? stoppedAt;
+  try {
+    for (final m in (c['messages']! as List).cast<Map<String, Object?>>()) {
+      final msg = ChannelMessage(
+        id: m['id']! as int,
+        date: m['date']! as int,
+        text: m['text'] as String?,
+      );
+      final r = await engine.ingest(msg);
+      if (r is Stopped) {
+        stoppedAt = '${msg.id}:${r.reason.name}';
+        break;
+      }
+      if (msg.text != null) hashes['${msg.id}'] = hexOf(engine.stateHash());
+    }
+    final result = <String, Object?>{
+      'hashes': hashes,
+      'final_state_hash': hexOf(engine.stateHash()),
+      'stopped_at': stoppedAt,
+      'key_version': engine.keyVersion,
+      'rules_version': engine.rulesVersion,
+    };
+    atEnd?.call(engine);
+    final expected = c['expect'] as Map<String, Object?>?;
+    if (expected != null) {
+      final want = (expected['hashes']! as Map).cast<String, Object?>();
+      for (final MapEntry(:key, :value) in want.entries) {
+        expect(hashes[key], value, reason: 'state_hash after message $key');
+      }
+      expect(hashes.length, want.length);
+      for (final k in [
+        'final_state_hash',
+        'stopped_at',
+        'key_version',
+        'rules_version',
+      ]) {
+        expect(result[k], expected[k], reason: k);
+      }
+    }
+    return result;
+  } finally {
+    engine.dispose();
+    db.close();
+    ring.dispose();
+  }
+}
+
+Future<String> _record(SimNet net, String name) async {
+  final c = <String, Object?>{
+    'format': 'mnemos-journal-corpus',
+    'corpus_version': 1,
+    'name': name,
+    'journal_record_version': journalRecordVersion,
+    'rules_version': maxRulesVersion,
+    'unicode': unicodeTablesVersionForCorpus,
+    'storage_id': hexOf(net.storageId),
+    'masters': {
+      for (final MapEntry(:key, :value) in net.masters.entries)
+        '$key': hexOf(value),
+    },
+    'messages': [
+      for (final m in net.messages)
+        {'id': m.id, 'date': m.date, 'text': m.text},
+    ],
+    'blocks': {
+      for (final MapEntry(:key, :value) in net.blocks.entries)
+        key: base64.encode(value),
+    },
+  };
+  c['expect'] = await _replay(c);
+  return '${const JsonEncoder.withIndent(' ').convert(c)}\n';
+}
+
+const unicodeTablesVersionForCorpus = '15.1.0';
+
+/// Every v1 operation type, all conflict modes, «Потерянные», a journal
+/// block, a duplicate, a final send failure, a retired device and a key
+/// rotation with a record re-sealed after it (SYNC-4.1-e).
+Future<SimNet> _allOpsScenario() async {
+  final net = SimNet(seed: 2026);
+  final a = SimDevice(net, 'ПК');
+  final b = SimDevice(net, 'Телефон');
+  final c = SimDevice(net, 'Планшет');
+  try {
+    for (final d in [a, b, c]) {
+      await d.run([register(d)]);
+    }
+    await a.pull();
+    await b.pull();
+    final root = net.id(), docs = net.id(), photos = net.id();
+    final o1 = net.id(), o2 = net.id(), o3 = net.id(), o4 = net.id();
+    final f1 = net.id(), f2 = net.id(), sc = net.id();
+    final pack = net.id(), tpack = net.id(), pack2 = net.id();
+    await a.run([
+      folder(root, null, 'Мои файлы'),
+      folder(docs, root, 'Документы'),
+      folder(photos, root, 'Фото'),
+      KnownOp('object.add', {
+        ...objectAdd(net, o1, cid: net.bytes(32)).fields,
+        'media': {
+          'taken_at': 1700000000,
+          'width': 4000,
+          'height': 3000,
+          'lat_e7': 557558000,
+          'lon_e7': 376173000,
+          'camera': 'Pixel',
+        },
+      }),
+      fileNode(f1, photos, 'IMG_0001.JPG', o1),
+      objectAdd(net, o2),
+      fileNode(f2, docs, 'Отчёт.pdf', o2),
+      KnownOp('node.create', {
+        'node_id': sc,
+        'parent_id': root,
+        'kind': 3,
+        'name': 'ярлык',
+        'target_id': f2,
+        'modified_at': 1,
+      }),
+      objectAdd(net, pack, type: 3),
+      op('thumbs.add', {
+        'pack_id': pack,
+        'entries': [
+          {'object_id': o1, 'size_class': 1, 'idx': 0},
+          {'object_id': o1, 'size_class': 2, 'idx': 0},
+        ],
+      }),
+      objectAdd(net, tpack, type: 6),
+      op('texts.add', {
+        'pack_id': tpack,
+        'entries': [
+          {'object_id': o2, 'idx': 0},
+        ],
+      }),
+      op('object.set_cid', {'object_id': o2, 'cid': net.bytes(32)}),
+      op('media.edit', {'object_id': o1, 'taken_at': 1700000500}),
+      op('node.set', {
+        'node_id': photos,
+        'starred': true,
+        'color': 3,
+        'description': 'отпуск',
+        'hidden': false,
+        'archived': false,
+      }),
+    ]);
+    await b.pull();
+    await c.pull();
+    // Name collisions, rename, move, trash and untrash.
+    a.enqueue([folder(net.id(), root, 'фото')]);
+    b.enqueue([
+      op('node.rename', {'node_id': f2, 'name': 'ОТЧЁТ.pdf'}),
+    ]);
+    a.push();
+    b.push();
+    await a.settle();
+    await b.settle();
+    await c.settle();
+    await c.run([
+      op('node.move', {'node_id': f2, 'parent_id': photos}),
+      op('node.trash', {'node_id': docs}),
+      op('node.untrash', {'node_id': docs}),
+    ]);
+    await a.pull();
+    await b.pull();
+    // Edit conflicts in all three modes.
+    Future<void> race(Uint8List base, Uint8List x, Uint8List y) async {
+      a.enqueue([
+        objectAdd(net, x),
+        op('node.version', {
+          'node_id': f2,
+          'object_id': x,
+          'base_object_id': base,
+          'modified_at': 10,
+        }),
+      ]);
+      b.enqueue([
+        objectAdd(net, y),
+        op('node.version', {
+          'node_id': f2,
+          'object_id': y,
+          'base_object_id': base,
+          'modified_at': 11,
+        }),
+      ]);
+      a.push();
+      b.push();
+      for (final d in [a, b, c]) {
+        await d.settle();
+      }
+    }
+
+    await race(o2, o3, o4);
+    final split = net.id();
+    await c.run([
+      op('conflict.resolve', {
+        'node_id': f2,
+        'split': [
+          {'object_id': o4, 'new_node_id': split},
+        ],
+      }),
+    ]);
+    await a.run([
+      op('setting.set', {
+        'scope': 'profile',
+        'key': 'conflicts',
+        'value': 'copy',
+      }),
+    ]);
+    await b.pull();
+    await race(o3, net.id(), net.id());
+    await a.run([
+      op('setting.set', {
+        'scope': 'profile',
+        'key': 'conflicts',
+        'value': 'last',
+      }),
+    ]);
+    await b.pull();
+    await race(net.id(), net.id(), net.id());
+    await a.run([
+      op('setting.set', {'scope': 'profile', 'key': 'conflicts'}),
+      op('node.revert', {'node_id': f2, 'object_id': o2}),
+    ]);
+    // Albums.
+    final alb = net.id();
+    await b.run([
+      op('album.create', {'album_id': alb, 'name': 'Лето', 'sort': 1}),
+      op('album.add', {
+        'album_id': alb,
+        'node_ids': [f1, f2],
+      }),
+      op('album.update', {'album_id': alb, 'name': 'Лето 2026', 'cover': f1}),
+      op('album.remove', {
+        'album_id': alb,
+        'node_ids': [f2],
+      }),
+    ]);
+    final alb2 = net.id();
+    await b.run([
+      op('album.create', {'album_id': alb2, 'name': 'Удалить'}),
+      op('album.delete', {'album_id': alb2}),
+    ]);
+    // Shares.
+    final share = net.id();
+    await a.run([
+      op('share.create', {
+        'share_id': share,
+        'kind': 'album',
+        'live': true,
+        'mfk': net.bytes(32),
+        'password': true,
+        'link_key': 'p.abc',
+        'manifest_object': net.id(),
+        'manifest_msg_id': 77,
+        'invite_hash': 'hash',
+        'share_msg_ids': [70, 71],
+        'node_ids': [f1],
+        'expires_at': 1800000000,
+        'title': 'Лето',
+        'note': 'Для вас',
+        'owner': 'Аня',
+        'allow_save': true,
+      }),
+      op('share.update', {'share_id': share, 'revision': 1}),
+      op('share.set', {
+        'share_id': share,
+        'revision': 1,
+        'manifest_object': net.id(),
+        'expires_at': null,
+        'title': 'Лето 2026',
+        'note': null,
+        'allow_save': false,
+      }),
+      op('share.update', {'share_id': share, 'revision': 2}),
+      op('share.publish', {
+        'share_id': share,
+        'revision': 2,
+        'manifest_object': net.id(),
+        'share_msg_ids': [70, 71, 72],
+      }),
+      op('share.update', {'share_id': share, 'revision': 3}),
+      op('share.rekey', {
+        'share_id': share,
+        'revision': 3,
+        'mfk': net.bytes(32),
+        'password': false,
+        'link_key': 'k.abc',
+        'invite_hash': 'hash2',
+        'manifest_object': net.id(),
+        'manifest_msg_id': 78,
+        'share_msg_ids': [70, 71, 72, 78],
+      }),
+      op('share.revoke', {'share_id': share}),
+    ]);
+    // Transfers and mirrors.
+    final send = net.id(), send2 = net.id(), mirror = net.id();
+    await a.run([
+      op('device.send', {
+        'send_id': send,
+        'to_device': b.deviceId,
+        'kind': 0,
+        'object_id': o1,
+        'name': 'IMG_0001.JPG',
+      }),
+      op('device.send', {
+        'send_id': send2,
+        'to_device': c.deviceId,
+        'kind': 1,
+        'text': 'https://example.org',
+      }),
+      op('mirror.set', {
+        'mirror_id': mirror,
+        'kind': 0,
+        'enabled': true,
+        'filter': cborEncode({'types': 'photos'}),
+        'target': cborEncode('USB-DISK'),
+      }),
+    ]);
+    await b.run([
+      op('device.send_done', {'send_id': send}),
+      op('mirror.take', {'mirror_id': mirror}),
+      op('mirror.seen', {'mirror_id': mirror, 'upto_msg': net.top}),
+      op('device.seen', {'upto_msg': net.top}),
+    ]);
+    // Tombstone edit → «Потерянные»; purge; GC; repack; reencrypt.
+    await a.pull();
+    await a.run([
+      op('node.trash', {'node_id': photos}),
+      op('node.purge', {'node_id': photos}),
+    ]);
+    final late = net.id();
+    await c.run([
+      objectAdd(net, late),
+      op('node.version', {
+        'node_id': f1,
+        'object_id': late,
+        'base_object_id': o1,
+        'modified_at': 99,
+      }),
+    ]);
+    await a.pull();
+    await a.run([
+      op('object.gc', {'object_id': o1}),
+      op('packs.repack', {
+        'old_pack_ids': [pack],
+        'new_pack_id': pack2,
+        'entries': [
+          {'object_id': late, 'idx': 0, 'size_class': 1},
+        ],
+      }),
+      op('object.reencrypt', {
+        'old_object_id': late,
+        'new_object_id': net.id(),
+        'fk': net.bytes(32),
+        'parts': [
+          {'msg_id': 5, 'part_hash': net.bytes(32)},
+        ],
+      }),
+      op('keys.update', {'key_version': 1, 'keys_hash': net.bytes(32)}),
+      op('keys.reencrypt_progress', {'upto_object': net.id()}),
+    ]);
+    // A journal block, a duplicate and a final send failure.
+    await b.pull();
+    await b.run([
+      for (var i = 0; i < 250; i++) folder(net.id(), docs, 'папка $i'),
+    ]);
+    c.enqueue([folder(net.id(), null, 'дубль')]);
+    await c.pull();
+    c.push(lostAfterPost: true);
+    final again = c.engine.nextOutgoing(caughtUp: true, nowMs: 0)!;
+    c.engine.onSendSucceeded(again.seq, net.post(again.text));
+    await c.settle();
+    c.enqueue([folder(net.id(), null, 'с повтором')]);
+    c.push(lost: true);
+    await c.settle();
+    // Rotation with a record landing right after it.
+    for (final d in [a, b, c]) {
+      await d.pull();
+    }
+    c.enqueue([folder(net.id(), null, 'одновременно с ротацией')]);
+    net.masters[2] = net.bytes(32);
+    a.enqueue([
+      op('keys.rotate', {'new_version': 2, 'keys_hash': net.bytes(32)}),
+    ]);
+    a.push();
+    final raced = c.engine.nextOutgoing(caughtUp: true, nowMs: 0)!;
+    c.engine.onSendSucceeded(raced.seq, net.post(raced.text));
+    await a.pull();
+    a.enterPassword();
+    for (final d in [b, c]) {
+      await d.pull();
+      d.enterPassword();
+    }
+    await c.settle();
+    await a.run([a.engine.makeCheckpoint()]);
+    // Retire c; its later records are ignored.
+    await b.run([
+      op('device.retire', {'device_id': c.deviceId}),
+    ]);
+    await c.pull();
+    final ignored = JournalRecord(
+      dev: c.deviceId,
+      seq: 99,
+      at: 0,
+      ops: [folder(net.id(), null, 'после retire')],
+    );
+    net.post(
+      envelopeToText(
+        EnvelopeFormat.journalPrefix,
+        sealEnvelope(
+          crypto: crypto,
+          key: c.ring.journalKey(2),
+          keyVersion: 2,
+          plaintext: padJournalPayload(encodeRecordPayload(ignored)),
+          ad: EnvelopeCodec.journalAd(2, net.storageId, 0),
+        ),
+      ),
+    );
+    await a.pull();
+    await a.run([
+      op('history.compact', {
+        'snapshot_object': net.id(),
+        'upto_msg': a.engine.appliedUpto,
+        'state_hash': a.hash,
+      }),
+      op('channel.switch', {
+        'epoch': 1,
+        'storage_id': net.storageId,
+        'from_upto_msg': a.engine.appliedUpto,
+        'snapshot_object': net.id(),
+        'state_hash': a.hash,
+      }),
+      op('checkpoint', {
+        'upto_msg': a.engine.appliedUpto,
+        'rules_version': 1,
+        'state_hash': a.hash,
+      }),
+    ]);
+    final allTypes = <String>{};
+    for (final r in a.engine.sql.select(
+      'SELECT DISTINCT type FROM action_log',
+    )) {
+      allTypes.add(r['type']! as String);
+    }
+    // rules.upgrade has no second version yet; covered by format tests.
+    expect(opSchemas.keys.toSet().difference(allTypes), {
+      'rules.upgrade',
+    }, reason: 'the corpus must use every operation type');
+    return net;
+  } finally {
+    for (final d in [a, b, c]) {
+      d.dispose();
+    }
+  }
+}
+
+/// A newer device writes an unknown operation: apply stops there.
+Future<SimNet> _unknownOpScenario() async {
+  final net = SimNet(seed: 2027);
+  final a = SimDevice(net, 'A');
+  try {
+    await a.run([register(a), folder(net.id(), null, 'до')]);
+    final payload = gzipBytes(
+      cborEncode({
+        'v': 1,
+        'dev': net.id(),
+        'seq': 1,
+        'at': 0,
+        'ops': [
+          folder(net.id(), null, 'в той же записи').toCbor(),
+          {'t': 'album.share_with_friends', 'album_id': net.id()},
+        ],
+      }),
+    );
+    net.post(
+      envelopeToText(
+        EnvelopeFormat.journalPrefix,
+        sealEnvelope(
+          crypto: crypto,
+          key: a.ring.journalKey(1),
+          keyVersion: 1,
+          plaintext: padJournalPayload(payload),
+          ad: EnvelopeCodec.journalAd(1, net.storageId, 0),
+        ),
+      ),
+    );
+    await a.pull();
+    final b = SimDevice(net, 'B');
+    b.enqueue([folder(net.id(), null, 'не применится')]);
+    // b never gets to send: posted by hand, it lies after the stop.
+    final out = b.engine.nextOutgoing(caughtUp: true, nowMs: 0)!;
+    net.post(out.text);
+    b.dispose();
+    return net;
+  } finally {
+    a.dispose();
+  }
+}
+
+/// CRYPTO-6-d, SYNC-12.6-d (question Q19 of the independent reader): a
+/// device in epoch 0 reads records sealed with epoch 1. One without
+/// `channel.switch` is unauthentic (skipped); the channel switch record as
+/// the restoring device writes it after S' (sealed with E + 1) opens, and
+/// its `checkpoint` (state of S', epoch 1 in `state_hash`) stops apply with
+/// a mismatch: the reader then rebuilds from S' (6.6).
+Future<SimNet> _channelSwitchScenario() async {
+  final net = SimNet(seed: 2028);
+  final a = SimDevice(net, 'A');
+  try {
+    await a.run([register(a), folder(net.id(), null, 'эпоха 0')]);
+    String sealE1(List<KnownOp> ops, int seq, Uint8List dev) => envelopeToText(
+      EnvelopeFormat.journalPrefix,
+      sealEnvelope(
+        crypto: crypto,
+        key: a.ring.journalKey(1),
+        keyVersion: 1,
+        plaintext: padJournalPayload(
+          gzipBytes(
+            cborEncode({
+              'v': 1,
+              'dev': dev,
+              'seq': seq,
+              'at': 0,
+              'ops': [for (final o in ops) o.toCbor()],
+            }),
+          ),
+        ),
+        ad: EnvelopeCodec.journalAd(1, net.storageId, 1),
+      ),
+    );
+    final restorer = net.id();
+    // Epoch 1 without channel.switch: unauthentic for an epoch-0 reader.
+    net.post(sealE1([folder(net.id(), null, 'без смены канала')], 1, restorer));
+    final upto = net.messages.last.id;
+    final snapshot = net.id();
+    final hash = net.bytes(32);
+    net.post(
+      sealE1(
+        [
+          KnownOp('checkpoint', {
+            'upto_msg': upto,
+            'rules_version': 1,
+            'state_hash': hash,
+          }),
+          KnownOp('channel.switch', {
+            'epoch': 1,
+            'storage_id': net.storageId,
+            'from_upto_msg': upto,
+            'snapshot_object': snapshot,
+            'state_hash': hash,
+          }),
+          KnownOp('history.compact', {
+            'snapshot_object': snapshot,
+            'upto_msg': upto,
+            'state_hash': hash,
+          }),
+        ],
+        2,
+        restorer,
+      ),
+    );
+    return net;
+  } finally {
+    a.dispose();
+  }
+}

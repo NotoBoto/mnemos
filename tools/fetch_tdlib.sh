@@ -9,6 +9,11 @@
 # The apple target needs macOS (the framework contains symlinks).
 # TDLIB_ARCHIVE_DIR=<dir> takes the archives from a local folder instead of the
 # release (for example, artifacts of a tdlib.yml run before the release exists).
+# Before anything is downloaded, tools/tdlib/check-release.sh checks that the release was
+# built from this checkout's tools/tdlib.version and build scripts (tools/tdlib.inputs);
+# TDLIB_SKIP_INPUTS_CHECK=1 skips that check (local work only, never in CI).
+# Installed libraries are hashed into the stamp, so a library replaced by hand (for
+# example a local build) is detected and replaced by the checked one.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -20,9 +25,21 @@ base_url="https://github.com/NotoBoto/mnemos/releases/download/$tag"
 sums="$root/tools/tdlib.sha256"
 plugin="$root/packages/mnemos_tdlib"
 
-[ $# -gt 0 ] || { sed -n '2,11p' "$0"; exit 2; }
+[ $# -gt 0 ] || { sed -n '2,16p' "$0"; exit 2; }
 targets=("$@")
 [ "${targets[*]}" = all ] && targets=(android windows linux apple web)
+
+# The release must have been built from this checkout's TDLib commit and scripts
+# (review of stage 0, V2): otherwise a branch that changed tools/tdlib.version or a build
+# script would silently be built and tested with the old TDLib. TDLIB_SKIP_INPUTS_CHECK=1
+# skips it (local work on a new TDLib build before its pre-release exists).
+if [ "${TDLIB_SKIP_INPUTS_CHECK:-}" = 1 ] && [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
+  echo "fetch_tdlib: TDLIB_SKIP_INPUTS_CHECK is for local work only, not in CI" >&2
+  exit 1
+fi
+if [ "${TDLIB_SKIP_INPUTS_CHECK:-}" != 1 ]; then
+  bash "$root/tools/tdlib/check-release.sh" "${targets[@]}"
+fi
 
 # True if every library file of a target is in place (the stamp alone is not enough:
 # a library may have been deleted, for example by flutter clean or by hand).
@@ -48,6 +65,27 @@ sha256() {
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
+# Folders a target installs into (relative to the repository).
+dirs_of() {
+  case "$1" in
+    android) echo packages/mnemos_tdlib/android/src/main/jniLibs ;;
+    windows) echo packages/mnemos_tdlib/windows/bin ;;
+    linux) echo packages/mnemos_tdlib/linux/lib ;;
+    apple) echo packages/mnemos_tdlib/ios/Frameworks packages/mnemos_tdlib/macos/Frameworks ;;
+    web) echo web/vendor/tdweb ;;
+  esac
+}
+
+# One hash over every installed file of a target (path and content), kept in the stamp:
+# a library replaced or changed by hand no longer matches (review of stage 0, M8).
+installed_hash() {
+  local d f
+  # shellcheck disable=SC2046
+  (cd "$root" && for d in $(dirs_of "$1"); do find "$d" -type f; done) | LC_ALL=C sort |
+    while IFS= read -r f; do echo "$(sha256 "$root/$f") $f"; done |
+    { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; } | cut -d' ' -f1
+}
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -60,7 +98,8 @@ for target in "${targets[@]}"; do
   [ -n "$expected" ] || { echo "fetch_tdlib: no checksum for $archive in $sums" >&2; exit 1; }
 
   stamp="$plugin/.tdlib-$target.sha256"
-  if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$expected" ] && installed "$target"; then
+  if [ -f "$stamp" ] && installed "$target" &&
+     [ "$(cat "$stamp")" = "$expected $(installed_hash "$target")" ]; then
     echo "TDLib $TDLIB_VERSION ($target): already in place"
     continue
   fi
@@ -102,6 +141,6 @@ for target in "${targets[@]}"; do
       mkdir -p "$root/web/vendor"
       cp -R "$src/tdweb" "$root/web/vendor/tdweb" ;;
   esac
-  echo "$expected" > "$stamp"
+  echo "$expected $(installed_hash "$target")" > "$stamp"
   echo "TDLib $TDLIB_VERSION ($target): installed from $archive"
 done

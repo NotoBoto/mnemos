@@ -1,88 +1,51 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+import 'package:path_provider/path_provider.dart';
 
-import 'src/diagnostics.dart';
+import 'src/app.dart';
+import 'src/brand/brand.dart';
+import 'src/core/core_providers.dart';
+import 'src/core/profiles.dart';
+import 'src/core/windows_key_vault.dart';
+import 'src/first_run/first_run_providers.dart';
+import 'src/providers.dart';
+import 'src/settings/settings_file.dart';
 
-void main() {
-  runApp(const MnemosApp());
-}
-
-class MnemosApp extends StatelessWidget {
-  const MnemosApp({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Mnemos',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFFD9A93F),
-          brightness: Brightness.dark,
-        ),
-      ),
-      home: const PlaceholderScreen(),
-    );
-  }
-}
-
-/// Stage-0 placeholder: shows library versions and the crypto self check.
-class PlaceholderScreen extends StatefulWidget {
-  const PlaceholderScreen({super.key, this.runDiagnostics = Diagnostics.run});
-
-  final Future<Diagnostics> Function() runDiagnostics;
-
-  @override
-  State<PlaceholderScreen> createState() => _PlaceholderScreenState();
-}
-
-class _PlaceholderScreenState extends State<PlaceholderScreen> {
-  Diagnostics? _diagnostics;
-  Object? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.runDiagnostics().then(
-      (d) => mounted ? setState(() => _diagnostics = d) : null,
-      onError: (Object e) => mounted ? setState(() => _error = e) : null,
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final d = _diagnostics;
-    final theme = Theme.of(context);
-    return Scaffold(
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Mnemos', style: theme.textTheme.displaySmall),
-              const SizedBox(height: 24),
-              if (_error != null)
-                Text(
-                  'Ошибка: $_error',
-                  style: TextStyle(color: theme.colorScheme.error),
-                )
-              else if (d != null) ...[
-                _row('libsodium', d.sodiumVersion),
-                _row('SQLite', d.sqliteVersion),
-                _row('SQLCipher', d.sqlcipherVersion ?? 'НЕ НАЙДЕН'),
-                _row('TDLib', d.tdlibVersion ?? 'НЕ НАЙДЕН'),
-                _row('TDLib клиент', d.tdlibClient),
-                _row('Шифрование', d.cryptoOk ? 'ок' : 'ОШИБКА'),
-              ],
-            ],
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  registerBrandLicenses();
+  final dir = await getApplicationSupportDirectory();
+  final store = SettingsStore(
+    JsonSettingsFile('${dir.path}${_sep}settings.json'),
+    platform: UiPlatform.of(defaultTargetPlatform),
+  );
+  await store.load();
+  runApp(
+    ProviderScope(
+      overrides: [
+        settingsStoreProvider.overrideWithValue(store),
+        supportDirProvider.overrideWithValue(dir.path),
+        // Windows: one DPAPI file per key, written atomically (stage 3
+        // review, B5); the plugin's single file is moved over once.
+        if (Platform.isWindows)
+          keyVaultProvider.overrideWithValue(
+            FileKeyVault(
+              '${dir.path}${_sep}keys',
+              legacyFile: '${dir.path}${_sep}flutter_secure_storage.dat',
+              readLegacy: readPluginFile,
+            ),
           ),
+        profilesFileProvider.overrideWithValue(
+          JsonProfilesFile('${dir.path}${_sep}profiles.json'),
         ),
-      ),
-    );
-  }
-
-  Widget _row(String name, String value) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 4),
-    child: Text('$name: $value', key: ValueKey(name)),
+      ],
+      child: const MnemosApp(),
+    ),
   );
 }
+
+String get _sep => defaultTargetPlatform == TargetPlatform.windows ? r'\' : '/';

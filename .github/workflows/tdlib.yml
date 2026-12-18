@@ -26,6 +26,11 @@
 #      re-uploaded: commits that point at it must keep working;
 #   3. commit SHA256SUMS to tools/tdlib.sha256, and tdlib.inputs plus the line
 #      "release <tag>" to tools/tdlib.inputs (not a build input, so the ids stay valid).
+# Checksums of a run that took a target from the cache are not comparable with the
+# release: the cached files are packed again (tar and gzip are not byte for byte), so
+# SHA256SUMS of such a run differs. Only a run that built or took everything from the
+# release matches it. A new release always comes from a run whose cache was empty.
+#
 # Security rules: docs/INVARIANTS.md #27 — actions pinned by SHA, read-only token, no secrets.
 name: TDLib
 
@@ -51,9 +56,10 @@ on:
 permissions:
   contents: read
 
+# On main every run goes to the end (it fills main's cache), as in ci.yml.
 concurrency:
-  group: tdlib-${{ github.ref }}
-  cancel-in-progress: true
+  group: tdlib-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:

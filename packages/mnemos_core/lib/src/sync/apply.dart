@@ -1,0 +1,1382 @@
+/// Deterministic application of journal operations (INDEX_SYNC_SPEC.md
+/// 5.1–5.4, 5.6, 5.7, 7.1, 7.2-b), rules version 1.
+///
+/// Inputs are only the operation, the message id and date, the author
+/// device and the sealing key version (INVARIANTS.md rule 8; SYNC-5.7-a).
+/// No device clock, locale or OS function is read here. Every version of
+/// the rules stays in the code (SYNC-5.6-a, section 5.8): a change of
+/// behaviour is a new class selected by `rules_version`, never an edit.
+library;
+
+import 'dart:typed_data';
+
+import '../crypto/bytes.dart';
+import '../crypto/primitives.dart';
+import '../db/sql.dart';
+import '../format/cbor.dart';
+import 'ids.dart';
+import 'names.dart';
+import 'ops.dart';
+
+/// Rules versions this code can apply (section 5.8).
+const Set<int> supportedRulesVersions = {1};
+
+/// Highest rules version this code knows (`device.register.rules_max`).
+const int maxRulesVersion = 1;
+
+/// Fixed id of the «Потерянные» folder: "LOST" and zeros (SYNC-5.2-l).
+final Uint8List lostFolderId = Uint8List.fromList([
+  0x4c, 0x4f, 0x53, 0x54, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, //
+]);
+
+/// Name of the «Потерянные» folder (rules v1 text, SYNC-5.2-l).
+const String lostFolderName = 'Потерянные';
+
+/// Where and by whom an operation arrived.
+final class ApplyContext {
+  const ApplyContext({
+    required this.msgId,
+    required this.date,
+    required this.dev,
+    required this.sealedKeyVersion,
+  });
+
+  /// `msg_id` of the record (all positions in state use it).
+  final int msgId;
+
+  /// Telegram message date, seconds (the only time apply uses, SYNC-5.7-a).
+  final int date;
+
+  /// Author device (`dev` of the record).
+  final Uint8List dev;
+
+  /// Authenticated `key_version` of the record envelope (CRYPTO-4.5-d).
+  final int sealedKeyVersion;
+}
+
+/// Apply must stop here: the operation needs a newer Mnemos (SYNC-4.2-u).
+final class StopApply implements Exception {
+  const StopApply(this.reason);
+  final String reason;
+  @override
+  String toString() => 'StopApply: $reason';
+}
+
+/// Applies one operation under the rules version stored in `meta`.
+abstract interface class Rules {
+  /// Returns false when the operation was empty (no effect).
+  bool apply(KnownOp op, ApplyContext ctx);
+}
+
+/// Rules for [version]; throws [StopApply] for a version this code lacks.
+Rules rulesFor(int version, Sql sql, CryptoPrimitives crypto) {
+  switch (version) {
+    case 1:
+      return RulesV1(sql, crypto);
+    default:
+      throw StopApply('rules_version $version');
+  }
+}
+
+final class _Node {
+  _Node(Map<String, Object?> r)
+    : id = r['node_id']! as Uint8List,
+      parent = r['parent_id'] as Uint8List?,
+      kind = r['kind']! as int,
+      name = r['name']! as String,
+      objectId = r['object_id'] as Uint8List?,
+      modifiedAt = r['modified_at']! as int,
+      trashedAt = r['trashed_at'] as int?,
+      purged = r['purged'] == 1;
+
+  final Uint8List id;
+  final Uint8List? parent;
+  final int kind;
+  final String name;
+  final Uint8List? objectId;
+  final int modifiedAt;
+  final int? trashedAt;
+  final bool purged;
+
+  bool get isFolder => kind == 1;
+  bool get isFile => kind == 2;
+}
+
+/// Rules version 1.
+final class RulesV1 implements Rules {
+  RulesV1(this._sql, this._crypto);
+
+  final Sql _sql;
+  final CryptoPrimitives _crypto;
+
+  /// Objects whose reference count may have changed in this operation.
+  final Set<String> _touched = {};
+
+  @override
+  bool apply(KnownOp op, ApplyContext ctx) {
+    _touched.clear();
+    final applied = _dispatch(op, ctx);
+    _recount(ctx);
+    return applied;
+  }
+
+  bool _dispatch(KnownOp op, ApplyContext c) => switch (op.type) {
+    'device.register' => _deviceRegister(op, c),
+    'device.seen' => _deviceSeen(op, c),
+    'device.retire' => _deviceRetire(op, c),
+    'object.add' => _objectAdd(op, c),
+    'object.set_cid' => _objectSetCid(op),
+    'object.reencrypt' => _objectReencrypt(op, c),
+    'node.create' => _nodeCreate(op, c),
+    'node.rename' => _nodeRename(op, c),
+    'node.move' => _nodeMove(op, c),
+    'node.set' => _nodeSet(op),
+    'node.version' => _nodeVersion(op, c),
+    'node.revert' => _nodeRevert(op, c),
+    'node.trash' => _nodeTrash(op, c),
+    'node.untrash' => _nodeUntrash(op, c),
+    'node.purge' => _nodePurge(op),
+    'conflict.resolve' => _conflictResolve(op, c),
+    'media.edit' => _mediaEdit(op),
+    'thumbs.add' => _thumbsAdd(op),
+    'texts.add' => _textsAdd(op),
+    'packs.repack' => _packsRepack(op),
+    'album.create' => _albumCreate(op, c),
+    'album.update' => _albumUpdate(op),
+    'album.delete' => _albumDelete(op),
+    'album.add' => _albumAdd(op, c),
+    'album.remove' => _albumRemove(op),
+    'share.create' => _shareCreate(op, c),
+    'share.revoke' => _shareRevoke(op, c),
+    'share.update' => _shareUpdate(op, c),
+    'share.set' => _shareSet(op, c),
+    'share.rekey' => _shareRekey(op, c),
+    'share.publish' => _sharePublish(op, c),
+    'setting.set' => _settingSet(op),
+    'object.gc' => _objectGc(op),
+    'keys.update' => _keysUpdate(op),
+    'keys.rotate' => _keysRotate(op, c),
+    'keys.reencrypt_progress' => _reencryptProgress(op),
+    'checkpoint' => false, // verified by the engine, no state change
+    'rules.upgrade' => _rulesUpgrade(op),
+    'history.compact' => _historyCompact(op, c),
+    'device.send' => _deviceSend(op, c),
+    'device.send_done' => _deviceSendDone(op, c),
+    'mirror.set' => _mirrorSet(op, c),
+    'mirror.seen' => _mirrorSeen(op, c),
+    'mirror.take' => _mirrorTake(op, c),
+    'channel.switch' => _channelSwitch(op),
+    _ => throw StopApply('operation ${op.type}'),
+  };
+
+  // ============================================================== helpers
+
+  _Node? _node(Uint8List id) {
+    final r = _sql.one('SELECT * FROM nodes WHERE node_id = ?', [id]);
+    return r == null ? null : _Node(r);
+  }
+
+  bool _isLost(Uint8List id) => bytesEqual(id, lostFolderId);
+
+  void _touch(Uint8List? objectId) {
+    if (objectId != null) _touched.add(hexOf(objectId));
+  }
+
+  /// Whether some ancestor of a node with parent [parent] is in the trash.
+  bool _ancestorTrashed(Uint8List? parent) {
+    var p = parent;
+    for (var guard = 0; p != null && guard < 100000; guard++) {
+      final r = _sql.one(
+        'SELECT parent_id, trashed_at FROM nodes WHERE node_id = ?',
+        [p],
+      );
+      if (r == null) return false;
+      if (r['trashed_at'] != null) return true;
+      p = r['parent_id'] as Uint8List?;
+    }
+    return false;
+  }
+
+  /// Whether [candidate] is [node] or one of its descendants.
+  bool _isSelfOrDescendant(Uint8List candidate, Uint8List node) {
+    Uint8List? p = candidate;
+    for (var guard = 0; p != null && guard < 100000; guard++) {
+      if (bytesEqual(p, node)) return true;
+      p =
+          _sql.one('SELECT parent_id FROM nodes WHERE node_id = ?', [
+                p,
+              ])?['parent_id']
+              as Uint8List?;
+    }
+    return false;
+  }
+
+  /// The folder a node may live in: [parent] itself if it is a live folder
+  /// (not a tombstone), root for null, otherwise «Потерянные» (5.2).
+  Uint8List? _resolveParent(Uint8List? parent, ApplyContext c) {
+    if (parent == null) return null;
+    final p = _node(parent);
+    if (p != null && p.isFolder && !p.purged) return parent;
+    return _ensureLost(c);
+  }
+
+  /// SYNC-5.2-l: creates «Потерянные» on first need.
+  Uint8List _ensureLost(ApplyContext c) {
+    if (_node(lostFolderId) != null) return lostFolderId;
+    final name = _placeName(lostFolderId, null, lostFolderName, false);
+    _sql.exec(
+      'INSERT INTO nodes(node_id, parent_id, kind, name, name_key, created_at, '
+      'modified_at) VALUES (?, NULL, 1, ?, ?, ?, ?)',
+      [lostFolderId, name, nameKey(name), c.date, c.date],
+    );
+    _ftsSet(lostFolderId, name);
+    return lostFolderId;
+  }
+
+  bool _nameTaken(Uint8List? parent, String key, Uint8List self) => _sql.exists(
+    'SELECT 1 FROM nodes WHERE parent_id IS ? AND name_key = ? '
+    'AND node_id != ? AND purged = 0 AND trashed_at IS NULL',
+    [parent, key, self],
+  );
+
+  /// SYNC-5.3-u, 5.6-d: a unique name for [self] in [parent].
+  String _placeName(
+    Uint8List self,
+    Uint8List? parent,
+    String name,
+    bool file,
+  ) =>
+      uniqueName(name, isFile: file, taken: (k) => _nameTaken(parent, k, self));
+
+  void _ftsSet(Uint8List id, String? name) {
+    _sql.exec('DELETE FROM fts_names WHERE node_id = ?', [id]);
+    if (name != null) {
+      _sql.exec('INSERT INTO fts_names(name, node_id) VALUES (?, ?)', [
+        name,
+        id,
+      ]);
+    }
+  }
+
+  /// Puts [node] (already in the table) into [parent] with a name that does
+  /// not collide; directly trashed nodes are not checked (5.3).
+  void _setPlace(_Node node, Uint8List? parent, String name, {bool? trashed}) {
+    final inTrash = trashed ?? node.trashedAt != null;
+    final placed = inTrash
+        ? name
+        : _placeName(node.id, parent, name, node.isFile);
+    _sql.exec(
+      'UPDATE nodes SET parent_id = ?, name = ?, name_key = ? WHERE node_id = ?',
+      [parent, placed, nameKey(placed), node.id],
+    );
+    _ftsSet(node.id, placed);
+  }
+
+  /// SYNC-5.2-n: id of a node created by apply itself.
+  Uint8List _derivedId(String label, Uint8List nodeId, Uint8List objectId) =>
+      derivedNodeId(_crypto, label, nodeId, objectId);
+
+  static Uint8List utf8Label(String s) => label(s);
+
+  void _addVersion(Uint8List node, Uint8List object, ApplyContext c) {
+    _sql.exec(
+      'INSERT OR IGNORE INTO versions(node_id, object_id, created_at, '
+      'created_by) VALUES (?, ?, ?, ?)',
+      [node, object, c.date, c.dev],
+    );
+    _touch(object);
+  }
+
+  /// Creates (or reuses, when it already exists) a file node made by apply:
+  /// a lost copy (5.2-t) or a conflict copy (5.4). The node becomes a live
+  /// file with [object] current.
+  void _derivedFile({
+    required Uint8List id,
+    required Uint8List? parent,
+    required String name,
+    required Uint8List object,
+    required int modifiedAt,
+    required ApplyContext c,
+    Uint8List? conflictOf,
+  }) {
+    final existing = _node(id);
+    if (existing == null) {
+      final placed = _placeName(id, parent, name, true);
+      _sql.exec(
+        'INSERT INTO nodes(node_id, parent_id, kind, name, name_key, '
+        'object_id, created_at, modified_at, conflict_of) '
+        'VALUES (?, ?, 2, ?, ?, ?, ?, ?, ?)',
+        [
+          id,
+          parent,
+          placed,
+          nameKey(placed),
+          object,
+          c.date,
+          modifiedAt,
+          conflictOf,
+        ],
+      );
+      _ftsSet(id, placed);
+    } else if (existing.purged || !existing.isFile) {
+      return; // cannot be revived; the version stays in the original's history
+    } else {
+      _sql.exec(
+        'UPDATE nodes SET object_id = ?, modified_at = ? WHERE node_id = ?',
+        [object, modifiedAt, id],
+      );
+      _touch(existing.objectId);
+    }
+    _addVersion(id, object, c);
+    _touch(object);
+  }
+
+  /// SYNC-5.2-t: an edit of a tombstone becomes a new file in «Потерянные».
+  bool _lostCopy(_Node tomb, Uint8List object, int modifiedAt, ApplyContext c) {
+    _derivedFile(
+      id: _derivedId('lost', tomb.id, object),
+      parent: _ensureLost(c),
+      name: tomb.name,
+      object: object,
+      modifiedAt: modifiedAt,
+      c: c,
+    );
+    return true;
+  }
+
+  String _deviceName(Uint8List dev) =>
+      _sql.one('SELECT name FROM devices WHERE device_id = ?', [dev])?['name']
+          as String? ??
+      '?';
+
+  /// Profile setting `conflicts`: ask (default), copy, last (5.4).
+  String _conflictMode() {
+    final v = _sql.one(
+      "SELECT value FROM synced_settings WHERE scope = 'profile' AND key = "
+      "'conflicts'",
+    )?['value'];
+    if (v is Uint8List) {
+      final d = cborDecode(v);
+      if (d == 'copy' || d == 'last') return d! as String;
+    }
+    return 'ask';
+  }
+
+  /// An edit restores a trashed file (5.3); when its parent is trashed or
+  /// gone it goes to «Потерянные». Returns the node as it is afterwards.
+  _Node _restoreForEdit(_Node n, ApplyContext c) {
+    final selfTrashed = n.trashedAt != null;
+    final parentTrashed = _ancestorTrashed(n.parent);
+    if (!selfTrashed && !parentTrashed) return n;
+    _sql.exec('UPDATE nodes SET trashed_at = NULL WHERE node_id = ?', [n.id]);
+    final restored = _node(n.id)!;
+    final parent = parentTrashed ? _ensureLost(c) : n.parent;
+    _setPlace(restored, parent, restored.name, trashed: false);
+    return _node(n.id)!;
+  }
+
+  // ============================================================ devices
+
+  bool _deviceRegister(KnownOp op, ApplyContext c) {
+    final id = op.id('device_id');
+    if (!bytesEqual(id, c.dev)) return false; // a device registers itself
+    _sql.exec(
+      'INSERT INTO devices(device_id, name, platform, app_version, rules_max, '
+      'registered_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(device_id) DO '
+      'UPDATE SET name = excluded.name, platform = excluded.platform, '
+      'app_version = excluded.app_version, rules_max = excluded.rules_max',
+      [
+        id,
+        op.text('name'),
+        op.text('platform'),
+        op.textOrNull('app_version'),
+        op.integer('rules_max'),
+        c.date,
+      ],
+    );
+    return true;
+  }
+
+  bool _deviceSeen(KnownOp op, ApplyContext c) {
+    _sql.exec(
+      'UPDATE devices SET last_seen_msg = max(coalesce(last_seen_msg, 0), ?), '
+      'last_seen_at = ? WHERE device_id = ?',
+      [op.integer('upto_msg'), c.date, c.dev],
+    );
+    return _sql.changes > 0;
+  }
+
+  bool _deviceRetire(KnownOp op, ApplyContext c) {
+    final id = op.id('device_id');
+    _sql.exec(
+      'UPDATE devices SET retired = 1 WHERE device_id = ? AND retired = 0',
+      [id],
+    );
+    if (_sql.changes == 0) return false;
+    // Transfers to a retired device count as done (4.2, device.send_done).
+    for (final r in _sql.select(
+      'SELECT object_id FROM transfers WHERE to_device = ? AND done = 0',
+      [id],
+    )) {
+      _touch(r['object_id'] as Uint8List?);
+    }
+    _sql.exec(
+      'UPDATE transfers SET done = 1, name = NULL, text = NULL '
+      'WHERE to_device = ? AND done = 0',
+      [id],
+    );
+    return true;
+  }
+
+  // ============================================================ objects
+
+  bool _objectAdd(KnownOp op, ApplyContext c) {
+    final id = op.id('object_id');
+    if (_sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id])) {
+      return false; // repeated object.add (5.2)
+    }
+    final parts = op.structs('parts');
+    _sql.exec(
+      'INSERT INTO objects(object_id, type, fk, size, cid, mime, padded, '
+      'part_msg_ids, part_hashes, created_at, created_by, state) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)',
+      [
+        id,
+        op.integer('type'),
+        op.id('fk'),
+        op.integer('size'),
+        op.idOrNull('cid'),
+        op.text('mime'),
+        op.flag('padded') ? 1 : 0,
+        cborEncode([for (final p in parts) p['msg_id']]),
+        cborEncode([for (final p in parts) p['part_hash']]),
+        c.date,
+        c.dev,
+      ],
+    );
+    if (op.has('media')) {
+      final m = (op['media']! as Map).cast<String, Object?>();
+      _sql.exec(
+        'INSERT INTO media(object_id, taken_at, taken_at_orig, width, height, '
+        'duration_ms, orientation, lat_e7, lon_e7, lat_orig_e7, lon_orig_e7, '
+        'camera, live_pair_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          id,
+          m['taken_at'],
+          m['taken_at'],
+          m['width'],
+          m['height'],
+          m['duration_ms'],
+          m['orientation'],
+          m['lat_e7'],
+          m['lon_e7'],
+          m['lat_e7'],
+          m['lon_e7'],
+          m['camera'],
+          m['live_pair_id'],
+        ],
+      );
+    }
+    _touch(id);
+    return true;
+  }
+
+  bool _objectSetCid(KnownOp op) {
+    _sql.exec('UPDATE objects SET cid = ? WHERE object_id = ?', [
+      op.id('cid'),
+      op.id('object_id'),
+    ]);
+    return _sql.changes > 0;
+  }
+
+  /// `object.reencrypt` (CRYPTO_SPEC.md 4.5): every reference moves to the
+  /// new object; the old one loses its references and goes to GC.
+  bool _objectReencrypt(KnownOp op, ApplyContext c) {
+    final oldId = op.id('old_object_id');
+    final newId = op.id('new_object_id');
+    final old = _sql.one('SELECT * FROM objects WHERE object_id = ?', [oldId]);
+    if (old == null) return false;
+    if (_sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [newId])) {
+      return false;
+    }
+    final parts = op.structs('parts');
+    // The earliest the old copies can go is 30 days after the last one
+    // (CRYPTO_SPEC.md 4.5, item 6): the progress screen shows it. Local:
+    // outside `state_hash` and snapshots (unknown after loading one).
+    final last = (_sql.local('last_reencrypt_date') as int?) ?? 0;
+    if (c.date > last) _sql.setLocal('last_reencrypt_date', c.date);
+    _sql.exec(
+      'INSERT INTO objects(object_id, type, fk, size, cid, mime, padded, '
+      'part_msg_ids, part_hashes, container, created_at, created_by, state) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)',
+      [
+        newId,
+        old['type'],
+        op.id('fk'),
+        old['size'],
+        old['cid'],
+        old['mime'],
+        old['padded'],
+        cborEncode([for (final p in parts) p['msg_id']]),
+        cborEncode([for (final p in parts) p['part_hash']]),
+        old['container'],
+        c.date,
+        c.dev,
+      ],
+    );
+    _sql.exec(
+      'INSERT INTO media SELECT ?, taken_at, taken_at_orig, width, height, '
+      'duration_ms, orientation, lat_e7, lon_e7, lat_orig_e7, lon_orig_e7, '
+      'camera, live_pair_id FROM media WHERE object_id = ?',
+      [newId, oldId],
+    );
+    _sql.exec('UPDATE nodes SET object_id = ? WHERE object_id = ?', [
+      newId,
+      oldId,
+    ]);
+    _sql.exec(
+      'INSERT OR IGNORE INTO versions(node_id, object_id, created_at, '
+      'created_by) SELECT node_id, ?, created_at, created_by FROM versions '
+      'WHERE object_id = ?',
+      [newId, oldId],
+    );
+    _sql.exec('DELETE FROM versions WHERE object_id = ?', [oldId]);
+    _sql.exec(
+      'INSERT OR IGNORE INTO conflicts(node_id, object_id, detected_at) '
+      'SELECT node_id, ?, detected_at FROM conflicts WHERE object_id = ?',
+      [newId, oldId],
+    );
+    _sql.exec('DELETE FROM conflicts WHERE object_id = ?', [oldId]);
+    _sql.exec(
+      'INSERT OR IGNORE INTO thumbs(object_id, size_class, pack_id, idx) '
+      'SELECT ?, size_class, pack_id, idx FROM thumbs WHERE object_id = ?',
+      [newId, oldId],
+    );
+    _sql.exec('DELETE FROM thumbs WHERE object_id = ?', [oldId]);
+    _sql.exec(
+      'INSERT OR IGNORE INTO texts(object_id, pack_id, idx) '
+      'SELECT ?, pack_id, idx FROM texts WHERE object_id = ?',
+      [newId, oldId],
+    );
+    _sql.exec('DELETE FROM texts WHERE object_id = ?', [oldId]);
+    _sql.exec('UPDATE thumbs SET pack_id = ? WHERE pack_id = ?', [
+      newId,
+      oldId,
+    ]);
+    _sql.exec('UPDATE texts SET pack_id = ? WHERE pack_id = ?', [newId, oldId]);
+    _sql.exec('UPDATE transfers SET object_id = ? WHERE object_id = ?', [
+      newId,
+      oldId,
+    ]);
+    _touch(oldId);
+    _touch(newId);
+    return true;
+  }
+
+  /// SYNC-7.2-b: only an object still without references becomes deleted.
+  bool _objectGc(KnownOp op) {
+    final id = op.id('object_id');
+    _sql.exec(
+      'UPDATE objects SET state = 3 WHERE object_id = ? AND state = 2',
+      [id],
+    );
+    if (_sql.changes == 0) return false;
+    // Packs holding its previews or text may lose their last live entry.
+    for (final r in _sql.select(
+      'SELECT pack_id FROM thumbs WHERE object_id = ? UNION '
+      'SELECT pack_id FROM texts WHERE object_id = ?',
+      [id, id],
+    )) {
+      _touch(r['pack_id'] as Uint8List?);
+    }
+    return true;
+  }
+
+  // ============================================================== nodes
+
+  bool _nodeCreate(KnownOp op, ApplyContext c) {
+    final id = op.id('node_id');
+    if (_isLost(id)) return false; // reserved id
+    if (_node(id) != null) return false; // repeated create (5.2)
+    final kind = op.integer('kind');
+    final parent = _resolveParent(op.idOrNull('parent_id'), c);
+    final name = _placeName(
+      id,
+      parent,
+      sanitizeName(op.text('name'), isFile: kind == 2),
+      kind == 2,
+    );
+    final object = op.idOrNull('object_id');
+    _sql.exec(
+      'INSERT INTO nodes(node_id, parent_id, kind, name, name_key, object_id, '
+      'target_id, created_at, modified_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [
+        id,
+        parent,
+        kind,
+        name,
+        nameKey(name),
+        object,
+        op.idOrNull('target_id'),
+        c.date,
+        op.integer('modified_at'),
+      ],
+    );
+    _ftsSet(id, name);
+    if (object != null) _addVersion(id, object, c);
+    return true;
+  }
+
+  bool _nodeRename(KnownOp op, ApplyContext c) {
+    final n = _node(op.id('node_id'));
+    if (n == null || n.purged) return false;
+    final name = sanitizeName(op.text('name'), isFile: n.isFile);
+    _setPlace(n, n.parent, name);
+    return true;
+  }
+
+  bool _nodeMove(KnownOp op, ApplyContext c) {
+    final n = _node(op.id('node_id'));
+    if (n == null || n.purged || _isLost(n.id)) return false;
+    final target = op.idOrNull('parent_id');
+    if (target != null) {
+      final t = _node(target);
+      final live = t != null && t.isFolder && !t.purged;
+      // A folder inside itself or its descendant: empty (5.2).
+      if (live && _isSelfOrDescendant(target, n.id)) return false;
+    }
+    final parent = _resolveParent(target, c);
+    _setPlace(n, parent, n.name);
+    return true;
+  }
+
+  bool _nodeSet(KnownOp op) {
+    final id = op.id('node_id');
+    final n = _node(id);
+    if (n == null || n.purged) return false;
+    const cols = {
+      'starred': 'starred',
+      'color': 'color',
+      'description': 'description',
+      'hidden': 'hidden',
+      'archived': 'archived',
+    };
+    var any = false;
+    for (final MapEntry(:key, :value) in cols.entries) {
+      if (!op.has(key)) continue;
+      final v = op[key];
+      _sql.exec('UPDATE nodes SET $value = ? WHERE node_id = ?', [
+        v is bool ? (v ? 1 : 0) : v,
+        id,
+      ]);
+      any = true;
+    }
+    return any;
+  }
+
+  bool _nodeVersion(KnownOp op, ApplyContext c) {
+    final n = _node(op.id('node_id'));
+    if (n == null) return false;
+    final object = op.id('object_id');
+    final modifiedAt = op.integer('modified_at');
+    if (n.purged) return _lostCopy(n, object, modifiedAt, c); // SYNC-5.2-t
+    if (!n.isFile) return false;
+    final cur = _restoreForEdit(n, c);
+    final base = op.id('base_object_id');
+    final current = cur.objectId;
+    if (current != null && bytesEqual(current, object)) {
+      _addVersion(cur.id, object, c);
+      return true;
+    }
+    final stale = current == null || !bytesEqual(base, current);
+    final mode = stale ? _conflictMode() : 'last';
+    switch (mode) {
+      case 'ask':
+        _addVersion(cur.id, object, c);
+        _sql.exec(
+          'INSERT OR IGNORE INTO conflicts(node_id, object_id, detected_at) '
+          'VALUES (?, ?, ?)',
+          [cur.id, object, c.msgId],
+        );
+      case 'copy':
+        _derivedFile(
+          id: _derivedId('conflict', cur.id, object),
+          parent: cur.parent,
+          name: conflictCopyName(cur.name, _deviceName(c.dev), c.date),
+          object: object,
+          modifiedAt: modifiedAt,
+          c: c,
+          conflictOf: cur.id, // SYNC-5.4-c
+        );
+      default: // 'last' or a fresh edit
+        _sql.exec(
+          'UPDATE nodes SET object_id = ?, modified_at = ? WHERE node_id = ?',
+          [object, modifiedAt, cur.id],
+        );
+        _addVersion(cur.id, object, c);
+        _touch(current);
+    }
+    return true;
+  }
+
+  bool _nodeRevert(KnownOp op, ApplyContext c) {
+    final n = _node(op.id('node_id'));
+    if (n == null) return false;
+    final object = op.id('object_id');
+    if (n.purged) return _lostCopy(n, object, n.modifiedAt, c);
+    if (!n.isFile) return false;
+    if (!_sql.exists(
+      'SELECT 1 FROM versions WHERE node_id = ? AND object_id = ?',
+      [n.id, object],
+    )) {
+      return false;
+    }
+    final cur = _restoreForEdit(n, c); // revert is an edit (rule 15)
+    _sql.exec('UPDATE nodes SET object_id = ? WHERE node_id = ?', [
+      object,
+      cur.id,
+    ]);
+    _touch(cur.objectId);
+    _touch(object);
+    return true;
+  }
+
+  bool _nodeTrash(KnownOp op, ApplyContext c) {
+    final n = _node(op.id('node_id'));
+    if (n == null || n.purged || _isLost(n.id) || n.trashedAt != null) {
+      return false;
+    }
+    _sql.exec('UPDATE nodes SET trashed_at = ? WHERE node_id = ?', [
+      c.date,
+      n.id,
+    ]);
+    return true;
+  }
+
+  /// SYNC-5.3-k: untrash; a child whose folder is still in the trash goes to
+  /// «Потерянные».
+  bool _nodeUntrash(KnownOp op, ApplyContext c) {
+    final n = _node(op.id('node_id'));
+    if (n == null || n.purged) return false;
+    final parentTrashed = _ancestorTrashed(n.parent);
+    if (n.trashedAt == null && !parentTrashed) return false;
+    _sql.exec('UPDATE nodes SET trashed_at = NULL WHERE node_id = ?', [n.id]);
+    final parent = parentTrashed ? _ensureLost(c) : n.parent;
+    _setPlace(_node(n.id)!, parent, n.name, trashed: false);
+    return true;
+  }
+
+  /// SYNC-5.3-k: a folder and all its descendants become tombstones.
+  bool _nodePurge(KnownOp op) {
+    final n = _node(op.id('node_id'));
+    if (n == null || n.purged || _isLost(n.id)) return false;
+    final ids = <Uint8List>[
+      for (final r in _sql.select(
+        'WITH RECURSIVE sub(id) AS (SELECT ? UNION ALL SELECT node_id FROM '
+        'nodes JOIN sub ON nodes.parent_id = sub.id) SELECT id FROM sub',
+        [n.id],
+      ))
+        r['id']! as Uint8List,
+    ];
+    for (final id in ids) {
+      final row = _sql.one('SELECT object_id FROM nodes WHERE node_id = ?', [
+        id,
+      ]);
+      _touch(row?['object_id'] as Uint8List?);
+      for (final v in _sql.select(
+        'SELECT object_id FROM versions WHERE node_id = ?',
+        [id],
+      )) {
+        _touch(v['object_id'] as Uint8List?);
+      }
+      _sql.exec('UPDATE nodes SET purged = 1 WHERE node_id = ?', [id]);
+      _sql.exec('DELETE FROM conflicts WHERE node_id = ?', [id]);
+      _sql.exec('DELETE FROM album_items WHERE node_id = ?', [id]);
+      _ftsSet(id, null);
+    }
+    return true;
+  }
+
+  /// 5.4: keep one version or split versions into separate files.
+  bool _conflictResolve(KnownOp op, ApplyContext c) {
+    final n = _node(op.id('node_id'));
+    if (n == null) return false;
+    if (n.purged) {
+      // SYNC-5.2-t: the decision is not lost — copies in «Потерянные».
+      if (op.has('keep')) return _lostCopy(n, op.id('keep'), n.modifiedAt, c);
+      for (final s in op.structs('split')) {
+        _lostCopy(n, s['object_id']! as Uint8List, n.modifiedAt, c);
+      }
+      return true;
+    }
+    if (!n.isFile) return false;
+    if (!_sql.exists('SELECT 1 FROM conflicts WHERE node_id = ?', [n.id])) {
+      return false; // already resolved by an earlier decision
+    }
+    bool inConflict(Uint8List o) => _sql.exists(
+      'SELECT 1 FROM conflicts WHERE node_id = ? AND object_id = ?',
+      [n.id, o],
+    );
+    if (op.has('keep')) {
+      final keep = op.id('keep');
+      final isCurrent = n.objectId != null && bytesEqual(n.objectId!, keep);
+      if (!isCurrent && !inConflict(keep)) return false;
+      _sql.exec('UPDATE nodes SET object_id = ? WHERE node_id = ?', [
+        keep,
+        n.id,
+      ]);
+      _sql.exec('DELETE FROM conflicts WHERE node_id = ?', [n.id]);
+      _touch(n.objectId);
+      _touch(keep);
+      return true;
+    }
+    var any = false;
+    for (final s in op.structs('split')) {
+      final o = s['object_id']! as Uint8List;
+      final newId = s['new_node_id']! as Uint8List;
+      if (!inConflict(o) || _isLost(newId) || _node(newId) != null) continue;
+      final author = _sql.one(
+        'SELECT created_by, created_at FROM versions WHERE node_id = ? AND '
+        'object_id = ?',
+        [n.id, o],
+      );
+      final dev = author?['created_by'] as Uint8List? ?? c.dev;
+      final date = author?['created_at'] as int? ?? c.date;
+      _derivedFile(
+        id: newId,
+        parent: n.parent,
+        name: conflictCopyName(n.name, _deviceName(dev), date),
+        object: o,
+        modifiedAt: n.modifiedAt,
+        c: c,
+        conflictOf: n.id, // SYNC-5.4-c
+      );
+      _sql.exec('DELETE FROM conflicts WHERE node_id = ? AND object_id = ?', [
+        n.id,
+        o,
+      ]);
+      any = true;
+    }
+    return any;
+  }
+
+  // ============================================================== media
+
+  bool _mediaEdit(KnownOp op) {
+    final id = op.id('object_id');
+    if (!_sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id])) {
+      return false;
+    }
+    _sql.exec('INSERT OR IGNORE INTO media(object_id) VALUES (?)', [id]);
+    var any = false;
+    for (final f in const ['taken_at', 'lat_e7', 'lon_e7']) {
+      if (!op.has(f)) continue;
+      _sql.exec('UPDATE media SET $f = ? WHERE object_id = ?', [op[f], id]);
+      any = true;
+    }
+    return any;
+  }
+
+  bool _thumbsAdd(KnownOp op) {
+    final pack = op.id('pack_id');
+    for (final e in op.structs('entries')) {
+      final obj = e['object_id']! as Uint8List;
+      final old = _sql.one(
+        'SELECT pack_id FROM thumbs WHERE object_id = ? AND size_class = ?',
+        [obj, e['size_class']],
+      );
+      _touch(old?['pack_id'] as Uint8List?);
+      _sql.exec(
+        'INSERT INTO thumbs(object_id, size_class, pack_id, idx) VALUES '
+        '(?, ?, ?, ?) ON CONFLICT(object_id, size_class) DO UPDATE SET '
+        'pack_id = excluded.pack_id, idx = excluded.idx',
+        [obj, e['size_class'], pack, e['idx']],
+      );
+    }
+    _touch(pack);
+    return true;
+  }
+
+  bool _textsAdd(KnownOp op) {
+    final pack = op.id('pack_id');
+    for (final e in op.structs('entries')) {
+      final obj = e['object_id']! as Uint8List;
+      final old = _sql.one('SELECT pack_id FROM texts WHERE object_id = ?', [
+        obj,
+      ]);
+      _touch(old?['pack_id'] as Uint8List?);
+      _sql.exec(
+        'INSERT INTO texts(object_id, pack_id, idx) VALUES (?, ?, ?) '
+        'ON CONFLICT(object_id) DO UPDATE SET pack_id = excluded.pack_id, '
+        'idx = excluded.idx',
+        [obj, pack, e['idx']],
+      );
+    }
+    _touch(pack);
+    return true;
+  }
+
+  /// SYNC-7.3-a: entries of the old packs are replaced by the new pack.
+  bool _packsRepack(KnownOp op) {
+    final pack = op.id('new_pack_id');
+    for (final old in op.ids('old_pack_ids')) {
+      _sql.exec('DELETE FROM thumbs WHERE pack_id = ?', [old]);
+      _sql.exec('DELETE FROM texts WHERE pack_id = ?', [old]);
+      _touch(old);
+    }
+    for (final e in op.structs('entries')) {
+      final obj = e['object_id']! as Uint8List;
+      if (e.containsKey('size_class')) {
+        _sql.exec(
+          'INSERT INTO thumbs(object_id, size_class, pack_id, idx) VALUES '
+          '(?, ?, ?, ?) ON CONFLICT(object_id, size_class) DO UPDATE SET '
+          'pack_id = excluded.pack_id, idx = excluded.idx',
+          [obj, e['size_class'], pack, e['idx']],
+        );
+      } else {
+        _sql.exec(
+          'INSERT INTO texts(object_id, pack_id, idx) VALUES (?, ?, ?) '
+          'ON CONFLICT(object_id) DO UPDATE SET pack_id = excluded.pack_id, '
+          'idx = excluded.idx',
+          [obj, pack, e['idx']],
+        );
+      }
+    }
+    _touch(pack);
+    return true;
+  }
+
+  // ============================================================= albums
+
+  bool _albumLive(Uint8List id) => _sql.exists(
+    'SELECT 1 FROM albums WHERE album_id = ? AND deleted = 0',
+    [id],
+  );
+
+  bool _albumCreate(KnownOp op, ApplyContext c) {
+    final id = op.id('album_id');
+    if (_sql.exists('SELECT 1 FROM albums WHERE album_id = ?', [id])) {
+      return false;
+    }
+    _sql.exec(
+      'INSERT INTO albums(album_id, name, cover_node, sort, created_at) '
+      'VALUES (?, ?, ?, ?, ?)',
+      [
+        id,
+        op.text('name'),
+        op.idOrNull('cover'),
+        op.intOrNull('sort') ?? 0,
+        c.date,
+      ],
+    );
+    return true;
+  }
+
+  bool _albumUpdate(KnownOp op) {
+    final id = op.id('album_id');
+    if (!_albumLive(id)) return false;
+    const cols = {'name': 'name', 'cover': 'cover_node', 'sort': 'sort'};
+    var any = false;
+    for (final MapEntry(:key, :value) in cols.entries) {
+      if (!op.has(key)) continue;
+      _sql.exec('UPDATE albums SET $value = ? WHERE album_id = ?', [
+        op[key],
+        id,
+      ]);
+      any = true;
+    }
+    return any;
+  }
+
+  bool _albumDelete(KnownOp op) {
+    final id = op.id('album_id');
+    if (!_albumLive(id)) return false;
+    _sql.exec('UPDATE albums SET deleted = 1 WHERE album_id = ?', [id]);
+    _sql.exec('DELETE FROM album_items WHERE album_id = ?', [id]);
+    return true;
+  }
+
+  bool _albumAdd(KnownOp op, ApplyContext c) {
+    final id = op.id('album_id');
+    if (!_albumLive(id)) return false;
+    var any = false;
+    for (final node in op.ids('node_ids')) {
+      final n = _node(node);
+      if (n == null || n.purged) continue; // 5.2: tombstone → empty
+      _sql.exec(
+        'INSERT OR IGNORE INTO album_items(album_id, node_id, added_at) '
+        'VALUES (?, ?, ?)',
+        [id, node, c.date],
+      );
+      any = true;
+    }
+    return any;
+  }
+
+  bool _albumRemove(KnownOp op) {
+    final id = op.id('album_id');
+    if (!_albumLive(id)) return false;
+    for (final node in op.ids('node_ids')) {
+      _sql.exec('DELETE FROM album_items WHERE album_id = ? AND node_id = ?', [
+        id,
+        node,
+      ]);
+    }
+    return true;
+  }
+
+  // ============================================================= shares
+
+  /// SYNC-5.3-s: a repeated `share.create` is empty.
+  bool _shareCreate(KnownOp op, ApplyContext c) {
+    final id = op.id('share_id');
+    if (_sql.exists('SELECT 1 FROM shares WHERE share_id = ?', [id])) {
+      return false;
+    }
+    _sql.exec(
+      'INSERT INTO shares(share_id, kind, live, mfk, password, link_key, '
+      'manifest_object, manifest_msg_id, invite_hash, share_msg_ids, node_ids, '
+      'created_at, expires_at, title, note, owner, allow_save) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [
+        id,
+        op.text('kind'),
+        op.flag('live') ? 1 : 0,
+        op.id('mfk'),
+        op.flag('password') ? 1 : 0,
+        op.textOrNull('link_key'),
+        op.idOrNull('manifest_object'),
+        op.intOrNull('manifest_msg_id'),
+        op.textOrNull('invite_hash'),
+        cborEncode(op['share_msg_ids']),
+        cborEncode(op['node_ids']),
+        c.date,
+        op.intOrNull('expires_at'),
+        op.text('title'),
+        op.textOrNull('note'),
+        op.textOrNull('owner'),
+        op.flag('allow_save') ? 1 : 0,
+      ],
+    );
+    return true;
+  }
+
+  /// SYNC-5.3-s: a manifest change applies only under the current, still
+  /// open revision claimed by its author; the first one closes it.
+  bool _shareClaimed(KnownOp op, ApplyContext c) {
+    _sql.exec(
+      'UPDATE shares SET published_revision = revision WHERE share_id = ? '
+      'AND revoked_at IS NULL AND revision = ? AND revision_owner = ? '
+      'AND published_revision < revision',
+      [op.id('share_id'), op.integer('revision'), c.dev],
+    );
+    return _sql.changes > 0;
+  }
+
+  /// SYNC-5.3-s: new manifest in the same message, fields on their own,
+  /// `null` clears.
+  bool _shareSet(KnownOp op, ApplyContext c) {
+    if (!_shareClaimed(op, c)) return false;
+    final id = op.id('share_id');
+    _sql.exec('UPDATE shares SET manifest_object = ? WHERE share_id = ?', [
+      op.id('manifest_object'),
+      id,
+    ]);
+    const cols = ['expires_at', 'title', 'note', 'owner', 'allow_save'];
+    for (final col in cols) {
+      if (!op.has(col)) continue;
+      final v = op[col];
+      _sql.exec('UPDATE shares SET $col = ? WHERE share_id = ?', [
+        v is bool ? (v ? 1 : 0) : v,
+        id,
+      ]);
+    }
+    return true;
+  }
+
+  /// SYNC-5.3-s: a password change replaces the whole key group.
+  bool _shareRekey(KnownOp op, ApplyContext c) {
+    if (!_shareClaimed(op, c)) return false;
+    _sql.exec(
+      'UPDATE shares SET mfk = ?, password = ?, link_key = ?, invite_hash = ?, '
+      'manifest_object = ?, manifest_msg_id = ?, share_msg_ids = ? '
+      'WHERE share_id = ?',
+      [
+        op.id('mfk'),
+        op.flag('password') ? 1 : 0,
+        op.textOrNull('link_key'),
+        op.textOrNull('invite_hash'),
+        op.id('manifest_object'),
+        op.integer('manifest_msg_id'),
+        cborEncode(op['share_msg_ids']),
+        op.id('share_id'),
+      ],
+    );
+    return true;
+  }
+
+  /// SYNC-5.3-s: the result of a live-folder update; a taken-over revision
+  /// is empty.
+  bool _sharePublish(KnownOp op, ApplyContext c) {
+    if (!_shareClaimed(op, c)) return false;
+    _sql.exec(
+      'UPDATE shares SET manifest_object = ?, share_msg_ids = ?, '
+      'updated_at = ? WHERE share_id = ?',
+      [
+        op.id('manifest_object'),
+        cborEncode(op['share_msg_ids']),
+        c.date,
+        op.id('share_id'),
+      ],
+    );
+    return true;
+  }
+
+  bool _shareRevoke(KnownOp op, ApplyContext c) {
+    _sql.exec(
+      'UPDATE shares SET revoked_at = ? WHERE share_id = ? AND revoked_at IS '
+      'NULL',
+      [c.date, op.id('share_id')],
+    );
+    return _sql.changes > 0;
+  }
+
+  /// SYNC-5.3-s, SHARING_SPEC.md 6.1: the first claim of revision N+1 wins.
+  bool _shareUpdate(KnownOp op, ApplyContext c) {
+    _sql.exec(
+      'UPDATE shares SET revision = ?, revision_owner = ?, revision_at = ? '
+      'WHERE share_id = ? AND revoked_at IS NULL AND revision + 1 = ?',
+      [
+        op.integer('revision'),
+        c.dev,
+        c.date,
+        op.id('share_id'),
+        op.integer('revision'),
+      ],
+    );
+    return _sql.changes > 0;
+  }
+
+  // ======================================================= settings, keys
+
+  bool _settingSet(KnownOp op) {
+    final scope = op.text('scope'), key = op.text('key');
+    if (op.has('value')) {
+      _sql.exec(
+        'INSERT INTO synced_settings(scope, key, value) VALUES (?, ?, ?) '
+        'ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value',
+        [scope, key, cborEncode(op['value'])],
+      );
+    } else {
+      _sql.exec('DELETE FROM synced_settings WHERE scope = ? AND key = ?', [
+        scope,
+        key,
+      ]);
+    }
+    return true;
+  }
+
+  /// CRYPTO-4.3-c: only the hash of the last `keys.update`/`keys.rotate` of
+  /// the current key version is legitimate.
+  bool _keysUpdate(KnownOp op) {
+    if (op.integer('key_version') != _sql.metaInt('key_version', 1)) {
+      return false;
+    }
+    _sql.setMeta('keys_hash', op.id('keys_hash'));
+    return true;
+  }
+
+  /// CRYPTO-4.5-d: the first `keys.rotate{v+1}` sealed with version v wins.
+  bool _keysRotate(KnownOp op, ApplyContext c) {
+    final current = _sql.metaInt('key_version', 1);
+    final v = op.integer('new_version');
+    if (v != current + 1 || c.sealedKeyVersion != current) return false;
+    _sql.setMeta('key_version', v);
+    _sql.setMeta('keys_hash', op.id('keys_hash'));
+    return true;
+  }
+
+  bool _reencryptProgress(KnownOp op) {
+    _sql.setMeta('reencrypt_progress', op.id('upto_object'));
+    return true;
+  }
+
+  /// Section 5.8: a known higher version takes effect from the next
+  /// operation; an unknown one stops apply (read-only).
+  bool _rulesUpgrade(KnownOp op) {
+    final v = op.integer('rules_version');
+    if (v <= _sql.metaInt('rules_version', 1)) return false;
+    if (!supportedRulesVersions.contains(v)) {
+      throw StopApply('rules_version $v');
+    }
+    _sql.setMeta('rules_version', v);
+    return true;
+  }
+
+  /// 7.4: a compaction beyond the current history start wins; done
+  /// transfers are removed with it.
+  bool _historyCompact(KnownOp op, ApplyContext c) {
+    final upto = op.integer('upto_msg');
+    if (upto >= c.msgId) return false;
+    final start = _sql.meta('history_start_msg') as int?;
+    if (start != null && upto <= start) return false;
+    _sql.setMeta('history_start_msg', upto);
+    _sql.setMeta('history_compact_msg', c.msgId);
+    _sql.exec('DELETE FROM transfers WHERE done = 1');
+    return true;
+  }
+
+  /// 12.6 (stage 2e): the next epoch is accepted; the rest of the procedure
+  /// is outside apply.
+  bool _channelSwitch(KnownOp op) {
+    final epoch = op.integer('epoch');
+    if (epoch != _sql.metaInt('channel_epoch', 0) + 1) return false;
+    _sql.setMeta('channel_epoch', epoch);
+    return true;
+  }
+
+  // ========================================================== transfers
+
+  bool _deviceSend(KnownOp op, ApplyContext c) {
+    final id = op.id('send_id');
+    if (_sql.exists('SELECT 1 FROM transfers WHERE send_id = ?', [id])) {
+      return false;
+    }
+    final to = op.id('to_device');
+    final retired = _sql.exists(
+      'SELECT 1 FROM devices WHERE device_id = ? AND retired = 1',
+      [to],
+    );
+    _sql.exec(
+      'INSERT INTO transfers(send_id, from_device, to_device, kind, object_id, '
+      'name, text, sent_at, done) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [
+        id,
+        c.dev,
+        to,
+        op.integer('kind'),
+        op.idOrNull('object_id'),
+        retired ? null : op.textOrNull('name'),
+        retired ? null : op.textOrNull('text'),
+        c.date,
+        retired ? 1 : 0,
+      ],
+    );
+    _touch(op.idOrNull('object_id'));
+    return true;
+  }
+
+  bool _deviceSendDone(KnownOp op, ApplyContext c) {
+    final id = op.id('send_id');
+    final r = _sql.one(
+      'SELECT from_device, to_device, object_id FROM transfers WHERE send_id = '
+      '? AND done = 0',
+      [id],
+    );
+    if (r == null) return false;
+    final party =
+        bytesEqual(r['from_device']! as Uint8List, c.dev) ||
+        bytesEqual(r['to_device']! as Uint8List, c.dev);
+    if (!party) return false;
+    _sql.exec(
+      'UPDATE transfers SET done = 1, name = NULL, text = NULL WHERE send_id = ?',
+      [id],
+    );
+    _touch(r['object_id'] as Uint8List?);
+    return true;
+  }
+
+  // ============================================================ mirrors
+
+  bool _mirrorSet(KnownOp op, ApplyContext c) {
+    _sql.exec(
+      'INSERT INTO mirrors(mirror_id, kind, owner_device, enabled, target, '
+      'filter) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(mirror_id) DO UPDATE SET '
+      'kind = excluded.kind, enabled = excluded.enabled, target = '
+      'excluded.target, filter = excluded.filter',
+      [
+        op.id('mirror_id'),
+        op.integer('kind'),
+        c.dev,
+        op.flag('enabled') ? 1 : 0,
+        op['target'],
+        op['filter'],
+      ],
+    );
+    return true;
+  }
+
+  bool _mirrorSeen(KnownOp op, ApplyContext c) {
+    _sql.exec(
+      'UPDATE mirrors SET seen_upto_msg = max(coalesce(seen_upto_msg, 0), ?), '
+      'seen_at = ? WHERE mirror_id = ? AND owner_device = ?',
+      [op.integer('upto_msg'), c.date, op.id('mirror_id'), c.dev],
+    );
+    return _sql.changes > 0;
+  }
+
+  bool _mirrorTake(KnownOp op, ApplyContext c) {
+    _sql.exec('UPDATE mirrors SET owner_device = ? WHERE mirror_id = ?', [
+      c.dev,
+      op.id('mirror_id'),
+    ]);
+    return _sql.changes > 0;
+  }
+
+  // ======================================================== ref counting
+
+  /// SYNC-7.1-r: state 2 and `unref_since_msg` for files and packs; states
+  /// 3 and 4 are not changed by references.
+  void _recount(ApplyContext c) {
+    if (_touched.isEmpty) return;
+    final ids = _touched.toList()..sort();
+    for (final hex in ids) {
+      final id = hexDecode(hex);
+      final o = _sql.one(
+        'SELECT type, state FROM objects WHERE object_id = ?',
+        [id],
+      );
+      if (o == null) continue;
+      final type = o['type']! as int;
+      if (type != 1 && type != 3 && type != 6) continue;
+      final before = o['state']! as int;
+      final referenced = type == 1 ? _fileReferenced(id) : _packReferenced(id);
+      if (referenced && before == 2) {
+        _sql.exec(
+          'UPDATE objects SET state = 0, unref_since_msg = NULL WHERE '
+          'object_id = ?',
+          [id],
+        );
+      } else if (!referenced && (before == 0 || before == 1)) {
+        // State 4 («вне зеркала», no parts) is final: there is nothing to
+        // collect, and 4 → 2 → 0 would make it "live" without parts
+        // (SYNC-7.1-r as revised before the v1 freeze, review R1).
+        _sql.exec(
+          'UPDATE objects SET state = 2, unref_since_msg = ? WHERE '
+          'object_id = ?',
+          [c.msgId, id],
+        );
+      }
+    }
+  }
+
+  bool _fileReferenced(Uint8List id) =>
+      _sql.exists('SELECT 1 FROM nodes WHERE object_id = ? AND purged = 0', [
+        id,
+      ]) ||
+      _sql.exists(
+        'SELECT 1 FROM versions v JOIN nodes n ON n.node_id = v.node_id '
+        'WHERE v.object_id = ? AND n.purged = 0',
+        [id],
+      ) ||
+      _sql.exists('SELECT 1 FROM transfers WHERE object_id = ? AND done = 0', [
+        id,
+      ]);
+
+  bool _packReferenced(Uint8List pack) => _sql.exists(
+    'SELECT 1 FROM (SELECT object_id FROM thumbs WHERE pack_id = ? UNION ALL '
+    'SELECT object_id FROM texts WHERE pack_id = ?) e LEFT JOIN objects o ON '
+    'o.object_id = e.object_id WHERE o.state IS NULL OR o.state != 3',
+    [pack, pack],
+  );
+}

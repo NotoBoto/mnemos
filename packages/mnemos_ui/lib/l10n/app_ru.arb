@@ -1,0 +1,1377 @@
+{
+  "@@locale": "ru",
+  "nDays": "{count, plural, one{{count} день} few{{count} дня} other{{count} дней}}",
+  "@nDays": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nHours": "{count, plural, one{{count} час} few{{count} часа} other{{count} часов}}",
+  "@nHours": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nMinutes": "{count, plural, one{{count} минута} few{{count} минуты} other{{count} минут}}",
+  "@nMinutes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nMonths": "{count, plural, one{{count} месяц} few{{count} месяца} other{{count} месяцев}}",
+  "@nMonths": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nSeconds": "{count, plural, one{{count} секунда} few{{count} секунды} other{{count} секунд}}",
+  "@nSeconds": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nFiles": "{count, plural, one{{count} файл} few{{count} файла} other{{count} файлов}}",
+  "@nFiles": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nKb": "{count} КБ",
+  "@nKb": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nMb": "{count} МБ",
+  "@nMb": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nGb": "{count} ГБ",
+  "@nGb": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nMbit": "{count} Мбит/с",
+  "@nMbit": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nPercent": "{count}%",
+  "@nPercent": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "navPhotos": "Фото",
+  "navFiles": "Файлы",
+  "navTransfers": "Загрузки",
+  "navShared": "Общие",
+  "navMore": "Ещё",
+  "navSettings": "Настройки",
+  "navFavorites": "Избранное",
+  "navRecent": "Недавние",
+  "navPcBackup": "Бэкап ПК",
+  "navHiddenFolder": "Скрытая папка",
+  "navTrash": "Корзина",
+  "navDeviceBackup": "Бэкап устройства",
+  "navFreeSpace": "Освободить место",
+  "navExport": "Экспорт",
+  "navAbout": "О программе",
+  "photosFeed": "Лента",
+  "photosAlbums": "Альбомы",
+  "photosPlaces": "Места",
+  "photosMemories": "Воспоминания",
+  "sharedByMe": "Я поделился",
+  "sharedWithMe": "Доступные мне",
+  "emptyPhotos": "Здесь появятся ваши фото и видео",
+  "emptyFiles": "Здесь появятся ваши файлы и папки",
+  "emptyTransfers": "Загрузок и скачиваний пока нет",
+  "emptyShared": "Пока ничего не открыто для других",
+  "emptyScreen": "Этот раздел появится позже",
+  "dropHint": "Отпустите, чтобы загрузить сюда",
+  "lostFolderName": "Потерянные",
+  "conflictCopyLabel": "Копия конфликта",
+  "conflictCopyOf": "Копия конфликта файла «{name}»",
+  "@conflictCopyOf": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "catAppearance": "Внешний вид",
+  "catInterface": "Интерфейс и навигация",
+  "catPhotos": "Фото",
+  "catPhotoBackup": "Бэкап фото и видео",
+  "catDeviceBackup": "Бэкап устройства",
+  "catPcBackup": "Бэкап ПК",
+  "catTransfer": "Передача и сеть",
+  "catStorage": "Хранилище и кэш",
+  "catSharing": "Общий доступ",
+  "catTrash": "Корзина",
+  "catSecurity": "Безопасность",
+  "catProfiles": "Профили и Telegram",
+  "catDevices": "Синхронизация устройств",
+  "catNotifications": "Уведомления",
+  "catWindow": "Окно и система",
+  "catData": "Данные и обслуживание",
+  "catEnergy": "Энергия и трафик",
+  "catDiagnostics": "Диагностика и обновления",
+  "museMnemosyne": "Мнемосина",
+  "museAttrMnemosyne": "память, золото",
+  "museCalliope": "Каллиопа",
+  "museAttrCalliope": "эпос, царский пурпур",
+  "museClio": "Клио",
+  "museAttrClio": "история, сепия свитка",
+  "museErato": "Эрато",
+  "museAttrErato": "любовная лирика, роза",
+  "museEuterpe": "Евтерпа",
+  "museAttrEuterpe": "музыка, небесная флейта",
+  "museMelpomene": "Мельпомена",
+  "museAttrMelpomene": "трагедия, кровь и вино",
+  "musePolyhymnia": "Полигимния",
+  "museAttrPolyhymnia": "гимны, туманное покрывало",
+  "museTerpsichore": "Терпсихора",
+  "museAttrTerpsichore": "танец, закат",
+  "museThalia": "Талия",
+  "museAttrThalia": "комедия, венок плюща",
+  "museUrania": "Урания",
+  "museAttrUrania": "астрономия, звёздная бирюза",
+  "oSystem": "Как в системе",
+  "oLight": "Светлая",
+  "oDark": "Тёмная",
+  "oCompact": "Компактная",
+  "oStandard": "Обычная",
+  "oComfortable": "Просторная",
+  "oDmy": "ДД.ММ.ГГГГ",
+  "oYmd": "ГГГГ-ММ-ДД",
+  "oDecimal": "КБ = 1000 байт",
+  "oBinary": "КБ = 1024 байта",
+  "oList": "Список",
+  "oGrid": "Сетка",
+  "oByName": "По имени",
+  "oByDate": "По дате",
+  "oBySize": "По размеру",
+  "oByType": "По типу",
+  "oAlways": "Всегда",
+  "oOnButton": "По кнопке",
+  "oHidden": "Скрыта",
+  "oDestructiveOnly": "Только для удаления",
+  "oNever": "Никогда",
+  "oByDay": "По дням",
+  "oByMonth": "По месяцам",
+  "oByYear": "По годам",
+  "oInOrder": "По порядку",
+  "oRandom": "Случайно",
+  "oFade": "Растворение",
+  "oSlide": "Сдвиг",
+  "oNoTransition": "Без перехода",
+  "oBlur": "Размывать",
+  "oHide": "Скрывать",
+  "oShowAlways": "Показывать всегда",
+  "oWifiOnly": "Только Wi-Fi",
+  "oWifiAndMobile": "Wi-Fi и мобильная сеть",
+  "oGentle": "Щадящий",
+  "oNormal": "Обычный",
+  "oAsk": "Спрашивать",
+  "oConflictCopy": "Сохранять копию конфликта",
+  "oLastWins": "Последняя правка побеждает",
+  "oStable": "Стабильные",
+  "oBeta": "Бета",
+  "oNoLimit": "Без ограничения",
+  "oAnyCharge": "Любой",
+  "oManualOnly": "Только вручную",
+  "oOff": "Выключено",
+  "oNeverPurge": "Не очищать",
+  "oNoExpiry": "Бессрочно",
+  "oImmediately": "Сразу",
+  "oHourly": "Каждый час",
+  "oDaily": "Каждый день",
+  "oWeekly": "Раз в неделю",
+  "oMonthly": "Раз в месяц",
+  "oManual": "Вручную",
+  "sThemeMode": "Режим",
+  "sTheme": "Цветовая тема",
+  "dTheme": "Мнемосина и девять муз",
+  "sDynamicColor": "Цвета из обоев",
+  "dDynamicColor": "Material You, Android 12 и новее",
+  "sAmoled": "Чёрный фон",
+  "dAmoled": "Для экранов AMOLED в тёмном режиме",
+  "sTextScale": "Размер текста",
+  "dTextScale": "Поверх системного размера шрифта",
+  "sDensity": "Плотность интерфейса",
+  "sLanguage": "Язык",
+  "sDateFormat": "Формат даты",
+  "sSizeUnits": "Единицы размера",
+  "sShowExtensions": "Показывать расширения файлов",
+  "sAnimations": "Анимации",
+  "dAnimations": "Выключаются и системной настройкой «уменьшить движение»",
+  "sStartSection": "Стартовый раздел",
+  "sTabsLayout": "Порядок и видимость вкладок",
+  "sFilesView": "Вид файлов по умолчанию",
+  "sViewPerFolder": "Запоминать вид для каждой папки",
+  "sSort": "Сортировка",
+  "sFoldersFirst": "Папки сверху",
+  "sPhotoColumns": "Колонки в сетке фото",
+  "sDetailsPanel": "Панель «Сведения»",
+  "sConfirmActions": "Подтверждения действий",
+  "sFeedGrouping": "Группировка ленты",
+  "sShowNotUploaded": "Показывать незагруженные фото",
+  "sMemories": "Воспоминания",
+  "sPlacesMap": "Карта мест",
+  "sAutoplayVideo": "Автовоспроизведение видео",
+  "sLivePhotos": "Живые фото",
+  "sSlideshowInterval": "Интервал слайд-шоу",
+  "sSlideshowOrder": "Порядок слайд-шоу",
+  "sSlideshowTransition": "Переходы слайд-шоу",
+  "sPhotoFrame": "Режим фоторамки",
+  "sMemoryWidgetLocked": "Виджет «Воспоминание дня» при блокировке",
+  "dMemoryWidgetLocked": "Что показывать, пока Mnemos заблокирован",
+  "sBackupEnabled": "Бэкап фото и видео",
+  "sBackupFolders": "Папки",
+  "sBackupNetwork": "Сеть",
+  "sBackupMobileLimit": "Лимит мобильного трафика в месяц",
+  "sBackupChargingOnly": "Только при зарядке",
+  "sBackupMinBattery": "Минимальный заряд",
+  "sBackupVideoWifiOnly": "Видео только по Wi-Fi",
+  "sBackupMaxFile": "Лимит размера файла",
+  "sSyncNow": "Синхронизировать сейчас",
+  "dSyncNow": "В обход ограничений сети и зарядки",
+  "sOfferTile": "Добавить плитку в шторку",
+  "sDeviceBackupContacts": "Контакты",
+  "sDeviceBackupSms": "SMS",
+  "sDeviceBackupCalls": "Журнал звонков",
+  "sDeviceBackupCalendar": "Календарь",
+  "sDeviceBackupDocuments": "Документы",
+  "sSchedule": "Расписание",
+  "sDeviceBackupVersions": "Сколько версий хранить",
+  "sPcBackupFolders": "Папки",
+  "sPcBackupExcludes": "Исключения",
+  "dPcBackupExcludes": "Маски, например *.tmp",
+  "sSendToMenu": "Пункт «Отправить в Mnemos»",
+  "sParallelTransfers": "Одновременных загрузок",
+  "dParallelTransfers": "Больше — быстрее, но выше риск ограничений Telegram",
+  "sUploadSpeedLimit": "Лимит скорости отправки",
+  "sDownloadSpeedLimit": "Лимит скорости скачивания",
+  "sProxy": "Прокси",
+  "sCautionMode": "Режим осторожности",
+  "dCautionMode": "Щадящий — одна передача и паузы между запросами",
+  "sRetries": "Повторы при ошибке",
+  "sDownloadFolder": "Папка для скачивания",
+  "sAskSaveLocation": "Спрашивать, куда сохранить",
+  "sThumbCache": "Лимит кэша превью",
+  "sFileCache": "Лимит кэша файлов",
+  "sCacheLocation": "Расположение кэша",
+  "sOfflineFiles": "Офлайн-файлы",
+  "sClearCache": "Очистить кэш",
+  "sFreeSpaceRules": "Правила «Освободить место»",
+  "sAutoCleanupRules": "Правила автоочистки",
+  "dAutoCleanupRules": "По умолчанию правил нет",
+  "sLinkExpiry": "Срок ссылки по умолчанию",
+  "sOfferLinkPassword": "Предлагать пароль для ссылки",
+  "sLiveFoldersDefault": "Живые папки по умолчанию",
+  "sWarnSharedFolderAdd": "Предупреждать при добавлении в общую папку",
+  "sShowSenderName": "Показывать отправителя по имени",
+  "sStripGeo": "Удалять геоданные",
+  "sRecreateShareChannel": "Пересоздать канал шаринга",
+  "sReceivedMute": "Полученные ссылки: выключать уведомления",
+  "sReceivedArchive": "Полученные ссылки: архивировать чат",
+  "sReceivedMarkRead": "Полученные ссылки: отмечать прочитанным",
+  "sReceivedExcludeFolders": "Полученные ссылки: исключать из папок с непрочитанными",
+  "sLeaveAfterDownload": "Выходить из канала после скачивания",
+  "sAskBeforeJoin": "Спрашивать перед вступлением",
+  "sTrashDays": "Срок хранения в корзине",
+  "dTrashDays": "Общий для всех устройств хранилища",
+  "sLetheCaption": "Подпись «Лета»",
+  "sEmptyTrash": "Очистить корзину",
+  "sAppLock": "Замок приложения",
+  "dAppLock": "PIN, пароль приложения, биометрия",
+  "sProfileLock": "Замок профиля",
+  "dProfileLock": "В том числе строгий режим по паролю хранилища",
+  "sAutoLock": "Автоблокировка",
+  "sLockOnScreenOff": "Блокировать при блокировке экрана",
+  "sWipeAfterFailures": "Стирать локальные данные после неверных попыток",
+  "dWipeAfterFailures": "На ПК не защищает от того, кто заранее скопировал папку приложения. Данные в Telegram не затрагиваются",
+  "sWipeAttempts": "Число попыток",
+  "sHideNamesWhenLocked": "Скрывать имена файлов в уведомлениях, пока заблокировано",
+  "sSecureScreen": "Запретить снимки экрана везде",
+  "dSecureScreen": "Экраны ключа восстановления и замка закрыты всегда. Эта настройка закрывает все экраны",
+  "sHiddenFolder": "Скрытая папка",
+  "sPadSizes": "Выравнивание размеров файлов",
+  "dPadSizes": "Скрывает точный размер файлов от Telegram ценой лишнего трафика",
+  "sChangePassword": "Сменить пароль хранилища",
+  "sNewRecoveryKey": "Создать новый ключ восстановления",
+  "dNewRecoveryKey": "Показать старый нельзя: он нигде не хранится",
+  "sRotateMainKey": "Сменить главный ключ",
+  "dRotateMainKey": "С полной перешифровкой; завершается не раньше чем через ~30 дней",
+  "sEndOtherSessions": "Завершить сеансы на других устройствах",
+  "sProfilesList": "Профили",
+  "sDefaultProfile": "Профиль по умолчанию",
+  "sBackupProfilePriority": "Приоритет профилей для бэкапа",
+  "sAccountAndChannel": "Аккаунт и канал",
+  "sCustomApiId": "Свой api_id",
+  "sAccountTtl": "Срок самоуничтожения аккаунта",
+  "dAccountTtl": "Telegram удаляет аккаунт, если в него долго не входить",
+  "sMirrorAccount": "Зеркало во втором аккаунте",
+  "dMirrorAccount": "Копия хранилища на случай блокировки аккаунта",
+  "sSaveFromTelegram": "Сохранить из Telegram",
+  "sLogOut": "Выйти",
+  "sDevicesList": "Устройства",
+  "dDevicesList": "Когда каждое выходило на связь",
+  "sLostDevice": "Потеряно или украдено",
+  "dLostDevice": "Отключить устройство от хранилища",
+  "sSendToDevices": "«Отправить на телефон / ПК»",
+  "sConflicts": "Конфликты правок",
+  "dConflicts": "Когда один файл изменён на двух устройствах",
+  "sSyncSettings": "Синхронизировать настройки",
+  "dSyncSettings": "Тема, язык и настройки профиля на всех устройствах",
+  "sNotifyBackupProgress": "Ход бэкапа",
+  "sNotifyDone": "Завершение",
+  "sNotifyErrors": "Ошибки",
+  "sNotifyShared": "Новые общие файлы",
+  "sQuietHours": "Тихие часы",
+  "sQuietFrom": "Начало",
+  "sQuietTo": "Конец",
+  "sCloseToTray": "Закрывать в трей",
+  "sAutostart": "Автозапуск",
+  "sStartMinimized": "Запускать свёрнутым",
+  "sHotkeys": "Горячие клавиши",
+  "dHotkeys": "Работают при любой раскладке",
+  "sCommandPalette": "Командная палитра (Ctrl+K)",
+  "sWebdav": "Локальный WebDAV",
+  "dWebdav": "Только для этого компьютера (127.0.0.1)",
+  "sWebdavPort": "Порт WebDAV",
+  "sWebdavPassword": "Пароль WebDAV",
+  "sExportAll": "Экспорт всего",
+  "sExportReminder": "Напоминание об экспорте",
+  "sIntegrityEvery": "Проверка целостности",
+  "dIntegrityEvery": "Выборочная, в окне обслуживания (зарядка и Wi-Fi)",
+  "sIntegritySample": "Объём проверки",
+  "sRecoveryKeyReminder": "Напоминание о ключе восстановления",
+  "sRebuildIndex": "Восстановить индекс",
+  "sCompactYearly": "Сжимать историю раз в год",
+  "dCompactYearly": "Автоматически, когда все устройства дочитали",
+  "sCompactNow": "Сжать историю сейчас",
+  "sDiskMirror": "Зеркало на диске или NAS",
+  "dDiskMirror": "Зашифрованная копия хранилища в папке",
+  "sImportTakeout": "Импорт из Google Takeout",
+  "sImportFolder": "Импорт папки",
+  "sActionLog": "Журнал действий",
+  "sStatistics": "Статистика",
+  "sSettingsExport": "Экспорт настроек",
+  "sSettingsImport": "Импорт настроек",
+  "sSettingsReset": "Сбросить настройки",
+  "dSettingsReset": "Вернуть значения по умолчанию",
+  "sAlwaysOnline": "Всегда на связи",
+  "dAlwaysOnline": "Мгновенная синхронизация ценой батареи",
+  "sBgSyncInterval": "Интервал фоновой синхронизации",
+  "dBgSyncInterval": "Без «Всегда на связи» Mnemos просыпается только так",
+  "sRoamingPause": "Пауза в роуминге",
+  "sHeavyOnChargerWifi": "Тяжёлое обслуживание только на зарядке и по Wi-Fi",
+  "dHeavyOnChargerWifi": "Выключать не рекомендуется",
+  "sCostWarnings": "Предупреждать о расходе батареи и трафика",
+  "sResetDontAsk": "Сбросить «больше не спрашивать»",
+  "sDiagLogSize": "Размер журнала ошибок",
+  "sReportBug": "Сообщить об ошибке",
+  "dReportBug": "Вы увидите всё содержимое отчёта; Mnemos ничего не отправляет сам",
+  "sOfferReportAfterCrash": "Предлагать отчёт после сбоя",
+  "sCheckUpdates": "Проверять обновления",
+  "dCheckUpdates": "Запрос к GitHub раскрывает ваш IP-адрес GitHub",
+  "sUpdateChannel": "Канал обновлений",
+  "sCheckUpdatesNow": "Проверить сейчас",
+  "settingsSearch": "Поиск по настройкам",
+  "settingsNothingFound": "Ничего не найдено",
+  "settingsSoon": "скоро",
+  "settingsChangeFailed": "Не удалось изменить настройку",
+  "settingsSaveFailed": "Не удалось сохранить настройки на устройстве. Изменения действуют до перезапуска, следующее изменение попробует сохранить их снова.",
+  "settingsNeedsStorage": "Станет доступно после подключения хранилища",
+  "settingsSynced": "Синхронизируется",
+  "settingsDependsOn": "Зависит от «{name}»",
+  "@settingsDependsOn": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsFoldersNone": "Не выбрано",
+  "settingsFoldersCount": "Выбрано: {count}",
+  "@settingsFoldersCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsExportTitle": "Экспорт настроек",
+  "settingsExportCopy": "Скопировать",
+  "settingsExportSave": "Сохранить файл",
+  "settingsExportCopied": "Скопировано",
+  "settingsExportSaved": "Файл сохранён",
+  "settingsExportNotSaved": "Не удалось сохранить файл. Выберите другое место или скопируйте текст",
+  "settingsImportTitle": "Импорт настроек",
+  "settingsImportPaste": "Вставьте JSON или откройте файл",
+  "settingsImportOpen": "Открыть файл",
+  "settingsImportApply": "Импортировать",
+  "settingsImportDone": "Применено: {applied}. Пропущено: {skipped}",
+  "@settingsImportDone": {
+    "placeholders": {
+      "applied": {
+        "type": "int"
+      },
+      "skipped": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsImportBad": "Это не файл настроек Mnemos",
+  "settingsResetTitle": "Сбросить все настройки?",
+  "settingsResetBody": "Настройки этого устройства вернутся к значениям по умолчанию. Синхронизируемые настройки изменятся и на других устройствах.",
+  "settingsResetDone": "Настройки сброшены",
+  "settingsReset": "Сбросить",
+  "cancel": "Отмена",
+  "close": "Закрыть",
+  "soonMessage": "Появится в следующих версиях",
+  "themePickerTitle": "Цветовая тема",
+  "themeSelected": "Выбрана",
+  "previewFolder": "Папка",
+  "previewFile": "Документ.pdf",
+  "hotkeysTitle": "Горячие клавиши",
+  "hotkeysNote": "Сочетания работают при любой раскладке клавиатуры. Изменить их можно будет в следующих версиях.",
+  "hkGoPhotos": "Перейти в «Фото»",
+  "hkGoFiles": "Перейти в «Файлы»",
+  "hkGoTransfers": "Перейти в «Загрузки»",
+  "hkGoShared": "Перейти в «Общие»",
+  "hkSettings": "Открыть настройки",
+  "hkSearch": "Поиск",
+  "hkCopy": "Копировать",
+  "hkCut": "Вырезать",
+  "hkPaste": "Вставить",
+  "hkSelectAll": "Выделить всё",
+  "hkUndo": "Отменить",
+  "hkRedo": "Повторить",
+  "aboutVersion": "Версия",
+  "aboutTagline": "Зашифрованные файлы и фото в вашем канале Telegram",
+  "aboutTelegramApi": "Mnemos использует Telegram API",
+  "aboutNotOfficial": "Неофициальное приложение, не связанное с Telegram",
+  "aboutComponents": "Компоненты",
+  "aboutLicenses": "Лицензии",
+  "aboutLicense": "Лицензия Mnemos: GPL-3.0",
+  "aboutTapsLeft": "Ещё {count}…",
+  "@aboutTapsLeft": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "componentsChecking": "Проверка…",
+  "componentsNotFound": "не найден",
+  "componentsOk": "ок",
+  "componentsError": "ошибка",
+  "componentsCrypto": "Шифрование",
+  "componentsTdlibClient": "Клиент TDLib",
+  "sRestrictionRecheck": "Перепроверка ограничений аккаунта",
+  "dRestrictionRecheck": "Если Telegram ограничил аккаунт, Mnemos проверяет, снято ли ограничение, не чаще этого и только когда и так на связи",
+  "accSpamTitle": "Telegram ограничил аккаунт",
+  "accSpamWhat": "Telegram посчитал аккаунт подозрительным и запретил ему публиковать. Новые файлы и изменения ждут на этом устройстве и не потеряются.",
+  "accFrozenTitle": "Telegram заморозил аккаунт",
+  "accFrozenWhat": "В замороженном аккаунте можно только смотреть. Новые файлы и изменения ждут на этом устройстве и не потеряются.",
+  "accGoneTitle": "Аккаунт Telegram недоступен",
+  "accGoneWhat": "Telegram заблокировал или удалил аккаунт. Хранилище в нём больше не открыть.",
+  "accSessionTitle": "Сеанс Telegram завершён",
+  "accSessionWhat": "Сеанс Mnemos в Telegram закрыт — например, его завершили на другом устройстве.",
+  "accWorksLabel": "Что работает",
+  "accSpamWorks": "Просмотр и скачивание. Раз в {hours} Mnemos осторожно проверяет, снято ли ограничение, и сам отправит всё, что ждёт.",
+  "@accSpamWorks": {
+    "placeholders": {
+      "hours": {
+        "type": "String"
+      }
+    }
+  },
+  "accFrozenWorks": "Просмотр и скачивание, пока Telegram их разрешает. Когда заморозку снимут, Mnemos сам отправит всё, что ждёт.",
+  "accGoneWorks": "Файлы, уже сохранённые на устройстве, остаются на месте.",
+  "accSessionWorks": "Данные на устройстве и в канале не пострадали.",
+  "accTodoLabel": "Что делать",
+  "accSpamTodo": "Узнайте статус у официального бота @SpamBot в Telegram. Если ограничение ошибочное, подайте там апелляцию. Часто оно снимается само через несколько дней. Не создавайте новые аккаунты и не повторяйте действия — это продлевает ограничение.",
+  "accFrozenTodo": "Подайте апелляцию в Telegram — по ссылке ниже или через бота @SpamBot. Без апелляции Telegram может удалить аккаунт: сохраните важное на диск (экспорт или зеркало на диске).",
+  "accGoneTodo": "Восстановите хранилище из зеркала, если оно настроено. Причину можно узнать в поддержке Telegram.",
+  "accSessionTodo": "Войдите в Telegram заново. Хранилище откроется с того же места.",
+  "accCopyAppeal": "Скопировать ссылку на апелляцию",
+  "accCopySpamBot": "Скопировать ссылку на @SpamBot",
+  "accCopied": "Ссылка скопирована",
+  "accDetails": "Подробнее",
+  "sMouseBackForward": "Боковые кнопки мыши «назад» и «вперёд»",
+  "dMouseBackForward": "Переходят назад и вперёд по истории, как в браузере",
+  "accOpenSpamBot": "Открыть @SpamBot",
+  "accOpenAppeal": "Подать апелляцию",
+  "accOpenFailed": "Не удалось открыть ссылку — она скопирована",
+  "accBannerOfProfile": "{profile}: {title}",
+  "@accBannerOfProfile": {
+    "placeholders": {
+      "profile": {
+        "type": "String"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frNoTelegram": "В этой сборке нет ключей Telegram, вход невозможен.",
+  "frWelcomeTitle": "Добро пожаловать в Mnemos",
+  "frWelcomeText": "Mnemos хранит ваши файлы и фото в приватном канале вашего аккаунта Telegram, зашифрованными. Ключ есть только у вас.",
+  "frStart": "Начать",
+  "frNext": "Далее",
+  "frBack": "Назад",
+  "frCancel": "Прервать",
+  "frCancelTitle": "Прервать настройку?",
+  "frCancelText": "Mnemos выйдет из аккаунта на этом устройстве, всё начатое будет удалено.",
+  "frStay": "Остаться",
+  "frPhoneTitle": "Вход в Telegram",
+  "frPhoneText": "Введите номер телефона аккаунта Telegram в международном формате. Код придёт в Telegram или по SMS.",
+  "frPhone": "Номер телефона",
+  "frCodeTitle": "Код подтверждения",
+  "frCodeInTelegram": "Код отправлен в Telegram на другом вашем устройстве.",
+  "frCodeBySms": "Код отправлен по SMS.",
+  "frCodeByCall": "Код продиктуют в звонке.",
+  "frCodeOther": "Код отправлен.",
+  "frCode": "Код",
+  "frResend": "Отправить код другим способом",
+  "frTwoFaTitle": "Облачный пароль",
+  "frTwoFaText": "У аккаунта включена двухэтапная проверка. Введите облачный пароль Telegram (это не пароль Mnemos).",
+  "frTwoFa": "Облачный пароль",
+  "frHint": "Подсказка: {hint}",
+  "@frHint": {
+    "placeholders": {
+      "hint": {
+        "type": "String"
+      }
+    }
+  },
+  "frQrTitle": "Вход по QR-коду",
+  "frQrLabel": "QR-код для входа в Telegram",
+  "frNoAccountTitle": "Аккаунта нет",
+  "frNoAccountText": "С этим номером нет аккаунта Telegram. Зарегистрируйтесь в официальном приложении Telegram и вернитесь.",
+  "frOfficialTitle": "Нужно официальное приложение",
+  "frOfficialText": "Telegram просит подтвердить почту. Сделайте это в официальном приложении Telegram и начните вход снова.",
+  "frCheckFailedTitle": "Нет связи с Telegram",
+  "frRetry": "Повторить",
+  "frRefusedTitle": "Этот аккаунт нельзя использовать",
+  "frRefusedText": "Эта сборка не работает с этим аккаунтом. Сеанс на устройстве удалён.",
+  "frBadPhone": "Неверный номер.",
+  "frBadCode": "Неверный код.",
+  "frCodeExpired": "Код устарел, запросите новый.",
+  "frPhoneBanned": "Этот номер заблокирован в Telegram.",
+  "frNetwork": "Нет связи с Telegram. Проверьте сеть и повторите.",
+  "frOther": "Что-то пошло не так. Повторите позже.",
+  "frSecurityTitle": "Безопасность аккаунта",
+  "frTtlText": "Telegram удалит аккаунт, если в него не заходить {days} дн. Вместе с аккаунтом исчезнет и хранилище.",
+  "@frTtlText": {
+    "placeholders": {
+      "days": {
+        "type": "int"
+      }
+    }
+  },
+  "frTtlLengthen": "Увеличить срок до максимума",
+  "frTwoFaOn": "Облачный пароль включён: аккаунт защищён от входа по одному коду.",
+  "frTwoFaOff": "Облачный пароль не включён. Советуем включить его в Telegram: Настройки → Конфиденциальность → Облачный пароль.",
+  "frStoragesTitle": "Хранилище",
+  "frStoragesNone": "В аккаунте нет хранилищ Mnemos. Создадим новое.",
+  "frStorageFound": "Хранилище Mnemos",
+  "frStorageUnfinished": "Недостроенное хранилище: создание прервалось",
+  "frConnect": "Подключить",
+  "frFinish": "Достроить",
+  "frDelete": "Удалить",
+  "frDeleteTitle": "Удалить канал?",
+  "frDeleteText": "Канал «{title}» будет удалён из Telegram. В нём нет файлов, только пояснение Mnemos.",
+  "@frDeleteText": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frCreateNew": "Создать новое хранилище",
+  "frCannotCreate": "Telegram не даёт этому аккаунту создать канал. Создайте пустой приватный канал в официальном приложении Telegram и выберите его ниже.",
+  "frRestrictedText": "Пустые каналы, где вы владелец или администратор:",
+  "frChannelUnfit": "Канал не подходит: выключите автоудаление и запрет пересылки, дайте право публиковать, редактировать и удалять.",
+  "frChannelNotEmpty": "В канале уже есть сообщения. Нужен пустой канал.",
+  "frChannelEmpty": "Подходит",
+  "frNotOwner": "Подходит, но владелец — другой аккаунт: он сможет удалить канал.",
+  "frUse": "Выбрать",
+  "frRefresh": "Обновить список",
+  "frPasswordTitle": "Пароль хранилища",
+  "frPasswordText": "Пароль шифрует ключи хранилища. Он нужен на каждом новом устройстве. Не короче {min} символов; длинная фраза из слов надёжнее сложного короткого пароля.",
+  "@frPasswordText": {
+    "placeholders": {
+      "min": {
+        "type": "int"
+      }
+    }
+  },
+  "frPassword": "Пароль",
+  "frPasswordAgain": "Пароль ещё раз",
+  "frPasswordsDiffer": "Пароли не совпадают.",
+  "frShow": "Показать",
+  "frHide": "Скрыть",
+  "frSuggest": "Предложить фразу",
+  "frStrength": "Надёжность: {level}",
+  "@frStrength": {
+    "placeholders": {
+      "level": {
+        "type": "String"
+      }
+    }
+  },
+  "frStrength0": "очень низкая",
+  "frStrength1": "низкая",
+  "frStrength2": "средняя",
+  "frStrength3": "хорошая",
+  "frStrength4": "отличная",
+  "frKeyTitle": "Ключ восстановления",
+  "frKeyText": "Если забудете пароль, открыть хранилище можно только этими 24 словами. Запишите их на бумаге или сохраните в надёжном месте. После создания хранилища ключ больше не покажется.",
+  "frKeyQrLabel": "QR-код ключа восстановления",
+  "frKeySave": "Сохранить в файл",
+  "frKeyCopy": "Скопировать",
+  "frKeyWritten": "Ключ записан",
+  "frKeyFileHeader": "Ключ восстановления Mnemos. Храните в тайне.",
+  "frVerifyTitle": "Проверка ключа",
+  "frVerifyText": "Введите два слова из записанного ключа.",
+  "frWordNo": "Слово № {n}",
+  "@frWordNo": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "frWrongWords": "Слова не совпадают. Проверьте запись ключа.",
+  "frCreate": "Создать хранилище",
+  "frUnlockTitle": "Подключение к хранилищу",
+  "frKeyWords": "Ключ восстановления",
+  "frKeyWordsHint": "24 слова через пробел",
+  "frWrongPassword": "Неверный пароль.",
+  "frWrongRecoveryKey": "Слова ключа верные, но это ключ другого хранилища.",
+  "frWorking": "Готовим хранилище…",
+  "frBackupTitle": "Бэкап фото",
+  "frBackupText": "Сохранять фото и видео с этого устройства в хранилище? Настроить папки и сеть можно будет в настройках.",
+  "frMirrorTitle": "Зеркало",
+  "frMirrorText": "Зеркало — вторая копия хранилища на диске или во втором аккаунте Telegram, на случай если аккаунт пропадёт. Настроить зеркало?",
+  "frYes": "Да",
+  "frLater": "Позже",
+  "sFirstRunBackup": "Ответ мастера: бэкап фото",
+  "sFirstRunMirror": "Ответ мастера: зеркало",
+  "oFirstRunAsk": "не спрашивали",
+  "oFirstRunYes": "да",
+  "oFirstRunLater": "позже",
+  "frOpenFailed": "Не удалось открыть хранилище на этом устройстве.",
+  "frSessionLost": "Сеанс Telegram на этом устройстве завершён. Нужно войти снова.",
+  "frWelcomeRisks": "Mnemos использует Telegram API и входит в ваш аккаунт как ещё одно устройство. Telegram может ограничить или удалить аккаунт, поэтому:\n• лучше завести для Mnemos отдельный аккаунт;\n• Mnemos не должен быть единственной копией важных данных.",
+  "frKeyFileWarning": "Если сохраните ключ в файл, перенесите его на флешку или в другое надёжное место и удалите с этого устройства.",
+  "frKeySaveFailed": "Не удалось сохранить файл.",
+  "frKeyPrint": "Печать или PDF",
+  "frKeyPrintFailed": "Не удалось открыть печать.",
+  "frKeyPrintWarning": "Если сохраните ключ в PDF, перенесите файл на флешку или в другое надёжное место и удалите с телефона.",
+  "lkTitle": "Mnemos заблокирован",
+  "lkPin": "PIN-код",
+  "lkPassword": "Пароль приложения",
+  "lkUnlock": "Открыть",
+  "lkWrong": "Неверно. Ошибок подряд: {count}",
+  "@lkWrong": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "lkWait": "Слишком много ошибок. Следующая попытка через {time}",
+  "@lkWait": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "lkWipeWarning": "Ещё неверных попыток до стирания данных на этом устройстве: {count}",
+  "@lkWipeWarning": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "lkWiped": "После неверных попыток данные на этом устройстве стёрты. Данные в Telegram целы: войдите заново с паролем хранилища.",
+  "lkForgot": "Забыли PIN или пароль?",
+  "lkForgotTitle": "Сброс по паролю хранилища",
+  "lkForgotText": "Введите пароль хранилища профиля «{name}». Забытый PIN или пароль будет удалён, и вы сразу сможете задать новый.",
+  "@lkForgotText": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "lkStoragePassword": "Пароль хранилища",
+  "lkForgotWrong": "Пароль хранилища не подошёл.",
+  "lkForgotUnavailable": "Профиль ещё не открыт: нужна связь с Telegram. Попробуйте чуть позже.",
+  "lkChecking": "Проверяю…",
+  "lkReset": "Сбросить",
+  "hkLock": "Заблокировать",
+  "alOff": "Замок выключен. Mnemos открывается без PIN-кода.",
+  "alOnPin": "Включён: PIN-код",
+  "alOnPassword": "Включён: пароль приложения",
+  "alSetPin": "Задать PIN-код",
+  "alSetPassword": "Задать пароль приложения",
+  "alChange": "Сменить",
+  "alRemove": "Выключить замок",
+  "alLockNow": "Заблокировать сейчас",
+  "alPinRule": "6–12 цифр",
+  "alPasswordRule": "Не короче 8 символов",
+  "alRepeat": "Ещё раз",
+  "alMismatch": "Не совпадает",
+  "alBackgroundNote": "Замок закрывает интерфейс. Ключи остаются в системном хранилище, поэтому фоновый бэкап работает и при заблокированном приложении.",
+  "alSaving": "Сохраняю…",
+  "wpTitle": "Стирать данные после неверных попыток?",
+  "wpBody": "После {count} неверных попыток подряд Mnemos выйдет из Telegram и сотрёт на этом устройстве базы, кэш, ключи и сеансы всех профилей.\n\nНа ПК это не защищает от того, кто заранее скопировал папку приложения.",
+  "@wpBody": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "wpConfirm": "Чтобы включить, введите PIN-код или пароль приложения",
+  "wpTurnOn": "Включить стирание",
+  "wpWrong": "Неверно.",
+  "wpNeedsLock": "Сначала включите замок приложения: стирание срабатывает только на неверный PIN-код или пароль.",
+  "frProtectTitle": "Защитите приложение",
+  "frProtectText": "PIN-код или пароль приложения закрывает Mnemos от того, кто возьмёт ваш разблокированный телефон или ПК. Фоновый бэкап при этом работает. Это можно сделать и позже в настройках.",
+  "frProtectSkip": "Пропустить",
+  "lkSeconds": "{count} с",
+  "@lkSeconds": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "lkResetDone": "Замок снят: забытый PIN или пароль удалён. Задайте новый, чтобы Mnemos снова был закрыт.",
+  "lkResetLater": "Позже, в настройках",
+  "alBio": "Отпечаток или лицо",
+  "alBioText": "Быстрый способ открыть Mnemos. PIN или пароль остаются запасным способом.",
+  "alBioNeedsLock": "Сначала задайте PIN-код или пароль приложения.",
+  "alBioNone": "Добавьте отпечаток или лицо в настройках Android.",
+  "alBioUnsupported": "На этом устройстве нет надёжной биометрии (класс 3): с более простой Mnemos ключ не защитит, поэтому её не использует.",
+  "alBioConfirm": "Введите PIN или пароль, затем приложите палец или посмотрите в камеру.",
+  "alBioPrompt": "Включить вход по биометрии",
+  "lkBio": "Отпечаток или лицо",
+  "lkBioPrompt": "Открыть Mnemos",
+  "lkBioUsePin": "Ввести PIN",
+  "lkBioLockout": "Слишком много попыток: система временно отключила датчик. Введите PIN или пароль.",
+  "lkBioInvalidated": "Биометрия выключена: в системе изменились отпечатки или лица. Введите PIN или пароль и включите её снова в настройках.",
+  "lkBioFailed": "Биометрия сейчас не сработала. Введите PIN или пароль.",
+  "sIdleLock": "Блокировать при бездействии",
+  "dIdleLock": "Без мыши и клавиатуры столько минут",
+  "oDontLock": "Не блокировать",
+  "lkRetryLeft": "Повторите через {time} · {count, plural, one{осталась {count} попытка} few{осталось {count} попытки} other{осталось {count} попыток}} до стирания",
+  "@lkRetryLeft": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "lkRetryLast": "Повторите через {time} · это последняя попытка до стирания. Ещё одна ошибка — и Mnemos выйдет из Telegram и сотрёт данные на этом устройстве. Файлы в Telegram останутся.",
+  "@lkRetryLast": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "wpRisk": "Файлы в Telegram не пострадают: их можно вернуть, войдя заново с паролем хранилища. Без пароля хранилища или ключа восстановления их не вернуть никак.",
+  "frPhaseIntro": "Знакомство",
+  "frPhaseLogin": "Вход в Telegram",
+  "frPhaseStorage": "Хранилище · {step} из {count}",
+  "@frPhaseStorage": {
+    "placeholders": {
+      "step": {
+        "type": "int"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "frPhaseSetup": "Настройка · можно пропустить",
+  "frFinishLater": "Закончить позже",
+  "frLaterTitle": "Закончить позже?",
+  "frLaterText": "Хранилище уже создано и работает. Пропущенное — замок, бэкап, зеркало — можно настроить в настройках; о зеркале Mnemos напомнит.",
+  "frLaterContinue": "Продолжить настройку",
+  "frLaterFinish": "Закончить",
+  "frSignedIn": "Вход выполнен",
+  "frHowItWorks": "Как это устроено и чем рискую",
+  "frHowItWorksTitle": "Как это устроено",
+  "frUsesApi": "Mnemos использует Telegram API.",
+  "frTrustCode": "Код Mnemos открыт — его можно проверить: github.com/NotoBoto/mnemos.",
+  "frTrustSession": "Сеанс хранится только на этом устройстве. Своих серверов у Mnemos нет.",
+  "frTrustDevices": "Сеанс виден в Telegram: «Настройки → Устройства». Там же он завершается.",
+  "frTrustChannel": "Mnemos создаёт один канал и пишет только в него.",
+  "frReadyTitle": "Хранилище готово",
+  "frConnectedTitle": "Хранилище подключено",
+  "frReadyBackup": "Фото с камеры начнут сохраняться по Wi-Fi и на зарядке.",
+  "frConnectedText": "Файлы уже можно открывать; список догружается в фоне.",
+  "frDoneKeys": "Пароль и ключ восстановления",
+  "frDoneLock": "Замок приложения",
+  "frDoneBackup": "Бэкап фото",
+  "frDoneMirror": "Зеркало",
+  "frDoneLater": "{what} — позже",
+  "@frDoneLater": {
+    "placeholders": {
+      "what": {
+        "type": "String"
+      }
+    }
+  },
+  "frOpenApp": "Открыть Mnemos",
+  "frEnableBackup": "Включить бэкап",
+  "frCoinPlaceholder": "Mnemos",
+  "frCancelChannel": "Канал, уже созданный в Telegram, останется: его можно достроить при следующем входе.",
+  "frPhaseStorageOnly": "Хранилище",
+  "frLoginHow": "Как войти?",
+  "frMethodPhone": "По номеру телефона",
+  "frMethodPhoneText": "Код придёт в Telegram или по SMS.",
+  "frMethodQr": "QR-код с другого устройства",
+  "frMethodQrText": "Telegram открыт на компьютере, планшете или втором телефоне.",
+  "frPhoneHint": "Номер — с кодом страны, например +7 900 000-00-00.",
+  "frChange": "Изменить",
+  "frCodeNumber": "Номер: {phone}",
+  "@frCodeNumber": {
+    "placeholders": {
+      "phone": {
+        "type": "String"
+      }
+    }
+  },
+  "frCodeWarn": "Telegram напишет, что код никому нельзя сообщать. Это правильно: вводите его только в приложение, которое установили сами.",
+  "frSendSms": "Отправить по SMS",
+  "frCallMe": "Позвонить",
+  "frSendSmsIn": "Отправить по SMS можно через {time}",
+  "@frSendSmsIn": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "frCallMeIn": "Позвонить можно через {time}",
+  "@frCallMeIn": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "frResendIn": "Отправить другим способом можно через {time}",
+  "@frResendIn": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "frWaitTitle": "Слишком много попыток.",
+  "frWaitText": "Telegram временно не принимает попытки для этого номера. Попытки до конца паузы только продлевают её, поэтому Mnemos ждёт.",
+  "frWaitCodeAt": "Ввести код можно будет в {time}",
+  "@frWaitCodeAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "frWaitAt": "Попробовать снова можно будет в {time}",
+  "@frWaitAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "frWaitLeft": "через {left} · можно закрыть приложение и вернуться",
+  "@frWaitLeft": {
+    "placeholders": {
+      "left": {
+        "type": "String"
+      }
+    }
+  },
+  "frTwoFaProtocol": "Пароль проверяется по протоколу Telegram и не передаётся в открытом виде.",
+  "frTwoFaForgot": "Забыли пароль?",
+  "frForgotTitle": "Забыли облачный пароль?",
+  "frForgotEmail": "Сбросить облачный пароль можно в официальном приложении Telegram: «Забыли пароль?» на экране облачного пароля. Код сброса придёт на почту восстановления, указанную в аккаунте.",
+  "frForgotNoEmail": "Сбросить облачный пароль можно только в официальном приложении Telegram: «Забыли пароль?» на экране облачного пароля.",
+  "frForgotRisk": "Если почты восстановления нет, аккаунт после сброса будет недоступен несколько дней.",
+  "frUnderstood": "Понятно",
+  "frQrScanned": "Код отсканирован, устройство подтверждено в Telegram.",
+  "frQrFrom": "С другого устройства, где Telegram уже открыт:",
+  "frQrStep1": "Откройте Telegram на другом устройстве.",
+  "frQrStep2": "Откройте «Настройки → Устройства».",
+  "frQrStep3": "Нажмите «Подключить устройство» и наведите камеру на код.",
+  "frQrRefresh": "Код обновляется примерно раз в 30 секунд. Подтверждение — в вашем Telegram.",
+  "frOfficialNote": "Так бывает при первом входе с нового устройства. Почтовый код Mnemos у вас не спрашивает.",
+  "frStartOver": "Начать заново",
+  "frOpenTelegram": "Открыть Telegram",
+  "frBannedNote": "Обжаловать блокировку можно только в Telegram. Исправьте номер, если ошиблись.",
+  "frNoAccountNote": "Mnemos не создаёт аккаунты Telegram, только входит в существующие.",
+  "frOtherNumber": "Другой номер",
+  "frEndedTitle": "Сеанс завершён в Telegram",
+  "frEndedText": "Вход этого устройства завершён в Telegram — например, в «Настройки → Устройства». Хранилище не создано; начните вход заново.",
+  "frKeyCopied": "Ключ скопирован. Буфер очистится через 5 минут.",
+  "frWordsCount": "Нужно 24 слова, а введено {count}.",
+  "@frWordsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "frWordUnknown": "Слово № {n} «{word}» не из словаря ключа.",
+  "@frWordUnknown": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      },
+      "word": {
+        "type": "String"
+      }
+    }
+  },
+  "frWordLooksLike": "Похоже на {word}",
+  "@frWordLooksLike": {
+    "placeholders": {
+      "word": {
+        "type": "String"
+      }
+    }
+  },
+  "frWordsChecksum": "Все слова из словаря, но ключ не сходится. Проверьте порядок слов и что ни одно не пропущено и не заменено похожим.",
+  "frCountry": "Страна",
+  "frCountryNone": "Выберите страну",
+  "frCountrySearch": "Название или код",
+  "frCountryEmpty": "Ничего не найдено",
+  "secPasswordText": "Пароль открывает хранилище на новых устройствах. Главный ключ при смене пароля не меняется.",
+  "secLeakNote": "Если пароль мог утечь, смены пароля недостаточно: нужна смена главного ключа.",
+  "secChange": "Сменить",
+  "secRestricted": "Telegram ограничил аккаунт. Смена ключей подождёт снятия ограничения.",
+  "secOffline": "Изменение уйдёт в канал при следующей синхронизации. Старые копии пока остаются.",
+  "secSuperseded": "Пароль изменили на другом устройстве позже, действует тот.",
+  "secVerifyFailed": "Новый файл ключей не открылся после загрузки. Старые копии остались, попробуйте ещё раз.",
+  "secFailed": "Не получилось. Проверьте связь и попробуйте ещё раз.",
+  "secPasswordDone": "Пароль хранилища изменён.",
+  "secNoProfile": "Хранилище не открыто.",
+  "secNewKeyText": "Новый ключ заменит старый: старый перестанет работать. Показать старый ключ нельзя — он нигде не хранится.",
+  "secNewKeyCreate": "Создать новый ключ",
+  "secKeyTitle": "Новый ключ восстановления",
+  "secKeyText": "Запишите 24 слова. Ключ показывается один раз.",
+  "secRotateWhat": "Создаётся новый главный ключ, и всё хранилище перешифровывается им. Это идёт часами или днями, перерывы не мешают.",
+  "secRotateOld": "Старые копии в канале удаляются не раньше чем через 30 дней.",
+  "secRotateShare": "Копии в канале шаринга и у получателей не меняются. Уже скачанное не защищается.",
+  "secRotatePassword": "Пароль хранилища — прежний или новый.",
+  "secRotateStart": "Сменить ключ",
+  "secRotateLost": "Главный ключ сменили на другом устройстве раньше. Войдите с его паролем.",
+  "secRotatePending": "Смена решится при следующей синхронизации. Ключ ниже действует, если она пройдёт.",
+  "secProgress": "Перешифровано: {done} из {total}",
+  "@secProgress": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "secOldUntil": "Старые копии удалятся не раньше {date}.",
+  "@secOldUntil": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "secSkipped": "Без частей в канале: {count}. С ними смена не завершится.",
+  "@secSkipped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "secMirrorsWait": "Ждут зеркала: {count}.",
+  "@secMirrorsWait": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "secOldAwaiting": "Старых копий ждут удаления: {count}.",
+  "@secOldAwaiting": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "secComplete": "Старый ключ больше ничего не открывает.",
+  "secRunning": "Перешифровка идёт, пока открыт этот экран.",
+  "secResume": "Продолжить перешифровку",
+  "secGateText": "Чтобы менять пароль и ключи, введите текущий пароль хранилища.",
+  "secGateUseKey": "Забыли пароль? Ввести ключ восстановления",
+  "secGateUsePassword": "Ввести пароль хранилища",
+  "secGateKey": "Ключ восстановления, 24 слова",
+  "secGateCheck": "Продолжить",
+  "secGateWrong": "Не подходит. Ошибки считаются так же, как у PIN-кода.",
+  "secGateUnavailable": "Не удалось проверить: файл ключей в канале недоступен. Проверьте связь.",
+  "secSupersededKeys": "Ключи изменили на другом устройстве позже, действует то изменение.",
+  "secRotateNotVerified": "Главный ключ сменён, но новый файл ключей ещё не проверен в канале. Старые копии останутся до проверки.",
+  "secRotationGoing": "Смена главного ключа идёт.",
+  "secRotationOpen": "Ход перешифровки",
+  "secNoRotation": "Главный ключ не меняли.",
+  "secNewKeyConfirmTitle": "Создать новый ключ?",
+  "secNewKeyConfirm": "Старый ключ восстановления перестанет работать. Новый будет показан один раз.",
+  "pfTitle": "Профили",
+  "pfAvatar": "Профиль «{name}». Профили",
+  "@pfAvatar": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pfAdd": "Добавить профиль",
+  "pfAddHint": "Другой аккаунт Telegram или другое хранилище",
+  "pfCurrent": "Текущий",
+  "pfOneOpen": "Пока работает только текущий профиль. Остальные ждут, параллельная работа появится позже.",
+  "frBackToApp": "Вернуться в приложение",
+  "frAlreadyHere": "Хранилище этого аккаунта уже есть на этом устройстве. Можно создать ещё одно или вернуться в приложение.",
+  "pfBusyTitle": "Переключить профиль?",
+  "pfBusyText": "В профиле «{name}» идёт работа: передачи, синхронизация или перешифровка. Она остановится и продолжится, когда вы вернётесь к этому профилю.",
+  "@pfBusyText": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pfSwitch": "Переключить",
+  "frConnectChosen": "{count, plural, one{Подключить {count} хранилище} few{Подключить {count} хранилища} many{Подключить {count} хранилищ} other{Подключить {count} хранилища}}",
+  "@frConnectChosen": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "frChooseHint": "Отмечены все найденные хранилища. Каждое станет отдельным профилем; пароль спросим для каждого по очереди.",
+  "frUnlockWhich": "«{title}» — {place} из {total}",
+  "@frUnlockWhich": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      },
+      "place": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "frDoneStorage": "«{title}»",
+  "@frDoneStorage": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frDoneFailed": "Вход для «{title}» не удался — подключите позже",
+  "@frDoneFailed": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frLaterHint": "Отложенные хранилища подключаются позже: аватар профиля → «Добавить профиль».",
+  "frConnectingOne": "Подключаю «{title}»…",
+  "@frConnectingOne": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frConnectLater": "Подключить позже",
+  "frExtraLoginTitle": "Вход для «{title}»",
+  "@frExtraLoginTitle": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frExtraLoginText": "У каждого хранилища свой профиль и свой сеанс Telegram. Войдите в тот же аккаунт ещё раз: в «Устройствах» Telegram появится отдельная строка Mnemos.",
+  "frOtherAccount": "Это другой аккаунт Telegram. Хранилище отложено: подключите его позже, войдя в тот же аккаунт.",
+  "frConnectedManyTitle": "Хранилища подключены",
+  "pfLockedTitle": "Профиль «{name}» заблокирован",
+  "@pfLockedTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pfLockedText": "Строгий режим: ключ профиля не хранится на устройстве. Введите пароль хранилища этого профиля.",
+  "pfUnlock": "Открыть",
+  "pfStrictSection": "Профиль «{name}»",
+  "@pfStrictSection": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pfStrict": "Строгий режим",
+  "pfStrictText": "Ключ профиля не хранится на устройстве: пароль хранилища при каждом открытии. Пока приложение заблокировано, профиль закрыт и фоновый бэкап не работает.",
+  "pfStrictOnTitle": "Включить строгий режим?",
+  "pfStrictOnText": "Ключ профиля удалится с устройства. При каждом запуске и после блокировки приложения профиль попросит пароль хранилища; без сети его не открыть. Пока профиль закрыт, фоновый бэкап и синхронизация этого профиля не работают. Без замка приложения профиль закрывается только при перезапуске или кнопкой «Заблокировать профиль».",
+  "pfStrictOffTitle": "Выключить строгий режим?",
+  "pfStrictOffText": "Ключ профиля снова будет храниться в системном хранилище ключей этого устройства.",
+  "pfStorePassword": "Пароль хранилища",
+  "pfLockNow": "Заблокировать профиль",
+  "pfStrictNotOpen": "Откройте профиль, чтобы изменить строгий режим.",
+  "pfUnlockNetwork": "Не удалось открыть: нужен доступ к Telegram. Проверьте сеть и повторите. Попытка не засчитана.",
+  "pfUnlocking": "Открываю профиль",
+  "pfStrictRotating": "Сначала дождитесь, пока решится смена главного ключа.",
+  "secRotateStrict": "В строгом режиме главный ключ не сменить: новый ключ хранился бы на устройстве, пока смена не решится. Выключите строгий режим в «Замке приложения», смените ключ и включите снова.",
+  "pfLock": "Замок профиля",
+  "pfLockOffText": "Выключен. Профиль открывается вместе с приложением.",
+  "pfLockOnPin": "Включён: PIN-код профиля",
+  "pfLockOnPassword": "Включён: пароль профиля",
+  "pfLockStrict": "В строгом режиме профиль и так открывается паролем хранилища.",
+  "pfLockChoose": "Чем закрыть профиль «{name}»?",
+  "@pfLockChoose": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pfLockText": "Спрашивается при переключении на профиль, при запуске и после блокировки приложения. Ключи остаются на устройстве, фоновый бэкап работает. Неверные попытки считаются вместе с замком приложения.",
+  "pfLockSetPassword": "Задать пароль профиля",
+  "pfLockPinField": "PIN-код профиля",
+  "pfLockPasswordField": "Пароль профиля",
+  "pfLockScreenText": "Профиль закрыт своим замком. Введите его PIN-код или пароль.",
+  "pfLockForgotText": "Введите пароль хранилища этого профиля: замок профиля снимется, новый можно задать в «Замке приложения».",
+  "pfLockUseOwn": "Ввести PIN-код или пароль профиля",
+  "pfLockOffTitle": "Выключить замок профиля?",
+  "pfLockOff": "Выключить",
+  "pfLockFailed": "Не получилось сохранить замок профиля. Повторите.",
+  "frSuggestedHint": "Мы предложили фразу. Запишите её или введите свой пароль.",
+  "frModeTitle": "Как настроить?",
+  "frModeText": "Всё, что пропустите сейчас, можно настроить потом в настройках.",
+  "frModeQuick": "Быстрая настройка",
+  "frModeQuickText": "Рекомендуется. Пароль — и хранилище готово. Ключ восстановления сохраните позже, остальное — по умолчанию.",
+  "frModeDetailed": "Подробная",
+  "frModeDetailedText": "Ключ восстановления сейчас, затем защита приложения, бэкап и зеркало.",
+  "frVerifyLater": "Проверить позже",
+  "frSkipSetup": "Пропустить всё, настроить потом",
+  "frDonePassword": "Пароль хранилища",
+  "frDoneKeyUnsaved": "Ключ восстановления не сохранён — сохраните его на главном экране",
+  "frDoneKeyUnverified": "Ключ восстановления не проверен — проверьте в настройках",
+  "rkUnsavedBanner": "Ключ восстановления не сохранён. Если забудете пароль хранилища, без ключа восстановления данные не вернуть.",
+  "rkUnsavedBannerNamed": "«{name}»: ключ восстановления не сохранён. Если забудете пароль хранилища, без ключа восстановления данные не вернуть.",
+  "@rkUnsavedBannerNamed": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "rkSave": "Сохранить ключ",
+  "rkUnverifiedBanner": "Ключ восстановления не проверен. Убедитесь, что он записан без ошибок.",
+  "rkUnverifiedBannerNamed": "«{name}»: ключ восстановления не проверен. Убедитесь, что он записан без ошибок.",
+  "@rkUnverifiedBannerNamed": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "rkCheck": "Проверить",
+  "secNewKeyUnsaved": "Ключ восстановления ещё не сохранён. Создадим его и покажем один раз: запишите, распечатайте или скопируйте.",
+  "secNewKeyShow": "Создать и показать ключ",
+  "sVerifyRecoveryKey": "Проверить ключ восстановления",
+  "dVerifyRecoveryKey": "Ввести 24 слова и убедиться, что ключ подходит",
+  "secVerifyText": "Введите все 24 слова ключа восстановления — через пробел или вставкой. Ключ сверяется с файлом ключей хранилища и нигде не сохраняется.",
+  "secVerifyCheck": "Проверить",
+  "secVerifyOk": "Ключ подходит. Храните его в надёжном месте.",
+  "secVerifyWrong": "Этот ключ не открывает хранилище. Проверьте слова или создайте новый ключ.",
+  "secVerifyNewKey": "Создать новый ключ",
+  "secVerifyDone": "Готово",
+  "frSearchFailedTitle": "Не удалось проверить, есть ли у аккаунта хранилище",
+  "frSearchFailedText": "Пока это не ясно, новое хранилище не создаётся: иначе у аккаунта появилось бы второе. Проверьте связь и повторите.",
+  "frCreateFailedTitle": "Не удалось создать хранилище",
+  "frCreateFailedText": "Проверьте связь и повторите: уже начатое хранилище будет достроено.",
+  "frOtherAccountLogin": "Войти другим аккаунтом",
+  "frSecondDeviceTitle": "Откройте Mnemos на первом устройстве и нажмите «Защитить»",
+  "frSecondDeviceText": "У хранилища «{title}» ещё нет пароля: ключ к нему есть только на устройстве, где его создали. Задайте там пароль — и здесь можно будет войти с ним.",
+  "@frSecondDeviceText": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frCheckAgain": "Проверить снова",
+  "frStillNoPassword": "Пароль ещё не задан. Нажмите «Защитить» на первом устройстве и проверьте снова.",
+  "frFirstDeviceGoneLink": "Первого устройства больше нет",
+  "frFirstDeviceGoneTitle": "Без первого устройства файлы не открыть",
+  "frFirstDeviceGoneText": "Ключ к этому хранилищу был только на первом устройстве. Если Mnemos там переустановили или устройство сбросили, ключ пропал вместе с ним, и файлы этого хранилища не открыть ничем. Можно начать заново: удалить старое хранилище и создать новое.",
+  "frStartOverText": "Канал «{title}» и все файлы в нём будут удалены. Если первое устройство на самом деле есть — например, ПК выключен, — файлы пропадут. Это нельзя отменить.",
+  "@frStartOverText": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frStartOverTextKeep": "Сообщения Mnemos в канале «{title}» будут удалены: старое хранилище и все его файлы. Ваши сообщения и сам канал останутся. Если первое устройство на самом деле есть — например, ПК выключен, — файлы пропадут. Это нельзя отменить.",
+  "@frStartOverTextKeep": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frStartOverWord": "удалить",
+  "frStartOverType": "Чтобы продолжить, введите слово «{word}»",
+  "@frStartOverType": {
+    "placeholders": {
+      "word": {
+        "type": "String"
+      }
+    }
+  },
+  "frStartOverButton": "Удалить и начать заново",
+  "frStartOverKeep": "Оставить",
+  "frStartOverNotOwner": "Канал «{title}» нельзя удалить из Mnemos: этот аккаунт в нём не владелец. Канал останется в Telegram; удалить его может владелец (канал → ⋮ → «Удалить канал»). Новое хранилище создадим сейчас.",
+  "@frStartOverNotOwner": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "frNoPasswordMark": "Пароль не задан — открывается только на первом устройстве",
+  "frNotDeleted": "Не удалось удалить канал. Ничего не изменилось — повторите.",
+  "frWriteFailed": "Не удалось записать профиль на это устройство. Повторите.",
+  "pwUnsetBanner": "Файлы можно потерять",
+  "pwUnsetBannerNamed": "«{name}»: файлы можно потерять",
+  "@pwUnsetBannerNamed": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pwUnsetDetailsTitle": "Почему файлы можно потерять",
+  "pwUnsetDetails": "Ключ к файлам сейчас только на этом устройстве. Удаление приложения, сброс или потеря телефона, переустановка системы — и файлы не открыть ничем. Задайте пароль — и файлы не пропадут.",
+  "protectAction": "Защитить",
+  "rkUnseenBanner": "Сохраните ключ на случай, если забудете пароль",
+  "rkUnseenBannerNamed": "«{name}»: сохраните ключ на случай, если забудете пароль",
+  "@rkUnseenBannerNamed": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "rkSaveShort": "Сохранить",
+  "protectTitle": "Защитить хранилище",
+  "protectText": "Ключ к файлам сейчас только на этом устройстве. Задайте пароль — и файлы не пропадут.",
+  "protectLockFirst": "Сначала введите PIN-код или пароль приложения.",
+  "protectDone": "Пароль задан. Теперь сохраните ключ восстановления — на случай, если забудете пароль.",
+  "protectFirstText": "Сначала защитите хранилище: задайте пароль. Без него это недоступно — ключ к файлам только на этом устройстве.",
+  "wpProtectFirstNamed": "Сначала защитите «{name}»: пока у хранилища нет пароля, стирание после неверных попыток выключено — иначе оно уничтожило бы единственный ключ к его файлам.",
+  "@wpProtectFirstNamed": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "wpResumed": "Стирание после {count} ошибок снова включено",
+  "@wpResumed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "wpDamagedSetup": "Стирание после неверных попыток недоступно: прерванное создание хранилища оставило на устройстве повреждённую запись. Ключ к файлам этого хранилища может быть только здесь, поэтому Mnemos его не сотрёт.",
+  "pwMoreChars": "Ещё {count} символов",
+  "@pwMoreChars": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "photosQuestionTitle": "Сохранять фото с телефона?",
+  "photosQuestionText": "Фото и видео с этого телефона будут сохраняться в хранилище — по Wi-Fi и на зарядке. Папки и сеть можно изменить в настройках.",
+  "photosEnable": "Включить",
+  "sSetPassword": "Задать пароль хранилища",
+  "keyMissingNoPassword": "Ключ к хранилищу «{name}» на этом устройстве не прочитать. Если у хранилища есть пароль, удалите профиль и подключите хранилище заново с паролем. Если пароля не было, файлы этого хранилища открыть нечем — можно начать заново с новым хранилищем.",
+  "@keyMissingNoPassword": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  }
+}

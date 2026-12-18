@@ -1,0 +1,311 @@
+// Open profiles and what the app connects to them (docs/ARCHITECTURE.md,
+// section 10, «Хост ядра в приложении»; plan/STAGE_03.md, 3b «Подключить
+// 3d»):
+//   - AccountStateChanged → the account banner (SYNC-13-c); «ok» resumes
+//     waiting transfers;
+//   - «Передача и сеть» → TransferPolicy and the recheck period, at once;
+//   - «Данные и обслуживание» → MaintenanceSchedule (when a profile opens);
+//   - synced settings ↔ the default profile;
+//   - KeysChanged → the profile's key ring is stored (CRYPTO-10-a).
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+
+import '../settings/profile_settings.dart';
+import '../transfer_settings.dart';
+import 'profile_keys.dart';
+import 'profiles.dart';
+
+/// One open profile.
+final class OpenProfile {
+  OpenProfile(this.record, this.profile);
+  final ProfileRecord record;
+  final Profile profile;
+}
+
+/// CRYPTO-10-a: the changed key ring of [o] (a decided rotation, a newer
+/// password) goes to the vault, so a restart opens without the password.
+/// The record as it is now decides: never for a strict profile
+/// (INVARIANTS.md #7), nothing for a profile gone from the list.
+Future<void> storeChangedKeys(
+  ProfileKeyStore keys,
+  ProfilesFile profiles,
+  OpenProfile o,
+) async {
+  final r = (await profiles.read()).byId(o.record.id);
+  if (r == null || r.strict) return;
+  await keys.saveMasters(r.id, o.profile.engine.keys, strict: false);
+  // Turned strict (or removed) while it was written: the key goes again
+  // (INVARIANTS.md #7; review).
+  final now = (await profiles.read()).byId(o.record.id);
+  if (now == null || now.strict) await keys.deleteMasters(o.record.id);
+}
+
+final class ProfileSessions extends ChangeNotifier {
+  ProfileSessions({
+    required this.host,
+    required this.settings,
+    required this.onAccountState,
+    this.onClosed,
+    this.onKeysChanged,
+    this.onFlagsChanged,
+  });
+
+  final CoreHost host;
+  final SettingsStore settings;
+
+  /// To the account notices of the interface.
+  final void Function(AccountStateChanged e) onAccountState;
+
+  /// A profile closed: its notices go away with it.
+  final void Function(String id)? onClosed;
+
+  /// The key ring of an open profile changed (its own rotation won, or a
+  /// newer password entered): stored where the profile keeps its keys.
+  final Future<void> Function(OpenProfile o)? onKeysChanged;
+
+  /// The flags of an open profile's accepted `keys.bin` changed
+  /// (CRYPTO-4.3-g), or it was just opened: its record keeps them.
+  final Future<void> Function(OpenProfile o)? onFlagsChanged;
+
+  /// Changed while being opened: stored once it is open.
+  final Set<String> _keysChanged = {};
+
+  /// One store at a time per profile, in order (review).
+  final Map<String, Future<void>> _keysStores = {};
+
+  final Map<String, OpenProfile> _open = {};
+
+  /// Being opened: their events (emitted while the host opens them) count.
+  final Set<String> _opening = {};
+  final Set<String> _loggingOut = {};
+
+  /// The synced values last given to the settings (review: refresh only on
+  /// a change, not after every sync pass).
+  String? _syncedSeen;
+  late MaintenanceSchedule _schedule = maintenanceScheduleOf(settings);
+  StreamSubscription<HostEvent>? _events;
+  String? _defaultId;
+  late TransferPolicy _policy = transferPolicyOf(settings);
+  late Duration _recheck = restrictionRecheckOf(settings);
+  bool _started = false;
+
+  Iterable<OpenProfile> get open => _open.values;
+
+  Future<void> _queue = Future.value();
+
+  /// Runs [f] after every earlier one finished: opening and closing for a
+  /// switch never overlap (review of 4d-1: two quick switches must not
+  /// leave two profiles open).
+  Future<T> exclusive<T>(Future<T> Function() f) {
+    final run = _queue.then((_) => f());
+    _queue = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  OpenProfile? operator [](String id) => _open[id];
+
+  void _start() {
+    if (_started) return;
+    _started = true;
+    _events = host.events.listen(_onEvent);
+    settings.addListener(_onSettings);
+  }
+
+  /// The config a profile opens with: the base from the opener plus
+  /// everything the settings decide.
+  ProfileConfig configure(ProfileConfig base) => base.copyWith(
+    loginKeys: base.loginKeys,
+    policy: transferPolicyOf(settings),
+    restrictionRecheck: restrictionRecheckOf(settings),
+    schedule: maintenanceScheduleOf(settings),
+  );
+
+  /// Opens [record] with [base] (made by the opener) and connects it. The
+  /// default profile carries the synced settings: a [newStorage] receives
+  /// the local «app» values, an existing one replaces them
+  /// (docs/ARCHITECTURE.md 10).
+  Future<Profile> openProfile(
+    ProfileRecord record,
+    ProfileConfig base, {
+    required bool isDefault,
+    bool newStorage = false,
+  }) async {
+    _start();
+    _opening.add(record.id);
+    final Profile p;
+    try {
+      p = await host.openProfile(configure(base));
+    } on Object {
+      _keysChanged.remove(record.id);
+      rethrow;
+    } finally {
+      _opening.remove(record.id);
+    }
+    final o = _open[record.id] = OpenProfile(record, p);
+    if (_keysChanged.remove(record.id)) _storeKeys(o);
+    _flagsChanged(o);
+    if (isDefault) {
+      _defaultId = record.id;
+      await settings.attachStorage(
+        ProfileSyncedSettings(p),
+        newStorage: newStorage,
+      );
+      _syncedSeen = _syncedOf(p);
+    }
+    notifyListeners();
+    return p;
+  }
+
+  /// Closes a profile (and its TDLib client, rule 31).
+  Future<void> closeProfile(String id) async {
+    final was = _open.remove(id);
+    if (was == null) return;
+    if (_defaultId == id) {
+      _defaultId = null;
+      _syncedSeen = null;
+      settings.detachStorage();
+    }
+    await host.closeProfile(id);
+    _loggingOut.remove(id);
+    onClosed?.call(id);
+    notifyListeners();
+  }
+
+  /// The user logs out of Telegram in [id]: the session end that follows is
+  /// not an account problem (review of 3d). Call [logoutEnded] when the
+  /// logout finished or failed: a later revoke is shown again.
+  void expectLogout(String id) => _loggingOut.add(id);
+
+  void logoutEnded(String id) => _loggingOut.remove(id);
+
+  void _onEvent(HostEvent e) {
+    switch (e) {
+      case AccountStateChanged(:final profile, :final status):
+        // A late event of a closed profile is not shown (review).
+        if (!_open.containsKey(profile) && !_opening.contains(profile)) {
+          return;
+        }
+        if (status == AccountStatus.sessionEnded &&
+            _loggingOut.contains(profile)) {
+          return;
+        }
+        onAccountState(e);
+        // SYNC-13-c: lifted — the host syncs the held records itself;
+        // queued transfers (uploads waiting in the queue) start here.
+        // Their own failures stay in the queue for the next chance.
+        if (status == AccountStatus.ok) {
+          final p = _open[profile]?.profile;
+          if (p != null) unawaited(p.runTransfers().catchError((_) => 0));
+        }
+      case KeysChanged(:final profile):
+        final o = _open[profile];
+        if (o != null) {
+          _storeKeys(o);
+        } else if (_opening.contains(profile)) {
+          _keysChanged.add(profile);
+        }
+      // CRYPTO-4.3-g: a password set or the recovery key shown, here or
+      // on another device — the banners follow (requirements 4.1).
+      case KeysFlagsChanged(:final profile) when _open.containsKey(profile):
+        _flagsChanged(_open[profile]!);
+        notifyListeners();
+      case SyncProgress(:final profile) when profile == _defaultId:
+        final p = _open[profile]?.profile;
+        if (p == null) return;
+        final now = _syncedOf(p);
+        if (now != _syncedSeen) {
+          _syncedSeen = now;
+          unawaited(settings.refreshFromStorage());
+        }
+      default:
+        break;
+    }
+  }
+
+  void _flagsChanged(OpenProfile o) {
+    final f = onFlagsChanged;
+    if (f == null) return;
+    unawaited(
+      f(o).catchError((Object e) {
+        debugPrint('flags of ${o.record.id} not kept: ${e.runtimeType}');
+      }),
+    );
+  }
+
+  void _storeKeys(OpenProfile o) {
+    final store = onKeysChanged;
+    if (store == null) return;
+    // Not stored (the vault failed): the next change stores it; until
+    // then a restart asks for the password, the key is not lost. Said in
+    // the debug log only (no key material).
+    final id = o.record.id;
+    final next = (_keysStores[id] ?? Future<void>.value()).then(
+      (_) => store(o).catchError((Object e) {
+        debugPrint('keys of $id not stored: ${e.runtimeType}');
+      }),
+    );
+    _keysStores[id] = next;
+    unawaited(
+      next.whenComplete(() {
+        if (identical(_keysStores[id], next)) _keysStores.remove(id);
+      }),
+    );
+  }
+
+  void _onSettings() {
+    final policy = transferPolicyOf(settings);
+    if (!_samePolicy(policy, _policy)) {
+      _policy = policy;
+      for (final o in _open.values) {
+        o.profile.setTransferPolicy(policy);
+      }
+    }
+    final schedule = maintenanceScheduleOf(settings);
+    if (schedule.integrityEveryDays != _schedule.integrityEveryDays ||
+        schedule.compactEveryDays != _schedule.compactEveryDays) {
+      _schedule = schedule;
+      for (final o in _open.values) {
+        o.profile.setSchedule(schedule);
+      }
+    }
+    final recheck = restrictionRecheckOf(settings);
+    if (recheck != _recheck) {
+      _recheck = recheck;
+      for (final o in _open.values) {
+        o.profile.setRestrictionRecheck(recheck);
+      }
+    }
+  }
+
+  static String _syncedOf(Profile p) =>
+      jsonEncode([p.settings('app'), p.settings('profile')]);
+
+  static bool _samePolicy(TransferPolicy a, TransferPolicy b) =>
+      a.maxParallel == b.maxParallel &&
+      a.gentle == b.gentle &&
+      a.networkRetries == b.networkRetries &&
+      a.uploadBytesPerSecond == b.uploadBytesPerSecond &&
+      a.downloadBytesPerSecond == b.downloadBytesPerSecond &&
+      a.backupWifiOnly == b.backupWifiOnly &&
+      a.maintenanceWifiOnly == b.maintenanceWifiOnly;
+
+  /// Closes every profile.
+  Future<void> closeAll() async {
+    for (final id in _open.keys.toList()) {
+      await closeProfile(id);
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_events?.cancel());
+    if (_defaultId != null) settings.detachStorage();
+    if (_started) settings.removeListener(_onSettings);
+    super.dispose();
+  }
+}

@@ -45,6 +45,21 @@ dependencies:
     path: ../packages/mnemos_ui
   mnemos_tdlib:
     path: ../packages/mnemos_tdlib
+  flutter_riverpod: ^3.5.0
+  go_router: ^18.2.1
+  dynamic_color: ^2.1.0
+  path_provider: ^2.1.6
+  file_selector: ^1.1.0
+  flutter_localizations:
+    sdk: flutter
+  intl: ^0.20.3
+  clock: ^1.1.3
+  url_launcher: ^6.3.3
+  flutter_secure_storage: ^11.2.0
+  # Already in the build through flutter_secure_storage_windows: the own
+  # Windows key store (FileKeyVault, DPAPI) calls them directly.
+  win32: ^6.4.0
+  ffi: ^2.2.0
 
 dev_dependencies:
   flutter_test:
@@ -67,6 +82,13 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  assets:
+    # «Мнемосина» easter egg (requirements 9); the text is never edited.
+    - assets/easter_egg/mnemosyne.txt
+    # The identity (assets/brand: sources not bundled; tools/brand_assets.py).
+    - assets/brand/img/
+    - assets/brand/licenses/CormorantSC-OFL.txt
 
   # To add assets to your application, add an assets section, like this:
   # assets:

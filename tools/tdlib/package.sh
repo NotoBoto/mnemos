@@ -10,9 +10,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 target="$1" out="$2" dist="$3"
 lic="$root/tools/tdlib/licenses"
 case "$target" in
-  android|web) cp "$lic/OpenSSL-1.1.txt" "$out/OPENSSL_LICENSE.txt" ;;
   windows) cp "$lic/OpenSSL-3.txt" "$out/OPENSSL_LICENSE.txt"; cp "$lic/zlib.txt" "$out/ZLIB_LICENSE.txt" ;;
-  apple) cp "$lic/OpenSSL-3.txt" "$out/OPENSSL_LICENSE.txt" ;;
+  android|web|apple) cp "$lic/OpenSSL-3.txt" "$out/OPENSSL_LICENSE.txt" ;;
   linux) ;;
   *) echo "usage: $0 <android|windows|linux|apple|web> <out-dir> <dist-dir>" >&2; exit 2 ;;
 esac

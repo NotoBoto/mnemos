@@ -1,8 +1,28 @@
-# macOS and iOS builds: manual only (long builds). iOS/macOS are experimental in 1.0.
+# macOS and iOS builds. iOS/macOS are experimental in 1.0 and their builds are long, so
+# they are not required checks; they run by hand, after a merge to main that touches
+# the native or dependency side, and once a week, so a break does not pile up unseen
+# until stage 13 (review of stage 0, V6).
 name: Apple builds
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - packages/mnemos_tdlib/**
+      - app/ios/**
+      - app/macos/**
+      - app/pubspec.yaml
+      - pubspec.lock
+      - tools/fetch_tdlib.sh
+      - tools/tdlib/**
+      - tools/tdlib.inputs
+      - tools/tdlib.sha256
+      - .flutter-version
+      - .github/workflows/apple.yml
+      - .github/actions/setup-flutter/**
+  schedule:
+    - cron: '17 3 * * 1' # Mondays 03:17 UTC
 
 permissions:
   contents: read

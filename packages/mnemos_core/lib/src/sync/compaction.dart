@@ -1,0 +1,280 @@
+/// «Сжать историю» (INDEX_SYNC_SPEC.md 7.4, SYNC-7.4-a/b/c) and the
+/// clean-ups it shares with the integrity check (SYNC-10-c, SYNC-10-d).
+library;
+
+import 'dart:typed_data';
+
+import '../backend/storage_channel.dart';
+import '../crypto/bytes.dart';
+import '../crypto/envelope.dart';
+import '../crypto/keys_selection.dart';
+import '../crypto/primitives.dart' show wipe;
+import '../format/cbor.dart';
+import '../format/part_header.dart';
+import 'engine.dart';
+import 'object_io.dart';
+import 'ops.dart';
+import 'snapshots.dart';
+
+/// File name of a `keys.bin` document in the channel.
+const String keysDocumentName = 'keys.bin';
+
+/// Where a compaction stands.
+enum CompactionStep {
+  /// Nothing to do, or it may not run now (read-only, mismatch, no key).
+  idle,
+
+  /// `history.compact` is queued or sent but not applied yet.
+  sent,
+
+  /// Applied; waiting for every active device to read past it.
+  waiting,
+
+  /// Old journal, snapshots and copies deleted.
+  done,
+}
+
+final class CompactionService {
+  CompactionService({required this.engine, required this.snapshots});
+
+  final SyncEngine engine;
+  final SnapshotService snapshots;
+
+  StorageChannel get channel => snapshots.channel;
+
+  /// Steps 1–3: builds and uploads S, downloads it again and checks it
+  /// (SYNC-7.4-a), then queues `checkpoint` + `history.compact` in one
+  /// record. Returns false (nothing queued, S deleted again) if the check
+  /// fails or a record was applied while S was being made; call again.
+  Future<bool> start() async {
+    if (!engine.snapshotAllowed) return false;
+    if (engine.pendingOps().any((o) => o.type == 'history.compact')) {
+      return false;
+    }
+    if (engine.sql.local('last_checkpoint_ok') == null) {
+      // Nothing to compare S with yet (SYNC-7.4-a): ask for a checkpoint
+      // first and try again once it is applied.
+      if (!engine.pendingOps().any((o) => o.type == 'checkpoint')) {
+        engine.enqueue([engine.makeCheckpoint()], nowMs: 0);
+      }
+      return false;
+    }
+    final upto = engine.appliedUpto;
+    final own = engine.stateHash();
+    final gz = engine.buildSnapshot(
+      snapshots.sqlite,
+      appVersion: snapshots.appVersion,
+    );
+    final up = await uploadObject(
+      crypto: engine.crypto,
+      keys: engine.keys,
+      channel: channel,
+      type: ObjectType.indexSnapshot,
+      data: gz,
+      mime: 'application/octet-stream',
+      mtimeMs: engine.lastAppliedDate * 1000,
+    );
+    wipe(up.fk);
+    final msgs = [for (final p in up.parts) p.msgId];
+    // SYNC-7.4-a: S is read back from the channel and checked.
+    final c = SnapshotCandidate(
+      objectId: up.objectId,
+      msgIds: msgs,
+      partHashes: [for (final p in up.parts) p.partHash],
+      size: up.size,
+      fkWrapped: up.fkWrapped!,
+    );
+    var ok = false;
+    try {
+      final snap = await snapshots.open(c);
+      final info = snap.info;
+      snap.close();
+      final lastOk = engine.sql.local('last_checkpoint_ok') as int?;
+      ok =
+          bytesEqual(info.stateHash, own) &&
+          bytesEqual(engine.stateHash(), own) &&
+          info.appliedUpto == upto &&
+          engine.appliedUpto == upto &&
+          lastOk != null &&
+          engine.sql.local('mismatch_open') == null;
+    } on Exception {
+      ok = false;
+    }
+    if (!ok) {
+      await channel.deleteMessages(msgs);
+      return false;
+    }
+    await channel.setPinned(msgs.first, pinned: true);
+    engine.enqueue([
+      KnownOp('checkpoint', {
+        'upto_msg': upto,
+        'rules_version': engine.rulesVersion,
+        'state_hash': own,
+      }),
+      KnownOp('history.compact', {
+        'snapshot_object': up.objectId,
+        'upto_msg': upto,
+        'state_hash': own,
+      }),
+    ], nowMs: 0);
+    engine.noteSnapshotMade();
+    return true;
+  }
+
+  /// Where the last compaction stands for this device.
+  CompactionStep get step {
+    if (engine.pendingOps().any((o) => o.type == 'history.compact')) {
+      return CompactionStep.sent;
+    }
+    final at = engine.sql.meta('history_compact_msg') as int?;
+    if (at == null) return CompactionStep.idle;
+    if (engine.sql.local('compaction_done') == at) return CompactionStep.done;
+    return CompactionStep.waiting;
+  }
+
+  /// Step 4: every active device sent `device.seen` past the operation.
+  bool get devicesCaughtUp {
+    final at = engine.sql.meta('history_compact_msg') as int?;
+    if (at == null) return false;
+    return !engine.sql.exists(
+      'SELECT 1 FROM devices WHERE retired = 0 '
+      'AND coalesce(last_seen_msg, 0) < ?',
+      [at],
+    );
+  }
+
+  /// Step 5 (SYNC-7.4-b), by any device once [devicesCaughtUp]: deletes the
+  /// journal before `upto_msg` (records and the blocks only they use),
+  /// snapshots other than S, `keys.bin` copies other than the announced
+  /// one (when a pinned announced copy exists) and leftover parts of
+  /// collected objects. Packs and files are NOT deleted here: replaced
+  /// packs go through the normal GC (INVARIANTS.md rule 16).
+  Future<int> finish() async {
+    final at = engine.sql.meta('history_compact_msg') as int?;
+    final upto = engine.sql.meta('history_start_msg') as int?;
+    if (at == null || upto == null || !devicesCaughtUp) return 0;
+    final s = snapshots.compactionSnapshot;
+    // SYNC-7.4-b (review C4): blocks referenced by records at or after upto
+    // stay. They are read from the channel itself: a device that joined
+    // from a snapshot does not know the blocks of records before it.
+    final keepBlocks = {
+      for (final r in engine.sql.select(
+        'SELECT part_msg FROM journal_blocks WHERE record_msg >= ?',
+        [upto],
+      ))
+        r['part_msg']! as int,
+    };
+    final oldBlocks = {
+      for (final r in engine.sql.select(
+        'SELECT part_msg FROM journal_blocks WHERE record_msg < ?',
+        [upto],
+      ))
+        r['part_msg']! as int,
+    };
+    final candidates = <int>[];
+    await for (final e in readWholeChannel(channel)) {
+      final text = e.text;
+      final isRecord =
+          text != null && text.startsWith(EnvelopeFormat.journalPrefix);
+      if (e.id >= upto) {
+        if (isRecord) {
+          final ref = engine.blockRefOf(text);
+          if (ref != null) keepBlocks.addAll(ref.partMsgIds);
+        }
+        continue;
+      }
+      if (isRecord || oldBlocks.contains(e.id)) {
+        candidates.add(e.id);
+      } else if (e.fileName != null) {
+        // Block parts this device never saw used (it joined later): known
+        // by their caption type.
+        final c = openPartCaption(
+          crypto: engine.crypto,
+          keys: engine.keys,
+          entry: e,
+          minKeyVersion: engine.minKeyVersionAt(e.id),
+        );
+        if (c?.caption.type == ObjectType.journalBlock) candidates.add(e.id);
+      }
+    }
+    final delete = [
+      for (final id in candidates)
+        if (!keepBlocks.contains(id)) id,
+    ];
+    // Snapshots other than S (any position). If this device does not know
+    // S (it did not apply the compaction itself), none is deleted.
+    final snapMsgs = <int>[];
+    if (s != null) {
+      for (final r in engine.sql.select(
+        'SELECT object_id, msg_id FROM channel_snapshots',
+      )) {
+        if (bytesEqual(r['object_id']! as Uint8List, s)) continue;
+        snapMsgs.add(r['msg_id']! as int);
+      }
+    }
+    delete
+      ..addAll(snapMsgs)
+      ..addAll(await staleKeysCopies(engine, channel));
+    queueLeftoverParts(engine);
+    await deleteInBatches(channel, delete.toSet().toList()..sort());
+    // Forgotten only after the channel deletion (an interrupted run finds
+    // them again).
+    for (final m in snapMsgs) {
+      engine.sql.exec('DELETE FROM channel_snapshots WHERE msg_id = ?', [m]);
+    }
+    engine.sql.exec('DELETE FROM journal_blocks WHERE record_msg < ?', [upto]);
+    engine.sql.setLocal('compaction_done', at);
+    return delete.length;
+  }
+}
+
+/// SYNC-10-c / 7.4-b: parts of objects in `state = 3` still listed in the
+/// index are queued for deletion (repeated deletion is harmless).
+void queueLeftoverParts(SyncEngine engine) {
+  final ids = <int>[];
+  for (final r in engine.sql.select(
+    'SELECT part_msg_ids FROM objects WHERE state = 3',
+  )) {
+    ids.addAll((cborDecode(r['part_msg_ids']! as Uint8List)! as List).cast());
+  }
+  // 0: a part a channel switch did not find in the mirror (SYNC-12.1-d).
+  engine.queuePartDeletions(ids.where((id) => id > 0));
+}
+
+/// SYNC-10-d / 7.4-b: `keys.bin` copies whose hash differs from
+/// `meta.keys_hash`, only when a pinned copy with that hash exists, and only
+/// copies OLDER than it: a newer copy may belong to a `keys.update` or
+/// `keys.rotate` this device has not applied yet (INVARIANTS rule 3), so
+/// the newest `keys.bin` is never deleted.
+Future<List<int>> staleKeysCopies(
+  SyncEngine engine,
+  StorageChannel channel,
+) async {
+  final announced = engine.sql.meta('keys_hash') as Uint8List?;
+  if (announced == null || engine.needsPassword) return const [];
+  final others = <int>[];
+  int? legit;
+  await for (final e in readWholeChannel(channel)) {
+    if (e.fileName != keysDocumentName) continue;
+    final h = keysFileHash(engine.crypto, await channel.downloadDocument(e.id));
+    if (bytesEqual(h, announced)) {
+      if (e.pinned && (legit == null || e.id > legit)) legit = e.id;
+    } else {
+      others.add(e.id);
+    }
+  }
+  if (legit == null) return const [];
+  return [
+    for (final id in others)
+      if (id < legit) id,
+  ];
+}
+
+Future<void> deleteInBatches(StorageChannel channel, List<int> ids) async {
+  for (var i = 0; i < ids.length; i += StorageChannel.batch) {
+    final end = i + StorageChannel.batch < ids.length
+        ? i + StorageChannel.batch
+        : ids.length;
+    await channel.deleteMessages(ids.sublist(i, end));
+  }
+}

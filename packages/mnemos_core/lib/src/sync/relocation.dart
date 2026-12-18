@@ -1,0 +1,546 @@
+/// Moving a device to the channel of a new epoch (INDEX_SYNC_SPEC.md 12.6,
+/// "Остальные устройства", SYNC-12.6-e): the user signed in to the account
+/// that now owns the storage and chose it; this device sees the same
+/// `storage_id` with a higher `channel_epoch`. The local state is replaced
+/// by snapshot S', own operations the new epoch has not seen are sent
+/// again, and files whose parts lie in the old channel are uploaded anew
+/// from their local source or listed as «не перенесено в новый канал».
+library;
+
+import 'dart:typed_data';
+
+import 'package:sqlite3/common.dart';
+
+import '../backend/storage_channel.dart';
+import '../crypto/bytes.dart';
+import '../db/sql.dart';
+import '../format/cbor.dart';
+import 'engine.dart';
+import 'ids.dart';
+import 'names.dart';
+import 'ops.dart';
+import 'seen_ops.dart';
+import 'snapshot_file.dart';
+import 'snapshots.dart';
+
+/// A file whose operations could not move: its parts lie in the old
+/// channel. With [assetKey] it is uploaded again from this device.
+final class NotMovedFile {
+  const NotMovedFile({
+    required this.nodeId,
+    required this.objectId,
+    this.parentId,
+    this.name,
+    this.baseObjectId,
+    this.modifiedAt = 0,
+    this.assetKey,
+    this.after = const [],
+  });
+
+  final Uint8List nodeId;
+
+  /// The object that stayed in the old channel.
+  final Uint8List objectId;
+  final Uint8List? parentId;
+
+  /// Name of a new file (`node.create`); null for a new version.
+  final String? name;
+
+  /// For a new version: the current object of the node in S'.
+  final Uint8List? baseObjectId;
+  final int modifiedAt;
+  final String? assetKey;
+
+  /// SYNC-12.6-g: operations queued right after the re-upload's
+  /// `node.create` / `node.version`, in the same record: the final flags,
+  /// albums and trash state of the node.
+  final List<KnownOp> after;
+
+  bool get isVersion => name == null;
+
+  NotMovedFile _withAsset(String? asset) => NotMovedFile(
+    nodeId: nodeId,
+    objectId: objectId,
+    parentId: parentId,
+    name: name,
+    baseObjectId: baseObjectId,
+    modifiedAt: modifiedAt,
+    assetKey: asset,
+    after: after,
+  );
+
+  Map<String, Object?> encode() => {
+    'node': nodeId,
+    'obj': objectId,
+    'parent': ?parentId,
+    'name': ?name,
+    'base': ?baseObjectId,
+    'mtime': modifiedAt,
+    'asset': ?assetKey,
+    if (after.isNotEmpty) 'after': [for (final o in after) o.toCbor()],
+  };
+
+  static NotMovedFile decode(Map<Object?, Object?> m) => NotMovedFile(
+    nodeId: m['node']! as Uint8List,
+    objectId: m['obj']! as Uint8List,
+    parentId: m['parent'] as Uint8List?,
+    name: m['name'] as String?,
+    baseObjectId: m['base'] as Uint8List?,
+    modifiedAt: (m['mtime'] as int?) ?? 0,
+    assetKey: m['asset'] as String?,
+    after: [
+      for (final o in (m['after'] as List?) ?? const [])
+        Op.fromCbor(o) as KnownOp,
+    ],
+  );
+}
+
+final class RelocationReport {
+  const RelocationReport({
+    required this.epoch,
+    required this.resentOps,
+    required this.files,
+  });
+
+  final int epoch;
+
+  /// Own operations queued again for the new channel.
+  final int resentOps;
+
+  /// Files left in the old channel: re-upload those with an asset key;
+  /// show the rest as «не перенесено в новый канал».
+  final List<NotMovedFile> files;
+
+  List<NotMovedFile> get notMoved => [
+    for (final f in files)
+      if (f.assetKey == null) f,
+  ];
+}
+
+/// No snapshot of a newer epoch in the chosen channel: it is not the new
+/// home of this storage (or the switch is not finished yet).
+final class NoNewerEpoch implements Exception {
+  const NoNewerEpoch();
+  @override
+  String toString() => 'NoNewerEpoch';
+}
+
+/// Operations that carry positions or decisions of the old epoch: the new
+/// epoch makes them again (SYNC-12.6-e).
+const Set<String> _epochBound = {
+  'checkpoint',
+  'device.seen',
+  'mirror.set',
+  'mirror.seen',
+  'mirror.take',
+  'object.gc',
+  'history.compact',
+  'channel.switch',
+};
+
+/// Moves [engine] to [channel] of a newer epoch. [channelRef] is the new
+/// channel's identity (`sync_state.channel_ref`). With [dryRun] nothing is
+/// written: the report is what the move would do. [inTransaction] runs in
+/// the transaction that replaces the state (the re-uploads are queued and
+/// the list «не перенесено» is kept with the move, never apart from it).
+Future<RelocationReport> relocate({
+  required SyncEngine engine,
+  required StorageChannel channel,
+  required CommonSqlite3 sqlite,
+  required Object channelRef,
+  bool dryRun = false,
+  int? nowSeconds,
+  void Function(RelocationReport report)? inTransaction,
+}) async {
+  final now = nowSeconds ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  final snapshots = SnapshotService(
+    engine: engine,
+    channel: channel,
+    sqlite: sqlite,
+  );
+  OpenedSnapshot? snap;
+  for (final c in await snapshots.findSnapshots(scanAll: true)) {
+    try {
+      final s = await snapshots.open(c);
+      if (s.info.channelEpoch > engine.channelEpoch) {
+        snap = s;
+        break;
+      }
+      s.close();
+    } on Object {
+      continue; // unreadable or rejected: the next one
+    }
+  }
+  if (snap == null) throw const NoNewerEpoch();
+  try {
+    final sql = engine.sql;
+    final dev = engine.deviceId;
+    final seenRaw = snap.db.select(
+      "SELECT value FROM meta WHERE key = 'seen_ops'",
+    );
+    final seen = SeenOps.decode(
+      seenRaw.isEmpty ? null : seenRaw.first['value'] as Uint8List?,
+    );
+
+    // ---- own operations the new epoch has not seen --------------------
+    final ops = <KnownOp>[];
+    final recordOf = Map<KnownOp, int>.identity(); // op -> own record msg
+    for (final r in sql.select(
+      'SELECT seq, msg_id, ops FROM own_records ORDER BY seq',
+    )) {
+      if (seen.contains(dev, r['seq']! as int)) continue;
+      for (final o in cborDecode(r['ops']! as Uint8List)! as List) {
+        final op = Op.fromCbor(o) as KnownOp;
+        ops.add(op);
+        recordOf[op] = r['msg_id']! as int;
+      }
+    }
+    for (final r in sql.select(
+      'SELECT op, seq FROM pending_ops ORDER BY coalesce(seq, 1 << 62), '
+      'local_id',
+    )) {
+      final seq = r['seq'] as int?;
+      if (seq != null && seen.contains(dev, seq)) continue;
+      ops.add(Op.fromCbor(cborDecode(r['op']! as Uint8List)) as KnownOp);
+    }
+
+    // ---- what stays behind: parts in the old channel ------------------
+    final dropped = <String>{
+      for (final o in ops)
+        if (o.type == 'object.add' || o.type == 'object.reencrypt')
+          hexOf(o.id(o.type == 'object.add' ? 'object_id' : 'new_object_id')),
+    };
+    bool refersDropped(KnownOp o) {
+      final refs = <String>{};
+      _collectIds(o.toCbor(), refs);
+      return refs.intersection(dropped).isNotEmpty;
+    }
+
+    // SYNC-12.6-g: files whose node.create stays behind move in their final
+    // local state; own operations on them are not re-sent.
+    final created = <String, KnownOp>{}; // node hex -> dropped node.create
+    final versions = <String, KnownOp>{}; // node hex -> last dropped version
+    final allVersions = <KnownOp>[];
+    for (final o in ops) {
+      if (_epochBound.contains(o.type) || !refersDropped(o)) continue;
+      if (o.type == 'node.create' && o.integer('kind') == 2) {
+        created[hexOf(o.id('node_id'))] = o;
+      } else if (o.type == 'node.version') {
+        versions[hexOf(o.id('node_id'))] = o;
+        allVersions.add(o);
+      }
+    }
+    // SYNC-12.6-i: a node apply made in «Потерянные» for an edit of a
+    // tombstone (5.2-t), one per dropped version: lost node hex -> version.
+    final lost = <String, KnownOp>{
+      for (final v in allVersions)
+        hexOf(
+          derivedNodeId(
+            engine.crypto,
+            'lost',
+            v.id('node_id'),
+            v.id('object_id'),
+          ),
+        ): v,
+    };
+    final (finalStates, versionCids) = engine.optimistic(
+      (q) => (
+        {
+          for (final hex in {...created.keys, ...versions.keys, ...lost.keys})
+            hex: _FinalState.read(q, hexDecode(hex)),
+        },
+        {
+          for (final v in allVersions)
+            hexOf(v.id('object_id')): _cidOf(q, v.id('object_id')),
+        },
+      ),
+      nowSeconds: 0,
+    );
+    // A copy (SYNC-12.6-h) takes the source of its original node.
+    final assetCid = <String, Uint8List?>{}; // node hex -> cid to prefer
+    final assetSource = <String, Uint8List>{}; // node hex -> node of source
+    for (final e in lost.entries) {
+      final st = finalStates[e.key];
+      if (st == null || st.purged || created.containsKey(e.key)) continue;
+      // A moved node of this move, created where apply put it: same id.
+      final object = e.value.id('object_id');
+      created[e.key] = KnownOp('node.create', {
+        'node_id': hexDecode(e.key),
+        'parent_id': st.parentId,
+        'kind': 2,
+        'name': st.name,
+        'object_id': object,
+        'modified_at': st.modifiedAt,
+      });
+      // Its source is that of the original node, unless a later own
+      // version of the lost node itself registered one of its own.
+      if (!versions.containsKey(e.key)) {
+        assetSource[e.key] = e.value.id('node_id');
+        assetCid[e.key] = versionCids[hexOf(object)];
+      }
+    }
+    final keep = <KnownOp>[];
+    for (final o in ops) {
+      if (_epochBound.contains(o.type)) continue;
+      if (o.type == 'object.add' || o.type == 'object.reencrypt') continue;
+      if (refersDropped(o)) continue; // node.create / node.version: below
+      final kept = _withoutNodes(o, created.keys.toSet());
+      if (kept != null) keep.add(kept);
+    }
+
+    final files = <NotMovedFile>[];
+    for (final e in created.entries) {
+      final st = finalStates[e.key];
+      if (st == null || st.purged) continue; // deleted by the user
+      files.add(
+        NotMovedFile(
+          nodeId: e.value.id('node_id'),
+          objectId: (versions[e.key] ?? e.value).id('object_id'),
+          parentId: st.parentId,
+          name: st.name,
+          modifiedAt: st.modifiedAt,
+          after: st.after(e.value.id('node_id'), withMetadata: true),
+        ),
+      );
+    }
+    for (final e in versions.entries) {
+      if (created.containsKey(e.key)) continue; // one upload per node
+      final st = finalStates[e.key];
+      if (st == null || st.purged) continue;
+      final node = e.value.id('node_id');
+      final current = snap.db.select(
+        'SELECT object_id FROM nodes WHERE node_id = ?',
+        [node],
+      );
+      if (current.isEmpty) {
+        // SYNC-12.6-h: a node another device created after the mirror; it
+        // moves it itself. This version becomes a copy next to it.
+        final object = e.value.id('object_id');
+        final copy = newUuidV7(engine.crypto, now * 1000);
+        final date = switch (recordOf[e.value]) {
+          final msg? => engine.messageDate(msg) ?? now,
+          null => now,
+        };
+        final device =
+            sql.one('SELECT name FROM devices WHERE device_id = ?', [
+                  dev,
+                ])?['name']
+                as String? ??
+            '';
+        assetCid[hexOf(copy)] = versionCids[hexOf(object)];
+        files.add(
+          NotMovedFile(
+            nodeId: copy,
+            objectId: object,
+            parentId: st.parentId,
+            name: conflictCopyName(st.name, device, date),
+            modifiedAt: e.value.integer('modified_at'),
+          ),
+        );
+        assetSource[hexOf(copy)] = node;
+        continue;
+      }
+      files.add(
+        NotMovedFile(
+          nodeId: node,
+          objectId: e.value.id('object_id'),
+          baseObjectId: current.first['object_id'] as Uint8List?,
+          modifiedAt: st.modifiedAt,
+          after: st.after(node, withMetadata: false),
+        ),
+      );
+    }
+
+    final epoch = snap.info.channelEpoch;
+    final report = RelocationReport(
+      epoch: epoch,
+      resentOps: keep.length,
+      files: [
+        for (final f in files)
+          f._withAsset(
+            _assetOf(
+              sql,
+              assetSource[hexOf(f.nodeId)] ?? f.nodeId,
+              assetCid[hexOf(f.nodeId)] ?? finalStates[hexOf(f.nodeId)]?.cid,
+            ),
+          ),
+      ],
+    );
+    if (dryRun) return report;
+
+    // ---- replace the state ---------------------------------------------
+    final opened = snap;
+    engine.transaction(() {
+      sql.exec('DELETE FROM pending_ops');
+      sql.exec('DELETE FROM pending_records');
+      engine.forgetChannelPositions();
+      engine.loadSnapshot(opened);
+      // Renumbered right after the highest own seq the new epoch saw: no
+      // gap in seq (5.5), no number reused there.
+      sql.setLocal('last_seq', seen.maxSeq(dev));
+      engine.channelRef = channelRef;
+      if (keep.isNotEmpty) engine.enqueue(keep, nowMs: 0);
+      // Unfinished uploads sent their parts to the old channel: over.
+      for (final r in sql.select('SELECT id, item FROM upload_queue')) {
+        final m = cborDecode(r['item']! as Uint8List)! as Map;
+        final item = <String, Object?>{
+          for (final e in m.entries) e.key as String: e.value,
+        };
+        for (final k in const ['oid', 'hdr', 'fk', 'cid', 'size']) {
+          item.remove(k);
+        }
+        item['parts'] = <Object?>[];
+        sql.exec('UPDATE upload_queue SET item = ? WHERE id = ?', [
+          cborEncode(item),
+          r['id'],
+        ]);
+      }
+      inTransaction?.call(report);
+    });
+    return report;
+  } finally {
+    snap.close();
+  }
+}
+
+void _collectIds(Object? v, Set<String> out) {
+  switch (v) {
+    case Uint8List():
+      if (v.length == 16) out.add(hexOf(v));
+    case Map():
+      for (final x in v.values) {
+        _collectIds(x, out);
+      }
+    case List():
+      for (final x in v) {
+        _collectIds(x, out);
+      }
+  }
+}
+
+/// The local source of [node]: the one whose `cid` is that of the node's
+/// current object, else the one registered last (a node may have several,
+/// one per uploaded version).
+String? _assetOf(Sql sql, Uint8List node, Uint8List? cid) {
+  final rows = sql.select(
+    'SELECT asset_key, cid FROM local_assets WHERE node_id = ? '
+    'ORDER BY rowid DESC',
+    [node],
+  );
+  for (final r in rows) {
+    final c = r['cid'] as Uint8List?;
+    if (cid != null && c != null && bytesEqual(c, cid)) {
+      return r['asset_key']! as String;
+    }
+  }
+  return rows.isEmpty ? null : rows.first['asset_key']! as String;
+}
+
+Uint8List? _cidOf(Sql q, Uint8List object) =>
+    q.one('SELECT cid FROM objects WHERE object_id = ?', [object])?['cid']
+        as Uint8List?;
+
+/// Operations whose `node_id` names one node (SYNC-12.6-g).
+const Set<String> _nodeOps = {
+  'node.rename',
+  'node.move',
+  'node.set',
+  'node.trash',
+  'node.untrash',
+  'node.purge',
+  'node.version',
+  'node.revert',
+  'conflict.resolve',
+};
+
+/// [o] without the moved nodes [moved] (hex): null when nothing is left.
+KnownOp? _withoutNodes(KnownOp o, Set<String> moved) {
+  if (moved.isEmpty) return o;
+  if (_nodeOps.contains(o.type)) {
+    return moved.contains(hexOf(o.id('node_id'))) ? null : o;
+  }
+  if (o.type == 'album.add' || o.type == 'album.remove') {
+    final ids = o.ids('node_ids');
+    final rest = [
+      for (final id in ids)
+        if (!moved.contains(hexOf(id))) id,
+    ];
+    if (rest.length == ids.length) return o;
+    if (rest.isEmpty) return null;
+    return KnownOp(o.type, {...o.fields, 'node_ids': rest});
+  }
+  return o;
+}
+
+/// The final local state of a node before the move (SYNC-12.6-g).
+final class _FinalState {
+  _FinalState(this.row, this.albums, this.cid);
+  final Map<String, Object?> row;
+  final List<Uint8List> albums;
+
+  /// `cid` of the node's current object: which local source holds it.
+  final Uint8List? cid;
+
+  static _FinalState? read(Sql q, Uint8List node) {
+    final r = q.one('SELECT * FROM nodes WHERE node_id = ?', [node]);
+    if (r == null) return null;
+    final object = r['object_id'] as Uint8List?;
+    final cid = object == null ? null : _cidOf(q, object);
+    return _FinalState(r, [
+      for (final a in q.select(
+        'SELECT i.album_id FROM album_items i JOIN albums a '
+        'ON a.album_id = i.album_id WHERE i.node_id = ? AND a.deleted = 0 '
+        'ORDER BY i.album_id',
+        [node],
+      ))
+        a['album_id']! as Uint8List,
+    ], cid);
+  }
+
+  bool get purged => row['purged'] != 0;
+  bool get trashed => row['trashed_at'] != null;
+  String get name => row['name']! as String;
+  Uint8List? get parentId => row['parent_id'] as Uint8List?;
+  int get modifiedAt => row['modified_at']! as int;
+
+  /// What follows the re-upload: flags and albums for a new node (a node
+  /// in S' keeps its own; its operations are re-sent), then the trash.
+  List<KnownOp> after(Uint8List node, {required bool withMetadata}) => [
+    if (withMetadata) ...[
+      if (_flags case final f when f.isNotEmpty)
+        KnownOp('node.set', {'node_id': node, ...f}),
+      for (final a in albums)
+        KnownOp('album.add', {
+          'album_id': a,
+          'node_ids': [node],
+        }),
+    ],
+    if (trashed) KnownOp('node.trash', {'node_id': node}),
+  ];
+
+  Map<String, Object?> get _flags => {
+    if (row['starred'] != 0) 'starred': true,
+    if (row['color'] != null) 'color': row['color'],
+    if (row['description'] != null) 'description': row['description'],
+    if (row['hidden'] != 0) 'hidden': true,
+    if (row['archived'] != 0) 'archived': true,
+  };
+}
+
+/// SYNC-12.6-f: what a move to [channel] would do, without writing: the
+/// list «не перенесено» is shown before the user confirms the move
+/// (files with an asset key are re-uploaded only if the local file is
+/// still there; the host checks that).
+Future<RelocationReport> previewRelocation({
+  required SyncEngine engine,
+  required StorageChannel channel,
+  required CommonSqlite3 sqlite,
+  int? nowSeconds,
+}) => relocate(
+  engine: engine,
+  channel: channel,
+  sqlite: sqlite,
+  channelRef: 0,
+  dryRun: true,
+  nowSeconds: nowSeconds,
+);

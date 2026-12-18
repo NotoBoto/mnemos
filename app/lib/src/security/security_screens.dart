@@ -1,0 +1,1488 @@
+// The security screens of a profile (requirements 8.5 «Экраны
+// безопасности профиля»): the storage password, a new recovery key and a
+// new main key with its re-encryption. No mockups yet: built from the
+// components of the first run.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:clock/clock.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
+
+import '../account/account_state.dart';
+import '../core/core_providers.dart';
+import '../core/profiles.dart' show ProfileRecord;
+import '../providers.dart';
+import '../first_run/first_run.dart' show minPasswordLength;
+import '../first_run/key_clipboard.dart';
+import '../first_run/key_printer.dart';
+import '../lock/app_lock.dart' hide minPasswordLength;
+import '../lock/lock_providers.dart';
+import '../lock/lock_screen.dart' show pauseText;
+import '../lock/secret_screen.dart';
+import 'key_changes.dart';
+import 'recovery_key_state.dart';
+
+/// The banner of an outcome that is not «done». [ofKeys]: the screen is
+/// not about the password, so «superseded» does not name it.
+Widget? outcomeBanner(
+  MnemosL10n l,
+  KeyChangeOutcome? o, {
+  bool ofKeys = false,
+}) => switch (o) {
+  null || KeyChangeOutcome.done => null,
+  KeyChangeOutcome.restricted => SeverityBanner(
+    key: const ValueKey('sec-restricted'),
+    severity: Severity.waiting,
+    text: l.secRestricted,
+  ),
+  KeyChangeOutcome.offline => SeverityBanner(
+    key: const ValueKey('sec-offline'),
+    severity: Severity.waiting,
+    text: l.secOffline,
+  ),
+  KeyChangeOutcome.superseded => SeverityBanner(
+    key: const ValueKey('sec-superseded'),
+    severity: Severity.info,
+    text: ofKeys ? l.secSupersededKeys : l.secSuperseded,
+  ),
+  KeyChangeOutcome.verifyFailed => SeverityBanner(
+    key: const ValueKey('sec-verify-failed'),
+    severity: Severity.error,
+    text: l.secVerifyFailed,
+  ),
+  KeyChangeOutcome.failed => SeverityBanner(
+    key: const ValueKey('sec-failed'),
+    severity: Severity.error,
+    text: l.secFailed,
+  ),
+};
+
+/// A page with a title and a scrolling column; «Хранилище не открыто»
+/// without a profile. [gated]: the current storage password (or the
+/// recovery key) is asked first (requirements 8.5); [above] is shown
+/// without it.
+class _Page extends ConsumerStatefulWidget {
+  const _Page({
+    required this.title,
+    required this.builder,
+    this.gated = true,
+    this.above,
+    this.replace,
+  });
+  final String title;
+  final List<Widget> Function(BuildContext, KeyChanges) builder;
+  final bool gated;
+
+  /// Another screen in place of this one (a storage without a password).
+  final Widget? Function(KeyChanges)? replace;
+  final List<Widget> Function(BuildContext, KeyChanges)? above;
+
+  @override
+  ConsumerState<_Page> createState() => _PageState();
+}
+
+class _PageState extends ConsumerState<_Page> {
+  bool _passed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final keys = ref.watch(keyChangesProvider);
+    // The account status is read anew on every account event (SYNC-13-c):
+    // the banner, the buttons and the re-encryption follow it.
+    ref.watch(accountNoticesProvider);
+    if (keys != null) {
+      if (widget.replace?.call(keys) case final other?) return other;
+    }
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.title)),
+      body: keys == null
+          ? Center(child: Text(l.secNoProfile))
+          : ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                // The restriction is said before anything is tried.
+                if (keys.accountStatus != AccountStatus.ok) ...[
+                  outcomeBanner(l, KeyChangeOutcome.restricted)!,
+                  const SizedBox(height: 16),
+                ],
+                ...?widget.above?.call(context, keys),
+                if (widget.gated && !_passed)
+                  CurrentSecretGate(
+                    keys: keys,
+                    onPassed: () => setState(() => _passed = true),
+                  )
+                else
+                  ...widget.builder(context, keys),
+              ],
+            ),
+    );
+  }
+}
+
+/// The current storage password, or the recovery key if it is forgotten,
+/// before a key change (requirements 8.5): checked against the `keys.bin`
+/// announced last, counted like a wrong PIN (the same pauses and wipe).
+class CurrentSecretGate extends ConsumerStatefulWidget {
+  const CurrentSecretGate({
+    super.key,
+    required this.keys,
+    required this.onPassed,
+  });
+  final KeyChanges keys;
+  final VoidCallback onPassed;
+
+  @override
+  ConsumerState<CurrentSecretGate> createState() => _CurrentSecretGateState();
+}
+
+class _CurrentSecretGateState extends ConsumerState<CurrentSecretGate> {
+  final _field = TextEditingController();
+  bool _usesKey = false;
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _field.clear();
+    _field.dispose();
+    super.dispose();
+  }
+
+  Future<void> _check() async {
+    final l = MnemosL10n.of(context);
+    final text = _field.text.trim();
+    if (text.isEmpty || _busy) return;
+    _field.clear();
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final keys = widget.keys;
+    final usesKey = _usesKey;
+    String? error;
+    var passed = false;
+    try {
+      final lock = await ref.read(appLockProvider.future);
+      final r = await lock.checkStorageSecret(() {
+        const limit = Duration(seconds: 30);
+        if (usesKey) {
+          return keys
+              .checkRecoveryKey(text.split(RegExp(r'\s+')))
+              .timeout(limit);
+        }
+        // Zeroed by the check.
+        return keys.checkPassword(_bytes(text)).timeout(limit);
+      });
+      switch (r) {
+        case Unlocked():
+          passed = true;
+        case WrongSecret():
+          error = l.secGateWrong;
+        case WaitBeforeTry(:final remaining):
+          error = l.lkWait(pauseText(l, remaining));
+        case DataWiped():
+          error = l.lkWiped;
+      }
+    } on Object {
+      error = l.secGateUnavailable;
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _error = error;
+    });
+    if (passed) widget.onPassed();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final field = TextField(
+      key: const ValueKey('sec-current'),
+      controller: _field,
+      obscureText: !_usesKey,
+      enabled: !_busy,
+      enableSuggestions: false,
+      autocorrect: false,
+      minLines: 1,
+      maxLines: _usesKey ? 4 : 1,
+      autofillHints: _usesKey ? null : const [AutofillHints.password],
+      decoration: InputDecoration(
+        labelText: _usesKey ? l.secGateKey : l.lkStoragePassword,
+        border: const OutlineInputBorder(),
+        errorText: _error,
+        errorMaxLines: 3,
+      ),
+      onSubmitted: (_) => _check(),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(l.secGateText),
+        const SizedBox(height: 16),
+        // The recovery key typed in is always out of captures (8.5).
+        if (_usesKey) SecretScreen(child: field) else field,
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton(
+            key: const ValueKey('sec-current-mode'),
+            onPressed: _busy
+                ? null
+                : () => setState(() {
+                    _usesKey = !_usesKey;
+                    _field.clear();
+                    _error = null;
+                  }),
+            child: Text(_usesKey ? l.secGateUsePassword : l.secGateUseKey),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: FilledButton(
+            key: const ValueKey('sec-current-check'),
+            onPressed: _busy ? null : _check,
+            child: Text(_busy ? l.lkChecking : l.secGateCheck),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// A new password twice, hidden: at least [minPasswordLength] characters
+/// («Ещё N символов»), the strength, «Пароли не совпадают». No suggested
+/// phrase (owner's decision 17.12.2026, CRYPTO-4.1-e). The strict check
+/// («Слишком простой — добавьте ещё слово», NFKC) is a task of its own
+/// (Б6/Б7).
+class PasswordPair extends ConsumerStatefulWidget {
+  const PasswordPair({super.key, required this.onChanged});
+
+  /// The password when both fields agree and it is long enough, else null.
+  final ValueChanged<String?> onChanged;
+
+  @override
+  ConsumerState<PasswordPair> createState() => _PasswordPairState();
+}
+
+class _PasswordPairState extends ConsumerState<PasswordPair> {
+  final _a = TextEditingController();
+  final _b = TextEditingController();
+  bool _show = false;
+
+  @override
+  void initState() {
+    super.initState();
+    void changed() {
+      final t = _a.text;
+      final ok = t.runes.length >= minPasswordLength && t == _b.text;
+      widget.onChanged(ok ? t : null);
+      setState(() {});
+    }
+
+    _a.addListener(changed);
+    _b.addListener(changed);
+  }
+
+  @override
+  void dispose() {
+    _a.dispose();
+    _b.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final text = _a.text;
+    final score = text.isEmpty ? 0 : estimatePasswordStrength(text).score;
+    final labels = [
+      l.frStrength0,
+      l.frStrength1,
+      l.frStrength2,
+      l.frStrength3,
+      l.frStrength4,
+    ];
+    final short = minPasswordLength - text.runes.length;
+    // Shown in clear text: out of captures (question 8).
+    return SecretWhen(
+      active: _show && (text.isNotEmpty || _b.text.isNotEmpty),
+      child: AutofillGroup(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              key: const ValueKey('sec-pw'),
+              controller: _a,
+              obscureText: !_show,
+              enableSuggestions: false,
+              autocorrect: false,
+              autofillHints: const [AutofillHints.newPassword],
+              decoration: InputDecoration(
+                labelText: l.frPassword,
+                suffixIcon: IconButton(
+                  tooltip: _show ? l.frHide : l.frShow,
+                  icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
+                  onPressed: () => setState(() => _show = !_show),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Semantics(
+              label: l.frStrength(labels[score]),
+              child: LinearProgressIndicator(
+                value: text.isEmpty ? 0 : (score + 1) / 5,
+              ),
+            ),
+            Text(l.frStrength(labels[score])),
+            if (text.isNotEmpty && short > 0)
+              Text(key: const ValueKey('sec-pw-short'), l.pwMoreChars(short)),
+            TextField(
+              key: const ValueKey('sec-pw2'),
+              controller: _b,
+              obscureText: !_show,
+              enableSuggestions: false,
+              autocorrect: false,
+              autofillHints: const [AutofillHints.newPassword],
+              decoration: InputDecoration(
+                labelText: l.frPasswordAgain,
+                errorText: _b.text.isNotEmpty && _b.text != text
+                    ? l.frPasswordsDiffer
+                    : null,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+Uint8List _bytes(String s) => Uint8List.fromList(utf8.encode(s));
+
+/// The page already says «ожидание» when the account is restricted.
+bool _shownByPage(KeyChanges keys, KeyChangeOutcome? o) =>
+    o == KeyChangeOutcome.restricted && keys.accountStatus != AccountStatus.ok;
+
+/// «Сменить пароль хранилища» (CRYPTO-4.4-b).
+class ChangePasswordScreen extends StatefulWidget {
+  const ChangePasswordScreen({super.key});
+
+  @override
+  State<ChangePasswordScreen> createState() => _ChangePasswordScreenState();
+}
+
+class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
+  String? _password;
+  bool _busy = false;
+  KeyChangeOutcome? _outcome;
+  int _form = 0;
+
+  /// «Защитить» took this screen: it stays until it is closed.
+  bool _protecting = false;
+
+  Future<void> _go(KeyChanges keys) async {
+    final p = _password;
+    if (p == null) return;
+    setState(() {
+      _busy = true;
+      _outcome = null;
+    });
+    final bytes = _bytes(p);
+    final (o, r) = await runKeyChange(keys, () => keys.changePassword(bytes));
+    bytes.fillRange(0, bytes.length, 0);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _outcome = r == null ? o : outcomeOf(r);
+      if (_outcome == KeyChangeOutcome.done ||
+          _outcome == KeyChangeOutcome.offline) {
+        // The fields are emptied: the password is not kept on screen.
+        _password = null;
+        _form++;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    return _Page(
+      title: l.sChangePassword,
+      // No password yet: «Задать пароль» is «Защитить» (requirements 4.1).
+      // Once shown, it stays to its «Готово»: the password it sets must
+      // not swap it for this form (owner's live pass of PR 64).
+      replace: (keys) {
+        if (keys.passwordUnset != false) _protecting = true;
+        return _protecting ? const ProtectScreen() : null;
+      },
+      builder: (context, keys) {
+        final banner = outcomeBanner(l, _outcome);
+        return [
+          Text(l.secPasswordText),
+          const SizedBox(height: 8),
+          Text(l.secLeakNote),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              key: const ValueKey('sec-to-rotate'),
+              onPressed: () => context.go('/more/settings/rotate-key'),
+              child: Text(l.sRotateMainKey),
+            ),
+          ),
+          const SizedBox(height: 8),
+          PasswordPair(
+            key: ValueKey('sec-form-$_form'),
+            onChanged: (p) => setState(() => _password = p),
+          ),
+          if (_outcome == KeyChangeOutcome.done)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                l.secPasswordDone,
+                key: const ValueKey('sec-password-done'),
+              ),
+            ),
+          if (banner != null && !_shownByPage(keys, _outcome)) ...[
+            const SizedBox(height: 8),
+            banner,
+          ],
+          const SizedBox(height: 16),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: FilledButton(
+              key: const ValueKey('sec-change'),
+              onPressed:
+                  _busy ||
+                      _password == null ||
+                      keys.accountStatus != AccountStatus.ok
+                  ? null
+                  : () => _go(keys),
+              child: _busy
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(l.secChange),
+            ),
+          ),
+        ];
+      },
+    );
+  }
+}
+
+/// The new key shown once: three columns, QR, «Скопировать» (cleared after
+/// 5 minutes if still ours), kept out of captures.
+class _KeyShown extends ConsumerWidget {
+  const _KeyShown({required this.words, required this.onDone});
+  final List<String> words;
+  final VoidCallback onDone;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = MnemosL10n.of(context);
+    final text = words.join(' ');
+    final printer = ref.watch(keyPrinterProvider);
+    return SecretScreen(
+      child: Column(
+        key: const ValueKey('sec-key'),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(l.secKeyTitle, style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 8),
+          Text(l.secKeyText),
+          const SizedBox(height: 16),
+          RecoveryWordsGrid(words: words),
+          const SizedBox(height: 16),
+          Center(
+            child: QrView(data: text, semanticLabel: l.frKeyQrLabel),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (printer != null)
+                OutlinedButton.icon(
+                  key: const ValueKey('sec-key-print'),
+                  icon: const Icon(Icons.print_outlined),
+                  label: Text(l.frKeyPrint),
+                  onPressed: () => printRecoveryKey(context, printer, words),
+                ),
+              OutlinedButton.icon(
+                key: const ValueKey('sec-key-copy'),
+                icon: const Icon(Icons.copy),
+                label: Text(l.frKeyCopy),
+                onPressed: () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  final crypto = await ref.read(cryptoProvider.future);
+                  await ref
+                      .read(keyClipboardProvider)
+                      .copy(text, (b) => crypto.blake2b(Uint8List.fromList(b)));
+                  messenger.showSnackBar(
+                    SnackBar(content: Text(l.frKeyCopied)),
+                  );
+                },
+              ),
+            ],
+          ),
+          if (printer != null) ...[
+            const SizedBox(height: 8),
+            Text(l.frKeyPrintWarning),
+          ],
+          const SizedBox(height: 16),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: FilledButton(
+              key: const ValueKey('sec-key-done'),
+              onPressed: onDone,
+              child: Text(l.frKeyWritten),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// «Создать новый ключ восстановления» (CRYPTO-4.4-c).
+/// Also «Сохранить» of the yellow banner while the key was never shown
+/// (CRYPTO-4.2-e): the unseen key is replaced, nothing to confirm.
+class NewRecoveryKeyScreen extends ConsumerStatefulWidget {
+  const NewRecoveryKeyScreen({super.key});
+
+  @override
+  ConsumerState<NewRecoveryKeyScreen> createState() =>
+      _NewRecoveryKeyScreenState();
+}
+
+class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
+  bool _busy = false;
+  KeyChangeOutcome? _outcome;
+  List<String>? _words;
+
+  /// «Старый ключ перестанет работать» before anything changes (8.5).
+  Future<void> _confirm(BuildContext context, KeyChanges keys) async {
+    final l = MnemosL10n.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(l.secNewKeyConfirmTitle),
+        content: Text(l.secNewKeyConfirm),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: Text(l.cancel),
+          ),
+          FilledButton(
+            key: const ValueKey('sec-new-key-confirm'),
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(l.secNewKeyCreate),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) await _go(keys);
+  }
+
+  /// The profile whose key is changed (the default one, as
+  /// [keyChangesProvider]); its record keeps [ProfileRecord.recoveryKeyPending].
+  String? _profileId;
+
+  /// Marks or clears «a new key, not confirmed» in the record (finding В4
+  /// of the PR 64 review). False: it could not be written.
+  Future<bool> _pending(bool on) async {
+    final id = _profileId;
+    if (id == null) return true;
+    try {
+      await ref
+          .read(profilesProvider.notifier)
+          .updateRecord(
+            id,
+            (r) => r.copyWith(
+              recoveryKeyPending: on,
+              // The banner must come back even if «Позже» hid it.
+              clearRecoveryLater: on,
+            ),
+          );
+      return true;
+    } on Object catch (e) {
+      debugPrint('recovery key mark: ${e.runtimeType}');
+      return false;
+    }
+  }
+
+  /// Puts back the mark and «Позже» of [before]: nothing was sent.
+  Future<void> _restore(ProfileRecord before) async {
+    try {
+      await ref
+          .read(profilesProvider.notifier)
+          .updateRecord(
+            before.id,
+            (r) => r.copyWith(
+              recoveryKeyPending: before.recoveryKeyPending,
+              recoveryLaterAt: before.recoveryLaterAt,
+            ),
+          );
+    } on Object catch (e) {
+      debugPrint('recovery key mark: ${e.runtimeType}');
+    }
+  }
+
+  Future<void> _go(KeyChanges keys) async {
+    setState(() {
+      _busy = true;
+      _outcome = null;
+    });
+    // Before anything goes out: a kill or a close from here on leaves the
+    // yellow banner, which offers a new key (finding В4, ПР-14).
+    final before = ref.read(profilesProvider).value?.defaultProfile;
+    _profileId = before?.id;
+    if (!await _pending(true)) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _outcome = KeyChangeOutcome.failed;
+      });
+      return;
+    }
+    // The mark stays until «Записал»: a failure may come after the file
+    // went out, and a file superseded by another device may still carry
+    // this key (a password changed there keeps wrap_rk). Only a file that
+    // did not verify left the old one in force; so did a failure before
+    // the file was sent (the verifier of PR 64: a network error in the
+    // sync before it): the record is as it was.
+    var sending = false;
+    final (o, r) = await runKeyChange(
+      keys,
+      () => keys.newRecoveryKey(beforeSend: () => sending = true),
+    );
+    if (r != null && r.$1 == KeysUpdateResult.verifyFailed) {
+      await _pending(false);
+    } else if (r == null && !sending && before != null) {
+      await _restore(before);
+    }
+    if (r != null) {
+      final (result, key) = r;
+      final outcome = outcomeOf(result);
+      // A key that did not go out is not shown: it would not open.
+      final words =
+          outcome == KeyChangeOutcome.done ||
+              outcome == KeyChangeOutcome.offline
+          ? key.toWords()
+          : null;
+      key.dispose();
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _outcome = outcome;
+        _words = words;
+      });
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _outcome = o;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final pending =
+        ref.watch(profilesProvider).value?.defaultProfile?.recoveryKeyPending ??
+        false;
+    // ПР-14 (finding В4): no way back while the key is being made or its
+    // words are on screen; «Записал» ends it.
+    return PopScope(canPop: !_busy && _words == null, child: _page(l, pending));
+  }
+
+  Widget _page(MnemosL10n l, bool pending) {
+    return _Page(
+      title: l.sNewRecoveryKey,
+      // No password yet: a recovery key needs one first (CRYPTO-4.2-e).
+      replace: (keys) =>
+          keys.passwordUnset != false ? const ProtectScreen() : null,
+      builder: (context, keys) {
+        final words = _words;
+        final banner = outcomeBanner(l, _outcome, ofKeys: true);
+        if (words != null) {
+          return [
+            if (banner != null) ...[banner, const SizedBox(height: 16)],
+            _KeyShown(
+              words: words,
+              onDone: () async {
+                await _pending(false);
+                if (!context.mounted) return;
+                setState(() => _words = null);
+                context.pop();
+              },
+            ),
+          ];
+        }
+        // A key made here before whose words were not confirmed is as
+        // unseen as the first one: nothing to lose, nothing to confirm.
+        final unsaved = keys.recoveryKeyUnseen || pending;
+        return [
+          Text(unsaved ? l.secNewKeyUnsaved : l.secNewKeyText),
+          if (banner != null && !_shownByPage(keys, _outcome)) ...[
+            const SizedBox(height: 8),
+            banner,
+          ],
+          const SizedBox(height: 16),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: FilledButton(
+              key: const ValueKey('sec-new-key'),
+              onPressed: _busy || keys.accountStatus != AccountStatus.ok
+                  ? null
+                  // Never saved: no old key to lose, nothing to confirm.
+                  : unsaved
+                  ? () => _go(keys)
+                  : () => _confirm(context, keys),
+              child: Text(unsaved ? l.secNewKeyShow : l.secNewKeyCreate),
+            ),
+          ),
+        ];
+      },
+    );
+  }
+}
+
+/// «Сменить главный ключ» (CRYPTO-4.5): explanation and password, then the
+/// new recovery key, then the progress.
+class RotateKeyScreen extends ConsumerStatefulWidget {
+  const RotateKeyScreen({super.key});
+
+  @override
+  ConsumerState<RotateKeyScreen> createState() => _RotateKeyScreenState();
+}
+
+class _RotateKeyScreenState extends ConsumerState<RotateKeyScreen> {
+  String? _password;
+  bool _busy = false;
+  KeyChangeOutcome? _outcome;
+  bool _lost = false;
+  bool _pending = false;
+  bool _notVerified = false;
+  List<String>? _words;
+  int _form = 0;
+
+  Future<void> _go(KeyChanges keys) async {
+    final p = _password;
+    if (p == null) return;
+    setState(() {
+      _busy = true;
+      _outcome = null;
+      _lost = false;
+    });
+    final bytes = _bytes(p);
+    final (o, r) = await runKeyChange(keys, () => keys.rotate(bytes));
+    bytes.fillRange(0, bytes.length, 0);
+    final key = r?.recoveryKey;
+    final words = key?.toWords();
+    key?.dispose();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _outcome = o == KeyChangeOutcome.done ? null : o;
+      _lost = r != null && !r.won && !r.pending;
+      _pending = r?.pending ?? false;
+      _notVerified = r != null && r.won && !r.verified;
+      _words = words;
+      // The fields are emptied: the password is not kept on screen.
+      _password = null;
+      _form++;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    // A strict profile: the rotation keeps the new MK in the profile's
+    // database until it is decided, which strict mode forbids
+    // (INVARIANTS.md #7): said at once, nothing asked (review of 4d-3).
+    final list = ref.watch(profilesProvider).value;
+    final strict = list?.byId(list.defaultId ?? '')?.strict ?? false;
+    return _Page(
+      title: l.sRotateMainKey,
+      gated: !strict,
+      // A change already started: its progress, without the password.
+      above: (context, keys) {
+        if (_words != null) return const [];
+        final s = keys.rotationStatus();
+        final pending = keys.rotationPending;
+        if (!pending && (!s.rotated || s.complete)) return const [];
+        return [
+          SeverityBanner(
+            key: const ValueKey('sec-rotation-going'),
+            severity: Severity.waiting,
+            text: pending ? l.secRotatePending : l.secRotationGoing,
+          ),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              key: const ValueKey('sec-open-progress'),
+              onPressed: () => context.go('/more/settings/rotation'),
+              child: Text(l.secRotationOpen),
+            ),
+          ),
+          const SizedBox(height: 16),
+        ];
+      },
+      builder: (context, keys) {
+        // Being decided: a new change would be refused by the core.
+        if (keys.rotationPending && _words == null) return const [];
+        final words = _words;
+        if (words != null) {
+          return [
+            if (_pending) ...[
+              SeverityBanner(
+                key: const ValueKey('sec-rotate-pending'),
+                severity: Severity.waiting,
+                text: l.secRotatePending,
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (_notVerified) ...[
+              SeverityBanner(
+                key: const ValueKey('sec-rotate-not-verified'),
+                severity: Severity.waiting,
+                text: l.secRotateNotVerified,
+              ),
+              const SizedBox(height: 16),
+            ],
+            _KeyShown(
+              words: words,
+              onDone: () {
+                setState(() => _words = null);
+                context.go('/more/settings/rotation');
+              },
+            ),
+          ];
+        }
+        if (strict) {
+          return [
+            SeverityBanner(
+              key: const ValueKey('sec-rotate-strict'),
+              severity: Severity.waiting,
+              text: l.secRotateStrict,
+            ),
+          ];
+        }
+        final banner = outcomeBanner(l, _outcome);
+        return [
+          Text(l.secRotateWhat),
+          const SizedBox(height: 8),
+          Text(l.secRotateOld),
+          const SizedBox(height: 8),
+          Text(l.secRotateShare),
+          const SizedBox(height: 16),
+          Text(l.secRotatePassword),
+          PasswordPair(
+            key: ValueKey('sec-form-$_form'),
+            onChanged: (p) => setState(() => _password = p),
+          ),
+          if (_lost) ...[
+            const SizedBox(height: 8),
+            SeverityBanner(
+              key: const ValueKey('sec-rotate-lost'),
+              severity: Severity.error,
+              text: l.secRotateLost,
+            ),
+          ],
+          if (banner != null && !_shownByPage(keys, _outcome)) ...[
+            const SizedBox(height: 8),
+            banner,
+          ],
+          const SizedBox(height: 16),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: FilledButton(
+              key: const ValueKey('sec-rotate'),
+              onPressed:
+                  _busy ||
+                      _password == null ||
+                      keys.accountStatus != AccountStatus.ok
+                  ? null
+                  : () => _go(keys),
+              child: Text(l.secRotateStart),
+            ),
+          ),
+        ];
+      },
+    );
+  }
+}
+
+/// How many objects one step of the re-encryption takes: the screen
+/// refreshes between steps.
+const reencryptStep = 20;
+
+/// The progress of the main key change (CRYPTO-4.5-c item 6). The
+/// re-encryption runs while the screen is open and the account is not
+/// restricted; in the background with the transfer queue (stage 4).
+class RotationProgressScreen extends StatefulWidget {
+  const RotationProgressScreen({super.key});
+
+  @override
+  State<RotationProgressScreen> createState() => _RotationProgressState();
+}
+
+class _RotationProgressState extends State<RotationProgressScreen> {
+  bool _running = false;
+  bool _failed = false;
+  bool _restricted = false;
+  KeyChanges? _keys;
+  AccountStatus? _lastStatus;
+
+  /// Steps while the screen is open and the account is free; reads the
+  /// current [_keys] each step, so a rebuild of the provider goes on.
+  Future<void> _run() async {
+    if (_running) return;
+    setState(() {
+      _running = true;
+      _failed = false;
+      _restricted = false;
+    });
+    try {
+      while (mounted) {
+        final keys = _keys;
+        if (keys == null ||
+            keys.accountStatus != AccountStatus.ok ||
+            keys.rotationPending ||
+            !keys.rotationStatus().rotated ||
+            keys.rotationStatus().reencrypted) {
+          break;
+        }
+        final n = await keys.reencrypt(limit: reencryptStep);
+        if (mounted) setState(() {});
+        if (n == 0) break;
+      }
+    } on AccountProblem {
+      if (mounted) setState(() => _restricted = true);
+    } on Object {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _running = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    return _Page(
+      title: l.sRotateMainKey,
+      gated: false,
+      builder: (context, keys) {
+        _keys = keys;
+        final status = keys.accountStatus;
+        // Starts when the screen opens and again when the account is free
+        // again (SYNC-13-c: only with `ok`).
+        if (status == AccountStatus.ok && _lastStatus != AccountStatus.ok) {
+          scheduleMicrotask(_run);
+        }
+        _lastStatus = status;
+        if (keys.rotationPending) {
+          return [
+            SeverityBanner(
+              key: const ValueKey('sec-rotate-pending'),
+              severity: Severity.waiting,
+              text: l.secRotatePending,
+            ),
+          ];
+        }
+        final s = keys.rotationStatus();
+        if (!s.rotated) {
+          return [Text(l.secNoRotation, key: const ValueKey('sec-none'))];
+        }
+        final done = s.total - s.remaining - s.skipped.length;
+        final until = oldCopiesUntil(s, clock.now());
+        return [
+          Text(
+            l.secProgress(done, s.total),
+            key: const ValueKey('sec-progress'),
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 8),
+          LinearProgressIndicator(value: s.total == 0 ? 1 : done / s.total),
+          const SizedBox(height: 16),
+          if (s.complete)
+            Text(l.secComplete, key: const ValueKey('sec-complete'))
+          else ...[
+            if (until != null)
+              Text(
+                l.secOldUntil(
+                  DateFormat.yMMMMd(
+                    Localizations.localeOf(context).toLanguageTag(),
+                  ).format(until),
+                ),
+                key: const ValueKey('sec-until'),
+              ),
+            if (s.oldAwaitingGc > 0) Text(l.secOldAwaiting(s.oldAwaitingGc)),
+            if (s.skipped.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: SeverityBanner(
+                  key: const ValueKey('sec-skipped'),
+                  severity: Severity.risk,
+                  text: l.secSkipped(s.skipped.length),
+                ),
+              ),
+            if (s.mirrorsWaiting.isNotEmpty)
+              Text(l.secMirrorsWait(s.mirrorsWaiting.length)),
+            const SizedBox(height: 8),
+            if (_running)
+              Text(l.secRunning, key: const ValueKey('sec-running')),
+            if (_restricted && status == AccountStatus.ok)
+              outcomeBanner(l, KeyChangeOutcome.restricted)!,
+            if (_failed) outcomeBanner(l, KeyChangeOutcome.failed)!,
+            if (!_running && !s.reencrypted && status == AccountStatus.ok)
+              Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: FilledButton(
+                  key: const ValueKey('sec-resume'),
+                  onPressed: _run,
+                  child: Text(l.secResume),
+                ),
+              ),
+          ],
+        ];
+      },
+    );
+  }
+}
+
+/// The earliest the old copies of a rotation go (CRYPTO_SPEC.md 4.5, item
+/// 6): 30 days after the last `object.reencrypt`; while objects remain,
+/// not before 30 days from [now] either. Null when it is not known.
+DateTime? oldCopiesUntil(RotationStatus s, DateTime now) {
+  if (!s.rotated || s.complete) return null;
+  const grace = Duration(days: 30);
+  final last = s.lastReencryptDate;
+  final fromLast = last == null
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(last * 1000).add(grace);
+  final fromNow = s.reencrypted ? null : now.add(grace);
+  if (fromLast == null) return fromNow;
+  if (fromNow == null) return fromLast;
+  return fromLast.isAfter(fromNow) ? fromLast : fromNow;
+}
+
+/// «Проверить ключ восстановления» (requirements 8.4): the 24 words typed
+/// or pasted, checked by opening the MK through `wrap_rk` of the announced
+/// `keys.bin` (CRYPTO-4.2-c). Not counted like a wrong PIN: 256 bits are
+/// not guessed. The words are kept nowhere.
+class VerifyRecoveryKeyScreen extends ConsumerStatefulWidget {
+  const VerifyRecoveryKeyScreen({super.key});
+
+  @override
+  ConsumerState<VerifyRecoveryKeyScreen> createState() =>
+      _VerifyRecoveryKeyState();
+}
+
+class _VerifyRecoveryKeyState extends ConsumerState<VerifyRecoveryKeyScreen> {
+  final _field = TextEditingController();
+  bool _busy = false;
+  RecoveryWordsProblem? _problem;
+
+  /// null: not checked; true: fits; false: does not open the storage;
+  /// [_unavailable]: the key file could not be read.
+  bool? _fits;
+  bool _unavailable = false;
+
+  @override
+  void dispose() {
+    _field.clear();
+    _field.dispose();
+    super.dispose();
+  }
+
+  Future<void> _check(KeyChanges keys) async {
+    if (_busy) return;
+    final crypto = await ref.read(cryptoProvider.future);
+    final words = normalizeRecoveryWords(_field.text);
+    final p = checkRecoveryWords(crypto, words);
+    setState(() {
+      _problem = p;
+      _fits = null;
+      _unavailable = false;
+    });
+    if (p != null) return;
+    _field.clear();
+    setState(() => _busy = true);
+    bool? fits;
+    try {
+      fits = await keys
+          .checkRecoveryKey(words)
+          .timeout(const Duration(seconds: 30));
+    } on Object {
+      fits = null;
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _fits = fits;
+      _unavailable = fits == null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    return _Page(
+      title: l.sVerifyRecoveryKey,
+      gated: false,
+      builder: (context, keys) {
+        final p = _problem;
+        if (_fits == true) {
+          return [
+            SeverityBanner(
+              key: const ValueKey('sec-verify-ok'),
+              severity: Severity.info,
+              text: l.secVerifyOk,
+            ),
+            const SizedBox(height: 16),
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: FilledButton(
+                key: const ValueKey('sec-verify-done'),
+                onPressed: () => context.pop(),
+                child: Text(l.secVerifyDone),
+              ),
+            ),
+          ];
+        }
+        return [
+          Text(l.secVerifyText),
+          const SizedBox(height: 16),
+          // The key typed in is always out of captures (8.5).
+          SecretScreen(
+            child: TextField(
+              key: const ValueKey('sec-verify-words'),
+              controller: _field,
+              enabled: !_busy,
+              enableSuggestions: false,
+              autocorrect: false,
+              keyboardType: TextInputType.visiblePassword,
+              minLines: 2,
+              maxLines: 4,
+              decoration: InputDecoration(
+                labelText: l.secGateKey,
+                border: const OutlineInputBorder(),
+              ),
+            ),
+          ),
+          if (p != null) ...[
+            const SizedBox(height: 12),
+            SeverityBanner(
+              key: const ValueKey('sec-verify-problem'),
+              severity: Severity.error,
+              text: switch (p) {
+                RecoveryWordCount(:final count) => l.frWordsCount(count),
+                RecoveryUnknownWord(:final number, :final word) =>
+                  l.frWordUnknown(number, word),
+                RecoveryChecksum() => l.frWordsChecksum,
+              },
+            ),
+          ],
+          if (_fits == false) ...[
+            const SizedBox(height: 12),
+            SeverityBanner(
+              key: const ValueKey('sec-verify-wrong'),
+              severity: Severity.error,
+              text: l.secVerifyWrong,
+              actions: [
+                TextButton(
+                  key: const ValueKey('sec-verify-new'),
+                  onPressed: () =>
+                      context.go('/more/settings/new-recovery-key'),
+                  child: Text(l.secVerifyNewKey),
+                ),
+              ],
+            ),
+          ],
+          if (_unavailable) ...[
+            const SizedBox(height: 12),
+            SeverityBanner(
+              key: const ValueKey('sec-verify-unavailable'),
+              severity: Severity.error,
+              text: l.secGateUnavailable,
+            ),
+          ],
+          const SizedBox(height: 16),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: FilledButton(
+              key: const ValueKey('sec-verify-check'),
+              onPressed: _busy ? null : () => _check(keys),
+              child: Text(_busy ? l.lkChecking : l.secVerifyCheck),
+            ),
+          ),
+        ];
+      },
+    );
+  }
+}
+
+/// «Защитить» (requirements 4.1; CRYPTO-4.1-f, CRYPTO-4.4-b): the storage
+/// gets its first password — a new `keys.bin` without `pw_unset`, like a
+/// password change, with no current password to ask. The app lock, if on,
+/// is asked first (question 12). Then, on a phone, «Сохранять фото с
+/// телефона?» once. No mockup (docs/design/DEVIATIONS.md).
+class ProtectScreen extends ConsumerStatefulWidget {
+  const ProtectScreen({super.key});
+
+  @override
+  ConsumerState<ProtectScreen> createState() => _ProtectScreenState();
+}
+
+class _ProtectScreenState extends ConsumerState<ProtectScreen> {
+  String? _password;
+  bool _busy = false;
+  KeyChangeOutcome? _outcome;
+  int _form = 0;
+
+  /// The app lock was entered on this screen.
+  bool _lockPassed = false;
+  final _lockField = TextEditingController();
+  String? _lockError;
+
+  /// The password is set: the photo question (phone) or the end.
+  bool _done = false;
+
+  @override
+  void dispose() {
+    _lockField.clear();
+    _lockField.dispose();
+    super.dispose();
+  }
+
+  Future<void> _checkLock(AppLock lock) async {
+    final l = MnemosL10n.of(context);
+    final text = _lockField.text;
+    if (text.isEmpty || _busy) return;
+    _lockField.clear();
+    setState(() => _busy = true);
+    final bytes = _bytes(text);
+    final r = await lock.unlock(bytes);
+    bytes.fillRange(0, bytes.length, 0);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      switch (r) {
+        case Unlocked():
+          _lockPassed = true;
+          _lockError = null;
+        case WrongSecret():
+          _lockError = l.secGateWrong;
+        case WaitBeforeTry(:final remaining):
+          _lockError = l.lkWait(pauseText(l, remaining));
+        case DataWiped():
+          _lockError = l.lkWiped;
+      }
+    });
+  }
+
+  Future<void> _go(KeyChanges keys) async {
+    final p = _password;
+    if (p == null) return;
+    setState(() {
+      _busy = true;
+      _outcome = null;
+    });
+    final bytes = _bytes(p);
+    final (o, r) = await runKeyChange(keys, () => keys.changePassword(bytes));
+    bytes.fillRange(0, bytes.length, 0);
+    if (!mounted) return;
+    final outcome = r == null ? o : outcomeOf(r);
+    setState(() {
+      _busy = false;
+      _outcome = outcome;
+      if (outcome == KeyChangeOutcome.done ||
+          outcome == KeyChangeOutcome.offline) {
+        _password = null;
+        _form++;
+        _done = outcome == KeyChangeOutcome.done;
+      }
+    });
+  }
+
+  Future<void> _photos(String answer) async {
+    await ref.read(settingsStoreProvider).set('first_run_backup', answer);
+    if (mounted) context.pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final phone = !ref.watch(platformProvider).isDesktop;
+    final lock = ref.watch(appLockProvider).value;
+    return _Page(
+      title: l.protectTitle,
+      gated: false,
+      builder: (context, keys) {
+        if (_done) {
+          return [
+            Text(l.protectDone, key: const ValueKey('protect-done')),
+            const SizedBox(height: 24),
+            if (phone) ...[
+              Text(
+                l.photosQuestionTitle,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 8),
+              Text(l.photosQuestionText),
+              const SizedBox(height: 16),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                children: [
+                  TextButton(
+                    key: const ValueKey('photos-later'),
+                    onPressed: () => _photos('later'),
+                    child: Text(l.frLater),
+                  ),
+                  FilledButton(
+                    key: const ValueKey('photos-enable'),
+                    onPressed: () => _photos('yes'),
+                    child: Text(l.photosEnable),
+                  ),
+                ],
+              ),
+            ] else
+              Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: FilledButton(
+                  key: const ValueKey('protect-close'),
+                  onPressed: () => context.pop(),
+                  child: Text(l.secVerifyDone),
+                ),
+              ),
+          ];
+        }
+        if (keys.passwordUnset == false && _outcome == null) {
+          // Set meanwhile (another device): nothing to protect here.
+          return [Text(l.protectDone)];
+        }
+        final banner = outcomeBanner(l, _outcome);
+        final needsLock = (lock?.enabled ?? false) && !_lockPassed;
+        return [
+          Text(l.protectText),
+          const SizedBox(height: 16),
+          if (needsLock) ...[
+            Text(l.protectLockFirst),
+            const SizedBox(height: 8),
+            TextField(
+              key: const ValueKey('protect-lock'),
+              controller: _lockField,
+              obscureText: true,
+              enabled: !_busy,
+              enableSuggestions: false,
+              autocorrect: false,
+              keyboardType: lock?.kind == LockKind.pin
+                  ? TextInputType.number
+                  : null,
+              decoration: InputDecoration(
+                labelText: lock?.kind == LockKind.pin ? l.lkPin : l.lkPassword,
+                errorText: _lockError,
+                errorMaxLines: 3,
+              ),
+              onSubmitted: (_) => _checkLock(lock!),
+            ),
+            const SizedBox(height: 16),
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: FilledButton(
+                key: const ValueKey('protect-lock-check'),
+                onPressed: _busy ? null : () => _checkLock(lock!),
+                child: Text(l.secGateCheck),
+              ),
+            ),
+          ] else ...[
+            PasswordPair(
+              key: ValueKey('protect-form-$_form'),
+              onChanged: (p) => setState(() => _password = p),
+            ),
+            if (banner != null && !_shownByPage(keys, _outcome)) ...[
+              const SizedBox(height: 8),
+              banner,
+            ],
+            const SizedBox(height: 16),
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: FilledButton(
+                key: const ValueKey('protect-go'),
+                onPressed:
+                    _busy ||
+                        _password == null ||
+                        keys.accountStatus != AccountStatus.ok
+                    ? null
+                    : () => _go(keys),
+                // The name stays for a screen reader while the progress
+                // is shown in place of the text (review of PR 64).
+                child: _busy
+                    ? Semantics(
+                        label: l.protectAction,
+                        child: const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      )
+                    : Text(l.protectAction),
+              ),
+            ),
+          ],
+        ];
+      },
+    );
+  }
+}
+
+/// «Сначала защитите хранилище · Защитить» in place of a feature that needs
+/// a storage password (requirements 4.1: the app and profile lock, the
+/// wipe, strict mode, a new main key); the feature itself once there is
+/// one.
+class ProtectFirst extends ConsumerWidget {
+  const ProtectFirst({super.key, required this.title, required this.child});
+  final String title;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (!ref.watch(storageUnprotectedProvider)) return child;
+    final l = MnemosL10n.of(context);
+    return Scaffold(
+      appBar: AppBar(title: Text(title)),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          SeverityBanner(
+            key: const ValueKey('protect-first'),
+            severity: Severity.error,
+            text: l.protectFirstText,
+            actions: [
+              FilledButton(
+                key: const ValueKey('protect-first-go'),
+                // Pushed: «Защитить» ends with a pop back here, where the
+                // feature now opens (requirements 4.1: «после пароля
+                // действие продолжается»).
+                onPressed: () => context.push('/more/settings/protect'),
+                child: Text(l.protectAction),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}

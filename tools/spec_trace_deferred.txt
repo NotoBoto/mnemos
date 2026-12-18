@@ -1,0 +1,95 @@
+# Rule IDs whose tests belong to a later stage (tools/spec_trace.dart).
+# Format: <ID> <stage> — <why>. Every line must be removed when its stage
+# adds the test. The reviewer of each stage checks this list. An ID that
+# already has a test here is shown as "partial": the rest comes later.
+CRYPTO-10-a stage 13 — app lock, strict mode and profile lock done (app/test/lock, app/test/strict_mode_test.dart); Linux without Secret Service remains
+CRYPTO-11-a stage 6a — same FK only for files shared unchanged (sharing flows)
+# SHARING_SPEC.md: IDs given 16.12.2026 before the v1 format freeze. Format rules
+# (SHARE-4-a, SHARE-4-b, SHARE-5.1-a) and the shared vectors (SHARE-9.2-b) are tested;
+# the rest is behaviour of stages 6 and 10 (plan/STAGE_06.md, plan/STAGE_10.md: expiry,
+# passwords, "who opened", "Available to me", "Save to my Mnemos" are stage 10) and has
+# no code yet. SHARE-9.2-b: the web reads every core vector file except names.json
+# (apply rules, not format).
+SHARE-2-a stage 6a — one share channel per profile, created on the first share
+SHARE-2-b stage 6a — only copies go to the share channel, never the storage
+SHARE-2-c stage 6a — private channel, entry by invite link
+SHARE-2-d stage 6a — channel settings (signatures, reactions, comments, members visible to admins)
+SHARE-2-e stage 6a — channel description
+SHARE-2.1-a stage 6a — one invite per share, named share_id in base64url
+SHARE-2.1-b stage 10 — share expiry set as the invite expiration_date
+SHARE-2.2-a stage 6a/10 — recreating the share channel revokes every link (in no stage plan yet, SHARING_SPEC.md 13)
+SHARE-3-a stage 6a — parts copied with send_copy, no upload
+SHARE-3-b stage 6a — copies go without the storage caption
+SHARE-3-c stage 6c — geodata removal makes a new object
+SHARE-3-d stage 6a — the link always points to the manifest
+SHARE-4-c stage 6a — a random MfK per share (the writer of shares)
+SHARE-4-d stage 6a — thumbs moved to type-3 packs above 500 files
+SHARE-4-e stage 6a/6c — no coordinates in the manifest (reader side: SHARE-4-a), taken_at dropped with the setting
+SHARE-5.1-b stage 6b — the fragment never reaches a server, redirect keeps it
+SHARE-5.1-c stage 6a/6b — .well-known files at the root of <name>.github.io
+SHARE-5.1-d stage 6a — old link hosts stay recognised by the app
+SHARE-5.1-e stage 6a — opening links: App Links, Universal Links, mnemos://
+SHARE-5.2-a stage 10 — password links written with Argon2id 64 MiB / 3
+SHARE-5.2-b stage 10 — strength indicator for link passwords
+SHARE-5.3-a stage 6a — any link as a QR code
+SHARE-6-a stage 6a — create: copies, manifest, share.create, clipboard, share sheet
+SHARE-6-b stage 10 — edit expiry, note, allow_save in the same message
+SHARE-6-c stage 6a — revoke: invite, manifest and copies, members of this invite only, share.revoke
+SHARE-6-d stage 10 — change password: new MfK, new message, new invite
+SHARE-6-e stage 6a — copies stay while the link lives; warning on delete
+SHARE-6-f stage 6a — share copies are not storage GC references
+SHARE-6-g stage 6a — shares table gives every owner device the link list
+SHARE-6-h stage 6a — "Shared" section: where it is and what the list shows
+SHARE-6.1-a stage 6a — live by default for folders and albums
+SHARE-6.1-b stage 6a — live update: copies, same manifest message, batched
+SHARE-6.1-c stage 6a — share.update revision claim
+SHARE-6.1-d stage 6a — takeover after 10 minutes
+SHARE-6.1-e stage 6a — idempotent copying, leftover copies removed
+SHARE-6.1-f stage 6a — subfolders in, hidden folder never
+SHARE-6.1-g stage 6a — "shared by link" badge
+SHARE-6.1-h stage 6a — warning on manual add to a live folder
+SHARE-6.1-i stage 6a — backups do not write into a shared live folder
+SHARE-6.1-j stage 6a — snapshot shares are fixed at creation
+SHARE-6.1-k stage 6a — recipient sees "folder updates" and the date
+SHARE-7-a stage 10 — expiry in the manifest and shares.expires_at
+SHARE-7-b stage 10 — any owner device revokes after expiry
+SHARE-7-c stage 10 — recipient app and web refuse an expired share
+SHARE-7-d stage 10 — owner hint about deletion after expiry
+SHARE-7-e stage 10 — expiry choices and defaults
+SHARE-7-f stage 10 — who joined by the link (getChatInviteLinkMembers), approximate opens
+SHARE-8-a stage 6c — geodata removal setting, on by default
+SHARE-8-b stage 6c — photos: GPS tags removed, new FK
+SHARE-8-c stage 6c — videos: container geotags removed, progress
+SHARE-8-d stage 6c — other files copied as is
+SHARE-8-e stage 6c — cleaned copies only in the share channel
+SHARE-9.1-a stage 6a — recipient screen
+SHARE-9.1-b stage 6a/10 — recipient actions
+SHARE-9.1-c stage 10 — "Save to my Mnemos": copies, own caption and journal record
+SHARE-9.1-d stage 10 — downloaded parts checked against manifest hashes
+SHARE-9.1-e stage 10 — refuse an object_id already in the storage
+SHARE-9.1-f stage 10 — saved with cid = null, object.set_cid later
+SHARE-9.1-g stage 10 — hint that the sender knows the FK
+SHARE-9.1-h stage 10 — "Available to me" list
+SHARE-9.1-i stage 6a — a profile is needed; profile choice
+SHARE-9.1-j stage 10 — saved files stay after the link is revoked
+SHARE-9.1.1-a stage 6a — auto-join and the quiet channel actions
+SHARE-9.1.1-b stage 6a — received-links settings apply to every share channel
+SHARE-9.1.1-c stage 6a — consent dialog before the first join
+SHARE-9.1.1-d stage 6a — folder limit: stays archived, hint
+SHARE-9.1.1-e stage 10 — leave the sender's channel from "Available to me"
+SHARE-9.2-a stage 6b — TypeScript page with tdweb and libsodium.js, no Flutter Web
+SHARE-9.2-c stage 6b — tdweb built in CI from a pinned TDLib commit
+SHARE-9.2-d stage 6b — browser session not kept by default
+SHARE-9.2-e stage 6b — web joins and quiets the channel with the same consent
+SHARE-9.2-f stage 6b — streaming decryption, deleteFile after parts
+SHARE-9.2-g stage 6b — video with seeking in the browser
+SHARE-9.2-h stage 6b — build from Actions, version and commit in the footer, hashes in the release
+SHARE-9.2-i stage 6b — own domain only; CI test for foreign requests
+SHARE-9.2-j stage 6b — strict CSP in <meta> and SRI
+SHARE-9.2-k stage 6b — GitHub: 2FA, protected main, pages environment, pinned actions
+SHARE-9.2-l stage 6b — login page explains the risks
+SHARE-9.2-m stage 6b — "What is Mnemos" page
+SYNC-14-a stage 7a — whole-storage deletion: storage.delete and the read-only state (MNEMOS_REQUIREMENTS.md 3.6)
+SYNC-14-b stage 7a — storage.undelete before the deadline
+SYNC-14-c stage 7a — execution after 7 days by Telegram time, or now
+SYNC-14-d stage 7a — other devices wipe only after they applied storage.delete

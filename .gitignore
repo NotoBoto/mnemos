@@ -1,5 +1,15 @@
 # ── Secrets: never commit ─────────────────────────────────────────────
+# They live in %MNEMOS_SECRETS% outside the repository; these names catch a copy that
+# landed in a worktree by mistake (review of stage 0, M4).
 secrets/
+**/telegram.json
+**/test_accounts.json
+**/lab-defines.json
+keys.bin
+*.mnm
+# The compatibility corpus keeps real objects on purpose (INVARIANTS.md #19).
+!/test-corpus/**/keys.bin
+!/test-corpus/**/*.mnm
 *.jks
 *.keystore
 *.p12

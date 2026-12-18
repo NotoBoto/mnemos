@@ -10,7 +10,9 @@ workspace:
   - packages/mnemos_tdlib
   - packages/mnemos_ui
   - app
+
   - tools/lab_app
+  - tools/mnemos_cli
 
 dev_dependencies:
   lints: ^6.1.0
