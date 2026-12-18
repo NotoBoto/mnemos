@@ -3,6 +3,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 
@@ -66,7 +67,7 @@ final firstRunProvider = FutureProvider.autoDispose<FirstRun>((ref) async {
   await finishInterrupted(support, await profiles.latest(), keys, crypto, (
     r,
   ) async {
-    await profiles.put(r);
+    await listInterrupted(ref, r);
     made.add(r.id);
   });
   if (made.isNotEmpty && (await profiles.latest()).defaultId == null) {
@@ -120,37 +121,53 @@ Future<void> openNewProfile(
   if (newStorage) ref.read(newStorageIdsProvider).add(record.id);
   // A storage without a password: the wipe after wrong tries goes off
   // while it has none (requirements 8.5, 4.1).
-  if (storage.passwordUnset) {
-    final lock = await ref.read(appLockProvider.future);
-    if (lock.wipeArmed) await lock.disarmWipe();
-    await ref.read(settingsStoreProvider).set('wipe_after_failures', false);
-  }
+  if (storage.passwordUnset) await disarmWipe(ref);
   final profiles = ref.read(profilesProvider.notifier);
+  // Known while it is closed too (the wipe, the banners).
+  final known = record.copyWith(passwordUnset: storage.passwordUnset);
   if (!makeCurrent) {
     // Opened on a switch, maybe after a restart: the keys it logged in
     // with go into its record until then (CRYPTO-4.3-f; review of 4d-2).
-    await profiles.put(
-      ProfileRecord(
-        id: record.id,
-        name: record.name,
-        chatId: record.chatId,
-        storageId: record.storageId,
-        deviceId: record.deviceId,
-        userId: record.userId,
-        testDc: record.testDc,
-        strict: record.strict,
-        loginKeys: login,
-      ),
-    );
+    await profiles.put(known.copyWith(loginKeys: login));
     return;
   }
   ref.read(pendingLoginKeysProvider)[record.id] = login;
-  await profiles.put(record);
+  await profiles.put(known);
   // One added later becomes the current one too (the first one already
   // is); further storages of the same run are only listed (4d-2).
   if (!makeCurrent) return;
   final list = await ref.read(profilesProvider.future);
   if (list.defaultId != record.id) await profiles.setDefault(record.id);
+}
+
+/// Turns off the wipe after wrong tries: a storage without a password was
+/// added (requirements 8.5: it stays off until «Защитить»).
+Future<void> disarmWipe(Ref ref) async {
+  final lock = await ref.read(appLockProvider.future);
+  if (lock.wipeArmed) await lock.disarmWipe();
+  final store = ref.read(settingsStoreProvider);
+  if (store.value('wipe_after_failures') == true) {
+    await store.set('wipe_after_failures', false);
+  }
+}
+
+/// A profile finished by [finishInterrupted]: listed with its password
+/// state, and the wipe goes off if it has none (requirements 8.5).
+Future<void> listInterrupted(Ref ref, ProfileRecord r) async {
+  final unset = r.loginKeys?.passwordUnset;
+  if (unset != false) {
+    try {
+      await disarmWipe(ref);
+    } on Object catch (e) {
+      // The lock or the settings did not load: the wipe cannot fire then,
+      // and it never fires while this profile has no password
+      // (lock_providers.dart, `wipeOn`). Not a reason to lose the profile.
+      debugPrint('wipe not turned off: ${e.runtimeType}');
+    }
+  }
+  await ref
+      .read(profilesProvider.notifier)
+      .put(unset == null ? r : r.copyWith(passwordUnset: unset));
 }
 
 /// [finishInterrupted] runs once per process.
@@ -184,7 +201,7 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
       keys,
       crypto,
       (r) async {
-        await profiles.put(r);
+        await listInterrupted(ref, r);
         made.add(r.id);
       },
     );
@@ -275,8 +292,13 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
     pending.remove(record.id);
     fresh.remove(record.id);
     // Opened once: the accepted keys are the profile's own now.
+    // On the record as it is now: its password state may have been kept
+    // meanwhile (ProfileSessions.onFlagsChanged).
     if (record.loginKeys != null) {
-      await profiles.put(record.copyWith(dropLoginKeys: true));
+      await profiles.updateRecord(
+        record.id,
+        (r) => r.copyWith(dropLoginKeys: true),
+      );
     }
     return record.id;
   });

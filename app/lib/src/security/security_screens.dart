@@ -1356,7 +1356,10 @@ class ProtectFirst extends ConsumerWidget {
             actions: [
               FilledButton(
                 key: const ValueKey('protect-first-go'),
-                onPressed: () => context.go('/more/settings/protect'),
+                // Pushed: «Защитить» ends with a pop back here, where the
+                // feature now opens (requirements 4.1: «после пароля
+                // действие продолжается»).
+                onPressed: () => context.push('/more/settings/protect'),
                 child: Text(l.protectAction),
               ),
             ],

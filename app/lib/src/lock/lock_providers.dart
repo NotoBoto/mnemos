@@ -11,6 +11,7 @@ import 'package:mnemos_ui/mnemos_ui.dart' show UiPlatform;
 import '../core/core_providers.dart';
 import '../first_run/first_run_providers.dart';
 import '../providers.dart';
+import '../security/recovery_key_state.dart' show readStoragePasswords;
 import 'app_lock.dart';
 import 'biometric.dart';
 import 'local_data_wiper.dart';
@@ -41,7 +42,11 @@ final appLockProvider = FutureProvider<AppLock>((ref) async {
     vault: ref.watch(keyVaultProvider),
     hasher: await ref.watch(lockHasherProvider.future),
     random: crypto.randomBytes,
-    wipeOn: () => store.value('wipe_after_failures') == true,
+    // Never while a storage of the device has no password, or that is not
+    // known: the wipe would destroy its only key (requirements 8.5).
+    wipeOn: () =>
+        store.value('wipe_after_failures') == true &&
+        readStoragePasswords(ref).wipeAllowed,
     wipe: () => ref.read(localDataWiperProvider.future).then((w) async {
       await w.wipe();
       ref.invalidate(profilesProvider);

@@ -66,6 +66,15 @@ class Profiles extends AsyncNotifier<ProfileList> {
   /// without anything pointing at them unnoticed.
   Future<void> remove(String id) => _change((l) => l.remove(id));
 
+  /// Changes the record of [id] as it is then (nothing if it is gone).
+  Future<void> updateRecord(
+    String id,
+    ProfileRecord Function(ProfileRecord) f,
+  ) => _change((l) {
+    final r = l.byId(id);
+    return r == null ? l : l.put(f(r));
+  });
+
   Future<void> setDefault(String id) => _change((l) => l.withDefault(id));
 
   /// The list as it is now (also after the provider that asked was
@@ -76,6 +85,18 @@ class Profiles extends AsyncNotifier<ProfileList> {
 final profilesProvider = AsyncNotifierProvider<Profiles, ProfileList>(
   Profiles.new,
 );
+
+/// Keeps whether the storage of [id] has a password in its record; written
+/// only on a change.
+Future<void> rememberPasswordState(
+  Profiles profiles,
+  String id, {
+  required bool unset,
+}) async {
+  final r = (await profiles.latest()).byId(id);
+  if (r == null || r.passwordUnset == unset) return;
+  await profiles.updateRecord(id, (r) => r.copyWith(passwordUnset: unset));
+}
 
 /// Open profiles, connected to the settings and the account banner.
 final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
@@ -93,6 +114,14 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
       await ref.read(profileKeysProvider.future),
       ref.read(profilesFileProvider),
       o,
+    ),
+    // CRYPTO-4.3-g: a password set (here or on another device) is kept in
+    // the record, so the wipe and the banners know it while the profile
+    // is closed (requirements 8.5, 4.1).
+    onFlagsChanged: (o) => rememberPasswordState(
+      ref.read(profilesProvider.notifier),
+      o.record.id,
+      unset: o.profile.passwordUnset,
     ),
   );
   ref.onDispose(s.dispose);

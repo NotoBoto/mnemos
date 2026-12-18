@@ -25,7 +25,27 @@ final class ProfileRecord {
     this.testDc = false,
     this.strict = false,
     this.loginKeys,
+    this.passwordUnset,
+    this.recoveryLaterAt,
   });
+
+  /// The storage has no password (CRYPTO-4.1-f), as last known on this
+  /// device: written when the profile is made, opened, and when the flags
+  /// of its accepted `keys.bin` change (CRYPTO-4.3-g). Null: not known
+  /// (then [loginKeys] tells, if any). Lets the wipe after wrong tries and
+  /// the banners see profiles that are not open (requirements 8.5, 4.1).
+  final bool? passwordUnset;
+
+  /// When «Позже» hid the yellow banner on this device (seconds since the
+  /// epoch); it comes back after the reminder period (requirements 4.1).
+  final int? recoveryLaterAt;
+
+  /// Whether the storage has no password: true, false, or null when not
+  /// known. A strict profile always has one (requirements 8.5).
+  bool? get storagePasswordUnset {
+    if (strict) return false;
+    return passwordUnset ?? loginKeys?.passwordUnset;
+  }
 
   /// The `keys.bin` the wizard opened the storage with, until the profile
   /// is opened the first time (CRYPTO-4.3-f): a storage connected along
@@ -61,6 +81,9 @@ final class ProfileRecord {
     bool? strict,
     Uint8List? deviceId,
     bool dropLoginKeys = false,
+    AcceptedKeys? loginKeys,
+    bool? passwordUnset,
+    int? recoveryLaterAt,
   }) => ProfileRecord(
     id: id,
     name: name ?? this.name,
@@ -70,7 +93,9 @@ final class ProfileRecord {
     userId: userId,
     testDc: testDc,
     strict: strict ?? this.strict,
-    loginKeys: dropLoginKeys ? null : loginKeys,
+    loginKeys: dropLoginKeys ? null : (loginKeys ?? this.loginKeys),
+    passwordUnset: passwordUnset ?? this.passwordUnset,
+    recoveryLaterAt: recoveryLaterAt ?? this.recoveryLaterAt,
   );
 
   Map<String, Object?> toJson() => {
@@ -88,6 +113,8 @@ final class ProfileRecord {
         'version': k.keyVersion,
         if (k.flags != 0) 'flags': k.flags,
       },
+    'password_unset': ?passwordUnset,
+    'recovery_later_at': ?recoveryLaterAt,
   };
 
   static ProfileRecord? fromJson(Object? j) {
@@ -112,6 +139,14 @@ final class ProfileRecord {
                 _ => 0,
               },
             ),
+          _ => null,
+        },
+        passwordUnset: switch (j['password_unset']) {
+          final bool b => b,
+          _ => null,
+        },
+        recoveryLaterAt: switch (j['recovery_later_at']) {
+          final int t => t,
           _ => null,
         },
       );

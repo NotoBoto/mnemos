@@ -5063,6 +5063,12 @@ abstract class MnemosL10n {
   /// **'Сначала защитите хранилище: задайте пароль. Без него это недоступно — ключ к файлам только на этом устройстве.'**
   String get protectFirstText;
 
+  /// No description provided for @wpProtectFirstNamed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сначала защитите «{name}»: пока у хранилища нет пароля, стирание после неверных попыток выключено — иначе оно уничтожило бы единственный ключ к его файлам.'**
+  String wpProtectFirstNamed(String name);
+
   /// No description provided for @pwMoreChars.
   ///
   /// In ru, this message translates to:

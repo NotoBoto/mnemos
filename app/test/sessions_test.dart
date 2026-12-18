@@ -14,6 +14,7 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mnemos/src/account/account_state.dart';
+import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/key_vault.dart';
 import 'package:mnemos/src/core/profile_keys.dart';
 import 'package:mnemos/src/core/profiles.dart';
@@ -434,6 +435,86 @@ void main() {
       expect((await f.read()).profiles.single.id, 'p-1');
       expect(File('$path.tmp').existsSync(), isFalse);
     });
+  });
+
+  test('CRYPTO-4.3-g, requirements 8.5: the password state of a storage is '
+      'kept in its record — when it opens, and when «Защитить» sets the '
+      'password — so the wipe sees it while the profile is closed', () async {
+    final s = await createStorage(
+      crypto: crypto,
+      channel: channel,
+      prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+    );
+    s.recoveryKey?.dispose();
+    expect(s.passwordUnset, isTrue);
+    final db = sqlite3.openInMemory();
+    dbs.add(db);
+    final record = ProfileRecord(
+      id: 'p-0000000c',
+      name: 'Работа',
+      chatId: channel.chatId,
+      storageId: s.storageId,
+      deviceId: crypto.randomBytes(16),
+    );
+    final file = MemoryProfilesFile(ProfileList([record]));
+    final c = ProviderContainer(
+      overrides: [profilesFileProvider.overrideWithValue(file)],
+    );
+    addTearDown(c.dispose);
+    final own = ProfileSessions(
+      host: host,
+      settings: store,
+      onAccountState: account.add,
+      onFlagsChanged: (o) => rememberPasswordState(
+        c.read(profilesProvider.notifier),
+        o.record.id,
+        unset: o.profile.passwordUnset,
+      ),
+    );
+    addTearDown(own.dispose);
+    expect(record.storagePasswordUnset, isNull, reason: 'not known yet');
+    final p = await own.openProfile(
+      record,
+      ProfileConfig(
+        id: record.id,
+        db: db,
+        sqlite: sqlite3,
+        backend: channel,
+        keys: s.keys,
+        storageId: s.storageId,
+        deviceId: record.deviceId,
+        deviceName: 'test',
+        sources: (_) => null,
+        sinks: (k, {required resumeAt}) async => MemorySink(),
+        batchDelay: Duration.zero,
+        loginKeys: AcceptedKeys(
+          hash: s.keysHash,
+          keyVersion: s.keys.currentVersion,
+          flags: s.flags,
+        ),
+      ),
+      isDefault: false,
+    );
+    await p.flush();
+    await settle();
+    expect(file.list.byId(record.id)!.passwordUnset, isTrue);
+    expect(
+      await p.changePassword(
+        pw('a brand new long password'),
+        keysService: fastKeys(),
+      ),
+      KeysUpdateResult.done,
+    );
+    await p.flush();
+    await settle();
+    expect(p.passwordUnset, isFalse);
+    expect(file.list.byId(record.id)!.passwordUnset, isFalse);
+    // Kept across a restart: profiles.json carries it.
+    final back = ProfileList.fromJson(
+      jsonDecode(jsonEncode(file.list.toJson())),
+    );
+    expect(back.byId(record.id)!.storagePasswordUnset, isFalse);
+    await own.closeProfile(record.id);
   });
 
   group('CRYPTO-10-a: a changed key ring is stored', () {

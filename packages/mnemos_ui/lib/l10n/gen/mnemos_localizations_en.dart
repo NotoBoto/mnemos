@@ -2839,6 +2839,11 @@ class MnemosL10nEn extends MnemosL10n {
       'Protect the storage first: set a password. Without it this is not available — the key to the files is only on this device.';
 
   @override
+  String wpProtectFirstNamed(String name) {
+    return 'Protect «$name» first: while its storage has no password, the wipe after wrong tries is off — it would destroy the only key to its files.';
+  }
+
+  @override
   String pwMoreChars(int count) {
     return '$count more characters';
   }

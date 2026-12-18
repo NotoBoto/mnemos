@@ -190,6 +190,10 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
                                 : SettingsCategoryScreen(
                                     store: store,
                                     category: cat,
+                                    header: [
+                                      if (cat == SettingCategory.security)
+                                        const WipeBlockedNotice(),
+                                    ],
                                     onEditor: (ctx, d) =>
                                         openSettingEditor(ctx, d, store),
                                   ),

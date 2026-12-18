@@ -13,7 +13,8 @@ import '../providers.dart';
 import 'app_lock.dart';
 import 'biometric.dart';
 import 'lock_providers.dart';
-import '../security/recovery_key_state.dart' show storageUnprotectedProvider;
+import '../security/recovery_key_state.dart'
+    show StoragePasswords, storagePasswordsProvider;
 import 'strict_mode_ui.dart';
 
 class AppLockScreen extends ConsumerWidget {
@@ -356,6 +357,31 @@ class _NewSecretDialogState extends State<NewSecretDialog> {
   }
 }
 
+/// Why the wipe is off: «Сначала защитите «Имя»» (requirements 8.5).
+String wipeRefusal(MnemosL10n l, StoragePasswords p) =>
+    p.unset.isEmpty ? l.protectFirstText : l.wpProtectFirstNamed(p.names);
+
+/// Over the «Безопасность» settings while a storage has no password: the
+/// wipe after wrong tries is off until «Защитить» (requirements 8.5; also
+/// after a profile without one turned it off).
+class WipeBlockedNotice extends ConsumerWidget {
+  const WipeBlockedNotice({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = ref.watch(storagePasswordsProvider);
+    if (p.unset.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: SeverityBanner(
+        key: const ValueKey('wipe-blocked'),
+        severity: Severity.risk,
+        text: wipeRefusal(MnemosL10n.of(context), p),
+      ),
+    );
+  }
+}
+
 /// «Стирать данные после N неверных попыток»: off at once; on only with
 /// a warning and the lock's secret (dispatcher's conditions 16.12.2026).
 Future<void> editWipeSetting(BuildContext context) async {
@@ -369,12 +395,14 @@ Future<void> editWipeSetting(BuildContext context) async {
     return;
   }
   if (!context.mounted) return;
-  // The wipe stays off while the storage has no password (requirements
-  // 8.5, 4.1): after it, nothing would open the files.
-  if (container.read(storageUnprotectedProvider)) {
+  // The wipe stays off while any storage of the device has no password,
+  // or that is not known (requirements 8.5, 4.1): after it, nothing would
+  // open its files.
+  final passwords = container.read(storagePasswordsProvider);
+  if (!passwords.wipeAllowed) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(l.protectFirstText)));
+      ..showSnackBar(SnackBar(content: Text(wipeRefusal(l, passwords))));
     return;
   }
   if (!lock.enabled) {

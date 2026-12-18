@@ -18,6 +18,8 @@ import 'package:mnemos/src/lock/app_lock.dart' hide minPasswordLength;
 import 'package:mnemos/src/lock/lock_providers.dart';
 import 'package:mnemos/src/lock/secret_screen.dart';
 import 'package:mnemos/src/security/key_changes.dart';
+import 'package:mnemos/src/lock/app_lock_screen.dart' show AppLockScreen;
+import 'package:mnemos/src/security/recovery_key_state.dart' show clockProvider;
 import 'package:mnemos/src/security/security_screens.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
@@ -238,6 +240,9 @@ void main() {
     bool pass = true,
     UiPlatform platform = UiPlatform.android,
     MemoryKeyVault? vault,
+    MemoryProfilesFile? profiles,
+    SettingsStore? settings,
+    DateTime Function()? clock,
   }) async {
     clip = _Clip();
     l = await MnemosL10n.delegate.load(const Locale('ru'));
@@ -246,8 +251,12 @@ void main() {
       size: size,
       platform: platform,
       vault: vault,
-      profiles: MemoryProfilesFile(ProfileList([record], defaultId: record.id)),
+      store: settings,
+      profiles:
+          profiles ??
+          MemoryProfilesFile(ProfileList([record], defaultId: record.id)),
       overrides: [
+        if (clock != null) clockProvider.overrideWithValue(clock),
         lockHasherProvider.overrideWith((ref) async => FakeHasher()),
         cryptoProvider.overrideWith((ref) async => crypto),
         keyChangesProvider.overrideWith((ref) {
@@ -289,8 +298,8 @@ void main() {
     await tap(tester, 'rk-later');
     expect(find.byKey(const ValueKey('rk-unseen')), findsNothing);
     expect(keys.recoveryKeyUnseen, isTrue, reason: 'only hidden');
-    // Hidden until the app starts again: the screen of the new key still
-    // says the key was never shown.
+    // Hidden on this device only: the screen of the new key still says the
+    // key was never shown.
     go(tester, '/more/settings/new-recovery-key');
     await settle(tester);
     // The storage password first, as before any key change (8.5).
@@ -304,6 +313,48 @@ void main() {
     expect(keys.recoveryKeyUnseen, isFalse);
     await tap(tester, 'sec-key-done');
     await home(tester);
+    expect(find.byKey(const ValueKey('rk-unseen')), findsNothing);
+  });
+
+  testWidgets('requirements 4.1: «Позже» hides the yellow banner on this '
+      'device across restarts; it comes back after the reminder period '
+      '(recovery_key_reminder_months), never with the reminder off', (
+    tester,
+  ) async {
+    final keys = FakeKeys()..recoveryKeyUnseen = true;
+    final file = MemoryProfilesFile(
+      ProfileList([record], defaultId: record.id),
+    );
+    var now = DateTime(2027, 1, 10);
+    await open(tester, keys, '/photos', profiles: file, clock: () => now);
+    await tap(tester, 'rk-later');
+    expect(find.byKey(const ValueKey('rk-unseen')), findsNothing);
+    expect(
+      file.list.byId(record.id)!.recoveryLaterAt,
+      now.millisecondsSinceEpoch ~/ 1000,
+    );
+    // A restart: still hidden (the default period is 6 months).
+    now = DateTime(2027, 6, 1);
+    await tester.pumpWidget(const SizedBox()); // the app restarts
+    await open(tester, keys, '/photos', profiles: file, clock: () => now);
+    expect(find.byKey(const ValueKey('rk-unseen')), findsNothing);
+    // Past the period: the reminder brings it back.
+    now = DateTime(2027, 7, 15);
+    await tester.pumpWidget(const SizedBox()); // the app restarts
+    await open(tester, keys, '/photos', profiles: file, clock: () => now);
+    expect(find.byKey(const ValueKey('rk-unseen')), findsOneWidget);
+    // The reminder turned off: «Позже» is for good.
+    await tester.pumpWidget(const SizedBox()); // the app restarts
+    final off = await newStore(platform: UiPlatform.android);
+    await off.set('recovery_key_reminder_months', 0);
+    await open(
+      tester,
+      keys,
+      '/photos',
+      profiles: file,
+      settings: off,
+      clock: () => now,
+    );
     expect(find.byKey(const ValueKey('rk-unseen')), findsNothing);
   });
 
@@ -535,6 +586,39 @@ void main() {
       expect(find.byKey(const ValueKey('sec-current')), findsOneWidget);
     });
 
+    testWidgets('ПР-7: after «Защитить» the action goes on — back on '
+        '«Замок приложения» (PC) and on «Сменить главный ключ» (phone), now '
+        'open', (tester) async {
+      final keys = FakeKeys()..passwordUnset = true;
+      await open(
+        tester,
+        keys,
+        '/more/settings/app-lock',
+        size: const Size(1280, 2400),
+        platform: UiPlatform.windows,
+      );
+      await tap(tester, 'protect-first-go');
+      expect(find.byType(ProtectScreen), findsOneWidget);
+      await password(tester, 'a brand new long password');
+      await tap(tester, 'protect-go');
+      await tap(tester, 'protect-close');
+      expect(find.byType(ProtectScreen), findsNothing);
+      expect(find.byType(AppLockScreen), findsOneWidget);
+      expect(find.byKey(const ValueKey('protect-first')), findsNothing);
+      expect(find.byKey(const ValueKey('al-set-pin')), findsOneWidget);
+
+      final phoneKeys = FakeKeys()..passwordUnset = true;
+      await tester.pumpWidget(const SizedBox()); // a new app
+      await open(tester, phoneKeys, '/more/settings/rotate-key');
+      await tap(tester, 'protect-first-go');
+      await password(tester, 'a brand new long password');
+      await tap(tester, 'protect-go');
+      await tap(tester, 'photos-later');
+      expect(find.byType(ProtectScreen), findsNothing);
+      expect(find.byKey(const ValueKey('protect-first')), findsNothing);
+      expect(find.byKey(const ValueKey('sec-current')), findsOneWidget);
+    });
+
     testWidgets('«Сменить пароль» and «Новый ключ восстановления» are '
         '«Защитить» while there is no password (no gate to pass)', (
       tester,
@@ -558,9 +642,17 @@ void main() {
       final tile = find.byKey(const ValueKey('setting-wipe_after_failures'));
       await tester.ensureVisible(tile);
       await tester.pumpAndSettle();
+      // Named, in the settings and in the refusal (requirements 8.5).
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('wipe-blocked')),
+          matching: find.text(l.wpProtectFirstNamed('Mnemos')),
+        ),
+        findsOneWidget,
+      );
       await tester.tap(tile);
       await settle(tester);
-      expect(find.text(l.protectFirstText), findsOneWidget);
+      expect(find.text(l.wpProtectFirstNamed('Mnemos')), findsNWidgets(2));
       expect(find.text(l.wpTitle), findsNothing);
       expect(store.value('wipe_after_failures'), isFalse);
     });

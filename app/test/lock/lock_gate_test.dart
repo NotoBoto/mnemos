@@ -33,12 +33,15 @@ void main() {
     crypto = CryptoPrimitives(await SodiumSumoInit.init());
   });
 
+  // A storage with a password, as its record keeps it: the lock and the
+  // wipe need one (requirements 8.5, 4.1).
   final record = ProfileRecord(
     id: 'p-0000000a',
     name: 'Mnemos',
     chatId: -1,
     storageId: Uint8List(16),
     deviceId: Uint8List(16),
+    passwordUnset: false,
   );
 
   Uint8List b(String s) => Uint8List.fromList(utf8.encode(s));

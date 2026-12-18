@@ -828,6 +828,7 @@
   "protectLockFirst": "First enter the app PIN or password.",
   "protectDone": "The password is set. Now save the recovery key — in case you forget the password.",
   "protectFirstText": "Protect the storage first: set a password. Without it this is not available — the key to the files is only on this device.",
+  "wpProtectFirstNamed": "Protect «{name}» first: while its storage has no password, the wipe after wrong tries is off — it would destroy the only key to its files.",
   "pwMoreChars": "{count} more characters",
   "photosQuestionTitle": "Save photos from the phone?",
   "photosQuestionText": "Photos and videos of this phone will be saved to the storage — on Wi-Fi and while charging. Folders and network can be changed in the settings.",

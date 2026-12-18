@@ -2853,6 +2853,11 @@ class MnemosL10nRu extends MnemosL10n {
       'Сначала защитите хранилище: задайте пароль. Без него это недоступно — ключ к файлам только на этом устройстве.';
 
   @override
+  String wpProtectFirstNamed(String name) {
+    return 'Сначала защитите «$name»: пока у хранилища нет пароля, стирание после неверных попыток выключено — иначе оно уничтожило бы единственный ключ к его файлам.';
+  }
+
+  @override
   String pwMoreChars(int count) {
     return 'Ещё $count символов';
   }
