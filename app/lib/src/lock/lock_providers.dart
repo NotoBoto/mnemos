@@ -9,7 +9,6 @@ import 'package:mnemos_tdlib/mnemos_tdlib.dart';
 import 'package:mnemos_ui/mnemos_ui.dart' show UiPlatform;
 
 import '../core/core_providers.dart';
-import '../core/profiles.dart';
 import '../first_run/first_run_providers.dart';
 import '../providers.dart';
 import 'app_lock.dart';
@@ -65,7 +64,7 @@ final localDataWiperProvider = FutureProvider<LocalDataWiper>((ref) async {
       final s = await ref.read(sessionsProvider.future);
       await s.closeAll();
     },
-    logOut: (p, dir) => _logOut(ref, keys.tdlibKey, dir, p),
+    logOut: (id, dir) => _logOut(ref, keys.tdlibKey, dir, id),
   );
 });
 
@@ -75,13 +74,13 @@ Future<void> _logOut(
   Ref ref,
   Future<Uint8List> Function(String, {bool create}) tdlibKey,
   String profileDir,
-  ProfileRecord p,
+  String id,
 ) async {
   final sessions = ref.read(telegramSessionsProvider);
   if (sessions == null) return;
   final dir = '$profileDir${Platform.pathSeparator}tdlib';
   if (!Directory(dir).existsSync()) return;
-  final s = await sessions.start(dir, await tdlibKey(p.id));
+  final s = await sessions.start(dir, await tdlibKey(id));
   try {
     if (s.step is LoginStarting) {
       await s.steps
