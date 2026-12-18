@@ -355,6 +355,68 @@ Future<bool> allKeysCopiesUnset(ChannelBackend channel) async {
   return any;
 }
 
+/// A message of the user: neither one Mnemos writes ([isMnemosMessage])
+/// nor a Telegram service message of the known kinds
+/// ([ChannelEntry.service]) — a post, photo, video, voice note, poll or
+/// sticker, or a type this app does not know.
+bool isUserMessage(ChannelEntry e) => !e.service && !isMnemosMessage(e);
+
+/// Whether [channel] holds a message of the user ([isUserMessage]): then
+/// «Начать заново» keeps the channel and deletes only the messages of
+/// Mnemos (owner's decision 5б of 18.12.2026, MNEMOS_REQUIREMENTS.md 4.1).
+Future<bool> holdsUserMessages(ChannelBackend channel) async {
+  await for (final e in readWholeChannel(channel)) {
+    if (isUserMessage(e)) return true;
+  }
+  return false;
+}
+
+/// «Начать заново» in a channel that holds messages of the user (owner's
+/// decision 5б of 18.12.2026): the channel stays, only the messages of
+/// Mnemos ([isMnemosMessage]) are deleted. Called only once every check of
+/// deleting the storage passed (`StorageFinder.deleteStorage`: the owner,
+/// a storage, every `keys.bin` copy with `pw_unset`). The `keys.bin`
+/// copies and the notice go first, so that the storage is gone at once,
+/// as with `deleteChat`; a copy sent meanwhile (a password set on the
+/// first device a moment after the check) then stops the rest
+/// ([StateError]): its journal and files are never deleted. Then
+/// [finishMnemosDeletion].
+Future<void> deleteStorageMessages(ChannelBackend channel) async {
+  final first = [
+    await for (final e in readWholeChannel(channel))
+      if (e.fileName == keysFileName || e.text == storageNotice) e.id,
+  ];
+  await _deleteAll(channel, first);
+  if (!await finishMnemosDeletion(channel)) {
+    throw StateError('a keys.bin copy was sent meanwhile');
+  }
+}
+
+/// The rest of [deleteStorageMessages], and its retry after a lost answer
+/// or a killed process (ПР-14). False, touching nothing, while a
+/// `keys.bin` copy is in [channel]: the storage is not gone, so all its
+/// checks must run again. Otherwise every message of Mnemos left (the
+/// journal, the files, the notice) is deleted; messages of the user and
+/// Telegram service messages stay. True.
+Future<bool> finishMnemosDeletion(ChannelBackend channel) async {
+  final ids = <int>[];
+  await for (final e in readWholeChannel(channel)) {
+    if (e.fileName == keysFileName) return false;
+    if (isMnemosMessage(e)) ids.add(e.id);
+  }
+  await _deleteAll(channel, ids);
+  return true;
+}
+
+Future<void> _deleteAll(ChannelBackend channel, List<int> ids) async {
+  for (var i = 0; i < ids.length; i += StorageChannel.batch) {
+    final end = i + StorageChannel.batch < ids.length
+        ? i + StorageChannel.batch
+        : ids.length;
+    await channel.deleteMessages(ids.sublist(i, end));
+  }
+}
+
 /// CRYPTO_SPEC.md 10: the `storage_id` of a storage without a password
 /// that holds nothing to lose — only the notice, `keys.bin` copies of one
 /// storage, every one with `pw_unset`, and Telegram service messages of

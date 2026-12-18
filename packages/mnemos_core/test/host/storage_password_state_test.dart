@@ -285,4 +285,47 @@ void main() {
     expect(s.passwordUnset, isTrue);
     expect(await channel.pinnedMessages(), contains(sent.id));
   });
+
+  test('decision 5б: holdsUserMessages and the deletion of only the '
+      'messages of Mnemos — keys.bin and the notice first; the rest waits '
+      'while a keys.bin copy is there', () async {
+    final channel = InMemoryChannelBackend(random: null);
+    final s = await createStorage(
+      crypto: crypto,
+      channel: channel,
+      prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+    );
+    addTearDown(s.keys.dispose);
+    s.recoveryKey?.dispose();
+    channel.post(null); // "channel created"
+    final record = channel.post('μj1:record');
+    final part = channel.post(
+      null,
+      fileName: '${'ab' * 16}.0.mnm',
+      caption: 'μ1:x',
+      bytes: Uint8List(4),
+    );
+    expect(await holdsUserMessages(channel), isFalse);
+    final post = channel.post('my own post');
+    final photo = channel.post(null, service: false);
+    expect(await holdsUserMessages(channel), isTrue);
+    expect(await finishMnemosDeletion(channel), isFalse);
+    expect(channel.deleted, isEmpty);
+    await deleteStorageMessages(channel);
+    expect(channel.deleted.take(2).toSet(), isNot(contains(record)));
+    expect(channel.deleted, containsAll([record, part]));
+    expect(
+      channel.messages.where((m) => !channel.serviceMessages.contains(m.id)),
+      hasLength(2),
+    );
+    expect([
+      for (final m in channel.messages) m.id,
+    ], containsAll([post, photo]));
+    expect(channel.pinned, isEmpty);
+    // A keys.bin copy sent meanwhile stops the rest.
+    channel.post('μj1:late');
+    await channel.sendDocumentMessage(keysFileName, Uint8List(10));
+    expect(await finishMnemosDeletion(channel), isFalse);
+    expect(channel.messages.any((m) => m.text == 'μj1:late'), isTrue);
+  });
 }

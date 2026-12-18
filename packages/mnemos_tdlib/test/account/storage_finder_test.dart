@@ -342,7 +342,7 @@ void main() {
     var asked = 0;
     // A check stops it: deleteChat never asked.
     await expectLater(
-      finder.deleteStorage(f, beforeDelete: () => asked++),
+      finder.deleteStorage(f, beforeDelete: () async => asked++),
       throwsStateError,
     );
     expect(asked, 0);
@@ -354,7 +354,7 @@ void main() {
     expect(await finder.isChatGone(-2020), isFalse);
     chat.history.removeLast();
     tg.deletedChatsStayKnown = true;
-    await finder.deleteStorage(f, beforeDelete: () => asked++);
+    await finder.deleteStorage(f, beforeDelete: () async => asked++);
     expect(asked, 1);
     // TDLib keeps the deleted channel, the account «left»: gone.
     expect(await finder.isChatGone(-2020), isTrue);
@@ -362,6 +362,145 @@ void main() {
     tg.chats.remove(-2020);
     expect(await finder.isChatGone(-2020), isTrue);
   });
+
+  /// A file the user posted (not one of Mnemos).
+  Map<String, dynamic> userFile(int chat) {
+    final file = nextFile++;
+    tg.files[file] = Uint8List(10);
+    return {
+      '@type': 'message',
+      'id': nextId += 1 << 20,
+      'chat_id': chat,
+      'date': 1,
+      'is_pinned': false,
+      'content': {
+        '@type': 'messageDocument',
+        'document': {
+          '@type': 'document',
+          'file_name': 'holiday.pdf',
+          'mime_type': 'application/pdf',
+          'document': {'@type': 'file', 'id': file, 'size': 10},
+        },
+        'caption': {
+          '@type': 'formattedText',
+          'text': '',
+          'entities': <Object>[],
+        },
+      },
+    };
+  }
+
+  /// A storage of Mnemos in a channel of the user: the notice and keys.bin
+  /// pinned, a journal record, the user's text post and file.
+  FakeChat userChannel(int chat, {bool unset = true}) => FakeChat(
+    title: 'my channel',
+    supergroupId: -chat,
+    pinned: [text(storageNotice, chat), keysDoc(chat, pinned: true)],
+    unpinned: [
+      text('μj1:record', chat, pinned: false),
+      text('my own post', chat, pinned: false),
+      userFile(chat),
+      keysDoc(chat, unset: unset),
+    ],
+  );
+
+  List<String?> left(FakeChat c) => [
+    for (final m in c.history)
+      TdlibChannelBackend.entryOf(m).text ??
+          TdlibChannelBackend.entryOf(m).fileName,
+  ];
+
+  test(
+    'owner\'s decision 5б: a channel with messages of the user is kept — '
+    'only the messages of Mnemos go, keys.bin and the notice first',
+    () async {
+      final chat = userChannel(-2030);
+      tg.chats[-2030] = chat;
+      final record = chat.history[2]['id'] as int;
+      final finder = StorageFinder(client);
+      final f = (await finder.find()).where((f) => f.chatId == -2030).single;
+      var asked = 0;
+      expect(
+        await finder.deleteStorage(f, beforeDelete: () async => asked++),
+        StorageDeletion.messages,
+      );
+      expect(asked, 1);
+      expect(tg.deletedChats, isEmpty);
+      expect(left(chat), ['my own post', 'holiday.pdf']);
+      expect(chat.pinned, isEmpty);
+      // The storage is gone first: the journal record after keys.bin.
+      expect(tg.deletedMessages, hasLength(4));
+      expect(tg.deletedMessages.last, record);
+    },
+  );
+
+  test('owner\'s decision 5б: a password copy among the messages of the user '
+      'deletes nothing', () async {
+    final chat = userChannel(-2031, unset: false);
+    tg.chats[-2031] = chat;
+    final finder = StorageFinder(client);
+    final f = (await finder.find()).where((f) => f.chatId == -2031).single;
+    var asked = 0;
+    await expectLater(
+      finder.deleteStorage(f, beforeDelete: () async => asked++),
+      throwsStateError,
+    );
+    expect(asked, 0);
+    expect(tg.deletedMessages, isEmpty);
+    expect(tg.deletedChats, isEmpty);
+    expect(chat.history, hasLength(6));
+  });
+
+  test('owner\'s decision 5б, ПР-14: the answer of a deletion lost midway — '
+      'finishStorageDeletion completes it; while a keys.bin copy is there it '
+      'deletes nothing', () async {
+    final chat = userChannel(-2032);
+    tg.chats[-2032] = chat;
+    final finder = StorageFinder(client);
+    final f = (await finder.find()).where((f) => f.chatId == -2032).single;
+    // Not started yet: a keys.bin copy is there.
+    expect(await finder.finishStorageDeletion(-2032), isFalse);
+    expect(tg.deletedMessages, isEmpty);
+    tg.loseDeleteMessagesAnswer = true;
+    await expectLater(finder.deleteStorage(f), throwsA(isA<NetworkError>()));
+    // keys.bin and the notice went; the journal record is left.
+    expect(left(chat), ['μj1:record', 'my own post', 'holiday.pdf']);
+    expect(await finder.finishStorageDeletion(-2032), isTrue);
+    expect(left(chat), ['my own post', 'holiday.pdf']);
+    expect(await finder.finishStorageDeletion(-2032), isTrue);
+    expect(tg.deletedChats, isEmpty);
+  });
+
+  test(
+    'owner\'s decision 5б: keepChannel keeps even a channel of Mnemos '
+    'only (the screen promised it); without it such a channel goes whole',
+    () async {
+      tg.chats[-2033] = FakeChat(
+        title: 'storage of ours',
+        supergroupId: 2033,
+        pinned: [text(storageNotice, -2033), keysDoc(-2033, pinned: true)],
+        unpinned: [text('μj1:record', -2033, pinned: false)],
+      );
+      tg.chats[-2034] = FakeChat(
+        title: 'storage of ours too',
+        supergroupId: 2034,
+        pinned: [text(storageNotice, -2034), keysDoc(-2034, pinned: true)],
+        unpinned: [text('μj1:record', -2034, pinned: false)],
+      );
+      final finder = StorageFinder(client);
+      final found = {for (final f in await finder.find()) f.chatId: f};
+      expect(
+        await finder.deleteStorage(found[-2033]!, keepChannel: true),
+        StorageDeletion.messages,
+      );
+      expect(tg.chats[-2033]!.history, isEmpty);
+      expect(
+        await finder.deleteStorage(found[-2034]!),
+        StorageDeletion.channel,
+      );
+      expect(tg.deletedChats, [-2034]);
+    },
+  );
 
   test('CRYPTO_SPEC.md 10: keys.bin sent but not pinned (a crash between '
       'the two) with pw_unset is deleted like a pinned one — the silent '

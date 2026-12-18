@@ -114,6 +114,13 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   final chats = <int, FakeChat>{};
   final deletedChats = <int>[];
 
+  /// `deleteMessages` in [chats]: the ids deleted, in order.
+  final deletedMessages = <int>[];
+
+  /// The next `deleteMessages` in [chats] deletes, then its answer is
+  /// lost (a network error).
+  bool loseDeleteMessagesAnswer = false;
+
   /// `deleteChat` keeps the chat known, the account's status «left» (as
   /// TDLib keeps a deleted channel); otherwise TDLib forgets it.
   bool deletedChatsStayKnown = false;
@@ -434,6 +441,19 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
           'messages': page,
           'next_from_message_id': page.length < 2 ? 0 : page.last['id'],
         };
+      case 'deleteMessages' when chats.containsKey(r['chat_id']):
+        final c = chats[r['chat_id']]!;
+        final ids = (r['message_ids'] as List).cast<int>().toSet();
+        c.history.removeWhere((m) => ids.contains(m['id']));
+        if (c.pinned.any((m) => ids.contains(m['id']))) {
+          c.pinned.removeWhere((m) => ids.contains(m['id']));
+        }
+        deletedMessages.addAll(ids);
+        if (loseDeleteMessagesAnswer) {
+          loseDeleteMessagesAnswer = false;
+          throw _Err(500, 'the answer was lost');
+        }
+        return {'@type': 'ok'};
       case 'getMessage' when chats.containsKey(r['chat_id']):
         final m = chats[r['chat_id']]!.history
             .where((m) => m['id'] == r['message_id'])

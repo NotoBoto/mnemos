@@ -40,6 +40,16 @@ final class StorageSearchIncomplete implements Exception {
   String toString() => 'StorageSearchIncomplete';
 }
 
+/// What [StorageFinder.deleteStorage] deleted.
+enum StorageDeletion {
+  /// The whole channel (`deleteChat`).
+  channel,
+
+  /// Only the messages of Mnemos: the channel holds messages of the user
+  /// and stays (owner's decision 5б of 18.12.2026).
+  messages,
+}
+
 /// Finds the channels of the account (main list and archive) where it is
 /// the owner or an administrator, and what each of them holds.
 final class StorageFinder {
@@ -254,21 +264,29 @@ final class StorageFinder {
   }
 
   /// «Начать заново» (requirements 4.1) and the silent recreation
-  /// (CRYPTO_SPEC.md 10): deletes a storage channel of this account whose
-  /// storage nobody can open. Right before `deleteChat` the account is
-  /// checked to own the channel, the channel to be a storage as [find]
-  /// tells it (INVARIANTS.md #38: only a channel of Mnemos) — a pinned
-  /// `keys.bin`, or the pinned notice with `keys.bin` sent but not pinned
-  /// — and EVERY `keys.bin` copy, pinned and in the whole history, of any
-  /// storage, to be readable with `pw_unset` ([allKeysCopiesUnset];
-  /// review of PR 64, В1: «Защитить» on the first device sends its copy
-  /// before it pins it, and that copy must stop this too). Throws
-  /// [StateError] otherwise: the channel stays. [beforeDelete] is called
-  /// right before `deleteChat` (after every check): the caller may then
-  /// take a later [isChatGone] as this deletion (review of PR 64, minor 2).
-  Future<void> deleteStorage(
+  /// (CRYPTO_SPEC.md 10): deletes a storage of this account whose storage
+  /// nobody can open. Right before the deletion the account is checked to
+  /// own the channel, the channel to be a storage as [find] tells it
+  /// (INVARIANTS.md #38: only a channel of Mnemos) — a pinned `keys.bin`,
+  /// or the pinned notice with `keys.bin` sent but not pinned — and EVERY
+  /// `keys.bin` copy, pinned and in the whole history, of any storage, to
+  /// be readable with `pw_unset` ([allKeysCopiesUnset]; review of PR 64,
+  /// В1: «Защитить» on the first device sends its copy before it pins it,
+  /// and that copy must stop this too). Throws [StateError] otherwise:
+  /// nothing is deleted.
+  ///
+  /// A channel that holds messages of the user ([holdsUserMessages]), or
+  /// any channel with [keepChannel] (the screen promised to keep it), is
+  /// kept: only the messages of Mnemos are deleted
+  /// ([deleteStorageMessages]; owner's decision 5б of 18.12.2026). Else
+  /// the whole channel goes (`deleteChat`). [beforeDelete] is awaited
+  /// right before the first deletion (after every check): the caller may
+  /// then take a later [isChatGone], or a channel without `keys.bin`
+  /// ([finishMnemosDeletion]), as this deletion (review of PR 64, minor 2).
+  Future<StorageDeletion> deleteStorage(
     FoundChannel channel, {
-    void Function()? beforeDelete,
+    Future<void> Function()? beforeDelete,
+    bool keepChannel = false,
   }) async {
     if (channel.kind != StorageChannelKind.storage) {
       throw ArgumentError('only a storage channel');
@@ -298,16 +316,52 @@ final class StorageFinder {
           storageKindOf(pinned) != StorageChannelKind.unfinished) {
         throw StateError('no keys.bin of Mnemos pinned');
       }
+      final keep = keepChannel || await holdsUserMessages(b);
       if (!await allKeysCopiesUnset(b)) {
         throw StateError(
           'no keys.bin, or a copy has a password or cannot be read',
         );
       }
+      await beforeDelete?.call();
+      if (keep) {
+        await deleteStorageMessages(b);
+        return StorageDeletion.messages;
+      }
     } finally {
       await b.close();
     }
-    beforeDelete?.call();
     await _call({'@type': 'deleteChat', 'chat_id': id});
+    return StorageDeletion.channel;
+  }
+
+  /// The retry of a [deleteStorage] that kept the channel and was cut
+  /// short (a lost answer, a killed process): [finishMnemosDeletion] in
+  /// [chatId], the account checked to own it first (INVARIANTS.md #38).
+  /// False while a `keys.bin` copy is there: nothing is deleted.
+  Future<bool> finishStorageDeletion(int chatId) async {
+    final chat = await _call({'@type': 'getChat', 'chat_id': chatId});
+    final type = chat['type'] as TdObject?;
+    if (type?['@type'] != 'chatTypeSupergroup' || type?['is_channel'] != true) {
+      throw StateError('not a channel');
+    }
+    final sg = await _call({
+      '@type': 'getSupergroup',
+      'supergroup_id': type!['supergroup_id'],
+    });
+    if ((sg['status'] as TdObject?)?['@type'] != 'chatMemberStatusCreator') {
+      throw StateError('the account does not own the channel');
+    }
+    final b = TdlibChannelBackend(
+      client,
+      chatId: chatId,
+      tempDir: Directory.systemTemp,
+      ownsClient: false,
+    );
+    try {
+      return await finishMnemosDeletion(b);
+    } finally {
+      await b.close();
+    }
   }
 
   /// Whether the chat [chatId] itself is gone for this account: TDLib does
