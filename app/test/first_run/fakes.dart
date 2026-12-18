@@ -115,27 +115,52 @@ class FakeSession implements TelegramSession {
   /// Holds [findChannels] until completed.
   Completer<void>? findGate;
 
+  /// The next [findChannels] fails so (a search cut short: В6).
+  Object? findFails;
+
   @override
   Future<List<FoundChannel>> findChannels() async {
     await findGate?.future;
+    final f = findFails;
+    findFails = null;
+    if (f != null) throw f;
     return found;
   }
 
   @override
   Future<void> deleteUnfinished(FoundChannel c) async => deleted.add(c.chatId);
+
+  /// Channels deleted by «Начать заново» or a silent recreation.
+  final deletedStorages = <int>[];
+
+  @override
+  Future<void> deleteStorage(FoundChannel c) async {
+    if (!c.isOwner) throw StateError('not the owner');
+    deletedStorages.add(c.chatId);
+    channels.remove(c.chatId);
+    found = [
+      for (final f in found)
+        if (f.chatId != c.chatId) f,
+    ];
+  }
   @override
   Future<int> createChannel() async {
     if (restricted) throw const AccountRestricted(RestrictionKind.spam);
     created++;
-    channels[-200] = InMemoryChannelBackend(chatId: -200);
-    return -200;
+    final id = -200 - created + 1;
+    channels[id] = InMemoryChannelBackend(chatId: id);
+    return id;
   }
 
   @override
   Future<ChannelBackend> channel(int chatId) async {
     final f = failChannel;
     if (f != null) throw f;
-    return channels[chatId]!;
+    // A channel the test did not fill: an empty one.
+    return channels.putIfAbsent(
+      chatId,
+      () => InMemoryChannelBackend(chatId: chatId),
+    );
   }
 
   /// Thrown by [channel] (after [createChannel]).
