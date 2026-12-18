@@ -1,8 +1,9 @@
 // Review of PR 64: a storage made without a password, then a restart
 // before its first opening finished (Б1), and the wipe after wrong tries
 // turned off for it and back on after «Защитить» (В5, owner's decision
-// 1б). The app's own path: the wizard's last step (`openNewProfile`), the
-// start-up opening, the real core and «Защитить» on its screen.
+// 1б; after a killed process only once unlocked, decision 3б). The app's
+// own path: the wizard's last step (`openNewProfile`), the start-up
+// opening, the real core and «Защитить» on its screen.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -614,8 +615,9 @@ void main() {
     });
 
     testWidgets('the process killed after «Защитить» published the password, '
-        'before the record and the wipe followed: both follow at the next '
-        'start, the hint once the app is open', (tester) async {
+        'before the record and the wipe followed: the record follows at the '
+        'next start, the wipe and its hint only once the user unlocks '
+        '(decision 3б); killed again before that, still off', (tester) async {
       final d = _Device();
       addTearDown(d.dispose);
       await d.init(lock: true, armed: true);
@@ -642,19 +644,62 @@ void main() {
       expect(p!.passwordUnset, isFalse);
       expect(d.file.list.byId(r.id)!.passwordUnset, isTrue);
       expect(d.store.value('wipe_after_failures'), isFalse);
+
+      /// Still locked: the record is known, the wipe stays off.
+      Future<AppLock> stillOff() async {
+        final lock = await lockOf(tester);
+        await opened(tester, d, r.id);
+        await waitFor(
+          tester,
+          () => d.file.list.byId(r.id)!.passwordUnset == false,
+        );
+        await settle(tester);
+        expect(passwords(tester).wipeAllowed, isTrue);
+        expect(lock.locked, isTrue);
+        expect(lock.wipeArmed, isFalse);
+        expect(lock.triesBeforeWipe, isNull);
+        expect(lock.wipeSuspendedLimit, 5);
+        expect(lock.wipeResumedNotice, isNull);
+        expect(d.store.value('wipe_after_failures'), isFalse);
+        expect(d.vault.values.keys, contains(AppLock.wipeSuspendedName));
+        expect(d.vault.values.keys, isNot(contains(AppLock.wipeName)));
+        return lock;
+      }
+
       await start(tester, d);
-      // Locked: the hint waits for the app to open.
-      final lock = await lockOf(tester);
-      await opened(tester, d, r.id);
-      await waitFor(tester, () => lock.wipeArmed);
-      expect(d.file.list.byId(r.id)!.passwordUnset, isFalse);
-      expect(d.store.value('wipe_after_failures'), isTrue);
-      expect(lock.wipeResumedNotice, 5);
+      await stillOff();
+      // Killed again before an unlock.
+      await start(tester, d);
+      final off = await stillOff();
+      // N wrong PINs wipe nothing.
+      for (var i = 0; i < 5; i++) {
+        await tester.enterText(
+          find.byKey(const ValueKey('lock-field')),
+          '135799',
+        );
+        await tester.tap(find.byKey(const ValueKey('lock-unlock')));
+        await settle(tester);
+      }
+      expect(off.wiped, isFalse);
+      expect(off.locked, isTrue);
+      expect(await d.keys.loadMasters(r.id), isNotNull);
+      expect(d.file.list.byId(r.id), isNotNull);
+      expect(off.wipeArmed, isFalse);
+      // The pause after them waited out (the lock's stopwatch is real; a
+      // restart starts a pause anew), then a start and a correct unlock.
+      await d.vault.delete(AppLock.failuresName);
+      await d.vault.delete(AppLock.pauseName);
+      await start(tester, d);
+      final lock = await stillOff();
       await tester.enterText(find.byKey(const ValueKey('lock-field')), pin);
       await tester.tap(find.byKey(const ValueKey('lock-unlock')));
-      await settle(tester);
+      await waitFor(tester, () => lock.wipeArmed);
+      expect(d.store.value('wipe_after_failures'), isTrue);
+      expect(lock.wipeArmedLimit, 5);
+      expect(lock.triesBeforeWipe, 5);
       expect(find.text(l.wpResumed(5)), findsOneWidget);
-      expect(lock.wipeResumedNotice, isNull);
+      expect(lock.wipeResumedNotice, isNull, reason: 'told once');
+      expect(d.vault.values.keys, isNot(contains(AppLock.wipeSuspendedName)));
       await tester.pumpWidget(const SizedBox());
       await settle(tester);
     });

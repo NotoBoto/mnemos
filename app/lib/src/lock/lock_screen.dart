@@ -160,11 +160,17 @@ class _LockGateState extends ConsumerState<LockGate> {
 
   /// A wipe turned off for a storage without a password comes back on once
   /// every storage has one, and the user is told (owner's decision 1б on
-  /// the review of PR 64, В5); also at a start after a killed process.
+  /// the review of PR 64, В5). Never while the lock is closed: at a start
+  /// after a process killed between «Защитить» and this, the wipe comes
+  /// back only once the user unlocks, with the hint (owner's decision 3б
+  /// of 18.12.2026); until then wrong tries wipe nothing. After «Защитить»
+  /// in the same run the app is open, so nothing waits.
   void _wipeBack() {
     final lock = _lock;
     if (lock == null || _resuming || !mounted) return;
     if (lock.wipeSuspendedLimit == null) return _tellWipeBack();
+    // The gate's builder calls again when the lock opens.
+    if (lock.locked) return;
     _resuming = true;
     unawaited(
       resumeWipeIfAllowed(
