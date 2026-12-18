@@ -100,8 +100,16 @@ final clip = _Clip();
 
 class _FakePrinter implements KeyPrinter {
   @override
-  Future<bool> print(Uint8List page) async {
-    printed.add(utf8.decode(page));
+  Future<bool> print(KeyPage page) async {
+    printed.add(
+      utf8.decode(
+        recoveryKeyPage(
+          title: page.title,
+          header: page.header,
+          words: page.words,
+        ),
+      ),
+    );
     return true;
   }
 }

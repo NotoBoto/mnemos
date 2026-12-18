@@ -18,6 +18,7 @@ import '../account/account_state.dart';
 import '../core/core_providers.dart';
 import '../first_run/first_run.dart' show minPasswordLength;
 import '../first_run/key_clipboard.dart';
+import '../first_run/key_printer.dart';
 import '../lock/app_lock.dart' hide minPasswordLength;
 import '../lock/lock_providers.dart';
 import '../lock/lock_screen.dart' show pauseText;
@@ -487,6 +488,7 @@ class _KeyShown extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l = MnemosL10n.of(context);
     final text = words.join(' ');
+    final printer = ref.watch(keyPrinterProvider);
     return SecretScreen(
       child: Column(
         key: const ValueKey('sec-key'),
@@ -502,22 +504,38 @@ class _KeyShown extends ConsumerWidget {
             child: QrView(data: text, semanticLabel: l.frKeyQrLabel),
           ),
           const SizedBox(height: 8),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: OutlinedButton.icon(
-              key: const ValueKey('sec-key-copy'),
-              icon: const Icon(Icons.copy),
-              label: Text(l.frKeyCopy),
-              onPressed: () async {
-                final messenger = ScaffoldMessenger.of(context);
-                final crypto = await ref.read(cryptoProvider.future);
-                await ref
-                    .read(keyClipboardProvider)
-                    .copy(text, (b) => crypto.blake2b(Uint8List.fromList(b)));
-                messenger.showSnackBar(SnackBar(content: Text(l.frKeyCopied)));
-              },
-            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (printer != null)
+                OutlinedButton.icon(
+                  key: const ValueKey('sec-key-print'),
+                  icon: const Icon(Icons.print_outlined),
+                  label: Text(l.frKeyPrint),
+                  onPressed: () => printRecoveryKey(context, printer, words),
+                ),
+              OutlinedButton.icon(
+                key: const ValueKey('sec-key-copy'),
+                icon: const Icon(Icons.copy),
+                label: Text(l.frKeyCopy),
+                onPressed: () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  final crypto = await ref.read(cryptoProvider.future);
+                  await ref
+                      .read(keyClipboardProvider)
+                      .copy(text, (b) => crypto.blake2b(Uint8List.fromList(b)));
+                  messenger.showSnackBar(
+                    SnackBar(content: Text(l.frKeyCopied)),
+                  );
+                },
+              ),
+            ],
           ),
+          if (printer != null) ...[
+            const SizedBox(height: 8),
+            Text(l.frKeyPrintWarning),
+          ],
           const SizedBox(height: 16),
           Align(
             alignment: AlignmentDirectional.centerEnd,

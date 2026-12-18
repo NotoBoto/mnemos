@@ -2,6 +2,8 @@
 /// (user's decision 15.12.2026: `qr` + own drawing, no `qr_flutter`).
 library;
 
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:qr/qr.dart';
 
@@ -99,4 +101,26 @@ String qrSvg(
   return '<svg viewBox="0 0 $n $n" '
       'shape-rendering="crispEdges"><rect width="$n" height="$n" '
       'fill="#fff"/><path d="$d" fill="#000"/></svg>';
+}
+
+/// The modules of the same code, row by row, 1 for dark, without the quiet
+/// zone: the PC prints them itself (key_printer.dart). Zero [dark] after.
+({int size, Uint8List dark}) qrModules(
+  String data, {
+  QrErrorCorrectLevel errorCorrection = QrErrorCorrectLevel.medium,
+}) {
+  final image = QrImage(
+    QrCode(
+      payload: QrPayload.fromString(data),
+      errorCorrectLevel: errorCorrection,
+    ),
+  );
+  final n = image.moduleCount;
+  final dark = Uint8List(n * n);
+  for (var y = 0; y < n; y++) {
+    for (var x = 0; x < n; x++) {
+      if (image.isDark(y, x)) dark[y * n + x] = 1;
+    }
+  }
+  return (size: n, dark: dark);
 }
