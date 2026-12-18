@@ -102,6 +102,27 @@ describe('keys.bin (CRYPTO-4.3)', () => {
     expect(k2.flags).toBe(set.flags);
     expect(toHex(openKeysWithPassword(k2, fromHex(set.password_utf8)).mk(1))).toBe(set.mk);
   });
+  it('pw_unset without rk_unseen is read as it is; a flipped flag with the old keys_mac fails keys_mac after MK opens (CRYPTO-4.3-g, review of PR 64)', () => {
+    const seen = V.keysBin.v1_pw_unset_rk_seen;
+    const k = parseKeysBin(fromHex(seen.keys_bin));
+    expect(k.flags).toBe(seen.flags);
+    expect(k.flags & KEYS_FLAG_PW_UNSET).toBe(KEYS_FLAG_PW_UNSET);
+    expect(k.flags & KEYS_FLAG_RK_UNSEEN).toBe(0);
+    expect(toHex(openKeysWithRecovery(k, fromHex(seen.recovery_entropy)).mk(1))).toBe(seen.mk);
+    expect(() => openKeysWithPassword(k, utf8(''))).toThrow(/wrong-password/);
+    const flips = V.keysBin.flag_flipped as { flags: number; keys_bin: string; expect: string; password_utf8?: string; recovery_entropy?: string }[];
+    expect(flips.length).toBe(2);
+    for (const f of flips) {
+      const file = parseKeysBin(fromHex(f.keys_bin));
+      expect(file.flags).toBe(f.flags);
+      expect(f.expect).toBe('keys_mac');
+      if (f.password_utf8 !== undefined) {
+        expect(() => openKeysWithPassword(file, fromHex(f.password_utf8!))).toThrow(/keys-mac/);
+      } else {
+        expect(() => openKeysWithRecovery(file, fromHex(f.recovery_entropy!))).toThrow(/keys-mac/);
+      }
+    }
+  });
   it('wrong password and wrong recovery key (CRYPTO-4.3-d)', () => {
     const k = parseKeysBin(fromHex(v1.keys_bin));
     expect(() => openKeysWithPassword(k, utf8('wrong password!'))).toThrow(/wrong-password/);

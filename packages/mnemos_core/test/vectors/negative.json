@@ -1360,6 +1360,22 @@
       "note": "unknown flag bit"
     },
     {
+      "id": "keys-flag-unknown-0x80",
+      "rule": "CRYPTO-4.3-g",
+      "kind": "keys_bin",
+      "input": "4d4e454d4f53004b0001556b85090869430b1dab318854fd1f3e0000000101000000020001000081842730046044821594b4f88513fa5a14ac72f6707877db71e578dd2b770f6d3f9183215a3da03c4c40d9ec1e221d832c7bb4168cd4279fc3fc17131656ff5242e82227851a1cacca75f9284c713c18735a29226e2a06e46a6a3c38ca649e6a292c7595bd7aadb3352d2fef91d36c41e86ee01d20d49d23488b150c88aaf25d609067598ac9759322d56b1aa9d8b78fc8ffa0463f2b111f8ffe01f8dd439f1f0000805d703aea9df429f8c8f2617cc440f582e57085ee60859756725fcd4b0d336bc5",
+      "expect": "reject",
+      "note": "unknown flag bit (the top one)"
+    },
+    {
+      "id": "keys-flag-unknown-with-known",
+      "rule": "CRYPTO-4.3-g",
+      "kind": "keys_bin",
+      "input": "4d4e454d4f53004b0001556b85090869430b1dab318854fd1f3e0000000101000000020001000081842730046044821594b4f88513fa5a14ac72f6707877db71e578dd2b770f6d3f9183215a3da03c4c40d9ec1e221d832c7bb4168cd4279fc3fc17131656ff5242e82227851a1cacca75f9284c713c18735a29226e2a06e46a6a3c38ca649e6a292c7595bd7aadb3352d2fef91d36c41e86ee01d20d49d23488b150c88aaf25d609067598ac9759322d56b1aa9d8b78fc8ffa0463f2b111f8ffe01f8dd439f1f0000075d703aea9df429f8c8f2617cc440f582e57085ee60859756725fcd4b0d336bc5",
+      "expect": "reject",
+      "note": "pw_unset | rk_unseen | an unknown bit"
+    },
+    {
       "id": "ok-manifest-cbor",
       "rule": "SHARE-4-a",
       "kind": "manifest_cbor",
