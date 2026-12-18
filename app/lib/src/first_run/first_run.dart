@@ -523,6 +523,9 @@ final class FirstRun extends ChangeNotifier {
       final state = await storagePasswordState(channel: backend);
       passwordStates[c.chatId] = state;
       if (state != StoragePasswordState.unset || !c.isOwner) continue;
+      // The channel this run made: its MK is on the device, it is finished
+      // ([_published]), never recreated (CRYPTO_SPEC.md 10).
+      if (c.chatId == _createdChat) continue;
       final id = await emptyStorageWithoutPassword(backend);
       if (id != null && made.contains(hexOf(id))) recreate.add(c);
     }
@@ -532,6 +535,13 @@ final class FirstRun extends ChangeNotifier {
 
   /// Where the search leads (requirements 8.4, «После входа»).
   _Route _route() {
+    // This run published a storage already (its marker or profile was not
+    // written): it is finished, not offered on a list.
+    if (_published != null) {
+      target = null;
+      createdHere = true;
+      return _Route.create;
+    }
     final storages = [
       for (final c in _channels)
         if (c.kind == StorageChannelKind.storage) c,
@@ -787,6 +797,14 @@ final class FirstRun extends ChangeNotifier {
     final opened = await _run(() async {
       final session = _session!;
       final id = _profileId!;
+      // keys.bin is published, its marker was not written: only the marker
+      // (the MK is stored already; nothing is made twice).
+      final done = _published;
+      if (done != null) {
+        await _markPublished(id, done.$1, done.$2, session);
+        _published = null;
+        return done;
+      }
       final draft = _draft ??= prepareStorage(
         crypto: crypto,
         keysService: keysService,
@@ -830,7 +848,9 @@ final class FirstRun extends ChangeNotifier {
               t?.kind == StorageChannelKind.unfinished ||
               chatId == _createdChat,
         );
+        _published = (s, chatId);
         await _markPublished(id, s, chatId, session);
+        _published = null;
         return (s, chatId);
       } on StateError {
         _listShown = true;
@@ -852,6 +872,10 @@ final class FirstRun extends ChangeNotifier {
     }
     await _hold(opened.$1, opened.$2);
   }
+
+  /// A storage this run published whose [publishedMarker] is not written
+  /// yet: a retry writes the marker and finishes it.
+  (OpenedStorage, int)? _published;
 
   /// The profile of a published storage, for [finishInterrupted].
   Future<void> _markPublished(
@@ -1315,6 +1339,10 @@ final class FirstRun extends ChangeNotifier {
     // A written profile is the user's storage: never logged out or removed
     // here; only the wizard's session is closed.
     _leaving = true;
+    // Gone at once, before any wait: a search or creation in flight sees
+    // it and makes nothing more ([_search]).
+    final s = _session;
+    _session = null;
     try {
       await _extraWork;
     } finally {
@@ -1326,16 +1354,23 @@ final class FirstRun extends ChangeNotifier {
     await _dropExtra();
     _leaving = false;
     if (_written) {
-      await _closeSession();
+      await _steps?.cancel();
+      _steps = null;
+      try {
+        await s?.close();
+      } on Object {
+        // The profile's own client takes over the folder anyway.
+      }
       return;
     }
-    final s = _session;
     final id = _profileId;
     final sep = Platform.pathSeparator;
     final published =
         id != null && File('${_dir(id)}$sep$publishedMarker').existsSync();
     await _steps?.cancel();
-    _session = null;
+    _steps = null;
+    // Its ring is the draft's: wiped with it below.
+    _published = null;
     // A published storage keeps its session: the profile is finished at
     // the next start with it.
     if (s != null) {

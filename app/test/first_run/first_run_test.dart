@@ -11,11 +11,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/key_vault.dart';
 import 'package:mnemos/src/core/profile_keys.dart';
 import 'package:mnemos/src/core/profiles.dart';
 import 'package:mnemos/src/first_run/first_run.dart';
+import 'package:mnemos/src/first_run/first_run_providers.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_tdlib/mnemos_tdlib.dart';
 import 'package:sodium/sodium_sumo.dart';
@@ -830,35 +833,32 @@ void main() {
       expect(r.storageId, isNot(old.storageId));
     });
 
-    test(
-      'the marker write failed after keys.bin was published, then '
-      '«Повторить» in the same run: the storage is recreated silently and '
-      'finished',
-      () async {
-        final w = wizard();
-        await w.begin();
-        final id = profileDirId(support)!;
-        final block = Directory(
-          '${profileDir(id)}$sep${FirstRun.publishedMarker}',
-        )..createSync(recursive: true);
-        await signIn(w: w, begun: true, until: FirstRunStage.searchFailed);
-        expect(keysFiles(channels[-200]!), hasLength(1));
-        block.deleteSync();
-        // What the real search now finds: our empty storage without a
-        // password (created-storages lists it).
-        tg.found = [found(-200)];
-        await w.findStorages();
-        await pumpUntil(() => !w.busy && w.stage != FirstRunStage.working);
-        expect(tg.deletedStorages, [-200]);
-        expect(w.stage, FirstRunStage.done);
-        expect(finished.single.$1.chatId, isNot(-200));
-      },
-      skip:
-          'bug: first_run.dart:491-497 the silent recreation deletes the '
-          'channel this run made, but _createdChat (and _draft) stay, so '
-          '_create (first_run.dart:796) writes into the deleted channel: '
-          '«Повторить» fails every time until the wizard is left',
-    );
+    test('the marker write failed after keys.bin was published, then '
+        '«Повторить» in the same run: the storage is finished, never '
+        'recreated — its MK is on the device (CRYPTO_SPEC.md 10)', () async {
+      final w = wizard();
+      await w.begin();
+      final id = profileDirId(support)!;
+      final block = Directory(
+        '${profileDir(id)}$sep${FirstRun.publishedMarker}',
+      )..createSync(recursive: true);
+      await signIn(w: w, begun: true, until: FirstRunStage.searchFailed);
+      expect(keysFiles(channels[-200]!), hasLength(1));
+      block.deleteSync();
+      // What the real search now finds: our empty storage without a
+      // password (created-storages lists it).
+      tg.found = [found(-200)];
+      await w.findStorages();
+      await pumpUntil(() => !w.busy && w.stage != FirstRunStage.working);
+      expect(tg.deletedStorages, isEmpty);
+      expect(tg.created, 1);
+      expect(w.stage, FirstRunStage.done);
+      final r = finished.single.$1;
+      final file = keysFiles(channels[-200]!).single;
+      expect(r.chatId, -200);
+      expect(r.storageId, file.storageId);
+      expect(vault.hasMasters(r.id), isTrue);
+    });
 
     test('killed after keys.bin and its marker, before the profile was '
         'listed: finishInterrupted lists it with its accepted keys; '
@@ -900,6 +900,44 @@ void main() {
       expect(Directory(profileDir(id)).existsSync(), isTrue);
       // Once listed, a second start does nothing.
       expect(await restartApp(ProfileList([r])), isEmpty);
+    });
+
+    test('the wizard opened at start with no other profile (firstRunProvider) '
+        'lists a profile killed after its marker before anything else; '
+        'its storage is never searched for or recreated', () async {
+      final w = wizard(
+        onFinish: (r) async => throw const FileSystemException('killed'),
+      );
+      await signIn(w: w, until: FirstRunStage.working);
+      final id = profileDirId(support)!;
+      w.dispose();
+      final file = MemoryProfilesFile();
+      final starts = FakeSessions(tg);
+      final container = ProviderContainer(
+        overrides: [
+          telegramSessionsProvider.overrideWithValue(starts),
+          supportDirProvider.overrideWithValue(support.path),
+          cryptoProvider.overrideWith((ref) async => crypto),
+          keyVaultProvider.overrideWithValue(vault),
+          profilesFileProvider.overrideWithValue(file),
+          firstRunKeysServiceProvider.overrideWithValue(fastKeys()),
+        ],
+      );
+      addTearDown(container.dispose);
+      final sub = container.listen(firstRunProvider.future, (_, _) {});
+      final again = await sub.read();
+      expect(file.list.profiles.map((p) => p.id), [id]);
+      expect(file.list.defaultId, id);
+      expect(file.list.profiles.single.chatId, -200);
+      expect(vault.hasMasters(id), isTrue);
+      expect(Directory(profileDir(id)).existsSync(), isTrue);
+      expect(
+        File('${profileDir(id)}$sep${FirstRun.publishedMarker}').existsSync(),
+        isFalse,
+      );
+      expect(again.adding, isTrue);
+      expect(tg.deletedStorages, isEmpty);
+      sub.close();
     });
 
     test('an unreadable marker: kept as it is, its MK never removed', () async {
@@ -985,11 +1023,6 @@ void main() {
       '«Прервать» while the storages are searched, the search answering '
       'at once: nothing made after leaving',
       () => leaveDuringSearch(early: true),
-      skip:
-          'bug: first_run.dart:1314 abandon() clears _session only after '
-          'several awaits (_extraWork, _dropExtra), so _search (gone() '
-          'still false) goes on to _create and creates a channel «Mnemos» '
-          'in the account being left',
     );
   });
 
