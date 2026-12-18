@@ -190,6 +190,10 @@ Future<void> logIn(WidgetTester tester) async {
   });
 }
 
+/// The keys the other (first) device keeps for a storage without a
+/// password it made in a channel, for its «Защитить».
+final _firstDevice = <int, NewStorage>{};
+
 /// A storage made in [id] by another device: with [password], or without
 /// one (CRYPTO-4.1-f).
 Future<void> storageIn(
@@ -199,37 +203,44 @@ Future<void> storageIn(
   String? password,
 }) => tester.runAsync(() async {
   final ch = tg.channels[id] = InMemoryChannelBackend(chatId: id);
-  final made = password == null
-      ? await createStorage(
-          crypto: crypto,
-          channel: ch,
-          prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
-        )
-      : await createStorage(
-          crypto: crypto,
-          channel: ch,
-          password: Uint8List.fromList(utf8.encode(password)),
-          keysService: fastKeys(),
-        );
+  if (password == null) {
+    final draft = _firstDevice[id] = prepareStorage(
+      crypto: crypto,
+      keysService: fastKeys(),
+    );
+    await createStorage(crypto: crypto, channel: ch, prepared: draft);
+    return;
+  }
+  final made = await createStorage(
+    crypto: crypto,
+    channel: ch,
+    password: Uint8List.fromList(utf8.encode(password)),
+    keysService: fastKeys(),
+  );
   made.recoveryKey?.dispose();
   made.keys.dispose();
 });
 
-/// The first device sets a password: a `keys.bin` copy without
-/// `pw_unset` lands in the channel (CRYPTO-4.3-g).
+/// The first device taps «Защитить» (CRYPTO-4.4-b): a new `keys.bin` of
+/// the same storage without `pw_unset` is pinned in place of the old one
+/// (CRYPTO-4.3-g).
 Future<void> passwordSetElsewhere(
   WidgetTester tester,
   FakeSession tg,
   int id,
 ) => tester.runAsync(() async {
-  final s = prepareStorage(
-    crypto: crypto,
-    password: Uint8List.fromList(utf8.encode('set on the first device')),
-    keysService: fastKeys(),
+  final first = _firstDevice[id]!;
+  final next = fastKeys().changePassword(
+    first.keysFile,
+    first.keyRing,
+    Uint8List.fromList(utf8.encode('set on the first device')),
   );
-  await tg.channels[id]!.sendDocumentMessage(keysFileName, s.keysFile.encode());
-  s.recoveryKey.dispose();
-  s.keyRing.dispose();
+  final ch = tg.channels[id]!;
+  for (final m in [...ch.messages]) {
+    if (m.fileName == keysFileName) await ch.setPinned(m.id, pinned: false);
+  }
+  final sent = await ch.sendDocumentMessage(keysFileName, next.encode());
+  await ch.setPinned(sent.id, pinned: true);
 });
 
 FoundChannel channelOf(
