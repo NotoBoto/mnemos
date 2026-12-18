@@ -26,6 +26,7 @@ const List<LabCheck> labChecks = [
   BatchCheck(),
   CopyCheck(),
   LongCheck(),
+  ReadFromZeroCheck(),
   OldEditCheck(),
   SpeedCheck(),
   OriginalPhotoCheck(),
