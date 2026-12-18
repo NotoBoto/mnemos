@@ -1152,11 +1152,18 @@ void main() {
     test('an unreadable marker: kept as it is, its MK never removed', () async {
       final dir = Directory(profileDir('p-0000abcd'))
         ..createSync(recursive: true);
+      // Its MK is here (without one the folder goes: review of PR 64, В7,
+      // published_folder_test.dart).
+      final ring = KeyRing(crypto, currentVersion: 1)
+        ..addMaster(1, crypto.randomKey());
+      await keys.saveMasters('p-0000abcd', ring, strict: false);
+      ring.dispose();
       File('${dir.path}$sep${FirstRun.unfinishedMarker}').writeAsStringSync('');
       File('${dir.path}$sep${FirstRun.publishedMarker}')
           .writeAsStringSync('{not json');
       expect(await restartApp(), isEmpty);
       expect(dir.existsSync(), isTrue);
+      expect(vault.hasMasters('p-0000abcd'), isTrue);
     });
 
     test('left (Back, closed) after keys.bin was published, before the '

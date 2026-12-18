@@ -1540,6 +1540,20 @@ Future<int> finishInterrupted(
     if (list.byId(id) != null) continue;
     final marker = File('${e.path}$sep${FirstRun.publishedMarker}');
     if (!marker.existsSync()) continue;
+    // No MK of it in the key store at all (a support folder restored from
+    // an old copy, the key store cleared): its key exists nowhere, nothing
+    // is lost with the folder, and it would block the wipe forever (review
+    // of PR 64, В7). A key store that cannot be read keeps it.
+    try {
+      if (!await keys.hasAnyMaster(id)) {
+        await keys.deleteAll(id);
+        await e.delete(recursive: true);
+        continue;
+      }
+    } on Object catch (err) {
+      debugPrint('first run of $id not finished: ${err.runtimeType}');
+      continue;
+    }
     final ProfileRecord record;
     try {
       final j = jsonDecode(await marker.readAsString()) as Map;
@@ -1562,8 +1576,8 @@ Future<int> finishInterrupted(
         ),
       );
     } on Object {
-      // Unreadable: kept as it is (never its MK removed); said in the
-      // debug log only.
+      // Unreadable: kept as it is (never its MK removed); the wipe stays
+      // off and the settings say why (StoragePasswords.damagedSetup).
       debugPrint('first run of $id not finished: unreadable marker');
       continue;
     }

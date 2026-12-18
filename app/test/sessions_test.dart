@@ -469,6 +469,7 @@ void main() {
         c.read(profilesProvider.notifier),
         o.record.id,
         unset: o.profile.passwordUnset,
+        accepted: o.profile.keysAccepted,
       ),
     );
     addTearDown(own.dispose);

@@ -90,6 +90,13 @@ final class ProfileKeyStore {
     }
   }
 
+  /// Whether any MK of [profile] is in the key store, even one that does
+  /// not load (a partial write): then it is never thrown away as absent.
+  Future<bool> hasAnyMaster(String profile) async {
+    final mk = _name(profile, 'mk.');
+    return (await vault.names()).any((n) => n.startsWith(mk));
+  }
+
   /// Strict mode: the master keys leave the device (CRYPTO_SPEC.md 10).
   Future<void> deleteMasters(String profile) async {
     final cur = await vault.read(_name(profile, 'mk.current'));

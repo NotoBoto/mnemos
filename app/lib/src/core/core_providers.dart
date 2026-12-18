@@ -87,14 +87,19 @@ final profilesProvider = AsyncNotifierProvider<Profiles, ProfileList>(
 );
 
 /// Keeps whether the storage of [id] has a password in its record; written
-/// only on a change.
+/// only on a change. [unset] null (not known) changes nothing. «Has a
+/// password» replaces «has none» only by the flags of an accepted file
+/// ([accepted], CRYPTO-4.3-c): never by a guess (review of PR 64, Б1).
 Future<void> rememberPasswordState(
   Profiles profiles,
   String id, {
-  required bool unset,
+  required bool? unset,
+  required bool accepted,
 }) async {
+  if (unset == null) return;
   final r = (await profiles.latest()).byId(id);
   if (r == null || r.passwordUnset == unset) return;
+  if (!unset && !accepted && r.passwordUnset == true) return;
   await profiles.updateRecord(id, (r) => r.copyWith(passwordUnset: unset));
 }
 
@@ -122,6 +127,7 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
       ref.read(profilesProvider.notifier),
       o.record.id,
       unset: o.profile.passwordUnset,
+      accepted: o.profile.keysAccepted,
     ),
   );
   ref.onDispose(s.dispose);
