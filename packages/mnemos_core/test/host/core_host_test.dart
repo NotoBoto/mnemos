@@ -203,6 +203,44 @@ void main() {
     s.recoveryKey!.dispose();
   });
 
+  test('CRYPTO-4.3-f, CRYPTO-4.3-g (review of PR 64, minor 4): planted '
+      'copies with pw_unset do not use up the attempts of a password '
+      'login; ATTACK', () async {
+    final s = await create();
+    // More pinned copies than maxKeysAttempts, a higher key version each,
+    // so they come first in the order of CRYPTO-4.3-c.
+    for (var i = 0; i < maxKeysAttempts + 4; i++) {
+      final planted = KeysFile(
+        storageId: s.storageId,
+        currentKeyVersion: 2 + i,
+        opsLimit: KeysFormat.minOpsLimit,
+        memLimitKiB: KeysFormat.minMemLimitKiB,
+        salt: Uint8List(16),
+        wrapPw: Uint8List(KeysFormat.wrapSize),
+        wrapRk: Uint8List(KeysFormat.wrapSize),
+        oldKeys: const [],
+        keysMac: Uint8List(KeysFormat.macSize),
+        flags: KeysFormat.flagPwUnset,
+      ).encode();
+      final p = channel.post(null, fileName: keysFileName, bytes: planted);
+      await channel.setPinned(p, pinned: true);
+    }
+    final j = await join();
+    expect(j.keysHash, s.keysHash);
+    j.keys.dispose();
+    await expectLater(
+      openStorage(
+        crypto: crypto,
+        channel: channel,
+        password: pw('wrong password here'),
+        keysService: fastKeys(),
+      ),
+      throwsA(isA<WrongPasswordException>()),
+    );
+    s.keys.dispose();
+    s.recoveryKey!.dispose();
+  });
+
   test('SYNC-1-a, SYNC-13-a: a channel with Telegram service messages and '
       'foreign '
       'posts is empty for a new storage; one with Mnemos data is not (review '
@@ -1106,6 +1144,48 @@ void main() {
       await b.flush();
       await a.flush();
       expect(hexOf(a.engine.stateHash()), hexOf(b.engine.stateHash()));
+    });
+
+    test('CRYPTO-4.4-b (review of PR 64, minor 3): a change killed between '
+        'sending its keys.bin and the pin leaves a copy nobody announces; '
+        'the next change after a restart deletes it — the forgotten '
+        'password opens nothing', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      await a.flush();
+      // The pin never happens: the process is "killed" there.
+      channel.injectFailure(
+        const ChannelError(400, 'killed'),
+        op: 'pin',
+        times: 1000,
+      );
+      await expectLater(
+        a.changePassword(
+          pw('a forgotten long password'),
+          keysService: fastKeys(),
+        ),
+        throwsA(isA<ChannelException>()),
+      );
+      expect(keysCopies(), hasLength(2), reason: 'the unannounced copy');
+      final config = a.config;
+      await host.closeProfile('A');
+      final again = channel.reopen();
+      channel = again;
+      final ring = (await login(oldPw)).keys;
+      final a2 = await host.openProfile(
+        config.copyWith(backend: again, keys: ring),
+      );
+      await a2.flush();
+      final r = await a2.changePassword(pw(newPw), keysService: fastKeys());
+      expect(r, KeysUpdateResult.done);
+      expect(keysCopies(), hasLength(1));
+      await expectLater(
+        login('a forgotten long password'),
+        throwsA(isA<WrongPasswordException>()),
+      );
+      final c = await login(newPw);
+      c.keys.dispose();
     });
 
     test('CRYPTO-4.4-c: a new recovery key opens the storage, the old one '
