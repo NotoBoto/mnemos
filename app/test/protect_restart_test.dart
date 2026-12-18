@@ -66,6 +66,35 @@ final class _HeldProfilesFile implements ProfilesFile {
   }
 }
 
+/// A key store whose deletion of the hint's mark is held until
+/// [releaseNotice] (a slow platform store; verifier of PR 64): the hint
+/// must still be shown once.
+final class _SlowVault implements KeyVault {
+  final _inner = MemoryKeyVault();
+  Map<String, Uint8List> get values => _inner.values;
+  final _held = Completer<void>();
+
+  /// Lets the held deletion go (before the test ends).
+  void releaseNotice() {
+    if (!_held.isCompleted) _held.complete();
+  }
+
+  @override
+  Future<Uint8List?> read(String name) => _inner.read(name);
+  @override
+  Future<void> write(String name, Uint8List value) => _inner.write(name, value);
+  @override
+  Future<void> delete(String name) async {
+    if (name == AppLock.wipeResumedName) await _held.future;
+    return _inner.delete(name);
+  }
+
+  @override
+  Future<void> deletePrefix(String prefix) => _inner.deletePrefix(prefix);
+  @override
+  Future<List<String>> names() => _inner.names();
+}
+
 /// What survives a restart of the app on one device: the key store, the
 /// settings, `profiles.json`, the profiles' databases and the channels.
 final class _Device {
@@ -74,7 +103,7 @@ final class _Device {
     keys = ProfileKeyStore(vault, crypto);
   }
 
-  final vault = MemoryKeyVault();
+  final vault = _SlowVault();
   late final ProfileKeyStore keys;
   final file = _HeldProfilesFile();
   final channels = <int, InMemoryChannelBackend>{};
@@ -442,6 +471,25 @@ void main() {
 
   group('В5, decision 1б: the wipe turned off for a storage without a '
       'password', () {
+    /// The hint is shown, and only once, while the key store still holds
+    /// its mark (a slow store): dismissed, no second one follows.
+    Future<void> toldOnce(WidgetTester tester, _Device d, AppLock lock) async {
+      expect(find.text(l.wpResumed(5)), findsOneWidget);
+      expect(lock.wipeResumedNotice, isNull, reason: 'told once');
+      // The gate is built again while the store is slow.
+      await tester.runAsync(() => d.store.set('lock_on_screen_off', true));
+      await settle(tester);
+      tester
+          .state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger).first)
+          .hideCurrentSnackBar();
+      await settle(tester);
+      expect(find.text(l.wpResumed(5)), findsNothing, reason: 'queued once');
+      expect(d.vault.values.keys, contains(AppLock.wipeResumedName));
+      d.vault.releaseNotice();
+      await settle(tester);
+      expect(d.vault.values.keys, isNot(contains(AppLock.wipeResumedName)));
+    }
+
     Future<AppLock> lockOf(WidgetTester tester) =>
         containerOf(tester).read(appLockProvider.future);
 
@@ -465,8 +513,7 @@ void main() {
       expect(d.store.value('wipe_after_failures'), isTrue);
       expect(lock.wipeArmedLimit, 5);
       expect(lock.triesBeforeWipe, 5);
-      expect(find.text(l.wpResumed(5)), findsOneWidget);
-      expect(lock.wipeResumedNotice, isNull, reason: 'told once');
+      await toldOnce(tester, d, lock);
       expect(d.vault.values.keys, isNot(contains(AppLock.wipeSuspendedName)));
       await start(tester, d, lock: true);
       expect((await lockOf(tester)).triesBeforeWipe, 5);
@@ -697,8 +744,7 @@ void main() {
       expect(d.store.value('wipe_after_failures'), isTrue);
       expect(lock.wipeArmedLimit, 5);
       expect(lock.triesBeforeWipe, 5);
-      expect(find.text(l.wpResumed(5)), findsOneWidget);
-      expect(lock.wipeResumedNotice, isNull, reason: 'told once');
+      await toldOnce(tester, d, lock);
       expect(d.vault.values.keys, isNot(contains(AppLock.wipeSuspendedName)));
       await tester.pumpWidget(const SizedBox());
       await settle(tester);

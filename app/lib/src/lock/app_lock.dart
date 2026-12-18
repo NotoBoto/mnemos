@@ -781,11 +781,12 @@ final class AppLock extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The user was told the wipe is back on.
+  /// The user was told the wipe is back on. Forgotten in memory first: a
+  /// slow store must not let the hint be shown twice meanwhile.
   Future<void> wipeResumedSeen() async {
-    await vault.delete(wipeResumedName);
     _resumedNotice = null;
     notifyListeners();
+    await vault.delete(wipeResumedName);
   }
 
   /// The app went to the background.
