@@ -107,14 +107,21 @@ class InMemoryChannelBackend
   void injectFailure(ChannelException error, {String? op, int times = 1}) =>
       _faults.add(_Fault(error, op, times));
 
+  /// Ids of Telegram service messages ([ChannelEntry.service]).
+  final Set<int> serviceMessages = {};
+
   /// Posts a message at once, as another device or the server would.
-  /// Delivered to [newMessages] when [online].
+  /// Delivered to [newMessages] when [online]. [service]: a Telegram
+  /// service message ("channel created", a pin); by default a message
+  /// without text, file and caption is one. `service: false` without them
+  /// is a photo, a video, a poll… of the user (review of PR 64, В2).
   int post(
     String? text, {
     int advance = 1,
     String? fileName,
     String? caption,
     Uint8List? bytes,
+    bool? service,
   }) {
     clock += advance;
     // Ids grow, not always by one, and are never reused after a deletion.
@@ -129,6 +136,9 @@ class InMemoryChannelBackend
     );
     messages.add(m);
     if (bytes != null) documents[id] = bytes;
+    if (service ?? (text == null && fileName == null && caption == null)) {
+      serviceMessages.add(id);
+    }
     if (online && liveEvents && !_closed) _new.add(_entry(m));
     return id;
   }
@@ -138,6 +148,7 @@ class InMemoryChannelBackend
     messages.removeWhere((m) => m.id == id);
     documents.remove(id);
     pinned.remove(id);
+    serviceMessages.remove(id);
   }
 
   ChannelEntry _entry(ChannelMessage m) => ChannelEntry(
@@ -147,6 +158,7 @@ class InMemoryChannelBackend
     fileName: m.fileName,
     caption: m.caption,
     pinned: pinned.contains(m.id),
+    service: serviceMessages.contains(m.id),
   );
 
   // ------------------------------------------- account state (SYNC-13-c)
@@ -523,6 +535,7 @@ class InMemoryChannelBackend
     b.messages.addAll(messages);
     b.documents.addAll(documents);
     b.pinned.addAll(pinned);
+    b.serviceMessages.addAll(serviceMessages);
     return b;
   }
 }

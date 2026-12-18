@@ -258,6 +258,34 @@ void main() {
     expect(tg.deletedChats, isEmpty);
   });
 
+  test('review of PR 64, В1: «Защитить» on the first device sent its new '
+      'keys.bin, not pinned yet — «Начать заново» on the second device, '
+      'whose pinned copy still has pw_unset, deletes nothing', () async {
+    final chat = FakeChat(
+      title: 'storage of ours',
+      supergroupId: 2014,
+      pinned: [text(storageNotice, -2014), keysDoc(-2014, pinned: true)],
+      unpinned: [keysDoc(-2014, unset: false)],
+    );
+    tg.chats[-2014] = chat;
+    final f = (await StorageFinder(
+      client,
+    ).find()).where((f) => f.chatId == -2014).single;
+    expect(f.kind, StorageChannelKind.storage);
+    await expectLater(StorageFinder(client).deleteStorage(f), throwsStateError);
+    // A copy of the history it cannot read stops it too.
+    chat.history[chat.history.length - 1] = keysDoc(
+      -2014,
+      bytes: Uint8List.fromList(keysBin())..[9] += 1,
+    );
+    await expectLater(StorageFinder(client).deleteStorage(f), throwsStateError);
+    expect(tg.deletedChats, isEmpty);
+    // Only copies with pw_unset: deleted.
+    chat.history[chat.history.length - 1] = keysDoc(-2014);
+    await StorageFinder(client).deleteStorage(f);
+    expect(tg.deletedChats, [-2014]);
+  });
+
   test('CRYPTO_SPEC.md 10: keys.bin sent but not pinned (a crash between '
       'the two) with pw_unset is deleted like a pinned one — the silent '
       'recreation and «Начать заново» do not loop', () async {

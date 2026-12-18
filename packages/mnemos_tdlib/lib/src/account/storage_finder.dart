@@ -204,7 +204,9 @@ final class StorageFinder {
   /// a storage whose keys.bin was unpinned, or finished meanwhile by
   /// another device, must never be deleted): the account still owns it and
   /// the only messages are the notice of Mnemos and Telegram service
-  /// messages. Throws [StateError] otherwise.
+  /// messages of the known kinds ([TdlibChannelBackend.serviceContents]; a
+  /// photo, video or poll of the user stops it, review of PR 64, В2).
+  /// Throws [StateError] otherwise.
   Future<void> deleteUnfinished(FoundChannel channel) async {
     if (channel.kind != StorageChannelKind.unfinished || !channel.isOwner) {
       throw ArgumentError('only an unfinished channel of this account');
@@ -226,7 +228,7 @@ final class StorageFinder {
     for (final e in await _whole(id)) {
       if (e.text == storageNotice) {
         notice = true;
-      } else if (e.text != null || e.fileName != null || e.caption != null) {
+      } else if (!e.service) {
         throw StateError('the channel holds more than the notice');
       }
     }
@@ -234,16 +236,17 @@ final class StorageFinder {
     await _call({'@type': 'deleteChat', 'chat_id': id});
   }
 
-  /// «Начать заново» (requirements 4.1): deletes a storage channel of this
-  /// account whose storage nobody can open. The caller has re-read every
-  /// `keys.bin` copy just before (no password anywhere); here, right before
-  /// `deleteChat`, the account is checked to own the channel, the channel
-  /// to be a storage as [find] tells it (INVARIANTS.md #38: only a channel
-  /// of Mnemos) — a pinned `keys.bin`, or the pinned notice with `keys.bin`
-  /// sent but not pinned (a crash between the two) — and every such
-  /// `keys.bin` to be readable with `pw_unset` (CRYPTO-4.3-g: a password
-  /// set meanwhile on the first device stops it). Throws [StateError]
-  /// otherwise: the channel stays.
+  /// «Начать заново» (requirements 4.1) and the silent recreation
+  /// (CRYPTO_SPEC.md 10): deletes a storage channel of this account whose
+  /// storage nobody can open. Right before `deleteChat` the account is
+  /// checked to own the channel, the channel to be a storage as [find]
+  /// tells it (INVARIANTS.md #38: only a channel of Mnemos) — a pinned
+  /// `keys.bin`, or the pinned notice with `keys.bin` sent but not pinned
+  /// — and EVERY `keys.bin` copy, pinned and in the whole history, of any
+  /// storage, to be readable with `pw_unset` ([allKeysCopiesUnset];
+  /// review of PR 64, В1: «Защитить» on the first device sends its copy
+  /// before it pins it, and that copy must stop this too). Throws
+  /// [StateError] otherwise: the channel stays.
   Future<void> deleteStorage(FoundChannel channel) async {
     if (channel.kind != StorageChannelKind.storage) {
       throw ArgumentError('only a storage channel');
@@ -269,22 +272,14 @@ final class StorageFinder {
     );
     try {
       final pinned = await _pinned(id);
-      var copies = [
-        for (final e in pinned)
-          if (e.fileName == keysFileName) e,
-      ];
-      if (copies.isEmpty) {
-        if (storageKindOf(pinned) != StorageChannelKind.unfinished) {
-          throw StateError('no keys.bin of Mnemos pinned');
-        }
-        copies = [
-          for (final e in await readWholeChannel(b).toList())
-            if (e.fileName == keysFileName) e,
-        ];
-        if (copies.isEmpty) throw StateError('no keys.bin of Mnemos');
+      if (!pinned.any((e) => e.fileName == keysFileName) &&
+          storageKindOf(pinned) != StorageChannelKind.unfinished) {
+        throw StateError('no keys.bin of Mnemos pinned');
       }
-      if (!await keysCopiesUnset(b, copies)) {
-        throw StateError('a keys.bin copy has a password or cannot be read');
+      if (!await allKeysCopiesUnset(b)) {
+        throw StateError(
+          'no keys.bin, or a copy has a password or cannot be read',
+        );
       }
     } finally {
       await b.close();

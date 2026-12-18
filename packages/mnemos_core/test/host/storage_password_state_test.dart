@@ -179,8 +179,9 @@ void main() {
     );
   });
 
-  test('CRYPTO-4.3-g keysCopiesUnset: every copy readable with pw_unset, '
-      'at least one', () async {
+  test('CRYPTO-4.3-g allKeysCopiesUnset (review of PR 64, В1, minor 5): '
+      'every copy, pinned and in the history, of any storage, readable '
+      'with pw_unset, at least one', () async {
     final svc = fastKeys();
     final channel = InMemoryChannelBackend(random: null);
     final prepared = prepareStorage(crypto: crypto, keysService: svc);
@@ -191,21 +192,47 @@ void main() {
     );
     addTearDown(s.keys.dispose);
     s.recoveryKey?.dispose();
-    Future<List<ChannelEntry>> all() => readWholeChannel(channel).toList();
-    expect(await keysCopiesUnset(channel, await all()), isTrue);
-    expect(await keysCopiesUnset(channel, const []), isFalse);
+    expect(await allKeysCopiesUnset(channel), isTrue);
+    expect(
+      await allKeysCopiesUnset(InMemoryChannelBackend(random: null)),
+      isFalse,
+    );
+    // «Защитить» on the first device: the new copy is sent, not pinned yet
+    // (the pin failed, or the process was killed in between).
     final next = svc.changePassword(prepared.keysFile, s.keys, pw('pass'));
-    await channel.sendDocumentMessage(keysFileName, next.encode());
-    expect(await keysCopiesUnset(channel, await all()), isFalse);
+    final sent = await channel.sendDocumentMessage(keysFileName, next.encode());
+    expect(await channel.pinnedMessages(), isNot(contains(sent.id)));
+    expect(await allKeysCopiesUnset(channel), isFalse);
+    // A copy of another storage with a password counts too (minor 5).
+    final (two, _) = await unsetStorage();
+    final other = fastKeys().create(pw('other storage'));
+    addTearDown(other.keyRing.dispose);
+    addTearDown(other.recoveryKey.dispose);
+    await two.sendDocumentMessage(keysFileName, other.keysFile.encode());
+    expect(await allKeysCopiesUnset(two), isFalse);
+    // A copy it cannot read.
     final (bad, _) = await unsetStorage();
     await bad.sendDocumentMessage(
       keysFileName,
       Uint8List.fromList(keysBytes(bad))..[9] += 1,
     );
+    expect(await allKeysCopiesUnset(bad), isFalse);
+  });
+
+  test('review of PR 64, В2: a photo, video, voice note, poll or sticker of '
+      'the user (no text, no file name, no caption read) makes the channel '
+      'not empty; only known Telegram service messages are skipped', () async {
+    final (channel, s) = await unsetStorage();
+    channel.post(null); // "channel created": a service message
     expect(
-      await keysCopiesUnset(bad, await readWholeChannel(bad).toList()),
-      isFalse,
+      hexOf((await emptyStorageWithoutPassword(channel))!),
+      hexOf(s.storageId),
     );
+    channel.post(null, service: false); // a photo of the user
+    expect(await emptyStorageWithoutPassword(channel), isNull);
+    final (captioned, _) = await unsetStorage();
+    captioned.post(null, caption: 'my holiday', service: false);
+    expect(await emptyStorageWithoutPassword(captioned), isNull);
   });
 
   test(

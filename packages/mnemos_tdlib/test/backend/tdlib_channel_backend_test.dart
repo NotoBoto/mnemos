@@ -420,6 +420,55 @@ void main() {
     });
   });
 
+  test('review of PR 64, В2: only the listed Telegram service messages are '
+      'service; a photo, video, voice note, poll, sticker or an unknown '
+      'type is content of the user', () {
+    ChannelEntry of(Map<String, dynamic> content) =>
+        TdlibChannelBackend.entryOf({
+          '@type': 'message',
+          'id': 1 << 20,
+          'date': 1,
+          'content': content,
+        });
+    for (final t in TdlibChannelBackend.serviceContents) {
+      final e = of({'@type': t});
+      expect(e.service, isTrue, reason: t);
+      expect((e.text, e.fileName, e.caption), (null, null, null));
+    }
+    for (final t in const [
+      'messagePhoto',
+      'messageVideo',
+      'messageVoiceNote',
+      'messageVideoNote',
+      'messageAudio',
+      'messageAnimation',
+      'messagePoll',
+      'messageSticker',
+      'messageLocation',
+      'messageContact',
+      'messageUnsupported',
+      'messageSomethingNew',
+    ]) {
+      final e = of({
+        '@type': t,
+        'caption': {'@type': 'formattedText', 'text': 'my holiday'},
+      });
+      expect(e.service, isFalse, reason: t);
+    }
+    expect(
+      of({
+        '@type': 'messageText',
+        'text': {'@type': 'formattedText', 'text': 'a post'},
+      }).service,
+      isFalse,
+    );
+    // The fresh channel itself: TDLib's "channel created".
+    expect(
+      TdlibChannelBackend.serviceContents,
+      contains('messageSupergroupChatCreate'),
+    );
+  });
+
   test('missing messages are ChannelNotFound', () async {
     await expectLater(
       backend.documentSize(42),

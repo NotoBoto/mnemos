@@ -633,11 +633,30 @@ final class TdlibChannelBackend
     }
   }
 
+  /// TDLib message contents that are Telegram service messages of a
+  /// channel and hold nothing of the user (review of PR 64, finding В2):
+  /// a new channel holds `messageSupergroupChatCreate`; a title, photo,
+  /// auto-delete timer, theme or background change, and a pin, add one
+  /// each. Only these set [ChannelEntry.service]; every other type (a
+  /// photo, a video, a voice note, a poll, a sticker, `messageUnsupported`,
+  /// a type of a newer TDLib) counts as content of the user.
+  static const serviceContents = {
+    'messageSupergroupChatCreate',
+    'messageChatChangeTitle',
+    'messageChatChangePhoto',
+    'messageChatDeletePhoto',
+    'messagePinMessage',
+    'messageChatSetMessageAutoDeleteTime',
+    'messageChatSetTheme',
+    'messageChatSetBackground',
+  };
+
   /// A TDLib `message` as a [ChannelEntry].
   static ChannelEntry entryOf(TdObject m) {
     final content = m['content'] as TdObject;
+    final type = content['@type'];
     String? text, fileName, caption;
-    switch (content['@type']) {
+    switch (type) {
       case 'messageText':
         text = (content['text'] as TdObject)['text'] as String;
       case 'messageDocument':
@@ -653,6 +672,7 @@ final class TdlibChannelBackend
       fileName: fileName,
       caption: caption,
       pinned: (m['is_pinned'] ?? false) as bool,
+      service: serviceContents.contains(type),
     );
   }
 }
