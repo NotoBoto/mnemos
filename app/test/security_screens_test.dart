@@ -16,6 +16,7 @@ import 'package:mnemos/src/core/profiles.dart';
 import 'package:mnemos/src/first_run/key_clipboard.dart';
 import 'package:mnemos/src/lock/app_lock.dart' hide minPasswordLength;
 import 'package:mnemos/src/lock/lock_providers.dart';
+import 'package:mnemos/src/first_run/key_printer.dart';
 import 'package:mnemos/src/lock/secret_screen.dart';
 import 'package:mnemos/src/security/key_changes.dart';
 import 'package:mnemos/src/lock/app_lock_screen.dart' show AppLockScreen;
@@ -29,6 +30,18 @@ import 'lock/fake_hasher.dart';
 import 'support.dart';
 
 late CryptoPrimitives crypto;
+
+final class _Printer implements KeyPrinter {
+  final pages = <KeyPage>[];
+  bool ok = true;
+  @override
+  Future<bool> print(KeyPage page) async {
+    pages.add(page);
+    return ok;
+  }
+}
+
+var printer = _Printer();
 
 final class _Clip implements SecretClipboard {
   final secret = <String>[];
@@ -245,6 +258,7 @@ void main() {
     DateTime Function()? clock,
   }) async {
     clip = _Clip();
+    printer = _Printer();
     l = await MnemosL10n.delegate.load(const Locale('ru'));
     store = await pumpApp(
       tester,
@@ -264,6 +278,7 @@ void main() {
           return _View(keys);
         }),
         keyClipboardProvider.overrideWithValue(KeyClipboard(clip)),
+        keyPrinterProvider.overrideWithValue(printer),
       ],
     );
     ProviderScope.containerOf(tester.element(find.byType(MnemosApp)))
@@ -798,6 +813,14 @@ void main() {
     expect(words, hasLength(24));
     await tap(tester, 'sec-key-copy');
     expect(clip.secret, [words.join(' ')]);
+    // Printed like in the wizard: the same words, the same page.
+    expect(find.text(l.frKeyPrintWarning), findsOneWidget);
+    await tap(tester, 'sec-key-print');
+    expect(printer.pages.single.words, words);
+    expect(printer.pages.single.title, l.frKeyTitle);
+    printer.ok = false;
+    await tap(tester, 'sec-key-print');
+    expect(find.text(l.frKeyPrintFailed), findsOneWidget);
     await tap(tester, 'sec-key-done');
     expect(find.byType(RecoveryWordsGrid), findsNothing);
     expect(SecureWindow.instance.held, isFalse);
