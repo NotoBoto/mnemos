@@ -19,6 +19,7 @@ final class ChannelEntry {
     this.fileName,
     this.caption,
     this.pinned = false,
+    this.service = false,
   });
 
   /// Telegram `msg_id`.
@@ -37,6 +38,14 @@ final class ChannelEntry {
   final String? caption;
 
   final bool pinned;
+
+  /// A Telegram service message of a known harmless kind ("channel
+  /// created", a new title or photo, a pin; review of PR 64, finding В2):
+  /// only an explicit list of TDLib types sets it. Anything else without
+  /// [text], [fileName] or [caption] (a photo, a video, a voice note, a
+  /// poll, a sticker, a type this app does not know) is NOT service: code
+  /// that deletes a channel treats it as content of the user.
+  final bool service;
 
   bool get isDocument => fileName != null;
 }

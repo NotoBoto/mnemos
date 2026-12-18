@@ -1184,6 +1184,11 @@ final class Profile {
   ) async {
     final crypto = host.crypto;
     final hash = keysFileHash(crypto, bytes);
+    await _dropUnannouncedOwnCopy();
+    // Written before the copy is sent: a kill before `keys.update` is
+    // queued leaves a copy nobody announces; the next change deletes it
+    // ([_dropUnannouncedOwnCopy]; review of PR 64, minor 3).
+    engine.sql.setLocal(_keysSentKey, hash);
     final sent = await scheduler.request(
       () => backend.sendDocumentMessage(keysFileName, bytes),
     );
@@ -1210,6 +1215,7 @@ final class Profile {
       // lost: it goes (CRYPTO-4.4-a).
       await scheduler.request(() => backend.setPinned(sent.id, pinned: false));
       await scheduler.request(() => backend.deleteMessages([sent.id]));
+      engine.sql.setLocal(_keysSentKey, null);
       return KeysUpdateResult.superseded;
     }
     // `keys.update` is applied: the new file is the one announced, and the
@@ -1231,12 +1237,52 @@ final class Profile {
         flags: published.flags,
       ),
     );
+    engine.sql.setLocal(_keysSentKey, null);
     try {
       await _deleteOlderKeysCopies(oldMsg, hash);
     } on ChannelException {
       // Verified: the copies left over are removed by the integrity check.
     }
     return KeysUpdateResult.done;
+  }
+
+  /// The hash of the `keys.bin` copy this device is sending in
+  /// [_publishUpdate], until its fate is known.
+  static const _keysSentKey = 'keys_sent_hash';
+
+  /// Review of PR 64, minor 3: a change killed between sending its
+  /// `keys.bin` copy and queueing `keys.update` (the pin in between) left a
+  /// copy no `keys.update` names — with a password the user then forgot
+  /// about («Защитить» again with another one). A device without MK would
+  /// ask for that password from the history (CRYPTO-4.3-g). Before the next
+  /// change such a copy of this device is unpinned and deleted: only one
+  /// whose hash this device recorded (its bytes hold a fresh salt, so no
+  /// other device's copy has that hash), and only while neither the
+  /// journal nor the local queue announces it. Copies of other devices are
+  /// never touched here (their `keys.update` may still come).
+  Future<void> _dropUnannouncedOwnCopy() async {
+    final h = engine.sql.local(_keysSentKey);
+    if (h is! Uint8List) return;
+    final crypto = host.crypto;
+    final latest = engine.announcedKeysHash;
+    final announced =
+        (latest != null && crypto.constantTimeEquals(latest, h)) ||
+        engine.pendingOps().any((o) => _announces(o, h));
+    if (!announced) {
+      final ids = <int>[];
+      await for (final (msg, bytes) in _keysFiles(history: true)) {
+        if (crypto.constantTimeEquals(keysFileHash(crypto, bytes), h)) {
+          ids.add(msg);
+        }
+      }
+      for (final m in ids) {
+        await scheduler.request(() => backend.setPinned(m, pinned: false));
+      }
+      if (ids.isNotEmpty) {
+        await scheduler.request(() => backend.deleteMessages(ids));
+      }
+    }
+    engine.sql.setLocal(_keysSentKey, null);
   }
 
   static bool _announces(KnownOp o, Uint8List hash) =>

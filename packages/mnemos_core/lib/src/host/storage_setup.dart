@@ -314,16 +314,21 @@ Future<Uint8List?> channelStorageId(ChannelBackend channel) async {
   return many ? null : id;
 }
 
-/// Every `keys.bin` among [copies] is readable and has `pw_unset`, and
-/// there is at least one. The last check of «Начать заново» right before
-/// the channel is deleted (CRYPTO-4.3-g, MNEMOS_REQUIREMENTS.md 4.1).
-Future<bool> keysCopiesUnset(
-  ChannelBackend channel,
-  Iterable<ChannelEntry> copies,
-) async {
+/// The last check of «Начать заново» right before the channel is deleted
+/// (CRYPTO-4.3-g, MNEMOS_REQUIREMENTS.md 4.1; review of PR 64, В1 and
+/// minor 5): EVERY `keys.bin` copy of [channel] — pinned and in the whole
+/// history, of any `storage_id` — is readable and has `pw_unset`, and
+/// there is at least one. A copy with a password that is sent but not
+/// pinned yet («Защитить» on the first device: sent, then pinned), a copy
+/// of another storage with a password, or one it cannot read (too large,
+/// malformed, a newer format, an unknown flag): false. Journal records are
+/// sealed, so a `keys.update`/`keys.rotate` cannot be told without MK; each
+/// of them names a `keys.bin` copy published before it, which is read here.
+Future<bool> allKeysCopiesUnset(ChannelBackend channel) async {
   var any = false;
-  for (final e in copies) {
-    if (e.fileName != keysFileName) continue;
+  final seen = <int>{};
+  Future<bool> look(ChannelEntry e) async {
+    if (e.fileName != keysFileName || !seen.add(e.id)) return true;
     if (await channel.documentSize(e.id) > maxKeysFileBytes) return false;
     try {
       final file = KeysFile.parse(await channel.downloadDocument(e.id));
@@ -332,24 +337,40 @@ Future<bool> keysCopiesUnset(
       return false;
     }
     any = true;
+    return true;
+  }
+
+  final pinned = await channel.pinnedMessages();
+  for (var i = 0; i < pinned.length; i += StorageChannel.batch) {
+    final end = i + StorageChannel.batch < pinned.length
+        ? i + StorageChannel.batch
+        : pinned.length;
+    for (final e in await channel.getMessages(pinned.sublist(i, end))) {
+      if (e != null && !await look(e)) return false;
+    }
+  }
+  await for (final e in readWholeChannel(channel)) {
+    if (!await look(e)) return false;
   }
   return any;
 }
 
 /// CRYPTO_SPEC.md 10: the `storage_id` of a storage without a password
 /// that holds nothing to lose — only the notice, `keys.bin` copies of one
-/// storage, every one with `pw_unset`, and Telegram service messages (the
-/// rule of `StorageFinder.deleteUnfinished`). Null otherwise (a file, a
-/// journal record, a post or file of the user, a copy with a password, two
-/// storages, an unreadable copy). The first run of the device that made it
+/// storage, every one with `pw_unset`, and Telegram service messages of
+/// the known kinds ([ChannelEntry.service], the rule of
+/// `StorageFinder.deleteUnfinished`). Null otherwise (a file, a journal
+/// record, a post, photo, video, voice note, poll or sticker of the user, a
+/// copy with a password, two storages, an unreadable copy). The first run of the device that made it
 /// recreates it silently when its MK is gone (the app was killed before
 /// the profile was written).
 Future<Uint8List?> emptyStorageWithoutPassword(ChannelBackend channel) async {
   Uint8List? id;
   await for (final e in readWholeChannel(channel)) {
     if (e.text == storageNotice) continue;
-    // A service message: no text, no file, no caption.
-    if (e.text == null && e.fileName == null && e.caption == null) continue;
+    // Only a known Telegram service message; a photo has no text either
+    // (review of PR 64, В2).
+    if (e.service) continue;
     if (e.fileName != keysFileName) return null;
     if (await channel.documentSize(e.id) > maxKeysFileBytes) return null;
     final KeysFile file;
@@ -411,6 +432,13 @@ Future<OpenedStorage> openStorage({
   var attempts = 0;
   OpenedStorage? tryOpen(List<KeysCandidate> found) {
     for (final (c, file) in orderKeysCandidates(found)) {
+      // A copy with `pw_unset` is refused without Argon2id: planted ones
+      // must not use up the attempts of a password login (review of PR 64,
+      // minor 4).
+      if (password != null && file.passwordUnset) {
+        failure ??= const WrongPasswordException();
+        continue;
+      }
       if (attempts++ >= maxKeysAttempts) return null;
       try {
         final ring = password != null
