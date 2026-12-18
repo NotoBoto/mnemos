@@ -115,27 +115,122 @@ class FakeSession implements TelegramSession {
   /// Holds [findChannels] until completed.
   Completer<void>? findGate;
 
+  /// The next [findChannels] fails so (a search cut short: В6).
+  Object? findFails;
+
   @override
   Future<List<FoundChannel>> findChannels() async {
     await findGate?.future;
+    final f = findFails;
+    findFails = null;
+    if (f != null) throw f;
     return found;
   }
 
   @override
   Future<void> deleteUnfinished(FoundChannel c) async => deleted.add(c.chatId);
+
+  /// Channels deleted by «Начать заново» or a silent recreation.
+  final deletedStorages = <int>[];
+
+  /// The next [deleteStorage] deletes the channel, but its answer is lost
+  /// (review of PR 64, minor 2).
+  bool loseDeleteAnswer = false;
+
+  /// Chats deleted in Telegram: [channel] says [ChannelNotFound].
+  final gone = <int>{};
+
+  /// The next `deleteChat` itself fails so, the channel kept (minor 2).
+  Object? deleteChatFails;
+
+  /// As `StorageFinder.isChatGone`: the chat itself, never a message.
+  @override
+  Future<bool> isChatGone(int chatId) async =>
+      gone.contains(chatId) && !channels.containsKey(chatId);
+
+  /// As `StorageFinder.deleteStorage` (review of PR 64, minor 11): the
+  /// owner only, and right before the deletion EVERY `keys.bin` copy of
+  /// the channel, pinned and in the history, readable with `pw_unset`. A
+  /// channel with messages of the user (or [keepChannel]) is kept: only
+  /// the messages of Mnemos go (owner's decision 5б), with the real
+  /// [deleteStorageMessages].
+  @override
+  Future<StorageDeletion> deleteStorage(
+    FoundChannel c, {
+    Future<void> Function()? beforeDelete,
+    bool keepChannel = false,
+  }) async {
+    if (gone.contains(c.chatId) && !channels.containsKey(c.chatId)) {
+      throw const ChannelNotFound('Chat not found');
+    }
+    if (!c.isOwner) throw StateError('not the owner');
+    final ch = channels[c.chatId];
+    final keep = ch != null && (keepChannel || await holdsUserMessages(ch));
+    final verified = ch == null ? null : await unsetKeysCopies(ch);
+    if (ch != null && verified == null) {
+      throw StateError('a keys.bin copy has a password or cannot be read');
+    }
+    await beforeDelete?.call();
+    if (keep) {
+      await deleteStorageMessages(ch, verified: verified!);
+      keptStorages.add(c.chatId);
+      return StorageDeletion.messages;
+    }
+    final f = deleteChatFails;
+    deleteChatFails = null;
+    if (f != null) throw f;
+    deletedStorages.add(c.chatId);
+    channels.remove(c.chatId);
+    gone.add(c.chatId);
+    found = [
+      for (final f in found)
+        if (f.chatId != c.chatId) f,
+    ];
+    if (loseDeleteAnswer) {
+      loseDeleteAnswer = false;
+      throw const NetworkError('the answer was lost');
+    }
+    return StorageDeletion.channel;
+  }
+
+  /// Channels whose messages of Mnemos [deleteStorage] deleted, kept.
+  final keptStorages = <int>[];
+
+  /// Calls of [finishStorageDeletion].
+  final finished = <int>[];
+
+  @override
+  Future<bool> finishStorageDeletion(int chatId) async {
+    finished.add(chatId);
+    if (gone.contains(chatId) && !channels.containsKey(chatId)) {
+      throw const ChannelNotFound('Chat not found');
+    }
+    final ch = channels[chatId];
+    if (ch == null) throw StateError('not the owner');
+    return finishMnemosDeletion(ch);
+  }
+
   @override
   Future<int> createChannel() async {
     if (restricted) throw const AccountRestricted(RestrictionKind.spam);
     created++;
-    channels[-200] = InMemoryChannelBackend(chatId: -200);
-    return -200;
+    final id = -200 - created + 1;
+    channels[id] = InMemoryChannelBackend(chatId: id);
+    return id;
   }
 
   @override
   Future<ChannelBackend> channel(int chatId) async {
     final f = failChannel;
     if (f != null) throw f;
-    return channels[chatId]!;
+    if (gone.contains(chatId) && !channels.containsKey(chatId)) {
+      throw const ChannelNotFound('Chat not found');
+    }
+    // A channel the test did not fill: an empty one.
+    return channels.putIfAbsent(
+      chatId,
+      () => InMemoryChannelBackend(chatId: chatId),
+    );
   }
 
   /// Thrown by [channel] (after [createChannel]).

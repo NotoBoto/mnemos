@@ -112,16 +112,67 @@ final class NavigationHistory extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Side button «back»: closes an open popup first.
+  /// Side button «back»: closes an open popup first. A page that may not
+  /// be left now (its [PopScope] says `canPop: false`, e.g. the new
+  /// recovery key while it is made or its words are shown, ПР-14) stays,
+  /// as with the system «back».
   void mouseBack() {
     if (popups.closeTop()) return;
+    if (_held()) return;
     back();
   }
 
-  /// Side button «forward»: ignored while a popup is open.
+  /// Side button «forward»: ignored while a popup is open or the page may
+  /// not be left.
   void mouseForward() {
     if (popups.open) return;
+    if (_held()) return;
     forward();
+  }
+
+  /// Whether the page shown now refuses to be left: the top route of the
+  /// innermost navigator shown (a shell's, down the current branch, as
+  /// go_router walks them for the system «back») has
+  /// [RoutePopDisposition.doNotPop]. Only that one: an outer route says
+  /// `doNotPop` too while its nested navigator can pop (Flutter's handler
+  /// of nested navigators). Its [PopScope] is told, like after a refused
+  /// system «back».
+  bool _held() {
+    final nav = _innermostNavigator();
+    if (nav == null) return false;
+    Route<dynamic>? top;
+    // Visits the top route only; nothing is popped.
+    nav.popUntil((r) {
+      top = r;
+      return true;
+    });
+    final t = top;
+    if (t == null || t.popDisposition != RoutePopDisposition.doNotPop) {
+      return false;
+    }
+    t.onPopInvokedWithResult(false, null);
+    return true;
+  }
+
+  /// The root navigator, or the navigator of the innermost shell matched
+  /// now whose page is the current one of its parent.
+  NavigatorState? _innermostNavigator() {
+    final delegate = router.routerDelegate;
+    var out = delegate.navigatorKey.currentState;
+    final config = delegate.currentConfiguration;
+    if (out == null || config.matches.isEmpty) return out;
+    RouteMatchBase walker = config.matches.last;
+    while (walker is ShellRouteMatch) {
+      final nav = walker.navigatorKey.currentState;
+      if (nav == null) break;
+      final route = ModalRoute.of(nav.context);
+      // A route without a page over the shell (a dialog): not inside.
+      if (route == null || !route.isCurrent) break;
+      out = nav;
+      if (walker.matches.isEmpty) break;
+      walker = walker.matches.last;
+    }
+    return out;
   }
 
   @override

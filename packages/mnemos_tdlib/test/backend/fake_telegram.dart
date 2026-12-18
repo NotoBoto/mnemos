@@ -113,6 +113,24 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   // Other chats of the account (StorageFinder): id → chat.
   final chats = <int, FakeChat>{};
   final deletedChats = <int>[];
+
+  /// `deleteMessages` in [chats]: the ids deleted, in order.
+  final deletedMessages = <int>[];
+
+  /// The next `deleteMessages` in [chats] deletes, then its answer is
+  /// lost (a network error).
+  bool loseDeleteMessagesAnswer = false;
+
+  /// `deleteChat` keeps the chat known, the account's status «left» (as
+  /// TDLib keeps a deleted channel); otherwise TDLib forgets it.
+  bool deletedChatsStayKnown = false;
+
+  /// `loadChats` never answers 404: the chat lists never end.
+  bool endlessChats = false;
+
+  /// `loadChats` answers `ok` (loading little or nothing) this many times
+  /// before its 404: TDLib loads fewer chats than asked per call.
+  int slowChatLoads = 0;
   var accountTtl = 180;
 
   /// `setAccountTtl` above this is refused (a server with a lower limit).
@@ -423,6 +441,25 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
           'messages': page,
           'next_from_message_id': page.length < 2 ? 0 : page.last['id'],
         };
+      case 'deleteMessages' when chats.containsKey(r['chat_id']):
+        final c = chats[r['chat_id']]!;
+        final ids = (r['message_ids'] as List).cast<int>().toSet();
+        c.history.removeWhere((m) => ids.contains(m['id']));
+        if (c.pinned.any((m) => ids.contains(m['id']))) {
+          c.pinned.removeWhere((m) => ids.contains(m['id']));
+        }
+        deletedMessages.addAll(ids);
+        if (loseDeleteMessagesAnswer) {
+          loseDeleteMessagesAnswer = false;
+          throw _Err(500, 'the answer was lost');
+        }
+        return {'@type': 'ok'};
+      case 'getMessage' when chats.containsKey(r['chat_id']):
+        final m = chats[r['chat_id']]!.history
+            .where((m) => m['id'] == r['message_id'])
+            .firstOrNull;
+        if (m == null) throw _Err(404, 'Message not found');
+        return m;
       case 'getChat' when chats.containsKey(r['chat_id']):
         final c = chats[r['chat_id']]!;
         return {
@@ -456,6 +493,12 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
           'is_forum': false,
         };
       case 'loadChats':
+        // [endlessChats]: the lists never end (a search cut short).
+        if (endlessChats) return {'@type': 'ok'};
+        if (slowChatLoads > 0) {
+          slowChatLoads--;
+          return {'@type': 'ok'};
+        }
         throw _Err(404, 'Not Found');
       case 'getChats':
         final list = (r['chat_list'] as Map)['@type'];
@@ -467,8 +510,14 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
         return {'@type': 'chats', 'total_count': ids.length, 'chat_ids': ids};
       case 'deleteChat':
         deletedChats.add(r['chat_id'] as int);
-        chats.remove(r['chat_id']);
+        if (deletedChatsStayKnown) {
+          chats[r['chat_id']]?.status = {'@type': 'chatMemberStatusLeft'};
+        } else {
+          chats.remove(r['chat_id']);
+        }
         return {'@type': 'ok'};
+      case 'getChat' when r['chat_id'] != chatId:
+        throw _Err(400, 'Chat not found');
       case 'getAccountTtl':
         return {'@type': 'accountTtl', 'days': accountTtl};
       case 'setAccountTtl':
@@ -703,7 +752,7 @@ final class FakeChat {
   final bool isChannel;
   final bool archived;
   final int autoDelete;
-  final Map<String, dynamic> status;
+  Map<String, dynamic> status;
 
   /// Pinned messages, newest first (TDLib `message` objects).
   final List<Map<String, dynamic>> pinned;

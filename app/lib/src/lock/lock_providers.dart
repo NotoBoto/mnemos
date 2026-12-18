@@ -6,11 +6,13 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mnemos_tdlib/mnemos_tdlib.dart';
-import 'package:mnemos_ui/mnemos_ui.dart' show UiPlatform;
+import 'package:mnemos_ui/mnemos_ui.dart' show SettingsStore, UiPlatform;
 
 import '../core/core_providers.dart';
 import '../first_run/first_run_providers.dart';
 import '../providers.dart';
+import '../security/recovery_key_state.dart'
+    show StoragePasswords, readStoragePasswords;
 import 'app_lock.dart';
 import 'biometric.dart';
 import 'local_data_wiper.dart';
@@ -41,7 +43,11 @@ final appLockProvider = FutureProvider<AppLock>((ref) async {
     vault: ref.watch(keyVaultProvider),
     hasher: await ref.watch(lockHasherProvider.future),
     random: crypto.randomBytes,
-    wipeOn: () => store.value('wipe_after_failures') == true,
+    // Never while a storage of the device has no password, or that is not
+    // known: the wipe would destroy its only key (requirements 8.5).
+    wipeOn: () =>
+        store.value('wipe_after_failures') == true &&
+        readStoragePasswords(ref).wipeAllowed,
     wipe: () => ref.read(localDataWiperProvider.future).then((w) async {
       await w.wipe();
       ref.invalidate(profilesProvider);
@@ -94,4 +100,30 @@ Future<void> _logOut(
     // the files are free for deleting.
     await s.close(logOut: s.step is LoginReady);
   }
+}
+
+/// A wipe turned off only because a storage had no password
+/// ([AppLock.suspendWipe]) comes back on with its N once every storage of
+/// the device has one (owner's decision 1б on the review of PR 64, В5).
+/// One the user turned off is never touched. Returns whether it did.
+/// [passwords] is read now, like the wipe's own decision
+/// ([readStoragePasswords]): a folder published a moment ago counts.
+Future<bool> resumeWipeIfAllowed(
+  AppLock lock,
+  SettingsStore store,
+  StoragePasswords Function() passwords,
+) async {
+  final n = lock.wipeSuspendedLimit;
+  if (n == null || !passwords().wipeAllowed) return false;
+  // N changed meanwhile (an import), or the lock is gone: the confirmation
+  // no longer holds (LockGate drops such a one too).
+  if (!lock.enabled || store.value('wipe_attempts') != n) {
+    await lock.dropSuspendedWipe();
+    return false;
+  }
+  // The setting first: LockGate drops a confirmation whose setting is off.
+  if (store.value('wipe_after_failures') != true) {
+    await store.set('wipe_after_failures', true);
+  }
+  return lock.resumeWipe();
 }
