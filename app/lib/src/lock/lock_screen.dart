@@ -13,7 +13,8 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 import '../core/core_providers.dart';
 import '../first_run/first_run_providers.dart' show profileOpenerProvider;
 import '../providers.dart';
-import '../security/recovery_key_state.dart' show storagePasswordsProvider;
+import '../security/recovery_key_state.dart'
+    show readStoragePasswordsWith, storagePasswordsProvider;
 import 'app_lock.dart';
 import 'app_lock_screen.dart';
 import 'biometric.dart';
@@ -169,7 +170,7 @@ class _LockGateState extends ConsumerState<LockGate> {
       resumeWipeIfAllowed(
             lock,
             ref.read(settingsStoreProvider),
-            ref.read(storagePasswordsProvider),
+            () => readStoragePasswordsWith(ref.read),
           )
           .catchError((Object e) {
             debugPrint('wipe not turned back on: ${e.runtimeType}');

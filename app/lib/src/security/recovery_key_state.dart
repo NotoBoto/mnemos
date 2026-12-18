@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
@@ -144,13 +145,18 @@ bool _readable(File marker) {
 }
 
 /// The support folder, or null where it is not given (tests without it).
-String? _supportDir(Ref ref) {
+String? _supportDir(Ref ref) => _supportDirWith(ref.read);
+
+String? _supportDirWith(ProviderReader read) {
   try {
-    return ref.read(supportDirProvider);
+    return read(supportDirProvider);
   } on Object {
     return null;
   }
 }
+
+/// `read` of a [Ref], a `WidgetRef` or a container.
+typedef ProviderReader = T Function<T>(ProviderListenable<T> provider);
 
 /// [scanPublishedUnlisted] for the screens, cached: searched again on a
 /// change of the profile list (finishInterrupted lists a folder before its
@@ -163,16 +169,23 @@ final publishedUnlistedProvider = Provider<PublishedUnlisted?>((ref) {
 
 /// The state now, for the lock's wipe (read when it would fire): the
 /// support folder is searched again, a marker written a moment ago counts.
-StoragePasswords readStoragePasswords(Ref ref) {
-  final list = ref.read(profilesProvider).value;
-  final keys = ref.read(keyChangesProvider);
-  final sessions = ref.read(sessionsProvider).value;
+StoragePasswords readStoragePasswords(Ref ref) =>
+    readStoragePasswordsWith(ref.read);
+
+/// [readStoragePasswords] through any [read]: also what turns the wipe
+/// back on decides by it, never by the cached [storagePasswordsProvider]
+/// (its published folders are searched again only when the profile list
+/// changes; the verifier of PR 64).
+StoragePasswords readStoragePasswordsWith(ProviderReader read) {
+  final list = read(profilesProvider).value;
+  final keys = read(keyChangesProvider);
+  final sessions = read(sessionsProvider).value;
   return storagePasswordsOf(
     list,
     (id) => id == list?.defaultId && keys != null
         ? keys.passwordUnset
         : sessions?[id]?.profile.passwordUnset,
-    list == null ? null : scanPublishedUnlisted(_supportDir(ref), list),
+    list == null ? null : scanPublishedUnlisted(_supportDirWith(read), list),
   );
 }
 

@@ -106,13 +106,15 @@ Future<void> _logOut(
 /// ([AppLock.suspendWipe]) comes back on with its N once every storage of
 /// the device has one (owner's decision 1б on the review of PR 64, В5).
 /// One the user turned off is never touched. Returns whether it did.
+/// [passwords] is read now, like the wipe's own decision
+/// ([readStoragePasswords]): a folder published a moment ago counts.
 Future<bool> resumeWipeIfAllowed(
   AppLock lock,
   SettingsStore store,
-  StoragePasswords passwords,
+  StoragePasswords Function() passwords,
 ) async {
   final n = lock.wipeSuspendedLimit;
-  if (n == null || !passwords.wipeAllowed) return false;
+  if (n == null || !passwords().wipeAllowed) return false;
   // N changed meanwhile (an import), or the lock is gone: the confirmation
   // no longer holds (LockGate drops such a one too).
   if (!lock.enabled || store.value('wipe_attempts') != n) {

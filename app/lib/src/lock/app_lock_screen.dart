@@ -14,7 +14,7 @@ import 'app_lock.dart';
 import 'biometric.dart';
 import 'lock_providers.dart';
 import '../security/recovery_key_state.dart'
-    show StoragePasswords, storagePasswordsProvider;
+    show StoragePasswords, readStoragePasswordsWith, storagePasswordsProvider;
 import 'strict_mode_ui.dart';
 
 class AppLockScreen extends ConsumerWidget {
@@ -402,7 +402,9 @@ Future<void> editWipeSetting(BuildContext context) async {
   // The wipe stays off while any storage of the device has no password,
   // or that is not known (requirements 8.5, 4.1): after it, nothing would
   // open its files.
-  final passwords = container.read(storagePasswordsProvider);
+  // Read now, as the wipe itself decides (a folder published a moment ago
+  // counts; the cached provider searches again only on a list change).
+  final passwords = readStoragePasswordsWith(container.read);
   if (!passwords.wipeAllowed) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()

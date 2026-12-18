@@ -3,6 +3,7 @@
 // turned off for it and back on after «Защитить» (В5, owner's decision
 // 1б). The app's own path: the wizard's last step (`openNewProfile`), the
 // start-up opening, the real core and «Защитить» on its screen.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -17,6 +18,7 @@ import 'package:mnemos/src/core/key_vault.dart';
 import 'package:mnemos/src/core/profile_keys.dart';
 import 'package:mnemos/src/core/profile_opener.dart';
 import 'package:mnemos/src/core/profiles.dart';
+import 'package:mnemos/src/first_run/first_run.dart' show FirstRun;
 import 'package:mnemos/src/first_run/first_run_providers.dart';
 import 'package:mnemos/src/first_run/telegram_session.dart' show TelegramBuild;
 import 'package:mnemos/src/lock/app_lock.dart';
@@ -46,6 +48,23 @@ const pin = '246810';
 /// Gives the [Ref] of a container: the wizard's last step takes one.
 final _refProvider = Provider<Ref>((ref) => ref);
 
+/// `profiles.json` in memory whose writes can be held (a slow disk).
+final class _HeldProfilesFile implements ProfilesFile {
+  ProfileList list = ProfileList.empty;
+
+  /// Holds every write until completed.
+  Completer<void>? gate;
+
+  @override
+  Future<ProfileList> read() async => list;
+
+  @override
+  Future<void> write(ProfileList l) async {
+    await gate?.future;
+    list = l;
+  }
+}
+
 /// What survives a restart of the app on one device: the key store, the
 /// settings, `profiles.json`, the profiles' databases and the channels.
 final class _Device {
@@ -56,7 +75,7 @@ final class _Device {
 
   final vault = MemoryKeyVault();
   late final ProfileKeyStore keys;
-  final file = MemoryProfilesFile();
+  final file = _HeldProfilesFile();
   final channels = <int, InMemoryChannelBackend>{};
   late final Directory dir;
   late SettingsStore store;
@@ -450,6 +469,58 @@ void main() {
       expect(d.vault.values.keys, isNot(contains(AppLock.wipeSuspendedName)));
       await start(tester, d, lock: true);
       expect((await lockOf(tester)).triesBeforeWipe, 5);
+      expect(find.text(l.wpResumed(5)), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+    });
+
+    testWidgets('not turned back on while «Добавить профиль» has published a '
+        'storage without a password (its folder not listed yet): decided by '
+        'a fresh search, not the cached one (verifier of PR 64)', (
+      tester,
+    ) async {
+      final d = _Device();
+      addTearDown(d.dispose);
+      await d.init(lock: true, armed: true);
+      final (r, s) = await d.newStorage('p-0000000a', -1001);
+      await d.finishWizard(r, s);
+      await start(tester, d, lock: true);
+      await opened(tester, d, r.id);
+      // The cache of published folders is made now, before the folder.
+      expect(passwords(tester).wipeAllowed, isFalse);
+      final sep = Platform.pathSeparator;
+      final folder = Directory('${d.dir.path}${sep}profiles${sep}p-0000000c')
+        ..createSync(recursive: true);
+      File('${folder.path}$sep${FirstRun.publishedMarker}').writeAsStringSync(
+        jsonEncode({
+          'chat_id': -1003,
+          'storage_id': hexOf(Uint8List(16)),
+          'user_id': 7,
+          'test_dc': true,
+          'keys_hash': hexOf(Uint8List(32)),
+          'key_version': 1,
+          'flags': 3,
+        }),
+      );
+      final lock = await lockOf(tester);
+      // The record follows the keys a moment later (a slow disk): until
+      // then the profile list, and with it the cache, do not change.
+      final gate = d.file.gate = Completer<void>();
+      await protect(tester, lock: true);
+      await settle(tester);
+      expect(lock.wipeArmed, isFalse);
+      expect(d.store.value('wipe_after_failures'), isFalse);
+      expect(find.text(l.wpResumed(5)), findsNothing);
+      gate.complete();
+      d.file.gate = null;
+      await waitFor(
+        tester,
+        () => d.file.list.byId(r.id)!.passwordUnset == false,
+      );
+      await settle(tester);
+      expect(lock.wipeArmed, isFalse);
+      expect(lock.wipeSuspendedLimit, 5);
+      expect(d.store.value('wipe_after_failures'), isFalse);
       expect(find.text(l.wpResumed(5)), findsNothing);
       await tester.pumpWidget(const SizedBox());
       await settle(tester);
