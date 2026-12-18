@@ -52,6 +52,7 @@ final class ProfileSessions extends ChangeNotifier {
     required this.onAccountState,
     this.onClosed,
     this.onKeysChanged,
+    this.onFlagsChanged,
   });
 
   final CoreHost host;
@@ -66,6 +67,10 @@ final class ProfileSessions extends ChangeNotifier {
   /// The key ring of an open profile changed (its own rotation won, or a
   /// newer password entered): stored where the profile keeps its keys.
   final Future<void> Function(OpenProfile o)? onKeysChanged;
+
+  /// The flags of an open profile's accepted `keys.bin` changed
+  /// (CRYPTO-4.3-g), or it was just opened: its record keeps them.
+  final Future<void> Function(OpenProfile o)? onFlagsChanged;
 
   /// Changed while being opened: stored once it is open.
   final Set<String> _keysChanged = {};
@@ -143,6 +148,7 @@ final class ProfileSessions extends ChangeNotifier {
     }
     final o = _open[record.id] = OpenProfile(record, p);
     if (_keysChanged.remove(record.id)) _storeKeys(o);
+    _flagsChanged(o);
     if (isDefault) {
       _defaultId = record.id;
       await settings.attachStorage(
@@ -203,6 +209,11 @@ final class ProfileSessions extends ChangeNotifier {
         } else if (_opening.contains(profile)) {
           _keysChanged.add(profile);
         }
+      // CRYPTO-4.3-g: a password set or the recovery key shown, here or
+      // on another device — the banners follow (requirements 4.1).
+      case KeysFlagsChanged(:final profile) when _open.containsKey(profile):
+        _flagsChanged(_open[profile]!);
+        notifyListeners();
       case SyncProgress(:final profile) when profile == _defaultId:
         final p = _open[profile]?.profile;
         if (p == null) return;
@@ -214,6 +225,16 @@ final class ProfileSessions extends ChangeNotifier {
       default:
         break;
     }
+  }
+
+  void _flagsChanged(OpenProfile o) {
+    final f = onFlagsChanged;
+    if (f == null) return;
+    unawaited(
+      f(o).catchError((Object e) {
+        debugPrint('flags of ${o.record.id} not kept: ${e.runtimeType}');
+      }),
+    );
   }
 
   void _storeKeys(OpenProfile o) {

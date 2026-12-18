@@ -21,7 +21,7 @@ import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
 import '../crypto/errors.dart';
 import '../crypto/key_hierarchy.dart';
-import '../crypto/keys_file.dart' show KeysFile, KeysService;
+import '../crypto/keys_file.dart' show KeysFile, KeysFormat, KeysService;
 import '../crypto/keys_selection.dart';
 import '../crypto/primitives.dart';
 import '../crypto/recovery_key.dart';
@@ -135,6 +135,13 @@ final class PasswordNeeded extends HostEvent {
 /// still the working one.
 final class KeysChanged extends HostEvent {
   const KeysChanged(super.profile);
+}
+
+/// The `flags` of the accepted `keys.bin` changed (CRYPTO-4.3-g): a
+/// password was set here or on another device, or the recovery key was
+/// shown. The app redraws its banners ([Profile.acceptedKeysFlags]).
+final class KeysFlagsChanged extends HostEvent {
+  const KeysFlagsChanged(super.profile);
 }
 
 /// SYNC-5.5-g: records of these devices (hex id → count) are missing for
@@ -571,9 +578,13 @@ final class Profile {
       );
     }
     final login = config.loginKeys;
-    if (login != null) {
+    // Only before a file is accepted: later the login check is settled,
+    // and keys a record kept too long (a process killed before it dropped
+    // them) would be taken for a rollback (review of PR 64, Б1).
+    if (login != null && engine.acceptedKeys == null) {
       engine.sql.setLocal('login_keys_hash', login.hash);
       engine.sql.setLocal('login_keys_version', login.keyVersion);
+      engine.sql.setLocal('login_keys_flags', login.flags);
     }
     _ensureRegistered();
     _live = backend.newMessages.listen((e) {
@@ -818,8 +829,13 @@ final class Profile {
     final accepted = engine.acceptedKeys;
     final loginHash = engine.sql.local('login_keys_hash');
     final loginVersion = engine.sql.local('login_keys_version');
+    final loginFlags = engine.sql.local('login_keys_flags');
     if (loginHash is Uint8List && loginVersion is int) {
-      final login = AcceptedKeys(hash: loginHash, keyVersion: loginVersion);
+      final login = AcceptedKeys(
+        hash: loginHash,
+        keyVersion: loginVersion,
+        flags: loginFlags is int ? loginFlags : 0,
+      );
       final d = decideKeysAcceptanceOf(
         crypto: crypto,
         main: login,
@@ -829,13 +845,14 @@ final class Profile {
       // The hold is set before the login is forgotten: a crash in between
       // decides again at the next start.
       if (d == KeysDecision.accept || d == KeysDecision.unchanged) {
-        engine.acceptedKeys = login;
+        _accept(login);
         engine.keysHeld = false;
       } else {
         _hold(d, loginHash);
       }
       engine.sql.setLocal('login_keys_hash', null);
       engine.sql.setLocal('login_keys_version', null);
+      engine.sql.setLocal('login_keys_flags', null);
       return;
     }
     if (latest == null) return;
@@ -848,9 +865,12 @@ final class Profile {
         if (found != null &&
             (accepted == null ||
                 found.$3.currentKeyVersion >= accepted.keyVersion)) {
-          engine.acceptedKeys = AcceptedKeys(
-            hash: latest,
-            keyVersion: found.$3.currentKeyVersion,
+          _accept(
+            AcceptedKeys(
+              hash: latest,
+              keyVersion: found.$3.currentKeyVersion,
+              flags: found.$3.flags,
+            ),
           );
           engine.keysHeld = false;
         }
@@ -876,14 +896,51 @@ final class Profile {
       latestAnnouncedHash: latest,
     );
     if (d == KeysDecision.accept || d == KeysDecision.unchanged) {
-      engine.acceptedKeys = AcceptedKeys(
-        hash: latest,
-        keyVersion: found.$3.currentKeyVersion,
+      _accept(
+        AcceptedKeys(
+          hash: latest,
+          keyVersion: found.$3.currentKeyVersion,
+          flags: found.$3.flags,
+        ),
       );
     } else {
       _hold(d, latest);
     }
   }
+
+  /// Accepts [k]; a change of its flags is told to the app.
+  void _accept(AcceptedKeys k) {
+    final before = engine.acceptedKeys?.flags;
+    engine.acceptedKeys = k;
+    if (before != k.flags) host._emit(KeysFlagsChanged(id));
+  }
+
+  /// `flags` of the accepted `keys.bin` (CRYPTO-4.3-g). Until the journal
+  /// is read, those of the file this device logged in with (it made or
+  /// opened that file itself); null before either: not known, never «0»
+  /// (review of PR 64, Б1: an unknown storage looked protected).
+  int? get acceptedKeysFlags {
+    final a = engine.acceptedKeys;
+    if (a != null) return a.flags;
+    final login = engine.sql.local('login_keys_flags');
+    return login is int ? login : null;
+  }
+
+  /// A `keys.bin` is accepted (CRYPTO-4.3-c item 3): its flags are the
+  /// storage's, not only those this device logged in with.
+  bool get keysAccepted => engine.acceptedKeys != null;
+
+  /// No storage password yet (CRYPTO-4.1-f): the red banner. Null: not
+  /// known (the callers take it as «no password», requirements 8.5).
+  bool? get passwordUnset {
+    final f = acceptedKeysFlags;
+    return f == null ? null : f & KeysFormat.flagPwUnset != 0;
+  }
+
+  /// The recovery key was never shown (CRYPTO-4.2-e): the yellow banner.
+  /// False while the flags are not known (the red banner stands then).
+  bool get recoveryKeyUnseen =>
+      (acceptedKeysFlags ?? 0) & KeysFormat.flagRkUnseen != 0;
 
   /// The `keys.bin` copies of the channel, pinned first, at most
   /// [maxKeysFileBytes] each; [history] adds the unpinned ones.
@@ -993,13 +1050,17 @@ final class Profile {
     } finally {
       ring.dispose();
     }
-    engine.acceptedKeys = AcceptedKeys(
-      hash: keysFileHash(host.crypto, bytes),
-      keyVersion: file.currentKeyVersion,
+    _accept(
+      AcceptedKeys(
+        hash: keysFileHash(host.crypto, bytes),
+        keyVersion: file.currentKeyVersion,
+        flags: file.flags,
+      ),
     );
     // The file entered is the current one: the login check is settled.
     engine.sql.setLocal('login_keys_hash', null);
     engine.sql.setLocal('login_keys_version', null);
+    engine.sql.setLocal('login_keys_flags', null);
     engine.keysHeld = false;
     _passwordAsked = false;
     host._emit(KeysChanged(id));
@@ -1101,9 +1162,11 @@ final class Profile {
 
   /// CRYPTO-4.4-c: a new recovery key, returned to be shown once (the
   /// caller disposes it). The old one stops working when the old copies
-  /// are deleted.
+  /// are deleted. [beforeSend] is called right before the new `keys.bin`
+  /// is sent: a failure before it left nothing in the channel.
   Future<(KeysUpdateResult, RecoveryKey)> newRecoveryKey({
     KeysService? keysService,
+    void Function()? beforeSend,
   }) => _withoutLive(() async {
     final (oldMsg, _, file) = await _readyForKeys();
     final ks = keysService ?? KeysService(host.crypto);
@@ -1111,7 +1174,7 @@ final class Profile {
     final bytes = change.keysFile.encode();
     final KeysUpdateResult r;
     try {
-      r = await _publishUpdate(oldMsg, bytes, (down) {
+      r = await _publishUpdate(oldMsg, bytes, beforeSend: beforeSend, (down) {
         if (!host.crypto.constantTimeEquals(down, bytes)) return false;
         try {
           ks
@@ -1132,10 +1195,17 @@ final class Profile {
   Future<KeysUpdateResult> _publishUpdate(
     int oldMsg,
     Uint8List bytes,
-    bool Function(Uint8List downloaded) verify,
-  ) async {
+    bool Function(Uint8List downloaded) verify, {
+    void Function()? beforeSend,
+  }) async {
     final crypto = host.crypto;
     final hash = keysFileHash(crypto, bytes);
+    await _dropUnannouncedOwnCopy();
+    beforeSend?.call();
+    // Written before the copy is sent: a kill before `keys.update` is
+    // queued leaves a copy nobody announces; the next change deletes it
+    // ([_dropUnannouncedOwnCopy]; review of PR 64, minor 3).
+    engine.sql.setLocal(_keysSentKey, hash);
     final sent = await scheduler.request(
       () => backend.sendDocumentMessage(keysFileName, bytes),
     );
@@ -1162,6 +1232,7 @@ final class Profile {
       // lost: it goes (CRYPTO-4.4-a).
       await scheduler.request(() => backend.setPinned(sent.id, pinned: false));
       await scheduler.request(() => backend.deleteMessages([sent.id]));
+      engine.sql.setLocal(_keysSentKey, null);
       return KeysUpdateResult.superseded;
     }
     // `keys.update` is applied: the new file is the one announced, and the
@@ -1175,16 +1246,60 @@ final class Profile {
       return KeysUpdateResult.pending;
     }
     if (!verify(down)) return KeysUpdateResult.verifyFailed;
-    engine.acceptedKeys = AcceptedKeys(
-      hash: hash,
-      keyVersion: KeysFile.parse(bytes).currentKeyVersion,
+    final published = KeysFile.parse(bytes);
+    _accept(
+      AcceptedKeys(
+        hash: hash,
+        keyVersion: published.currentKeyVersion,
+        flags: published.flags,
+      ),
     );
+    engine.sql.setLocal(_keysSentKey, null);
     try {
       await _deleteOlderKeysCopies(oldMsg, hash);
     } on ChannelException {
       // Verified: the copies left over are removed by the integrity check.
     }
     return KeysUpdateResult.done;
+  }
+
+  /// The hash of the `keys.bin` copy this device is sending in
+  /// [_publishUpdate], until its fate is known.
+  static const _keysSentKey = 'keys_sent_hash';
+
+  /// Review of PR 64, minor 3: a change killed between sending its
+  /// `keys.bin` copy and queueing `keys.update` (the pin in between) left a
+  /// copy no `keys.update` names — with a password the user then forgot
+  /// about («Защитить» again with another one). A device without MK would
+  /// ask for that password from the history (CRYPTO-4.3-g). Before the next
+  /// change such a copy of this device is unpinned and deleted: only one
+  /// whose hash this device recorded (its bytes hold a fresh salt, so no
+  /// other device's copy has that hash), and only while neither the
+  /// journal nor the local queue announces it. Copies of other devices are
+  /// never touched here (their `keys.update` may still come).
+  Future<void> _dropUnannouncedOwnCopy() async {
+    final h = engine.sql.local(_keysSentKey);
+    if (h is! Uint8List) return;
+    final crypto = host.crypto;
+    final latest = engine.announcedKeysHash;
+    final announced =
+        (latest != null && crypto.constantTimeEquals(latest, h)) ||
+        engine.pendingOps().any((o) => _announces(o, h));
+    if (!announced) {
+      final ids = <int>[];
+      await for (final (msg, bytes) in _keysFiles(history: true)) {
+        if (crypto.constantTimeEquals(keysFileHash(crypto, bytes), h)) {
+          ids.add(msg);
+        }
+      }
+      for (final m in ids) {
+        await scheduler.request(() => backend.setPinned(m, pinned: false));
+      }
+      if (ids.isNotEmpty) {
+        await scheduler.request(() => backend.deleteMessages(ids));
+      }
+    }
+    engine.sql.setLocal(_keysSentKey, null);
   }
 
   static bool _announces(KnownOp o, Uint8List hash) =>
@@ -1333,7 +1448,8 @@ final class Profile {
         engine.keys.addMaster(v, crypto.secureCopy(mkBytes));
       }
       engine.keys.switchCurrent(v);
-      engine.acceptedKeys = AcceptedKeys(hash: hash, keyVersion: v);
+      // A rotation needs a password: its file has no flags (CRYPTO-4.3-g).
+      _accept(AcceptedKeys(hash: hash, keyVersion: v));
       _passwordAsked = false;
       if (changed) host._emit(KeysChanged(id));
       // SYNC-13-c: the pin is a write; the rotation stays remembered until

@@ -188,12 +188,16 @@ class SettingsCategoryScreen extends StatelessWidget {
     required this.category,
     required this.onEditor,
     this.showSoon,
+    this.header = const [],
   });
 
   final SettingsStore store;
   final SettingCategory category;
   final SettingEditorCallback onEditor;
   final bool? showSoon;
+
+  /// Shown over the settings (a notice of the app about them).
+  final List<Widget> header;
 
   @override
   Widget build(BuildContext context) {
@@ -208,6 +212,7 @@ class SettingsCategoryScreen extends StatelessWidget {
         listenable: store,
         builder: (context, _) => ListView(
           children: [
+            ...header,
             for (final d in defs)
               SettingTile(def: d, store: store, onEditor: onEditor),
           ],

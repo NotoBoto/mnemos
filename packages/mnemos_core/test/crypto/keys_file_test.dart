@@ -16,8 +16,13 @@ void main() {
       addTearDown(s.keyRing.dispose);
       addTearDown(s.recoveryKey.dispose);
       final b = s.keysFile.encode();
-      expect(b.length, 233, reason: '201 + 32 bytes keys_mac (CRYPTO-4.3-e)');
-      expect(b.sublist(201), s.keysFile.keysMac);
+      expect(
+        b.length,
+        234,
+        reason: '201 + flags (CRYPTO-4.3-g) + 32 bytes keys_mac',
+      );
+      expect(b[201], 0, reason: 'flags: a password is set');
+      expect(b.sublist(202), s.keysFile.keysMac);
       expect(String.fromCharCodes(b.sublist(0, 8)), 'MNEMOS\x00K');
       expect(b.sublist(8, 10), [0, 1]);
       expect(b.sublist(10, 26), s.keysFile.storageId);
@@ -334,6 +339,99 @@ void main() {
 
       expect(containsSeq(b, s.recoveryKey.entropy.extractBytes()), isFalse);
       expect(containsSeq(b, s.keyRing.master(1).extractBytes()), isFalse);
+    });
+  });
+
+  group('CRYPTO-4.3-g flags, CRYPTO-4.1-f no password, CRYPTO-4.2-e', () {
+    test('a storage without a password: pw_unset and rk_unseen', () {
+      final s = fastKeys().create();
+      addTearDown(s.keyRing.dispose);
+      addTearDown(s.recoveryKey.dispose);
+      final b = s.keysFile.encode();
+      expect(b.length, 234);
+      expect(b[201], KeysFormat.flagPwUnset | KeysFormat.flagRkUnseen);
+      final f = KeysFile.parse(b);
+      expect(f.passwordUnset, isTrue);
+      expect(f.recoveryKeyUnseen, isTrue);
+      // keys_mac covers the flags: the file still opens by recovery key.
+      fastKeys().openWithRecoveryKey(f, s.recoveryKey).dispose();
+    });
+
+    test('no password: any password is wrong and Argon2id never runs', () {
+      final s = fastKeys().create();
+      addTearDown(s.keyRing.dispose);
+      addTearDown(s.recoveryKey.dispose);
+      final sw = Stopwatch()..start();
+      expect(
+        () => fastKeys().openWithPassword(s.keysFile, pw('')),
+        throwsA(isA<WrongPasswordException>()),
+      );
+      expect(sw.elapsedMilliseconds, lessThan(50));
+    });
+
+    test('the first password clears pw_unset and keeps rk_unseen', () {
+      final svc = fastKeys();
+      final s = svc.create();
+      addTearDown(s.keyRing.dispose);
+      addTearDown(s.recoveryKey.dispose);
+      final next = svc.changePassword(s.keysFile, s.keyRing, password);
+      expect(next.passwordUnset, isFalse);
+      expect(next.recoveryKeyUnseen, isTrue);
+      final ring = svc.openWithPassword(
+        KeysFile.parse(next.encode()),
+        password,
+      );
+      addTearDown(ring.dispose);
+      expect(ring.master(1).extractBytes(), s.keyRing.master(1).extractBytes());
+    });
+
+    test('no new recovery key or rotation while pw_unset', () {
+      final svc = fastKeys();
+      final s = svc.create();
+      addTearDown(s.keyRing.dispose);
+      addTearDown(s.recoveryKey.dispose);
+      expect(
+        () => svc.newRecoveryKey(s.keysFile, s.keyRing),
+        throwsA(isA<CryptoUsageError>()),
+      );
+      expect(
+        () => svc.rotate(s.keysFile, s.keyRing, password),
+        throwsA(isA<CryptoUsageError>()),
+      );
+    });
+
+    test('a new recovery key clears rk_unseen; rotation writes flags 0', () {
+      final svc = fastKeys();
+      final s = svc.create();
+      addTearDown(s.keyRing.dispose);
+      addTearDown(s.recoveryKey.dispose);
+      final withPw = svc.changePassword(s.keysFile, s.keyRing, password);
+      final rk = svc.newRecoveryKey(withPw, s.keyRing);
+      addTearDown(rk.recoveryKey.dispose);
+      expect(rk.keysFile.flags, 0);
+      final rot = svc.rotate(withPw, s.keyRing, password);
+      addTearDown(rot.recoveryKey.dispose);
+      addTearDown(rot.newMasterKey!.dispose);
+      expect(rot.keysFile.flags, 0);
+    });
+
+    test('an unknown flag bit is rejected before Argon2id', () {
+      final s = fastKeys().create(password);
+      addTearDown(s.keyRing.dispose);
+      addTearDown(s.recoveryKey.dispose);
+      final b = s.keysFile.encode()..[201] = 0x04;
+      expect(() => KeysFile.parse(b), throwsA(isA<MalformedDataException>()));
+    });
+
+    test('a flipped flag fails keys_mac', () {
+      final s = fastKeys().create(password);
+      addTearDown(s.keyRing.dispose);
+      addTearDown(s.recoveryKey.dispose);
+      final b = s.keysFile.encode()..[201] = KeysFormat.flagRkUnseen;
+      expect(
+        () => fastKeys().openWithPassword(KeysFile.parse(b), password),
+        throwsA(isA<IntegrityException>()),
+      );
     });
   });
 }
