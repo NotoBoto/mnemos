@@ -143,6 +143,7 @@ class FakeSession implements TelegramSession {
         if (f.chatId != c.chatId) f,
     ];
   }
+
   @override
   Future<int> createChannel() async {
     if (restricted) throw const AccountRestricted(RestrictionKind.spam);
