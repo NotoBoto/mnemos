@@ -357,9 +357,13 @@ class _NewSecretDialogState extends State<NewSecretDialog> {
   }
 }
 
-/// Why the wipe is off: «Сначала защитите «Имя»» (requirements 8.5).
-String wipeRefusal(MnemosL10n l, StoragePasswords p) =>
-    p.unset.isEmpty ? l.protectFirstText : l.wpProtectFirstNamed(p.names);
+/// Why the wipe is off: «Сначала защитите «Имя»» (requirements 8.5), or
+/// a damaged record of an interrupted first run (review of PR 64, В7).
+String wipeRefusal(MnemosL10n l, StoragePasswords p) => p.unset.isNotEmpty
+    ? l.wpProtectFirstNamed(p.names)
+    : p.damagedSetup
+    ? l.wpDamagedSetup
+    : l.protectFirstText;
 
 /// Over the «Безопасность» settings while a storage has no password: the
 /// wipe after wrong tries is off until «Защитить» (requirements 8.5; also
@@ -370,7 +374,7 @@ class WipeBlockedNotice extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final p = ref.watch(storagePasswordsProvider);
-    if (p.unset.isEmpty) return const SizedBox.shrink();
+    if (p.unset.isEmpty && !p.damagedSetup) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
       child: SeverityBanner(

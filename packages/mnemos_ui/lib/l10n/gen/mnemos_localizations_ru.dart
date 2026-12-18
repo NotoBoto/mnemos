@@ -2861,6 +2861,15 @@ class MnemosL10nRu extends MnemosL10n {
   }
 
   @override
+  String wpResumed(int count) {
+    return 'Стирание после $count ошибок снова включено';
+  }
+
+  @override
+  String get wpDamagedSetup =>
+      'Стирание после неверных попыток недоступно: прерванное создание хранилища оставило на устройстве повреждённую запись. Ключ к файлам этого хранилища может быть только здесь, поэтому Mnemos его не сотрёт.';
+
+  @override
   String pwMoreChars(int count) {
     return 'Ещё $count символов';
   }

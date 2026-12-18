@@ -13,8 +13,9 @@ abstract interface class KeyChanges {
   /// Not [AccountStatus.ok]: nothing is started (rule 31, SYNC-13-c).
   AccountStatus get accountStatus;
 
-  /// No storage password yet (CRYPTO-4.1-f): «Защитить», no gate.
-  bool get passwordUnset;
+  /// No storage password yet (CRYPTO-4.1-f): «Защитить», no gate. Null:
+  /// not known yet, taken as «no password» (review of PR 64, Б1).
+  bool? get passwordUnset;
 
   /// The recovery key was never shown (CRYPTO-4.2-e).
   bool get recoveryKeyUnseen;
@@ -51,7 +52,7 @@ final class ProfileKeyChanges implements KeyChanges {
   AccountStatus get accountStatus => profile.accountStatus;
 
   @override
-  bool get passwordUnset => profile.passwordUnset;
+  bool? get passwordUnset => profile.passwordUnset;
 
   @override
   bool get recoveryKeyUnseen => profile.recoveryKeyUnseen;

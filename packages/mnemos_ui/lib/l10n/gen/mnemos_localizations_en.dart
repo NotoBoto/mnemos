@@ -2847,6 +2847,15 @@ class MnemosL10nEn extends MnemosL10n {
   }
 
   @override
+  String wpResumed(int count) {
+    return 'The wipe after $count wrong tries is on again';
+  }
+
+  @override
+  String get wpDamagedSetup =>
+      'The wipe after wrong tries is unavailable: an interrupted storage setup left a damaged record on this device. The key to that storage\'s files may exist only here, so Mnemos will not wipe it.';
+
+  @override
   String pwMoreChars(int count) {
     return '$count more characters';
   }

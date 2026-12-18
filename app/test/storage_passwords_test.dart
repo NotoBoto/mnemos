@@ -210,6 +210,7 @@ void main() {
       containerOf(tester).read(profilesProvider.notifier),
       'p-0000000b',
       unset: false,
+      accepted: true,
     );
     await settle(tester);
     expect(find.byKey(const ValueKey('wipe-blocked')), findsNothing);
@@ -256,6 +257,7 @@ void main() {
       containerOf(tester).read(profilesProvider.notifier),
       'p-0000000b',
       unset: false,
+      accepted: true,
     );
     expect(lock.triesBeforeWipe, isNotNull);
   });
@@ -324,6 +326,52 @@ void main() {
     expect(file.list.defaultId, 'p-0000000b');
     expect(find.byType(ProtectScreen), findsOneWidget);
   });
+
+  test(
+    'review of PR 64, Б1: «no password» in a record becomes «has one» '
+    'only by the flags of an accepted file; «not known» changes nothing',
+    () async {
+      final file = MemoryProfilesFile(
+        ProfileList([rec('p-0000000a', 'Личное', unset: true)]),
+      );
+      final c = ProviderContainer(
+        overrides: [profilesFileProvider.overrideWithValue(file)],
+      );
+      addTearDown(c.dispose);
+      final profiles = c.read(profilesProvider.notifier);
+      await c.read(profilesProvider.future);
+      await rememberPasswordState(
+        profiles,
+        'p-0000000a',
+        unset: null,
+        accepted: false,
+      );
+      expect(file.list.byId('p-0000000a')!.passwordUnset, isTrue);
+      // The login keys' flags, not an accepted file yet.
+      await rememberPasswordState(
+        profiles,
+        'p-0000000a',
+        unset: false,
+        accepted: false,
+      );
+      expect(file.list.byId('p-0000000a')!.passwordUnset, isTrue);
+      await rememberPasswordState(
+        profiles,
+        'p-0000000a',
+        unset: false,
+        accepted: true,
+      );
+      expect(file.list.byId('p-0000000a')!.passwordUnset, isFalse);
+      // «No password» is the safe side: written from any source.
+      await rememberPasswordState(
+        profiles,
+        'p-0000000a',
+        unset: true,
+        accepted: false,
+      );
+      expect(file.list.byId('p-0000000a')!.passwordUnset, isTrue);
+    },
+  );
 
   /// A first run killed after it published a storage without a password
   /// (marker and MK in place, not listed), with the wipe armed; [listed]
@@ -441,6 +489,8 @@ void main() {
     expect(file.list.byId('p-0000000d')!.passwordUnset, isTrue);
     expect(store.value('wipe_after_failures'), isFalse);
     expect(lockOf(tester).wipeArmed, isFalse);
+    // The reason is kept: «Защитить» turns it back on (decision 1б).
+    expect(lockOf(tester).wipeSuspendedLimit, 5);
     for (var i = 0; i < 60 && opener.opened.isEmpty; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 50)),
@@ -466,5 +516,6 @@ void main() {
     expect(file.list.defaultId, 'p-0000000d');
     expect(store.value('wipe_after_failures'), isFalse);
     expect(lockOf(tester).wipeArmed, isFalse);
+    expect(lockOf(tester).wipeSuspendedLimit, 5);
   });
 }

@@ -171,6 +171,52 @@ void main() {
     await pending;
   });
 
+  test(
+    'review of PR 64, В5 (decision 1б): a wipe suspended for a storage '
+    'without a password keeps its N across a restart and comes back with a '
+    'notice; one the user turned off, or a removed lock, keeps nothing',
+    () async {
+      final lock = make(wipeOn: true);
+      await lock.load();
+      await lock.setSecret(LockKind.pin, _b('246810'));
+      expect(await lock.resumeWipe(), isFalse, reason: 'nothing suspended');
+      expect(await lock.armWipe(_b('246810'), 7), isTrue);
+      await lock.suspendWipe();
+      expect(lock.wipeArmed, isFalse);
+      expect(lock.triesBeforeWipe, isNull);
+      expect(lock.wipeSuspendedLimit, 7);
+      // A restart.
+      final again = make(wipeOn: true);
+      await again.load();
+      expect(again.wipeArmed, isFalse);
+      expect(again.wipeSuspendedLimit, 7);
+      expect(await again.resumeWipe(), isTrue);
+      expect(again.wipeArmedLimit, 7);
+      expect(again.triesBeforeWipe, 7);
+      expect(again.wipeSuspendedLimit, isNull);
+      expect(again.wipeResumedNotice, 7);
+      final third = make(wipeOn: true);
+      await third.load();
+      expect(third.wipeResumedNotice, 7, reason: 'told after a restart too');
+      await third.wipeResumedSeen();
+      expect(third.wipeResumedNotice, isNull);
+      expect(vault.values.keys, isNot(contains(AppLock.wipeResumedName)));
+      // The user turns it off: no reason is left to bring it back.
+      await third.suspendWipe();
+      expect(third.wipeSuspendedLimit, 7);
+      await third.disarmWipe();
+      expect(third.wipeSuspendedLimit, isNull);
+      expect(await third.resumeWipe(), isFalse);
+      // Removing the lock forgets a suspended one too.
+      expect(await third.unlock(_b('246810')), isA<Unlocked>());
+      expect(await third.armWipe(_b('246810'), 7), isTrue);
+      await third.suspendWipe();
+      await third.remove();
+      expect(third.wipeSuspendedLimit, isNull);
+      expect(vault.values, isEmpty);
+    },
+  );
+
   test('wipe after N wrong tries in a row: only when on, only at N; a right '
       'PIN in between starts the count again', () async {
     var wiped = 0;

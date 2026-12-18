@@ -58,9 +58,11 @@ void main() {
     OpenedStorage s, {
     InMemoryChannelBackend? on,
     DiagLog? log,
+    bool noLogin = false,
+    Database? reuse,
   }) {
-    final db = sqlite3.openInMemory();
-    dbs.add(db);
+    final db = reuse ?? sqlite3.openInMemory();
+    if (reuse == null) dbs.add(db);
     return host.openProfile(
       ProfileConfig(
         id: id,
@@ -76,11 +78,13 @@ void main() {
             sinks.putIfAbsent(k, MemorySink.new),
         batchDelay: Duration.zero,
         log: log,
-        loginKeys: AcceptedKeys(
-          hash: s.keysHash,
-          keyVersion: s.keys.currentVersion,
-          flags: s.flags,
-        ),
+        loginKeys: noLogin
+            ? null
+            : AcceptedKeys(
+                hash: s.keysHash,
+                keyVersion: s.keys.currentVersion,
+                flags: s.flags,
+              ),
       ),
     );
   }
@@ -1093,6 +1097,66 @@ void main() {
         events.whereType<KeysFlagsChanged>().map((e) => e.profile).toSet(),
         {'A', 'B'},
       );
+    });
+
+    test('review of PR 64, Б1: neither an accepted file nor login keys '
+        '(a new storage, its journal empty): the flags are not known, never '
+        'taken as «a password is set»', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+      );
+      s.recoveryKey!.dispose();
+      final a = await open('A', s, noLogin: true);
+      await a.flush();
+      expect(a.keysAccepted, isFalse);
+      expect(a.acceptedKeysFlags, isNull);
+      expect(a.passwordUnset, isNull);
+      expect(a.recoveryKeyUnseen, isFalse);
+    });
+
+    test('login keys only: their flags until the journal is read, then those '
+        'of the accepted file', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+      );
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      expect(a.keysAccepted, isFalse);
+      expect(a.passwordUnset, isTrue);
+      await a.flush();
+      expect(a.keysAccepted, isTrue);
+      expect(a.passwordUnset, isTrue);
+    });
+
+    test('review of PR 64, Б1: login keys a record kept too long (killed '
+        'before it dropped them) are ignored once a file is accepted: no '
+        'false «keys changed», the password set since stands', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+      );
+      s.recoveryKey!.dispose();
+      final db = sqlite3.openInMemory();
+      dbs.add(db);
+      final a = await open('A', s, reuse: db);
+      await a.flush();
+      expect(
+        await a.changePassword(
+          pw('a long storage password'),
+          keysService: fastKeys(),
+        ),
+        KeysUpdateResult.done,
+      );
+      await host.closeProfile('A');
+      final again = await open('A', s, reuse: db, on: channel.reopen());
+      await again.flush();
+      expect(again.keysHeld, isFalse);
+      expect(again.passwordUnset, isFalse);
     });
 
     test('a rotation is refused while no password is set', () async {

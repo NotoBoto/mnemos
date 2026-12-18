@@ -5075,6 +5075,18 @@ abstract class MnemosL10n {
   /// **'Сначала защитите «{name}»: пока у хранилища нет пароля, стирание после неверных попыток выключено — иначе оно уничтожило бы единственный ключ к его файлам.'**
   String wpProtectFirstNamed(String name);
 
+  /// No description provided for @wpResumed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Стирание после {count} ошибок снова включено'**
+  String wpResumed(int count);
+
+  /// No description provided for @wpDamagedSetup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Стирание после неверных попыток недоступно: прерванное создание хранилища оставило на устройстве повреждённую запись. Ключ к файлам этого хранилища может быть только здесь, поэтому Mnemos его не сотрёт.'**
+  String get wpDamagedSetup;
+
   /// No description provided for @pwMoreChars.
   ///
   /// In ru, this message translates to:

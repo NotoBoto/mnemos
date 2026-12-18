@@ -578,7 +578,10 @@ final class Profile {
       );
     }
     final login = config.loginKeys;
-    if (login != null) {
+    // Only before a file is accepted: later the login check is settled,
+    // and keys a record kept too long (a process killed before it dropped
+    // them) would be taken for a rollback (review of PR 64, Б1).
+    if (login != null && engine.acceptedKeys == null) {
       engine.sql.setLocal('login_keys_hash', login.hash);
       engine.sql.setLocal('login_keys_version', login.keyVersion);
       engine.sql.setLocal('login_keys_flags', login.flags);
@@ -914,20 +917,30 @@ final class Profile {
 
   /// `flags` of the accepted `keys.bin` (CRYPTO-4.3-g). Until the journal
   /// is read, those of the file this device logged in with (it made or
-  /// opened that file itself); 0 before either.
-  int get acceptedKeysFlags {
+  /// opened that file itself); null before either: not known, never «0»
+  /// (review of PR 64, Б1: an unknown storage looked protected).
+  int? get acceptedKeysFlags {
     final a = engine.acceptedKeys;
     if (a != null) return a.flags;
     final login = engine.sql.local('login_keys_flags');
-    return login is int ? login : 0;
+    return login is int ? login : null;
   }
 
-  /// No storage password yet (CRYPTO-4.1-f): the red banner.
-  bool get passwordUnset => acceptedKeysFlags & KeysFormat.flagPwUnset != 0;
+  /// A `keys.bin` is accepted (CRYPTO-4.3-c item 3): its flags are the
+  /// storage's, not only those this device logged in with.
+  bool get keysAccepted => engine.acceptedKeys != null;
+
+  /// No storage password yet (CRYPTO-4.1-f): the red banner. Null: not
+  /// known (the callers take it as «no password», requirements 8.5).
+  bool? get passwordUnset {
+    final f = acceptedKeysFlags;
+    return f == null ? null : f & KeysFormat.flagPwUnset != 0;
+  }
 
   /// The recovery key was never shown (CRYPTO-4.2-e): the yellow banner.
+  /// False while the flags are not known (the red banner stands then).
   bool get recoveryKeyUnseen =>
-      acceptedKeysFlags & KeysFormat.flagRkUnseen != 0;
+      (acceptedKeysFlags ?? 0) & KeysFormat.flagRkUnseen != 0;
 
   /// The `keys.bin` copies of the channel, pinned first, at most
   /// [maxKeysFileBytes] each; [history] adds the unpinned ones.

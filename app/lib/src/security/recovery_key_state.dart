@@ -4,6 +4,7 @@
 // «Сохраните ключ… · Сохранить · Позже» while its recovery key was never
 // shown. Both follow the flags of the accepted keys.bin (CRYPTO-4.3-g).
 // No mockups yet: built from SeverityBanner (docs/design/DEVIATIONS.md).
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -30,6 +31,7 @@ final class StoragePasswords {
     this.unset = const [],
     this.unknown = false,
     this.defaultUnset = false,
+    this.damagedSetup = false,
   });
 
   /// Profiles whose storage has no password, the default one first.
@@ -44,6 +46,11 @@ final class StoragePasswords {
   /// without profiles: there is no storage to lose.
   final bool? defaultUnset;
 
+  /// A first run that published a storage left a [FirstRun.publishedMarker]
+  /// that cannot be read (review of PR 64, В7): its MK may be the only
+  /// one, so the wipe stays off; the settings say why.
+  final bool damagedSetup;
+
   /// The wipe after wrong tries destroys no only key (requirements 8.5).
   bool get wipeAllowed => unset.isEmpty && !unknown;
 
@@ -52,18 +59,18 @@ final class StoragePasswords {
 }
 
 /// [StoragePasswords] of [list] (null: not read). [openUnset] tells the
-/// state of an open profile; [supportDir] is searched for published
-/// storages not listed yet.
+/// state of an open profile (null: not known, then the record tells);
+/// [published] is what [scanPublishedUnlisted] found (null: not yet).
 StoragePasswords storagePasswordsOf(
   ProfileList? list,
   bool? Function(String id) openUnset,
-  String? supportDir,
+  PublishedUnlisted? published,
 ) {
   if (list == null) {
     return const StoragePasswords(unknown: true, defaultUnset: null);
   }
   final unset = <ProfileRecord>[];
-  var unknown = _publishedUnlisted(supportDir, list);
+  var unknown = published == null || published.any;
   final def = list.defaultProfile;
   bool? defaultUnset = def == null ? false : null;
   for (final r in [?def, ...list.profiles.where((p) => p.id != def?.id)]) {
@@ -76,29 +83,64 @@ StoragePasswords storagePasswordsOf(
     unset: unset,
     unknown: unknown,
     defaultUnset: defaultUnset,
+    damagedSetup: published?.damaged ?? false,
   );
 }
 
-/// A profile folder of a first run that published its storage and is not
-/// listed yet: its MK may be the only one (CRYPTO_SPEC.md 10).
-bool _publishedUnlisted(String? supportDir, ProfileList list) {
-  if (supportDir == null) return false;
+/// Profile folders of first runs that published their storage and are not
+/// listed yet: their MK may be the only one (CRYPTO_SPEC.md 10).
+@immutable
+final class PublishedUnlisted {
+  const PublishedUnlisted({this.any = false, this.damaged = false});
+  static const none = PublishedUnlisted();
+
+  /// There is such a folder, or the folders could not be read.
+  final bool any;
+
+  /// One's marker does not read (review of PR 64, В7).
+  final bool damaged;
+}
+
+/// Searches [supportDir] for [PublishedUnlisted] folders. Synchronous: for
+/// the wipe's own decision ([readStoragePasswords]), read when it would
+/// fire; the screens use [publishedUnlistedProvider].
+PublishedUnlisted scanPublishedUnlisted(String? supportDir, ProfileList list) {
+  if (supportDir == null) return PublishedUnlisted.none;
   final sep = Platform.pathSeparator;
   final root = Directory('$supportDir${sep}profiles');
+  var any = false;
+  var damaged = false;
   try {
-    if (!root.existsSync()) return false;
+    if (!root.existsSync()) return PublishedUnlisted.none;
     for (final e in root.listSync()) {
       if (e is! Directory) continue;
       final id = e.uri.pathSegments.where((s) => s.isNotEmpty).last;
       if (list.byId(id) != null) continue;
-      if (File('${e.path}$sep${FirstRun.publishedMarker}').existsSync()) {
-        return true;
-      }
+      final marker = File('${e.path}$sep${FirstRun.publishedMarker}');
+      if (!marker.existsSync()) continue;
+      any = true;
+      if (!_readable(marker)) damaged = true;
     }
   } on FileSystemException {
-    return true; // not readable: not known
+    return const PublishedUnlisted(any: true); // not readable: not known
   }
-  return false;
+  return PublishedUnlisted(any: any, damaged: damaged);
+}
+
+/// The marker is JSON with what [finishInterrupted] needs.
+bool _readable(File marker) {
+  try {
+    final j = jsonDecode(marker.readAsStringSync());
+    return j is Map &&
+        j['chat_id'] is int &&
+        j['storage_id'] is String &&
+        j['user_id'] is int &&
+        j['keys_hash'] is String &&
+        j['key_version'] is int &&
+        j['flags'] is int;
+  } on Object {
+    return false;
+  }
 }
 
 /// The support folder, or null where it is not given (tests without it).
@@ -110,7 +152,17 @@ String? _supportDir(Ref ref) {
   }
 }
 
-/// The state now, for the lock's wipe (read when it would fire).
+/// [scanPublishedUnlisted] for the screens, cached: searched again on a
+/// change of the profile list (finishInterrupted lists a folder before its
+/// marker goes), not on every event of the sessions (review of PR 64,
+/// мелочь 11). Null while the list is not read.
+final publishedUnlistedProvider = Provider<PublishedUnlisted?>((ref) {
+  final list = ref.watch(profilesProvider).value;
+  return list == null ? null : scanPublishedUnlisted(_supportDir(ref), list);
+});
+
+/// The state now, for the lock's wipe (read when it would fire): the
+/// support folder is searched again, a marker written a moment ago counts.
 StoragePasswords readStoragePasswords(Ref ref) {
   final list = ref.read(profilesProvider).value;
   final keys = ref.read(keyChangesProvider);
@@ -120,7 +172,7 @@ StoragePasswords readStoragePasswords(Ref ref) {
     (id) => id == list?.defaultId && keys != null
         ? keys.passwordUnset
         : sessions?[id]?.profile.passwordUnset,
-    _supportDir(ref),
+    list == null ? null : scanPublishedUnlisted(_supportDir(ref), list),
   );
 }
 
@@ -128,6 +180,7 @@ final storagePasswordsProvider = Provider<StoragePasswords>((ref) {
   final list = ref.watch(profilesProvider).value;
   final keys = ref.watch(keyChangesProvider);
   final sessions = ref.watch(sessionsProvider).value;
+  final published = ref.watch(publishedUnlistedProvider);
   if (sessions != null) {
     void changed() => ref.invalidateSelf();
     sessions.addListener(changed);
@@ -138,7 +191,7 @@ final storagePasswordsProvider = Provider<StoragePasswords>((ref) {
     (id) => id == list?.defaultId && keys != null
         ? keys.passwordUnset
         : sessions?[id]?.profile.passwordUnset,
-    _supportDir(ref),
+    published,
   );
 });
 

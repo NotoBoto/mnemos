@@ -139,6 +139,17 @@ final class AppLock extends ChangeNotifier {
   /// wiping on.
   static const wipeName = 'lock.wipe_armed';
 
+  /// The N of a confirmed wipe that [suspendWipe] turned off because a
+  /// storage of the device has no password (requirements 8.5): the reason
+  /// is kept, so [resumeWipe] turns it back on after «Защитить» (owner's
+  /// decision 1б on the review of PR 64, В5). A wipe the user turned off
+  /// has none ([disarmWipe] drops it) and never comes back by itself.
+  static const wipeSuspendedName = 'lock.wipe_suspended';
+
+  /// The N of a wipe [resumeWipe] turned back on, until the user was told
+  /// («Стирание после N ошибок снова включено», [wipeResumedSeen]).
+  static const wipeResumedName = 'lock.wipe_resumed';
+
   /// Written before a wipe starts and deleted last, after it finished
   /// (stage 3 review, B1): a wipe cut by a killed process is finished by
   /// the next [load], and no try is taken meanwhile.
@@ -160,6 +171,8 @@ final class AppLock extends ChangeNotifier {
     failuresName,
     pauseName,
     wipeName,
+    wipeSuspendedName,
+    wipeResumedName,
     ..._bioNames,
     // Last: deleted only once everything else is gone.
     wipingName,
@@ -235,6 +248,16 @@ final class AppLock extends ChangeNotifier {
   /// The N of the confirmed wipe, or null.
   int? get wipeArmedLimit => _armedLimit;
 
+  /// The N of a wipe turned off for a storage without a password
+  /// ([wipeSuspendedName]), or null.
+  int? get wipeSuspendedLimit => _suspendedLimit;
+  int? _suspendedLimit;
+
+  /// The N of a wipe turned back on that the user was not told of yet
+  /// ([wipeResumedName]), or null.
+  int? get wipeResumedNotice => _resumedNotice;
+  int? _resumedNotice;
+
   /// Set after a wipe until the user has read about it ([wipeSeen]).
   bool get wiped => _wiped;
   bool _wiped = false;
@@ -290,6 +313,8 @@ final class AppLock extends ChangeNotifier {
     final armed = await vault.read(wipeName);
     _armedLimit = armed == null || armed.isEmpty ? null : _int(armed);
     if (_armedLimit == 0) _armedLimit = null;
+    _suspendedLimit = _limitOf(await vault.read(wipeSuspendedName));
+    _resumedNotice = _limitOf(await vault.read(wipeResumedName));
     final pause = _int(await vault.read(pauseName));
     if (pause > 0) {
       _pause = Duration(milliseconds: pause);
@@ -464,6 +489,8 @@ final class AppLock extends ChangeNotifier {
     _bioEnabled = false;
     await _forgetBioKey();
     _armedLimit = null;
+    _suspendedLimit = null;
+    _resumedNotice = null;
     _kind = null;
     _failures = 0;
     _pause = Duration.zero;
@@ -658,6 +685,8 @@ final class AppLock extends ChangeNotifier {
       }
       _wipePending = false;
       _armedLimit = null;
+      _suspendedLimit = null;
+      _resumedNotice = null;
       _wiped = true;
       _kind = null;
       _failures = 0;
@@ -703,9 +732,59 @@ final class AppLock extends ChangeNotifier {
     }
   }
 
+  /// Turns the wipe off for good: the user's choice (or the lock removed),
+  /// so a wipe suspended before does not come back either.
   Future<void> disarmWipe() async {
     await vault.delete(wipeName);
+    await vault.delete(wipeSuspendedName);
     _armedLimit = null;
+    _suspendedLimit = null;
+    notifyListeners();
+  }
+
+  /// Turns a confirmed wipe off because a storage of the device has no
+  /// password, keeping its N as the reason ([wipeSuspendedName]). Its N is
+  /// written before the confirmation goes: a process killed in between
+  /// keeps both, and [resumeWipe] or this call again settles it.
+  Future<void> suspendWipe() async {
+    final n = _armedLimit;
+    if (n != null) {
+      await vault.write(wipeSuspendedName, _bytes(n));
+      _suspendedLimit = n;
+    }
+    await vault.delete(wipeName);
+    _armedLimit = null;
+    notifyListeners();
+  }
+
+  /// Turns a suspended wipe back on with its N, confirmed earlier with the
+  /// secret ([armWipe]); the notice is written before the reason goes, so
+  /// a killed process still tells it. False when none was suspended.
+  Future<bool> resumeWipe() async {
+    final n = _suspendedLimit;
+    if (n == null) return false;
+    await vault.write(wipeName, _bytes(n));
+    _armedLimit = n;
+    await vault.write(wipeResumedName, _bytes(n));
+    _resumedNotice = n;
+    await vault.delete(wipeSuspendedName);
+    _suspendedLimit = null;
+    notifyListeners();
+    return true;
+  }
+
+  /// Forgets a suspended wipe without turning it on (its N no longer
+  /// matches the setting).
+  Future<void> dropSuspendedWipe() async {
+    await vault.delete(wipeSuspendedName);
+    _suspendedLimit = null;
+    notifyListeners();
+  }
+
+  /// The user was told the wipe is back on.
+  Future<void> wipeResumedSeen() async {
+    await vault.delete(wipeResumedName);
+    _resumedNotice = null;
     notifyListeners();
   }
 
@@ -762,4 +841,10 @@ final class AppLock extends ChangeNotifier {
   static int _int(Uint8List? b) => b == null || b.length != 8
       ? 0
       : b.buffer.asByteData(b.offsetInBytes).getInt64(0);
+
+  /// A stored N, or null when absent or not positive.
+  static int? _limitOf(Uint8List? b) {
+    final n = _int(b);
+    return n > 0 ? n : null;
+  }
 }

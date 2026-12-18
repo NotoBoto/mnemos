@@ -14,6 +14,7 @@ import '../core/strict_mode.dart';
 import '../lock/app_lock.dart';
 import '../lock/lock_providers.dart';
 import '../providers.dart';
+import '../security/recovery_key_state.dart' show publishedUnlistedProvider;
 import 'first_run.dart';
 import 'telegram_session.dart';
 
@@ -73,6 +74,8 @@ final firstRunProvider = FutureProvider.autoDispose<FirstRun>((ref) async {
   if (made.isNotEmpty && (await profiles.latest()).defaultId == null) {
     await profiles.setDefault(made.first);
   }
+  // Folders it finished or removed: the screens search again.
+  ref.invalidate(publishedUnlistedProvider);
   final list = await ref.read(profilesProvider.future);
   await cleanupOrphans(support, list, keys);
   final w = FirstRun(
@@ -98,12 +101,6 @@ final firstRunProvider = FutureProvider.autoDispose<FirstRun>((ref) async {
   return w;
 });
 
-/// `loginKeys` of profiles the wizard just made, for their first opening
-/// (CRYPTO-4.3-f); taken once the profile opens.
-final pendingLoginKeysProvider = Provider<Map<String, AcceptedKeys>>(
-  (ref) => {},
-);
-
 /// The wizard's last step: the profile is listed (after its keys) and made
 /// the default; the start-up path opens it, one way for every opening.
 Future<void> openNewProfile(
@@ -121,18 +118,15 @@ Future<void> openNewProfile(
   if (newStorage) ref.read(newStorageIdsProvider).add(record.id);
   // A storage without a password: the wipe after wrong tries goes off
   // while it has none (requirements 8.5, 4.1).
-  if (storage.passwordUnset) await disarmWipe(ref);
+  if (storage.passwordUnset) await _suspendWipeQuietly(ref);
   final profiles = ref.read(profilesProvider.notifier);
-  // Known while it is closed too (the wipe, the banners).
-  final known = record.copyWith(passwordUnset: storage.passwordUnset);
-  if (!makeCurrent) {
-    // Opened on a switch, maybe after a restart: the keys it logged in
-    // with go into its record until then (CRYPTO-4.3-f; review of 4d-2).
-    await profiles.put(known.copyWith(loginKeys: login));
-    return;
-  }
-  ref.read(pendingLoginKeysProvider)[record.id] = login;
-  await profiles.put(known);
+  // Known while it is closed too (the wipe, the banners). The keys it
+  // logged in with go into its record until its first opening, which may
+  // come after a restart (CRYPTO-4.3-f; review of 4d-2, review of PR 64,
+  // Б1): its journal may stay empty, and nothing else tells its flags.
+  await profiles.put(
+    record.copyWith(passwordUnset: storage.passwordUnset, loginKeys: login),
+  );
   // One added later becomes the current one too (the first one already
   // is); further storages of the same run are only listed (4d-2).
   if (!makeCurrent) return;
@@ -141,13 +135,28 @@ Future<void> openNewProfile(
 }
 
 /// Turns off the wipe after wrong tries: a storage without a password was
-/// added (requirements 8.5: it stays off until «Защитить»).
-Future<void> disarmWipe(Ref ref) async {
+/// added (requirements 8.5: it stays off until «Защитить»). The reason is
+/// kept ([AppLock.suspendWipe]): it comes back on after «Защитить»
+/// ([resumeWipeIfAllowed]).
+Future<void> suspendWipe(Ref ref) async {
   final lock = await ref.read(appLockProvider.future);
-  if (lock.wipeArmed) await lock.disarmWipe();
+  // The confirmation first: LockGate drops one whose setting is off.
+  if (lock.wipeArmed) await lock.suspendWipe();
   final store = ref.read(settingsStoreProvider);
   if (store.value('wipe_after_failures') == true) {
     await store.set('wipe_after_failures', false);
+  }
+}
+
+/// [suspendWipe]; a failure is not a reason to lose the profile.
+Future<void> _suspendWipeQuietly(Ref ref) async {
+  try {
+    await suspendWipe(ref);
+  } on Object catch (e) {
+    // The lock or the settings did not load: the wipe cannot fire then,
+    // and it never fires while this profile has no password
+    // (lock_providers.dart, `wipeOn`).
+    debugPrint('wipe not turned off: ${e.runtimeType}');
   }
 }
 
@@ -155,16 +164,7 @@ Future<void> disarmWipe(Ref ref) async {
 /// state, and the wipe goes off if it has none (requirements 8.5).
 Future<void> listInterrupted(Ref ref, ProfileRecord r) async {
   final unset = r.loginKeys?.passwordUnset;
-  if (unset != false) {
-    try {
-      await disarmWipe(ref);
-    } on Object catch (e) {
-      // The lock or the settings did not load: the wipe cannot fire then,
-      // and it never fires while this profile has no password
-      // (lock_providers.dart, `wipeOn`). Not a reason to lose the profile.
-      debugPrint('wipe not turned off: ${e.runtimeType}');
-    }
-  }
+  if (unset != false) await _suspendWipeQuietly(ref);
   await ref
       .read(profilesProvider.notifier)
       .put(unset == null ? r : r.copyWith(passwordUnset: unset));
@@ -205,6 +205,8 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
         made.add(r.id);
       },
     );
+    // Folders it finished or removed: the screens search again.
+    ref.invalidate(publishedUnlistedProvider);
     if (made.isNotEmpty) {
       final list = await profiles.latest();
       if (list.defaultId == null) await profiles.setDefault(made.first);
@@ -212,7 +214,6 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
       return null;
     }
   }
-  final pending = ref.read(pendingLoginKeysProvider);
   final fresh = ref.read(newStorageIdsProvider);
   final strictSecrets = ref.read(strictSecretsProvider);
   // The app lock closes strict profiles: their keys are wiped and their
@@ -269,7 +270,7 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
     try {
       config = await opener.config(
         record,
-        loginKeys: pending[record.id] ?? record.loginKeys,
+        loginKeys: record.loginKeys,
         secret: secret,
       );
     } on WrongPasswordException {
@@ -289,7 +290,6 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
       isDefault: true,
       newStorage: fresh.contains(record.id),
     );
-    pending.remove(record.id);
     fresh.remove(record.id);
     // Opened once: the accepted keys are the profile's own now.
     // On the record as it is now: its password state may have been kept

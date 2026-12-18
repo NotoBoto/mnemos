@@ -413,7 +413,8 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
     return _Page(
       title: l.sChangePassword,
       // No password yet: «Задать пароль» is «Защитить» (requirements 4.1).
-      replace: (keys) => keys.passwordUnset ? const ProtectScreen() : null,
+      replace: (keys) =>
+          keys.passwordUnset != false ? const ProtectScreen() : null,
       builder: (context, keys) {
         final banner = outcomeBanner(l, _outcome);
         return [
@@ -675,7 +676,8 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
     return _Page(
       title: l.sNewRecoveryKey,
       // No password yet: a recovery key needs one first (CRYPTO-4.2-e).
-      replace: (keys) => keys.passwordUnset ? const ProtectScreen() : null,
+      replace: (keys) =>
+          keys.passwordUnset != false ? const ProtectScreen() : null,
       builder: (context, keys) {
         final words = _words;
         final banner = outcomeBanner(l, _outcome, ofKeys: true);
@@ -1334,7 +1336,7 @@ class _ProtectScreenState extends ConsumerState<ProtectScreen> {
               ),
           ];
         }
-        if (!keys.passwordUnset && _outcome == null) {
+        if (keys.passwordUnset == false && _outcome == null) {
           // Set meanwhile (another device): nothing to protect here.
           return [Text(l.protectDone)];
         }
