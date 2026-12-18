@@ -4946,7 +4946,7 @@ abstract class MnemosL10n {
   /// No description provided for @frStartOverTextKeep.
   ///
   /// In ru, this message translates to:
-  /// **'Сообщения Mnemos в канале «{title}» будут удалены: старое хранилище и все его файлы. Ваши сообщения и сам канал останутся. Если первое устройство на самом деле есть — например, ПК выключен, — файлы пропадут. Это нельзя отменить.'**
+  /// **'Сообщения Mnemos в канале «{title}» будут удалены: старое хранилище и все его файлы. Ваши сообщения и сам канал останутся. Если первое устройство на самом деле есть — например, ПК выключен, — файлы пропадут. Это нельзя отменить.'**
   String frStartOverTextKeep(String title);
 
   /// No description provided for @frStartOverWord.

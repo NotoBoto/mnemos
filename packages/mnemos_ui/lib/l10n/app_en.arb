@@ -808,7 +808,7 @@
   "frFirstDeviceGoneTitle": "Without the first device the files cannot be opened",
   "frFirstDeviceGoneText": "The key of this storage was only on the first device. If Mnemos was reinstalled there or the device was reset, the key is gone with it and nothing can open the files of this storage. You can start over: delete the old storage and make a new one.",
   "frStartOverText": "The channel «{title}» and all files in it will be deleted. If the first device does exist after all — say, the PC is off — the files will be lost. This cannot be undone.",
-  "frStartOverTextKeep": "The messages of Mnemos in the channel «{title}» will be deleted: the old storage and all its files. Your own messages and the channel itself stay. If the first device does exist after all — say, the PC is off — the files will be lost. This cannot be undone.",
+  "frStartOverTextKeep": "The messages of Mnemos in the channel «{title}» will be deleted: the old storage and all its files. Your own messages and the channel itself stay. If the first device does exist after all — say, the PC is off — the files will be lost. This cannot be undone.",
   "frStartOverWord": "delete",
   "frStartOverType": "To go on, type the word «{word}»",
   "frStartOverButton": "Delete and start over",

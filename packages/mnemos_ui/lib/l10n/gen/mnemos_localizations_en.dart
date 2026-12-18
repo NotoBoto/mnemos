@@ -2765,7 +2765,7 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String frStartOverTextKeep(String title) {
-    return 'The messages of Mnemos in the channel «$title» will be deleted: the old storage and all its files. Your own messages and the channel itself stay. If the first device does exist after all — say, the PC is off — the files will be lost. This cannot be undone.';
+    return 'The messages of Mnemos in the channel «$title» will be deleted: the old storage and all its files. Your own messages and the channel itself stay. If the first device does exist after all — say, the PC is off — the files will be lost. This cannot be undone.';
   }
 
   @override
