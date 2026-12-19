@@ -19,6 +19,7 @@ import 'package:sodium/sodium_sumo.dart';
 
 import '../crypto/bytes.dart';
 import '../crypto/errors.dart';
+import '../crypto/key_hierarchy.dart';
 import '../crypto/object_cipher.dart';
 import '../crypto/padme.dart';
 import '../crypto/primitives.dart';
@@ -316,10 +317,13 @@ final class ContainerDirectory {
         (entry.cid != null && entry.cid!.length != 32)) {
       throw const MalformedDataException('container: bad field length');
     }
+    // `s ≤ len − 112`: a nested object holds at least its header, one tag
+    // and the data (adversary of PR #103, item 4; CRYPTO-5.7-c).
     if (entry.off < 0 ||
         entry.len < ContainerFormat.minNestedLength ||
         entry.size < 0 ||
-        entry.size > ObjectFormat.maxObjectSize) {
+        entry.size > ObjectFormat.maxObjectSize ||
+        entry.size > entry.len - ContainerFormat.minNestedLength) {
       throw const MalformedDataException('container: field out of range');
     }
     if (entry.mtime < -maxUserDateMs || entry.mtime > maxUserDateMs) {
@@ -394,12 +398,21 @@ final class ContainerPlaintext {
 
   /// Assembles `dir_len || dir || obj_1 || … || obj_n` (CRYPTO-5.7-b).
   /// Each of [nested] is checked against its item: one part of type 1 with
-  /// that `object_id` and `len` bytes long (CRYPTO-5.7-d); a mismatch is a
-  /// writer bug ([CryptoUsageError]).
-  factory ContainerPlaintext.assemble(List<(ContainerItem, Uint8List)> nested) {
+  /// that `object_id`, `len` bytes long, and `key_commit` matching the FK
+  /// of the item (CRYPTO-5.7-d); a mismatch is a writer bug
+  /// ([CryptoUsageError]).
+  factory ContainerPlaintext.assemble(
+    CryptoPrimitives crypto,
+    List<(ContainerItem, Uint8List)> nested,
+  ) {
     final dir = ContainerDirectory.build([for (final (it, _) in nested) it]);
     for (final (it, bytes) in nested) {
       _checkNestedShape(bytes, it.objectId, it.len, writer: true);
+      // The FK of the row opens the nested object: a wrong FK would lose
+      // the file for good (adversary of PR #103, item 2).
+      if (!_keyCommitMatches(crypto, bytes, it.fk)) {
+        throw const CryptoUsageError('nested object: FK does not match');
+      }
     }
     final out = Uint8List(dir.plaintextLength);
     out.setRange(0, ContainerFormat.dirLenSize, u32(dir.dirLength));
@@ -450,6 +463,28 @@ void _checkNestedShape(
   } on MnemosCryptoException catch (e) {
     if (writer) throw CryptoUsageError('bad nested object: ${e.message}');
     rethrow;
+  }
+}
+
+/// Whether `key_commit` in the header of [nested] matches [fk]
+/// (CRYPTO-5.3-a), compared in constant time.
+bool _keyCommitMatches(
+  CryptoPrimitives crypto,
+  Uint8List nested,
+  Uint8List fk,
+) {
+  if (fk.length != 32) return false;
+  final h = PartHeader.decode(nested).object;
+  final key = crypto.secureCopy(fk);
+  final keys = FileKeys.derive(crypto, key);
+  try {
+    return crypto.constantTimeEquals(
+      computeKeyCommit(crypto, keys.commitKey, h.objectId, h.noncePrefix),
+      h.keyCommit,
+    );
+  } finally {
+    keys.dispose();
+    key.dispose();
   }
 }
 
@@ -647,7 +682,11 @@ Future<ContainedFile> readContainedFile(
 /// CRYPTO-5.7-g: a repack copies every nested object byte for byte. Checks
 /// that each entry of [repacked] comes from one of [sources] with the same
 /// `object_id`, the same FK, the same BLAKE2b-256 of its bytes and the same
-/// other fields of its row (all but `off`). Throws
+/// other fields of its row (all but `off`), and the FK of the row opens it
+/// (`key_commit`). [sources] must come from [openContainer], that is,
+/// checked against their `part_hash` (CRYPTO-5.3-c): sources parsed from
+/// the same buffers as [repacked] would make the check say nothing. A file
+/// found in several sources must be the same in all. Throws
 /// [IntegrityException]: the new container must not be uploaded, since the
 /// same key and nonce would then encrypt other bytes (INVARIANTS.md rule 5).
 void verifyRepackedCopies(
@@ -658,18 +697,29 @@ void verifyRepackedCopies(
   final old = <String, (ContainerEntry, Uint8List)>{};
   for (final c in sources) {
     for (final e in c.entries) {
-      old[hexOf(e.objectId)] = (e, crypto.blake2b(c.nestedBytes(e)));
+      final id = hexOf(e.objectId);
+      final hash = crypto.blake2b(c.nestedBytes(e));
+      final seen = old[id];
+      // The same file in two sources (an old container not yet collected)
+      // must be the same bytes and row: anything else already breaks
+      // INVARIANTS.md rule 5 (adversary of PR #103, item 3).
+      if (seen != null &&
+          (!crypto.constantTimeEquals(seen.$1.fk, e.fk) ||
+              !crypto.constantTimeEquals(seen.$2, hash) ||
+              !_sameEntryFields(seen.$1, e))) {
+        throw const IntegrityException('a file differs between sources');
+      }
+      old[id] = (e, hash);
     }
   }
   for (final e in repacked.entries) {
     final was = old[hexOf(e.objectId)];
+    final bytes = repacked.nestedBytes(e);
     if (was == null ||
         !crypto.constantTimeEquals(was.$1.fk, e.fk) ||
-        !crypto.constantTimeEquals(
-          was.$2,
-          crypto.blake2b(repacked.nestedBytes(e)),
-        ) ||
-        !_sameEntryFields(was.$1, e)) {
+        !crypto.constantTimeEquals(was.$2, crypto.blake2b(bytes)) ||
+        !_sameEntryFields(was.$1, e) ||
+        !_keyCommitMatches(crypto, bytes, e.fk)) {
       throw const IntegrityException('repacked nested object differs');
     }
   }

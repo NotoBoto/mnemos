@@ -61,7 +61,10 @@ function entryOf(e: unknown): ContainerEntry {
   }
   const cid = bytes('c', 32, true);
   if (cid) entry.cid = cid;
-  if (entry.off < 0 || entry.len < NESTED_MIN || entry.size < 0 || entry.size > MAX_OBJECT) fail('ctr-entry', 'range');
+  // `s ≤ len − 112`: a nested object holds its header, one tag and the data (CRYPTO-5.7-c).
+  if (entry.off < 0 || entry.len < NESTED_MIN || entry.size < 0 || entry.size > MAX_OBJECT || entry.size > entry.len - NESTED_MIN) {
+    fail('ctr-entry', 'range');
+  }
   if (Math.abs(entry.mtime) > DATE_LIMIT_MS) fail('ctr-entry', 'mtime'); // CRYPTO-7-e
   return entry;
 }

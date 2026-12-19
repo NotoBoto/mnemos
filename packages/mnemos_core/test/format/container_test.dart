@@ -63,7 +63,7 @@ final class Sealedcontainer {
 }
 
 Future<Sealedcontainer> sealContainer(List<Sealed> files) async {
-  final plain = ContainerPlaintext.assemble([
+  final plain = ContainerPlaintext.assemble(crypto, [
     for (final f in files) (f.item(), f.bytes),
   ]);
   final fk = crypto.randomKey();
@@ -261,6 +261,7 @@ void main() {
         ('c of 31 bytes', item(cidLen: 31)),
         ('s beyond 2^40', item(size: (1 << 40) + 1)),
         ('len below 112', item(len: 111)),
+        ('s over len − 112', item(size: 1001, len: 1112)),
       ]) {
         expect(
           () => ContainerDirectory.build([item(), bad]),
@@ -271,7 +272,8 @@ void main() {
       // At the limits it is written and read back.
       final ok = ContainerDirectory.build([
         item(path: 'a' * 4096, mtime: -8640000000000000, cidLen: 32),
-        item(mtime: 8640000000000000, size: 1 << 40),
+        item(mtime: 8640000000000000),
+        item(size: 1000, len: 1112),
       ]);
       expect(ok.entries.first.path!.length, 4096);
     });
@@ -338,6 +340,7 @@ void main() {
         ('s', -1),
         ('s', (1 << 40) + 1),
         ('len', 111),
+        ('s', 1 << 30), // more than len − 112 allows
         ('m', 8640000000000001),
         ('mi', 5),
         ('p', null),
@@ -550,15 +553,32 @@ void main() {
       }
     });
 
+    test('a writer never pairs a nested object with another FK', () {
+      final f = files[0];
+      final it = f.item();
+      final wrong = ContainerItem(
+        objectId: it.objectId,
+        fk: crypto.randomBytes(32),
+        len: it.len,
+        size: it.size,
+        mtime: it.mtime,
+        mime: it.mime,
+      );
+      expect(
+        () => ContainerPlaintext.assemble(crypto, [(wrong, f.bytes)]),
+        throwsA(isA<CryptoUsageError>()),
+      );
+    });
+
     test('a writer never puts a malformed nested object in', () async {
       final snap = await seal(patternBytes(10), type: ObjectType.indexSnapshot);
       expect(
-        () => ContainerPlaintext.assemble([(snap.item(), snap.bytes)]),
+        () => ContainerPlaintext.assemble(crypto, [(snap.item(), snap.bytes)]),
         throwsA(isA<CryptoUsageError>()),
       );
       final f = files[0];
       expect(
-        () => ContainerPlaintext.assemble([(f.item(), files[1].bytes)]),
+        () => ContainerPlaintext.assemble(crypto, [(f.item(), files[1].bytes)]),
         throwsA(isA<CryptoUsageError>()),
       );
     });
@@ -775,6 +795,28 @@ void main() {
       );
     });
 
+    test(
+      'a range over the directory gives no byte of it (CRYPTO-5.7-d)',
+      () async {
+        // Wrong off/len in an index: the range starts in the directory, the
+        // only plaintext in a container, with the FK of every file.
+        final e = box.plain.entries[0];
+        final wrong = ContainerEntry(
+          objectId: e.objectId,
+          fk: e.fk,
+          off: 5,
+          len: box.plain.directory.dirLength + 200,
+          size: e.size,
+          mtime: e.mtime,
+          mime: e.mime,
+        );
+        await expectLater(
+          readFile(boxMsg, wrong),
+          throwsA(isA<MalformedDataException>()),
+        );
+      },
+    );
+
     test('the nested object is always checked (CRYPTO-5.7-d)', () async {
       // The FK of another entry: the container segments open, the nested
       // object does not.
@@ -822,8 +864,49 @@ void main() {
       verifyRepackedCopies(crypto, sources: [box.plain], repacked: fresh.plain);
     });
 
+    test(
+      'a file must be the same in every source, and its FK must open it',
+      () async {
+        final again = await sealContainer([files[0], files[1]]);
+        // The same files in two sources: fine.
+        verifyRepackedCopies(
+          crypto,
+          sources: [box.plain, again.plain],
+          repacked: again.plain,
+        );
+        // The same object_id with other bytes in a second source.
+        final other = Sealed(
+          files[0].data,
+          files[0].fk,
+          files[0].header,
+          Uint8List.fromList(files[0].bytes)..[files[0].bytes.length - 1] ^= 1,
+          path: files[0].path,
+        );
+        final bad = await sealContainer([other, files[2]]);
+        expect(
+          () => verifyRepackedCopies(
+            crypto,
+            sources: [box.plain, bad.plain],
+            repacked: again.plain,
+          ),
+          throwsA(isA<IntegrityException>()),
+        );
+        // A wrong FK copied from a source as it is: still refused.
+        final d = dirMap(box.plain);
+        ((d['e']! as List<Object?>)[0]! as Map<Object, Object?>)['k'] = crypto
+            .randomBytes(32);
+        final forged = ContainerPlaintext.parse(withDir(box.plain, d));
+        expect(
+          () =>
+              verifyRepackedCopies(crypto, sources: [forged], repacked: forged),
+          throwsA(isA<IntegrityException>()),
+        );
+      },
+    );
+
     test('a changed s, m, mi, p or c is rejected', () async {
-      final f = files[0];
+      // The padded file: `s + 1` still fits its `len` (CRYPTO-5.7-c).
+      final f = files[1];
       final base = f.item();
       ContainerItem changed({
         int? size,
@@ -845,7 +928,7 @@ void main() {
       verifyRepackedCopies(
         crypto,
         sources: [box.plain],
-        repacked: ContainerPlaintext.assemble([(changed(), f.bytes)]),
+        repacked: ContainerPlaintext.assemble(crypto, [(changed(), f.bytes)]),
       );
       for (final (why, item) in [
         ('s', changed(size: base.size + 1)),
@@ -858,7 +941,7 @@ void main() {
           () => verifyRepackedCopies(
             crypto,
             sources: [box.plain],
-            repacked: ContainerPlaintext.assemble([(item, f.bytes)]),
+            repacked: ContainerPlaintext.assemble(crypto, [(item, f.bytes)]),
           ),
           throwsA(isA<IntegrityException>()),
           reason: why,

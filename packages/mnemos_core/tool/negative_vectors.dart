@@ -1460,7 +1460,7 @@ Future<void> _containers(_Add add, CryptoPrimitives c) async {
     await seal(_pattern(60, 2), padded: true),
     await seal(Uint8List(0)),
   ];
-  final plain = ContainerPlaintext.assemble([
+  final plain = ContainerPlaintext.assemble(c, [
     for (final (i, (fk, part, h)) in files.indexed)
       (
         ContainerItem(
@@ -1561,6 +1561,17 @@ Future<void> _containers(_Add add, CryptoPrimitives c) async {
   ]) {
     dir(id, (d) => es(d)[0][k] = v);
   }
+  dir(
+    'ctr-entry-s-over-len',
+    (d) => es(d)[0]['s'] = (es(d)[0]['len']! as int) - 111,
+    note: 's is at most len - 112: header, one tag, the data',
+  );
+  dir(
+    'ok-container-s-at-len',
+    (d) => es(d)[0]['s'] = (es(d)[0]['len']! as int) - 112,
+    expect: 'accepted',
+    note: 'control: an unpadded file fills its nested object exactly',
+  );
   dir(
     'ok-container-p-4096',
     (d) => es(d)[0]['p'] = 'a' * 4096,

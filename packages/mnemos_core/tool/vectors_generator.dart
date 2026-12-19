@@ -457,8 +457,8 @@ Future<List<Object?>> _container(SodiumSumo sodium) async {
       fk.dispose();
     }
   }
-  final plain = ContainerPlaintext.assemble(items);
   final c = _det(sodium, seed);
+  final plain = ContainerPlaintext.assemble(c, items);
   final fk = c.randomKey();
   try {
     final v = await _objectVector(

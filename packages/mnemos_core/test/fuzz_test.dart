@@ -215,7 +215,7 @@ void main() async {
   // CRYPTO-5.7-c: the directory and the plaintext of a container.
   final (_, nestedParts) = await encryptToParts(fk, patternBytes(40));
   final nestedId = Uint8List.sublistView(nestedParts[0], 16, 32);
-  final box = ContainerPlaintext.assemble([
+  final box = ContainerPlaintext.assemble(crypto, [
     (
       ContainerItem(
         objectId: Uint8List.fromList(nestedId),
