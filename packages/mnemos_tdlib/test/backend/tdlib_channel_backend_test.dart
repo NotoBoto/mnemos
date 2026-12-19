@@ -366,8 +366,6 @@ void main() {
         ChannelProblem.autoDelete,
         ChannelProblem.public,
       ]);
-      // td_api_excerpt.tl does not hold `usernames`: built bare here.
-      tg.schemaErrors.removeWhere((e) => e.contains('unknown constructor'));
     });
 
     test('an administrator: every missing right; in a channel editing '
@@ -446,7 +444,6 @@ void main() {
       });
       await settle();
       expect(seen.last.problems, isEmpty);
-      tg.schemaErrors.removeWhere((e) => e.contains('unknown constructor'));
       final n = seen.length;
       tg.push({
         '@type': 'updateChatMessageAutoDeleteTime',
