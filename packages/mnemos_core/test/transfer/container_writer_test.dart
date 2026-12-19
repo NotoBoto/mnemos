@@ -610,6 +610,35 @@ void main() {
     });
   });
 
+  test('until rotation by containers is written, a rotation never takes a '
+      'file in a container as a stand-alone object and does not complete '
+      'while one has the old FK (CRYPTO-4.5-g, interim)', () async {
+    final t = transfers(a);
+    queue(t, 3);
+    await runAndSettle(a, t);
+    files['solo'] = MemorySource(patternBytes(2000, 90));
+    await t.runUpload(t.enqueueUpload(assetKey: 'solo', name: 'solo.bin'));
+    await a.settle();
+    net.masters[2] = net.bytes(32);
+    a.enqueue([
+      op('keys.rotate', {'new_version': 2, 'keys_hash': net.bytes(32)}),
+    ]);
+    await a.pull();
+    expect(a.push(), isTrue);
+    await a.pull();
+    a.enterPassword();
+    final r = Reencryptor(engine: a.engine, channel: net);
+    final nested = {
+      for (var i = 0; i < 3; i++)
+        hexOf(fileObject(a, 'f$i.bin')['object_id']! as Uint8List),
+    };
+    expect(r.candidates().map(hexOf), [
+      hexOf(fileObject(a, 'solo.bin')['object_id']! as Uint8List),
+    ]);
+    expect(r.skipped().map(hexOf).toSet(), nested);
+    expect(r.status().complete, isFalse);
+  });
+
   group('deletions', () {
     test('the own-deletions queue never deletes a message of an object in '
         'objects in state 0, 1, 2 or 4 (SYNC-4.3-f)', () async {

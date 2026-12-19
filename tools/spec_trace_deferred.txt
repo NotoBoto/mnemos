@@ -100,25 +100,14 @@ SYNC-14-d stage 7a — other devices wipe only after they applied storage.delete
 CRYPTO-5.7-a withdrawn — "type 7 needs a newer version", replaced by the container format (CRYPTO_SPEC.md 5.7, 18.12.2026)
 # Small-file containers (decision B8, 18.12.2026, PR #95): rules written before the code;
 # the code branches stage-02-containers-* (plan/STAGE_02.md) add the tests and remove these lines.
-CRYPTO-4.5-g stage 2 (containers, session 3) — rotation by containers (the writer); apply of object.reencrypt with in is done
+CRYPTO-4.5-g stage 2 (containers, session 3b) — rotation by containers (the action); done: apply of object.reencrypt with in, and the interim guard (files in containers are never rotated as stand-alone objects and keep the rotation from completing)
 CRYPTO-11-c stage 2 (containers) — small-file containers, code branch stage-02-containers
 SHARE-3-e stage 2 (containers) — small-file containers, code branch stage-02-containers
 SHARE-4-f stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-4.3-f stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-4.5-a stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-4.5-b stage 2 (containers, session 3) — the writer: upload and registration records; apply of object.add with in is done
-SYNC-4.5-d stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-4.5-e stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-4.5-f stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-4.5-g stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-4.5-h stage 2 (containers, session 3) — the writer: resuming registration after a crash, the 12-hour limit; apply of repeated object.add with in is done
-SYNC-7.3-c stage 2 (containers, session 3) — «Освободить место» of a nested file: check of the whole container, verified_objects valid while objects.container is the checked one; stand-alone objects are done
-SYNC-12.6-b stage 2 (containers, session 3) — channel switch with containers: type 7 and its nested files get state 4 together; stand-alone objects are done
-SYNC-7.2-d stage 2 (containers, session 3) — own object.gc of a nested file queues no deletions (maintenance); apply is done
-SYNC-7.3-d stage 2 (containers, session 3) — choosing and building a repack (maintenance window); apply of container.repack is done
-SYNC-7.3-e stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-7.3-f stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-7.3-g stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-7.4-d stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-10-e stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-12.1-e stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-7.3-c stage 2 (containers, session 3b) — «Освободить место» of a nested file: check of the whole container, verified_objects valid while objects.container is the checked one; stand-alone objects are done
+SYNC-7.3-d stage 2 (containers, session 3b) — choosing and building a repack (maintenance window); apply of container.repack is done
+SYNC-7.3-e stage 2 (containers, session 3b) — repack: download the new container again from the server and compare part_hash
+SYNC-7.3-f stage 2 (containers, session 3b) — who repacks
+SYNC-7.3-g stage 2 (containers, session 3b) — at most three repack attempts per window
+SYNC-7.4-d stage 2 (containers, session 3b) — containers repacked before «Сжать историю»
+SYNC-10-e stage 2 (containers, session 3b) — integrity checks and orphan containers (never register a container none of whose entries is taken)
