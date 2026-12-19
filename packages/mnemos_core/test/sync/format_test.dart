@@ -47,7 +47,7 @@ void main() {
 
   group('operations (SYNC-4.4-a)', () {
     test('every v1 type has a schema and round-trips through CBOR', () {
-      expect(opSchemas.keys, hasLength(45));
+      expect(opSchemas.keys, hasLength(46)); // + container.repack (4.5)
       final samples = <KnownOp>[
         KnownOp('node.create', {
           'node_id': id(),
@@ -67,6 +67,13 @@ void main() {
             {'msg_id': 7, 'part_hash': key(3)},
           ],
           'media': {'taken_at': 1, 'lat_e7': -339000000, 'lon_e7': 1512000000},
+        }),
+        KnownOp('container.repack', {
+          'old_object_id': id(),
+          'new_object_id': key().sublist(0, 16)..[0] ^= 0xff,
+          'entries': [
+            {'object_id': id(), 'off': 104, 'len': 112},
+          ],
         }),
         KnownOp('setting.set', {
           'scope': 'profile',
@@ -237,7 +244,7 @@ void main() {
           'parts': [
             {'msg_id': 1, 'part_hash': key()},
           ],
-        }, // containers wait for the index branch (plan/STAGE_02.md)
+        }, // a container is padded (CRYPTO-5.7-b, INDEX_SYNC_SPEC.md 4.4)
       ];
       for (final b in bad) {
         expect(Op.fromCbor(b), isA<UnknownOp>(), reason: '$b');

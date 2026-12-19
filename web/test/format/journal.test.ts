@@ -58,8 +58,8 @@ describe('corpus journal-v1-rules1-all-ops', () => {
   });
   it('every record opens and every operation is understood', () => {
     const errors = res.filter((r) => r.error).map((r) => `${r.id}: ${r.error!.message}`);
-    // msg 63: written with the old key version after keys.rotate{2} (CRYPTO-4.5-e)
-    expect(errors).toEqual(['63: unauthentic: env-old-key-version']);
+    // msg 72: written with the old key version after keys.rotate{2} (CRYPTO-4.5-e)
+    expect(errors).toEqual(['72: unauthentic: env-old-key-version']);
   });
   it('covers every operation type of v1 except rules.upgrade', () => {
     const types = new Set<string>();
@@ -145,14 +145,79 @@ describe('operation schema (SYNC-4.4-a, 4.4-t)', () => {
       expect(validateOp(op({ t, node_id: id }))).toMatch(/unknown-type/);
     }
   });
-  it('object.add of type 7 is not understood until the index branch, as in the core', () => {
-    const o = { t: 'object.add', object_id: id, type: 7, fk: new Uint8Array(32), size: 0, mime: 'a', padded: false, parts: [CborMap.of({ msg_id: 1, part_hash: new Uint8Array(32) })] };
-    expect(validateOp(op(o))).toMatch(/type/);
+  // Containers (INDEX_SYNC_SPEC.md 4.4 and 4.5, SYNC-4.5-b, SYNC-4.5-c, SYNC-7.3-d), as in the core.
+  describe('containers', () => {
+    const k = new Uint8Array(32);
+    const o2 = new Uint8Array(16).fill(2);
+    const part = CborMap.of({ msg_id: 1, part_hash: k });
+    const box = { t: 'object.add', object_id: id, type: 7, fk: k, size: 200, mime: 'application/octet-stream', padded: true, parts: [part] };
+    const inside = CborMap.of({ o: o2, off: 20, len: 112 });
+    const file = { t: 'object.add', object_id: id, type: 1, fk: k, size: 0, mime: 'a', padded: false, parts: [], in: inside };
+    it('object.add of a container: one part, padded, no cid, media, in (SYNC-4.5-b)', () => {
+      expect(validateOp(op(box))).toBeNull();
+      expect(validateOp(op({ ...box, padded: false }))).toMatch(/rule/);
+      expect(validateOp(op({ ...box, parts: [part, part] }))).toMatch(/rule/);
+      expect(validateOp(op({ ...box, parts: [] }))).toMatch(/rule/);
+      expect(validateOp(op({ ...box, cid: k }))).toMatch(/rule/);
+      expect(validateOp(op({ ...box, media: CborMap.of({ width: 1 }) }))).toMatch(/rule/);
+      expect(validateOp(op({ ...box, parts: [], in: inside }))).toMatch(/rule/);
+    });
+    it('object.add with in: no parts, type 1 only, len ≥ 112 (SYNC-4.5-b)', () => {
+      expect(validateOp(op(file))).toBeNull();
+      expect(validateOp(op({ ...file, padded: true }))).toBeNull();
+      expect(validateOp(op({ ...file, parts: [part] }))).toMatch(/rule/);
+      const { in: _a, ...noIn } = file;
+      expect(validateOp(op(noIn))).toMatch(/rule/);
+      expect(validateOp(op({ ...file, type: 3 }))).toMatch(/rule/);
+      expect(validateOp(op({ ...file, in: CborMap.of({ o: o2, off: 20, len: 111 }) }))).toMatch(/bad-field:in/);
+      expect(validateOp(op({ ...file, in: CborMap.of({ o: o2, off: 20 }) }))).toMatch(/bad-field:in/);
+      expect(validateOp(op({ ...file, in: CborMap.of({ o: o2, off: 20, len: 112, x: 1 }) }))).toMatch(/bad-field:in/);
+    });
+    it('object.reencrypt with in (SYNC-4.5-c)', () => {
+      const r = { t: 'object.reencrypt', old_object_id: id, new_object_id: o2, fk: k, parts: [], in: inside };
+      expect(validateOp(op(r))).toBeNull();
+      expect(validateOp(op({ ...r, parts: [part] }))).toMatch(/rule/);
+      const { in: _b, ...noIn } = r;
+      expect(validateOp(op(noIn))).toMatch(/rule/);
+    });
+    it('container.repack: entries not empty and distinct, old ≠ new (SYNC-7.3-d)', () => {
+      const e = (b: number) => CborMap.of({ object_id: new Uint8Array(16).fill(b), off: 20, len: 112 });
+      const r = { t: 'container.repack', old_object_id: id, new_object_id: o2, entries: [e(5), e(6)] };
+      expect(validateOp(op(r))).toBeNull();
+      expect(validateOp(op({ ...r, entries: [] }))).toMatch(/bad-field:entries/);
+      expect(validateOp(op({ ...r, entries: [e(5), e(5)] }))).toMatch(/rule/);
+      expect(validateOp(op({ ...r, new_object_id: id }))).toMatch(/rule/);
+    });
   });
   it('journal block CBOR of layouts.json', () => {
     const ops = decodeCbor(fromHex(V.layouts.journal_block.cbor)) as CborMap[];
     expect(ops.map((o) => o.get('t'))).toEqual(V.layouts.journal_block.op_types);
     for (const o of ops) expect(validateOp(o)).toBeNull();
+  });
+});
+
+describe('corpus journal-v1-rules1-containers (INDEX_SYNC_SPEC.md 4.5, SYNC-5.8-c)', () => {
+  let res: Outcome[] = [];
+  beforeAll(() => {
+    res = readCorpus(V.corpusContainers as unknown as Corpus);
+  });
+  it('every record opens and every operation is understood, as in the core', () => {
+    expect(res.filter((r) => r.error).map((r) => `${r.id}: ${r.error!.message}`)).toEqual([]);
+    expect(V.corpusContainers.expect.stopped_at).toBeNull();
+  });
+  it('has containers, files in them, repacks and re-encryption into a container', () => {
+    const seen = new Set<string>();
+    for (const r of res) {
+      for (const op of r.rec?.ops ?? []) {
+        const t = op.get('t') as string;
+        if (t === 'object.add' && op.get('type') === 7) seen.add('container');
+        if (t === 'object.add' && op.has('in')) seen.add('file in');
+        if (t === 'object.reencrypt' && op.has('in')) seen.add('reencrypt in');
+        if (t === 'container.repack') seen.add('repack');
+        if (t === 'object.gc') seen.add('gc');
+      }
+    }
+    expect([...seen].sort()).toEqual(['container', 'file in', 'gc', 'reencrypt in', 'repack']);
   });
 });
 

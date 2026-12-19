@@ -29,6 +29,7 @@ void main() {
     ('journal-v1-rules1-all-ops', _allOpsScenario),
     ('journal-v1-rules1-unknown-op', _unknownOpScenario),
     ('journal-v1-rules1-channel-switch', _channelSwitchScenario),
+    ('journal-v1-rules1-containers', _containersScenario),
   ]) {
     final file = File('$corpusDir/$name.json');
     test('corpus $name (SYNC-5.8-c)', () async {
@@ -670,6 +671,27 @@ Future<SimNet> _allOpsScenario() async {
     c.enqueue([folder(net.id(), null, 'с повтором')]);
     c.push(lost: true);
     await c.settle();
+    // Containers (INDEX_SYNC_SPEC.md 4.5): a container with two files, one
+    // collected, then repacked; the full set is journal-v1-rules1-containers.
+    final box = net.id(), box2 = net.id(), k1 = net.id(), k2 = net.id();
+    final kn2 = net.id();
+    await a.run([
+      containerAdd(net, box, size: 504),
+      fileIn(net, k1, box, off: 104),
+      fileNode(net.id(), docs, 'заметка.txt', k1),
+      fileIn(net, k2, box, off: 304),
+      fileNode(kn2, docs, 'список.txt', k2),
+    ]);
+    await b.run([
+      op('node.purge', {'node_id': kn2}),
+    ]);
+    await b.run([
+      op('object.gc', {'object_id': k2}),
+    ]);
+    await a.run([
+      containerAdd(net, box2, size: 304),
+      containerRepack(box, box2, [(k1, 104, 200)]),
+    ]);
     // Rotation with a record landing right after it.
     for (final d in [a, b, c]) {
       await d.pull();
@@ -859,5 +881,156 @@ Future<SimNet> _channelSwitchScenario() async {
     return net;
   } finally {
     a.dispose();
+  }
+}
+
+/// Containers of small files (INDEX_SYNC_SPEC.md 4.5, 5.8; SYNC-5.8-c):
+/// registration in two records, `object.gc` of a nested file, two
+/// concurrent repacks (the second empty), a repack listing an already
+/// collected file (empty), GC of dead containers, a repack during a key
+/// rotation, `object.reencrypt` with `in` in two records (the old container
+/// dies with its last file at the latest `unref_since_msg` of its files,
+/// SYNC-7.1-r, SYNC-7.2-d), a file registered into a collected container.
+Future<SimNet> _containersScenario() async {
+  final net = SimNet(seed: 2029);
+  final a = SimDevice(net, 'ПК');
+  final b = SimDevice(net, 'Телефон');
+  try {
+    await a.run([register(a)]);
+    await b.run([register(b)]);
+    await a.pull();
+    final dir = net.id();
+    await a.run([folder(dir, null, 'Заметки')]);
+    // Six 200-byte files after a 100-byte directory.
+    int off(int i) => 104 + 200 * i;
+    final f = [for (var i = 0; i < 6; i++) net.id()];
+    final n = [for (var i = 0; i < 6; i++) net.id()];
+    KnownOp node(int i) => fileNode(n[i], dir, 'заметка $i.txt', f[i]);
+    final x = net.id();
+    // SYNC-4.5-b, SYNC-4.5-h: one container, registered in two records.
+    await a.run([
+      containerAdd(net, x, size: off(4)),
+      for (final i in [0, 1]) ...[fileIn(net, f[i], x, off: off(i)), node(i)],
+    ]);
+    await a.run([
+      for (final i in [2, 3]) ...[fileIn(net, f[i], x, off: off(i)), node(i)],
+    ]);
+    await b.pull();
+    // SYNC-7.2-d: GC of a nested file deletes nothing.
+    await b.run([
+      op('node.purge', {'node_id': n[1]}),
+    ]);
+    await b.run([
+      op('object.gc', {'object_id': f[1]}),
+    ]);
+    await a.pull();
+    // SYNC-7.3-d: two devices repack at once; the second is empty.
+    final y = net.id(), z = net.id();
+    List<(Uint8List, int, int)> place(List<int> files) => [
+      for (var j = 0; j < files.length; j++) (f[files[j]], off(j), 200),
+    ];
+    a.enqueue([
+      containerAdd(net, y, size: off(3)),
+      containerRepack(x, y, place([0, 2, 3])),
+    ]);
+    b.enqueue([
+      containerAdd(net, z, size: off(3)),
+      containerRepack(x, z, place([0, 2, 3])),
+    ]);
+    a.push();
+    b.push();
+    await a.settle();
+    await b.settle();
+    // A repack listing a file collected earlier in channel order: empty.
+    await a.run([
+      op('node.purge', {'node_id': n[2]}),
+    ]);
+    await a.run([
+      op('object.gc', {'object_id': f[2]}),
+    ]);
+    final w = net.id(), v = net.id();
+    await b.pull();
+    await b.run([
+      containerAdd(net, w, size: off(3)),
+      containerRepack(y, w, place([0, 2, 3])),
+    ]);
+    await b.run([
+      containerAdd(net, v, size: off(2)),
+      containerRepack(y, v, place([0, 3])),
+    ]);
+    // Dead containers go to GC: the old one, the empty repacks.
+    await a.pull();
+    await a.run([
+      for (final o in [x, z, w]) op('object.gc', {'object_id': o}),
+    ]);
+    // A late file into a collected container is registered collected.
+    await a.run([fileIn(net, f[4], x, off: off(1)), node(4)]);
+    // Key rotation; a repack during it keeps the files and their FK.
+    for (final d in [a, b]) {
+      await d.pull();
+    }
+    net.masters[2] = net.bytes(32);
+    await a.run([
+      op('keys.rotate', {'new_version': 2, 'keys_hash': net.bytes(32)}),
+    ]);
+    a.enterPassword();
+    await b.pull();
+    b.enterPassword();
+    await b.settle();
+    final u = net.id();
+    await b.run([
+      containerAdd(net, u, size: off(2)),
+      containerRepack(v, u, place([0, 3])),
+      op('object.gc', {'object_id': y}),
+    ]);
+    // CRYPTO-4.5-g, SYNC-4.5-c: files move to a new container, in two
+    // records; the old one is held by them in state 2.
+    await a.pull();
+    final r = net.id(), g0 = net.id(), g3 = net.id();
+    KnownOp reenc(Uint8List from, Uint8List to, int i) =>
+        op('object.reencrypt', {
+          'old_object_id': from,
+          'new_object_id': to,
+          'fk': net.bytes(32),
+          'parts': <Object?>[],
+          'in': {'o': r, 'off': off(i), 'len': 200},
+        });
+    await a.run([containerAdd(net, r, size: off(2)), reenc(f[0], g0, 0)]);
+    await a.run([reenc(f[3], g3, 1)]);
+    await b.pull();
+    // The old container dies with its last file: unreferenced since the
+    // later re-encryption, not since the gc (SYNC-7.1-r).
+    await b.run([
+      op('object.gc', {'object_id': f[0]}),
+    ]);
+    await b.run([
+      op('object.gc', {'object_id': f[3]}),
+      op('object.gc', {'object_id': v}),
+    ]);
+    await b.run([
+      op('object.gc', {'object_id': u}),
+    ]);
+    await a.pull();
+    await a.run([a.engine.makeCheckpoint()]);
+    await b.pull();
+    expect(a.hash, b.hash);
+    final st = {
+      for (final row in a.engine.sql.select(
+        'SELECT object_id, state FROM objects',
+      ))
+        hexOf(row['object_id']! as Uint8List): row['state'],
+    };
+    expect(
+      [
+        for (final o in [x, y, z, w, v, u]) st[hexOf(o)],
+      ],
+      [3, 3, 3, 3, 3, 3],
+    );
+    expect(st[hexOf(r)], 0);
+    expect(st[hexOf(f[4])], 3);
+    return net;
+  } finally {
+    a.dispose();
+    b.dispose();
   }
 }

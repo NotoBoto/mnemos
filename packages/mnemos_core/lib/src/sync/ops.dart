@@ -10,7 +10,7 @@ library;
 
 import 'dart:typed_data';
 
-import '../crypto/bytes.dart' show bytesEqual;
+import '../crypto/bytes.dart' show bytesEqual, hexOf;
 import '../format/cbor.dart' show cborMaxInt, maxUserDateMs, maxUserDateSeconds;
 
 /// Field kinds of the schema.
@@ -151,6 +151,26 @@ final _mediaFields = <Field>[
 
 final _partFields = <Field>[_uint('msg_id', min: 1), _key('part_hash')];
 
+/// Smallest nested object: a 96-byte header and one 16-byte tag
+/// (CRYPTO-5.7-c, `len ≥ 112`).
+const minNestedObjectLength = 112;
+
+/// Place of a nested object in a container: `o`, `off`, `len`
+/// (INDEX_SYNC_SPEC.md 4.5, SYNC-4.5-b, SYNC-4.5-c, SYNC-7.3-d).
+final _placeFields = <Field>[
+  _uint('off'),
+  _uint('len', min: minNestedObjectLength),
+];
+
+/// `in` of `object.add` and `object.reencrypt`: the file lies in container
+/// `o` (SYNC-4.5-b).
+final _inField = Field(
+  'in',
+  FieldKind.struct,
+  optional: true,
+  nested: [_id('o'), ..._placeFields],
+);
+
 /// Field schemas of every v1 operation type (INDEX_SYNC_SPEC.md 4.2).
 final Map<String, List<Field>> opSchemas = {
   'device.register': [
@@ -164,9 +184,6 @@ final Map<String, List<Field>> opSchemas = {
   'device.retire': [_id('device_id')],
   'object.add': [
     _id('object_id'),
-    // 7 (container): the format is in (CRYPTO_SPEC.md 5.7), the index rules
-    // (`in`, references, INDEX_SYNC_SPEC.md 4.5) come with the index branch
-    // of plan/STAGE_02.md; until then such a record is not understood.
     _uint('type', min: 1, max: 8),
     _key('fk'),
     _uint('size'),
@@ -174,6 +191,7 @@ final Map<String, List<Field>> opSchemas = {
     _text('mime'),
     _bool('padded'),
     Field('parts', FieldKind.structList, nested: _partFields),
+    _inField,
     Field('media', FieldKind.struct, optional: true, nested: _mediaFields),
   ],
   'object.set_cid': [_id('object_id'), _key('cid')],
@@ -182,6 +200,7 @@ final Map<String, List<Field>> opSchemas = {
     _id('new_object_id'),
     _key('fk'),
     Field('parts', FieldKind.structList, nested: _partFields),
+    _inField,
   ],
   'node.create': [
     _id('node_id'),
@@ -259,6 +278,16 @@ final Map<String, List<Field>> opSchemas = {
         _uint('idx'),
         _uint('size_class', opt: true, min: 1, max: 2),
       ],
+    ),
+  ],
+  // Container repacked without collected files (SYNC-7.3-d).
+  'container.repack': [
+    _id('old_object_id'),
+    _id('new_object_id'),
+    Field(
+      'entries',
+      FieldKind.structList,
+      nested: [_id('object_id'), ..._placeFields],
     ),
   ],
   'album.create': [
@@ -436,6 +465,8 @@ final class KnownOp extends Op {
   List<Map<String, Object?>> structs(String name) => [
     for (final e in fields[name]! as List) (e as Map).cast<String, Object?>(),
   ];
+  Map<String, Object?>? structOrNull(String name) =>
+      (fields[name] as Map?)?.cast<String, Object?>();
   List<Uint8List> ids(String name) => [
     for (final e in fields[name]! as List) e as Uint8List,
   ];
@@ -455,12 +486,36 @@ final class KnownOp extends Op {
           _ => !hasObj && hasTarget,
         };
       case 'object.add':
-        // Containers wait for the index branch (see the schema above); a
-        // part list is never empty.
-        return integer('type') != 7 && (fields['parts']! as List).isNotEmpty;
+        // `parts` is not empty exactly when there is no `in`; `in` only for
+        // a file; a container has one part, padding, no `cid` and `media`
+        // (INDEX_SYNC_SPEC.md 4.4 and 4.5, CRYPTO-5.7-b).
+        final parts = (fields['parts']! as List).length;
+        final inside = has('in');
+        if ((parts > 0) == inside) return false;
+        return switch (integer('type')) {
+          1 => true,
+          7 =>
+            !inside &&
+                parts == 1 &&
+                flag('padded') &&
+                !has('cid') &&
+                !has('media'),
+          _ => !inside,
+        };
       case 'object.reencrypt':
-        return (fields['parts']! as List).isNotEmpty &&
+        return (fields['parts']! as List).isNotEmpty != has('in') &&
             !bytesEqual(id('old_object_id'), id('new_object_id'));
+      case 'container.repack':
+        final entries = structs('entries');
+        if (entries.isEmpty) return false;
+        if (bytesEqual(id('old_object_id'), id('new_object_id'))) {
+          return false;
+        }
+        final seen = <String>{};
+        for (final e in entries) {
+          if (!seen.add(hexOf(e['object_id']! as Uint8List))) return false;
+        }
+        return true;
       case 'conflict.resolve':
         return has('keep') != has('split') &&
             (!has('split') || (fields['split']! as List).isNotEmpty);

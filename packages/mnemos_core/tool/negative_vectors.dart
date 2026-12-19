@@ -813,23 +813,24 @@ void _journal(_Add add, CryptoPrimitives c, KeyRing ring, Uint8List storageId) {
     ),
     'not_understood',
   );
-  // `object.add` of type 7 is not understood until the index branch of
-  // plan/STAGE_02.md (session 2) adds `in` and container references; that
-  // branch replaces this vector with its own (review A of PR #103).
+  // A container without padding (CRYPTO-5.7-b, INDEX_SYNC_SPEC.md 4.4):
+  // the whole record is not understood. Replaces `jrn-object-type-7` of
+  // the format session (type 7 is understood since the index branch).
   j(
-    'jrn-object-type-7',
+    'jrn-container-unpadded',
     'SYNC-4.2-u',
     seal(
       payload(
         record([
+          folder,
           {
             't': 'object.add',
             'object_id': _pattern(16, 66),
             'type': 7,
             'fk': _pattern(32, 67),
             'size': 1,
-            'mime': 'x/y',
-            'padded': true,
+            'mime': 'application/octet-stream',
+            'padded': false,
             'parts': [
               {'msg_id': 3, 'part_hash': _pattern(32, 68)},
             ],
@@ -838,7 +839,6 @@ void _journal(_Add add, CryptoPrimitives c, KeyRing ring, Uint8List storageId) {
       ),
     ),
     'not_understood',
-    'until the index branch of plan/STAGE_02.md',
   );
   j(
     'jrn-bad-base64',
@@ -949,6 +949,97 @@ void _ops(_Add add) {
     ],
   });
   op('op-object-add-no-parts', {...add0, 'parts': <Object?>[]});
+  // Containers (INDEX_SYNC_SPEC.md 4.4, 4.5; SYNC-4.5-b, SYNC-4.5-c,
+  // SYNC-7.3-d).
+  final box = {...add0, 'type': 7, 'padded': true};
+  final inside = {'o': _pattern(16, 72), 'off': 104, 'len': 112};
+  final fileIn = {...add0, 'parts': <Object?>[], 'in': inside};
+  add(
+    'ok-op-container',
+    'SYNC-4.5-b',
+    'op',
+    _hex(cborEncode(box)),
+    'accepted',
+    'control: one part, padded, no cid, media, in',
+  );
+  add(
+    'ok-op-file-in',
+    'SYNC-4.5-b',
+    'op',
+    _hex(cborEncode(fileIn)),
+    'accepted',
+    'control: a file inside a container',
+  );
+  op('op-container-two-parts', {
+    ...box,
+    'parts': [
+      {'msg_id': 3, 'part_hash': key},
+      {'msg_id': 4, 'part_hash': key},
+    ],
+  });
+  op('op-container-cid', {...box, 'cid': key});
+  op('op-container-media', {
+    ...box,
+    'media': {'width': 1},
+  });
+  op('op-container-in', {...box, 'parts': <Object?>[], 'in': inside});
+  op('op-file-in-and-parts', {...fileIn, 'parts': add0['parts']});
+  op('op-pack-in', {...fileIn, 'type': 3}, 'in is for files only');
+  op('op-file-in-len-111', {
+    ...fileIn,
+    'in': {...inside, 'len': 111},
+  });
+  op('op-file-in-no-off', {
+    ...fileIn,
+    'in': {...inside}..remove('off'),
+  });
+  op('op-file-in-extra', {
+    ...fileIn,
+    'in': {...inside, 'x': 1},
+  });
+  final reenc = {
+    't': 'object.reencrypt',
+    'old_object_id': id,
+    'new_object_id': _pattern(16, 73),
+    'fk': key,
+    'parts': <Object?>[],
+    'in': inside,
+  };
+  add(
+    'ok-op-reencrypt-in',
+    'SYNC-4.5-c',
+    'op',
+    _hex(cborEncode(reenc)),
+    'accepted',
+    'control',
+  );
+  op('op-reencrypt-in-and-parts', {...reenc, 'parts': add0['parts']});
+  op('op-reencrypt-neither', {...reenc}..remove('in'));
+  Map<String, Object?> entry(int b) => {
+    'object_id': _pattern(16, b),
+    'off': 104,
+    'len': 112,
+  };
+  final repack = {
+    't': 'container.repack',
+    'old_object_id': id,
+    'new_object_id': _pattern(16, 73),
+    'entries': [entry(74), entry(75)],
+  };
+  add(
+    'ok-op-container-repack',
+    'SYNC-7.3-d',
+    'op',
+    _hex(cborEncode(repack)),
+    'accepted',
+    'control',
+  );
+  op('op-repack-no-entries', {...repack, 'entries': <Object?>[]});
+  op('op-repack-same-entry', {
+    ...repack,
+    'entries': [entry(74), entry(74)],
+  });
+  op('op-repack-same-container', {...repack, 'new_object_id': id});
   op('op-object-add-lat-beyond', {
     ...add0,
     'media': {'lat_e7': 900000001},

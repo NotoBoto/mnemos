@@ -17,6 +17,7 @@ import corpusUnknownOp from '../../../test-corpus/journal-v1-rules1-unknown-op.j
 import corpusSnapshot from '../../../test-corpus/snapshot-v1-schema1.json';
 import corpusSnapshotNegative from '../../../test-corpus/snapshot-v1-schema1-negative.json';
 import corpusChannelSwitch from '../../../test-corpus/journal-v1-rules1-channel-switch.json';
+import corpusContainers from '../../../test-corpus/journal-v1-rules1-containers.json';
 import manifest from '../../../packages/mnemos_core/test/vectors/manifest.json';
 import nfkcVectors from '../../../packages/mnemos_core/test/vectors/nfkc.json';
 
@@ -37,6 +38,7 @@ export const V = {
   corpusSnapshot,
   corpusSnapshotNegative,
   corpusChannelSwitch,
+  corpusContainers,
   manifest,
   nfkc: nfkcVectors,
 };

@@ -288,3 +288,59 @@ Map<String, Object?>? nodeRow(Sql sql, Uint8List id) {
 int objectState(Sql sql, Uint8List id) =>
     sql.one('SELECT state FROM objects WHERE object_id = ?', [id])!['state']!
         as int;
+
+// ------------------------------------------------------------ containers
+
+/// `object.add` of a container (type 7): one part, padded, no `cid`/`media`
+/// (INDEX_SYNC_SPEC.md 4.5, SYNC-4.5-b).
+KnownOp containerAdd(SimNet net, Uint8List box, {int size = 1 << 20}) =>
+    KnownOp('object.add', {
+      'object_id': box,
+      'type': 7,
+      'fk': net.bytes(32),
+      'size': size,
+      'mime': 'application/octet-stream',
+      'padded': true,
+      'parts': [
+        {'msg_id': 1, 'part_hash': net.bytes(32)},
+      ],
+    });
+
+/// `object.add` of a file inside container [box] at [off] (SYNC-4.5-b).
+KnownOp fileIn(
+  SimNet net,
+  Uint8List obj,
+  Uint8List box, {
+  required int off,
+  int len = 200,
+  Uint8List? cid,
+}) => KnownOp('object.add', {
+  'object_id': obj,
+  'type': 1,
+  'fk': net.bytes(32),
+  'size': len - 112,
+  'cid': ?cid,
+  'mime': 'text/plain',
+  'padded': false,
+  'parts': <Object?>[],
+  'in': {'o': box, 'off': off, 'len': len},
+});
+
+/// `container.repack` moving [files] (object id, off, len) from [from] to
+/// [to] (SYNC-7.3-d).
+KnownOp containerRepack(
+  Uint8List from,
+  Uint8List to,
+  List<(Uint8List, int, int)> files,
+) => KnownOp('container.repack', {
+  'old_object_id': from,
+  'new_object_id': to,
+  'entries': [
+    for (final (o, off, len) in files) {'object_id': o, 'off': off, 'len': len},
+  ],
+});
+
+/// Row of `objects` for assertions.
+Map<String, Object?> objectRow(Sql sql, Uint8List id) => Map.of(
+  sql.one('SELECT * FROM objects WHERE object_id = ?', [id])!,
+);
