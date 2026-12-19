@@ -2,11 +2,11 @@
 // strict profile and the switch in «Замок приложения».
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mnemos_core/mnemos_core.dart' show passwordBytes;
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../core/core_providers.dart';
@@ -53,7 +53,8 @@ class _ProfileUnlockScreenState extends ConsumerState<ProfileUnlockScreen> {
     final text = _field.text;
     final secret = _usesKey
         ? StrictSecret.words(text.trim().split(RegExp(r'\s+')))
-        : StrictSecret.password(Uint8List.fromList(utf8.encode(text)));
+        // CRYPTO-4.1-a: the storage password, NFKC, then UTF-8.
+        : StrictSecret.password(passwordBytes(text));
     _field.clear();
     setState(() {
       _busy = true;
@@ -307,7 +308,8 @@ class _StrictConfirmDialogState extends State<_StrictConfirmDialog> {
 
   void _ok() {
     if (_field.text.isEmpty) return;
-    final bytes = Uint8List.fromList(utf8.encode(_field.text));
+    // CRYPTO-4.1-a: the storage password, NFKC, then UTF-8.
+    final bytes = passwordBytes(_field.text);
     _field.clear();
     Navigator.pop(context, bytes);
   }

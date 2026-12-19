@@ -67,6 +67,9 @@ final class FakeKeys implements KeyChanges {
   Object? throwing;
   Object? reencryptThrows;
   final passwords = <String>[];
+
+  /// The bytes given to the core, copied (the screens zero theirs).
+  final sentBytes = <Uint8List>[];
   final checked = <String>[];
   List<String> recoveryWords = const [];
   int newKeys = 0;
@@ -105,6 +108,7 @@ final class FakeKeys implements KeyChanges {
   Future<KeysUpdateResult> changePassword(Uint8List password) async {
     if (throwing case final e?) throw e;
     await hold?.future;
+    sentBytes.add(Uint8List.fromList(password));
     passwords.add(String.fromCharCodes(password));
     // The new keys.bin has no `pw_unset` (CRYPTO-4.4-b).
     if (result == KeysUpdateResult.done && passwordUnset) {
@@ -141,6 +145,7 @@ final class FakeKeys implements KeyChanges {
 
   @override
   Future<RotationResult> rotate(Uint8List password) async {
+    sentBytes.add(Uint8List.fromList(password));
     passwords.add(String.fromCharCodes(password));
     final r =
         rotation?.call() ??
@@ -850,6 +855,49 @@ void main() {
       await settle(tester);
       expect(find.byKey(const ValueKey('protect-done')), findsOneWidget);
       handle.dispose();
+    });
+
+    testWidgets('review of stage 3, Б6 and Б7: a weak password of 12 '
+        'characters and more is refused with «Слишком простой — добавьте ещё '
+        'слово» (CRYPTO-4.1-d); the length counts after NFKC (CRYPTO-4.1-c); '
+        'the core gets the NFKC bytes (CRYPTO-4.1-a)', (tester) async {
+      final keys = FakeKeys()
+        ..passwordUnset = true
+        ..recoveryKeyUnseen = true;
+      await open(tester, keys, '/photos');
+      await tap(tester, 'pw-protect');
+      for (final weak in ['aaaaaaaaaaaa', 'пароль123456', 'qwertyuiop123']) {
+        await password(tester, weak);
+        expect(find.byKey(const ValueKey('sec-pw-short')), findsNothing);
+        expect(find.text(l.pwTooSimple), findsOneWidget, reason: weak);
+        expect(button(tester, 'protect-go').onPressed, isNull, reason: weak);
+      }
+      // «ﬃ» is one code point and three after NFKC: 3 × 3 = 9, 3 more.
+      await password(tester, 'ﬃﬃﬃ');
+      expect(find.text(l.pwMoreChars(3)), findsOneWidget);
+      // «й» decomposed (и + U+0306) and full-width Latin: what another
+      // keyboard may give; the core gets one form only.
+      const typed = 'Ｍｎｅｍｏｓ тихи\u0438\u0306 вечер над рекой';
+      await password(tester, typed);
+      expect(find.text(l.pwTooSimple), findsNothing);
+      await tap(tester, 'protect-go');
+      expect(keys.sentBytes, hasLength(1));
+      expect(keys.sentBytes.single, passwordBytes(typed));
+      expect(
+        utf8.decode(keys.sentBytes.single),
+        'Mnemos тихий вечер над рекой',
+      );
+    });
+
+    test('Б6: a weak new password never reaches the core, whatever the '
+        'screen let through (CRYPTO-4.1-c, CRYPTO-4.1-d)', () {
+      Uint8List b(String s) => Uint8List.fromList(utf8.encode(s));
+      expect(
+        () => requireStrongPassword(b('aaaaaaaaaaaa')),
+        throwsArgumentError,
+      );
+      expect(() => requireStrongPassword(b('short')), throwsArgumentError);
+      requireStrongPassword(b('a brand new long password'));
     });
 
     testWidgets('«Защитить» on a PC: no photo question; a copy that did not '

@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mnemos_core/mnemos_core.dart' show passwordBytes;
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../core/core_providers.dart';
@@ -764,7 +765,8 @@ class _ForgotDialogState extends ConsumerState<_ForgotDialog> {
   Future<void> _check() async {
     final l = MnemosL10n.of(context);
     if (_field.text.isEmpty || _busy) return;
-    final pw = Uint8List.fromList(utf8.encode(_field.text));
+    // CRYPTO-4.1-a: the storage password, NFKC, then UTF-8.
+    final pw = passwordBytes(_field.text);
     _field.clear();
     setState(() {
       _busy = true;

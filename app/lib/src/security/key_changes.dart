@@ -1,5 +1,6 @@
 // The key changes of a profile behind the security screens (requirements
 // 8.5 «Экраны безопасности профиля»; CRYPTO_SPEC.md 4.4, 4.5).
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -51,6 +52,16 @@ abstract interface class KeyChanges {
   Future<bool> checkRecoveryKey(List<String> words);
 }
 
+/// A new storage password (change, «Защитить», rotation) is refused before
+/// the core sees it unless it passes the same check as the form
+/// ([PasswordPair]): the core takes any bytes. Throws [ArgumentError].
+void requireStrongPassword(Uint8List password) {
+  // CRYPTO-4.1-c, CRYPTO-4.1-d: 12 code points after NFKC, zxcvbn score ≥ 3.
+  if (!checkPassword(utf8.decode(password, allowMalformed: true)).ok) {
+    throw ArgumentError('the new storage password is too weak');
+  }
+}
+
 /// The real profile.
 final class ProfileKeyChanges implements KeyChanges {
   ProfileKeyChanges(this.profile);
@@ -69,8 +80,10 @@ final class ProfileKeyChanges implements KeyChanges {
   bool get keysCopyStuck => profile.keysCopyStuck;
 
   @override
-  Future<KeysUpdateResult> changePassword(Uint8List password) =>
-      profile.changePassword(password);
+  Future<KeysUpdateResult> changePassword(Uint8List password) async {
+    requireStrongPassword(password);
+    return profile.changePassword(password);
+  }
 
   @override
   Future<(KeysUpdateResult, RecoveryKey)> newRecoveryKey({
@@ -78,7 +91,10 @@ final class ProfileKeyChanges implements KeyChanges {
   }) => profile.newRecoveryKey(beforeSend: beforeSend);
 
   @override
-  Future<RotationResult> rotate(Uint8List password) => profile.rotate(password);
+  Future<RotationResult> rotate(Uint8List password) async {
+    requireStrongPassword(password);
+    return profile.rotate(password);
+  }
 
   @override
   bool get rotationPending => profile.rotationPending;

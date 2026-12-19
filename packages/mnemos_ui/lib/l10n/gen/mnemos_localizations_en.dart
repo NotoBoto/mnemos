@@ -2915,6 +2915,9 @@ class MnemosL10nEn extends MnemosL10n {
   }
 
   @override
+  String get pwTooSimple => 'Too simple — add another word';
+
+  @override
   String get photosQuestionTitle => 'Save photos from the phone?';
 
   @override
