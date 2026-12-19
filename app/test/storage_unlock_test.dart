@@ -404,8 +404,9 @@ void main() {
 
   testWidgets('SYNC-13-e (review A of PR 106, 1): after the channel was seen '
       'public, a yellow advice to change the main key, closed with '
-      '«Закрыть»; not while it is public; again after a new public; gone '
-      'once the main key changed', (tester) async {
+      '«Закрыть»; not while it is public nor before a check answered nor for '
+      'a closed profile; again after a new public; gone once the main key '
+      'changed', (tester) async {
     await open(tester, _FakeUnlock(), KeysNotice.passwordNeeded);
     final c = container(tester);
     c.read(keysNoticesProvider.notifier).clear(record.id);
@@ -423,8 +424,14 @@ void main() {
     await settle(tester);
     expect(find.byKey(const ValueKey('channel-notice')), findsOneWidget);
     expect(advice(), findsNothing);
-    // Private again: the advice, yellow, the agreed words, «Закрыть» only.
+    // Seen public before, opened again: until a check answers, nothing
+    // (the channel may still be public).
     c.read(channelNoticesProvider.notifier).onCheck(record.id, const []);
+    await settle(tester);
+    expect(advice(), findsNothing);
+    // A check says it is not public: the advice, yellow, the agreed words,
+    // «Закрыть» only.
+    c.read(channelCheckedProvider.notifier).add(record.id);
     await settle(tester);
     final banner = tester.widget<SeverityBanner>(advice());
     expect(banner.severity, Severity.risk);
@@ -465,6 +472,13 @@ void main() {
     await settle(tester);
     expect(advice(), findsNothing);
     expect((await rec()).publicSeenKeyVersion, isNull);
+    // A closed profile (no check of its own): never.
+    await tester.runAsync(() => rememberPublicSeen(profiles, record.id, 2));
+    await settle(tester);
+    expect(advice(), findsOneWidget);
+    c.read(channelCheckedProvider.notifier).clear(record.id);
+    await settle(tester);
+    expect(advice(), findsNothing);
   });
 
   test('SYNC-13-e: the advice is kept in profiles.json; shown only when '
@@ -480,14 +494,32 @@ void main() {
       isNull,
     );
     expect(record.toJson().containsKey('public_notice_closed'), isFalse);
-    expect(publicAdviceShown(record, now: null), isFalse);
-    expect(publicAdviceShown(seen, now: null), isTrue);
-    expect(publicAdviceShown(seen, now: ChannelNotice.rights), isTrue);
-    expect(publicAdviceShown(seen, now: ChannelNotice.public), isFalse);
-    expect(publicAdviceShown(seen, now: null, keyVersion: 3), isTrue);
-    expect(publicAdviceShown(seen, now: null, keyVersion: 4), isFalse);
+    expect(publicAdviceShown(record, checked: true, now: null), isFalse);
+    expect(publicAdviceShown(seen, checked: true, now: null), isTrue);
+    // Review A of PR 106 (second look): not before a check answered.
+    expect(publicAdviceShown(seen, checked: false, now: null), isFalse);
     expect(
-      publicAdviceShown(seen.copyWith(publicNoticeClosed: true), now: null),
+      publicAdviceShown(seen, checked: true, now: ChannelNotice.rights),
+      isTrue,
+    );
+    expect(
+      publicAdviceShown(seen, checked: true, now: ChannelNotice.public),
+      isFalse,
+    );
+    expect(
+      publicAdviceShown(seen, checked: true, now: null, keyVersion: 3),
+      isTrue,
+    );
+    expect(
+      publicAdviceShown(seen, checked: true, now: null, keyVersion: 4),
+      isFalse,
+    );
+    expect(
+      publicAdviceShown(
+        seen.copyWith(publicNoticeClosed: true),
+        checked: true,
+        now: null,
+      ),
       isFalse,
     );
   });

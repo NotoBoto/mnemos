@@ -310,6 +310,15 @@ final class ProfileSessions extends ChangeNotifier {
           problems,
           host.profile(profile)?.engine.keyVersion,
         );
+      // SYNC-13-e: the first check found the channel fit (no change, so no
+      // ChannelCheckChanged): confirmed not public.
+      case ChannelConfirmed(:final profile)
+          when _open.containsKey(profile) || _opening.contains(profile):
+        onChannelCheck?.call(
+          profile,
+          const [],
+          host.profile(profile)?.engine.keyVersion,
+        );
       case SyncProgress(:final profile):
         final p = _open[profile]?.profile;
         if (p == null) return;

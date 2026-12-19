@@ -190,6 +190,13 @@ final class ChannelCheckChanged extends HostEvent {
   final bool isOwner;
 }
 
+/// SYNC-13-e: the first check after opening found the storage channel fit
+/// (no [ChannelCheckChanged], nothing changed): the UI may now rely on
+/// «not public» (review A of PR 106).
+final class ChannelConfirmed extends HostEvent {
+  const ChannelConfirmed(super.profile);
+}
+
 /// An error the UI should show; [kind] is a short machine word, never
 /// personal data (the details are in the diagnostic log).
 final class HostError extends HostEvent {
@@ -553,6 +560,9 @@ final class Profile {
   /// What is wrong with the storage channel now (SYNC-13-b); empty: fit.
   List<ChannelProblem> get channelProblems => guard.channelCheck.problems;
 
+  /// A check of the storage channel answered since opening (SYNC-13-e).
+  bool get channelChecked => guard.channelChecked;
+
   /// Changes the transfer settings on the fly (parallelism, speed limits,
   /// gentle mode, retries).
   void setTransferPolicy(TransferPolicy policy) => scheduler.setPolicy(policy);
@@ -600,6 +610,7 @@ final class Profile {
       ..onChanged = _accountChanged
       ..onSaved = _saveAccount
       ..onChannelChanged = _channelChanged
+      ..onChannelConfirmed = (() => host._emit(ChannelConfirmed(id)))
       ..listen();
     // SYNC-13-b: the channel is checked on every opening and on every
     // change of its settings.

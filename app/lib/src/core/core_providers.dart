@@ -115,6 +115,7 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
   final keysNotices = ref.read(keysNoticesProvider.notifier);
   final copyStuck = ref.read(keysCopyStuckProvider.notifier);
   final channelNotices = ref.read(channelNoticesProvider.notifier);
+  final channelChecked = ref.read(channelCheckedProvider.notifier);
   final s = ProfileSessions(
     host: host,
     settings: ref.read(settingsStoreProvider),
@@ -124,11 +125,13 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
       keysNotices.clear(id);
       copyStuck.set(id, null);
       channelNotices.clear(id);
+      channelChecked.clear(id);
     },
     // SYNC-13-b, SYNC-13-d: the channel banner; SYNC-13-e: a public
     // channel seen here is remembered for the advice after it.
     onChannelCheck: (id, problems, keyVersion) {
       channelNotices.onCheck(id, problems);
+      channelChecked.add(id);
       if (problems.contains(ChannelProblem.public) && keyVersion != null) {
         unawaited(
           rememberPublicSeen(

@@ -275,6 +275,8 @@ void main() {
     }
 
     expect(await notices((n) => n.isNotEmpty), {a.id: ChannelNotice.public});
+    // Its check answered (public): known, but no advice while public.
+    expect(c.read(channelCheckedProvider), {a.id});
     // SYNC-13-e: remembered for the profile, with its main key's version.
     ProfileRecord? rec;
     for (var i = 0; i < 100; i++) {
@@ -300,6 +302,16 @@ void main() {
     await c.read(profilesProvider.notifier).setDefault(b.id);
     expect(await c.read(startupProvider.future), b.id);
     expect(c.read(channelNoticesProvider), isEmpty);
+    // SYNC-13-e (review A of PR 106, second look): the closed profile has
+    // no check of its own any more; b, fit from the start, is confirmed by
+    // its first check (no ChannelCheckChanged for it).
+    Set<String> checked = {};
+    for (var i = 0; i < 100; i++) {
+      checked = c.read(channelCheckedProvider);
+      if (checked.contains(b.id)) break;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(checked, {b.id});
   });
 
   test('4d-2: a storage connected along with another keeps the keys it '

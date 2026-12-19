@@ -221,6 +221,11 @@ void main() {
       final b = await open('A2', await join());
       await settle();
       expect(checks().single.problems, [ChannelProblem.public]);
+      // SYNC-13-e: a check that changed something is its own confirmation.
+      expect(
+        events.whereType<ChannelConfirmed>().where((e) => e.profile == 'A2'),
+        isEmpty,
+      );
       await b.sync();
       final w = writes(channel);
       b.mkdirs('New');
@@ -256,6 +261,10 @@ void main() {
       final a = await open('A', await create());
       await settle();
       expect(checks(), isEmpty); // fine from the start: no event
+      // SYNC-13-e (review A of PR 106): but the first answer confirms it,
+      // once.
+      expect(events.whereType<ChannelConfirmed>().map((e) => e.profile), ['A']);
+      expect(a.channelChecked, isTrue);
       final asked = channel.calls['checkChannel'];
       expect(asked, 1);
 

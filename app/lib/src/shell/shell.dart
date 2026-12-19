@@ -188,6 +188,7 @@ class AccountBannerArea extends ConsumerWidget {
     // Each profile that waits for its storage password (B4; review of PR
     // 68, 8): said first, its sync stands still until then.
     final channelNotices = ref.watch(channelNoticesProvider);
+    final channelChecked = ref.watch(channelCheckedProvider);
     final sessions = ref.watch(sessionsProvider).value;
     final keysBanners = [
       for (final MapEntry(key: id, value: notice) in keysNotices.entries)
@@ -216,6 +217,7 @@ class AccountBannerArea extends ConsumerWidget {
       for (final r in profiles?.profiles ?? const <ProfileRecord>[])
         if (publicAdviceShown(
           r,
+          checked: channelChecked.contains(r.id),
           now: channelNotices[r.id],
           keyVersion: sessions?[r.id]?.profile.engine.keyVersion,
         ))

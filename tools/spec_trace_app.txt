@@ -19,3 +19,4 @@ CRYPTO-4.3-f KeysNotAccepted — the host holds back keys changed outside the ap
 CRYPTO-4.4-a KeysCopyStuck — the host gives up republishing an unconfirmed keys.bin copy; only the app can tell the user that the old password still opens the storage
 CRYPTO-4.5-h enableStrict — strict mode is not turned on while a rotation of this device is undecided (its new MK waits in the database, rot_mk), and a strict profile never rotates (ProfileKeyChanges.rotate); the core rotate knows nothing of strict mode
 SYNC-13-b ChannelCheckChanged — the host holds the writes of a public channel (SYNC-13-d) and of any unfit one; only the app can tell the user what is wrong and how to fix it
+SYNC-13-e ChannelConfirmed — the host only confirms that the first check after opening found the channel fit; only the app remembers that the channel was public, waits for that confirmation and advises changing the main key

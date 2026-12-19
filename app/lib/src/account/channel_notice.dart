@@ -66,6 +66,25 @@ class ChannelNotices extends Notifier<Map<String, ChannelNotice>> {
   }
 }
 
+/// SYNC-13-e: open profiles whose channel check has answered since they
+/// were opened; only these know whether the channel is public now.
+class ChannelChecked extends Notifier<Set<String>> {
+  @override
+  Set<String> build() => const {};
+
+  void add(String profile) {
+    if (!state.contains(profile)) state = {...state, profile};
+  }
+
+  void clear(String profile) {
+    if (state.contains(profile)) state = {...state}..remove(profile);
+  }
+}
+
+final channelCheckedProvider = NotifierProvider<ChannelChecked, Set<String>>(
+  ChannelChecked.new,
+);
+
 final channelNoticesProvider =
     NotifierProvider<ChannelNotices, Map<String, ChannelNotice>>(
       ChannelNotices.new,
@@ -137,17 +156,20 @@ Future<void> forgetPublicSeen(
 }
 
 /// SYNC-13-e: whether the advice of [r] is shown: the channel was seen
-/// public here, is not public [now], the advice was not closed, and the
-/// main key ([keyVersion] of the open profile, if known) was not changed
-/// since.
+/// public here; the profile is open and a check since its opening
+/// ([checked]) says it is not public [now] (review A of PR 106: not
+/// before the first check, not for a closed profile); the advice was not
+/// closed; and the main key ([keyVersion] of the open profile, if known)
+/// was not changed since.
 bool publicAdviceShown(
   ProfileRecord r, {
+  required bool checked,
   required ChannelNotice? now,
   int? keyVersion,
 }) {
   final seen = r.publicSeenKeyVersion;
   if (seen == null || r.publicNoticeClosed) return false;
-  if (now == ChannelNotice.public) return false;
+  if (!checked || now == ChannelNotice.public) return false;
   return keyVersion == null || keyVersion <= seen;
 }
 
