@@ -214,7 +214,7 @@ final class TdlibChannelBackend
   }
 
   /// A change of the chat's settings or of the account's rights: checked
-  /// again (two requests; such updates are rare).
+  /// again (three requests; such updates are rare).
   void _recheck() {
     if (_closed) return;
     // Only the newest of overlapping re-checks is told (review of PR 2).

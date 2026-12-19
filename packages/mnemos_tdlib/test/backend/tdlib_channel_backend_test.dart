@@ -473,24 +473,37 @@ void main() {
         }
       }
 
-      test('a check keeps the full info in TDLib\'s memory, without which '
-          'TDLib tells nothing', () async {
-        // How TDLib 1.8.71 behaves (the fake follows it): without the full
-        // info in memory the change is not loaded, and no update comes.
-        tg.setUsernamesElsewhere(names(['open']));
-        expect(tg.usernames, isNull);
-        expect((await backend.checkChannel()).problems, isEmpty);
-        expect(
-          tg.requests.where((r) => r['@type'] == 'getSupergroupFullInfo'),
-          hasLength(1),
-        );
-        expect(tg.fullInfoLoaded && tg.chatOpen, isTrue);
-        // A full info that cannot be had does not fail the check.
-        tg.faults['getSupergroupFullInfo'] = [
-          {'code': 500, 'message': 'Internal'},
-        ];
-        expect((await backend.checkChannel()).problems, isEmpty);
-      });
+      test(
+        'a check keeps the full info in TDLib\'s memory, without which '
+        'TDLib tells nothing; a change made before it comes after it',
+        () async {
+          final seen = <ChannelCheck>[];
+          final sub = backend.channelChecks.listen(seen.add);
+          // How TDLib 1.8.71 behaves (the fake follows it): without the full
+          // info in memory the change is not loaded, and no update comes.
+          tg.setUsernamesElsewhere(names(['open']));
+          await settle();
+          expect(tg.usernames, isNull);
+          expect(seen, isEmpty);
+          // The check still sees the cached names; asking for the full info
+          // reloads it, and the change follows as an update.
+          expect((await backend.checkChannel()).problems, isEmpty);
+          expect(
+            tg.requests.where((r) => r['@type'] == 'getSupergroupFullInfo'),
+            hasLength(1),
+          );
+          expect(tg.fullInfoLoaded && tg.chatOpen, isTrue);
+          await settle();
+          expect(seen.single.problems, [ChannelProblem.public]);
+          await sub.cancel();
+          tg.setUsernamesElsewhere(names([]));
+          // A full info that cannot be had does not fail the check.
+          tg.faults['getSupergroupFullInfo'] = [
+            {'code': 500, 'message': 'Internal'},
+          ];
+          expect((await backend.checkChannel()).problems, isEmpty);
+        },
+      );
 
       test('the open profile stops writes at once and lifts them when '
           'private again', () async {
