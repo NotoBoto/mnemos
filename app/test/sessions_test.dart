@@ -428,6 +428,29 @@ void main() {
       );
       expect(await keys.loadMasters('p1'), isNull);
     });
+
+    test('stage 3 review, minor 10: a missing or damaged old version reads '
+        'as no keys (the opener says ProfileKeyMissing), never as a ring '
+        'that cannot read the older data', () async {
+      final vault = MemoryKeyVault();
+      final keys = ProfileKeyStore(vault, crypto);
+      final ring = KeyRing(crypto, currentVersion: 3)
+        ..addMaster(1, crypto.randomKey())
+        ..addMaster(2, crypto.randomKey())
+        ..addMaster(3, crypto.randomKey());
+      await keys.saveMasters('p1', ring, strict: false);
+      ring.dispose();
+      final whole = (await keys.loadMasters('p1'))!;
+      expect(whole.versions.toSet(), {1, 2, 3});
+      whole.dispose();
+      final v2 = vault.values['mnemos.p1.mk.2']!;
+      vault.values.remove('mnemos.p1.mk.2');
+      expect(await keys.loadMasters('p1'), isNull);
+      vault.values['mnemos.p1.mk.2'] = Uint8List(5); // damaged
+      expect(await keys.loadMasters('p1'), isNull);
+      vault.values['mnemos.p1.mk.2'] = v2;
+      expect(await keys.loadMasters('p1'), isNotNull);
+    });
   });
 
   group('profiles.json', () {

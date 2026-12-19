@@ -32,6 +32,7 @@ import 'package:mnemos_tdlib/mnemos_tdlib.dart'
         LoginPhone,
         LoginProblem,
         LoginProblemKind,
+        LoginRefused,
         NewStorageCheck;
 import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:sodium/sodium_sumo.dart';
@@ -789,6 +790,25 @@ void main() {
       expect(tester.widget<TextField>(field).decoration?.errorText, isNull);
       await phone(tester, '+99966');
       expect(find.text(l.frCodeTitle), findsOneWidget);
+    });
+
+    testWidgets('an account the build never works with: «Начать заново» '
+        'starts a new login, nothing logged out (stage 3 review, minor 5)', (
+      tester,
+    ) async {
+      final tg = await toLogin(tester);
+      tg.emit(const LoginRefused());
+      await tester.pumpAndSettle();
+      expect(find.text(l.frRefusedTitle), findsOneWidget);
+      tg.step = const LoginPhone();
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const ValueKey('fr-start-over')));
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettle();
+      expect(tg.closed, isTrue);
+      expect(tg.loggedOut, isFalse, reason: 'no request to that account');
+      expect(find.text(l.frLoginHow), findsOneWidget);
     });
 
     testWidgets('no account: «Другой номер» types the number again', (

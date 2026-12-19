@@ -1047,9 +1047,18 @@ class _LoginState extends ConsumerState<_Login> {
             ..add(Text(l.frNetwork))
             ..add(_next(l.frRetry, () => _try(s.retry)));
         case LoginRefused():
+          // A way on: a new login with another account (stage 3 review,
+          // minor 5). Its session was closed without a request to it.
           children
             ..add(_title(context, l.frRefusedTitle))
-            ..add(Text(l.frRefusedText));
+            ..add(Text(l.frRefusedText))
+            ..add(
+              _next(
+                l.frStartOver,
+                w.busy ? null : w.restart,
+                key: const ValueKey('fr-start-over'),
+              ),
+            );
         case LoginReady():
           children.add(const Center(child: CircularProgressIndicator()));
         case LoginEnded() || LoginClosed():
