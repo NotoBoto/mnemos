@@ -68,7 +68,9 @@ final localDataWiperProvider = FutureProvider<LocalDataWiper>((ref) async {
     keys: keys,
     closeAll: () async {
       final s = await ref.read(sessionsProvider.future);
-      await s.closeAll();
+      // A running key change is not waited for: offline it never ends,
+      // and the data are wiped anyway (review of PR 102, finding 1).
+      await s.closeAll(keysWait: Duration.zero);
     },
     logOut: (id, dir) => _logOut(ref, keys.tdlibKey, dir, id),
   );

@@ -91,8 +91,12 @@ class FakeSession implements TelegramSession {
 
   @override
   Future<void> retry() async {}
+
+  /// As the real session: only while the login is ready (the cast of
+  /// `_TdlibSession.userId`).
   @override
-  int get userId => 777;
+  int get userId =>
+      step is LoginReady ? 777 : throw StateError('userId outside LoginReady');
   @override
   bool get testDc => true;
 
@@ -129,6 +133,22 @@ class FakeSession implements TelegramSession {
 
   @override
   Future<void> deleteUnfinished(FoundChannel c) async => deleted.add(c.chatId);
+
+  /// What [checkForNewStorage] says of a channel (SYNC-13-a); absent: an
+  /// empty private one with the settings of [found].
+  final newStorageChecks = <int, NewStorageCheck?>{};
+
+  /// Channels asked by [checkForNewStorage], in order.
+  final newStorageAsked = <int>[];
+
+  @override
+  Future<NewStorageCheck?> checkForNewStorage(int chatId) async {
+    newStorageAsked.add(chatId);
+    if (newStorageChecks.containsKey(chatId)) return newStorageChecks[chatId];
+    final c = found.where((c) => c.chatId == chatId).firstOrNull;
+    if (c == null) return null;
+    return NewStorageCheck(check: c.check, isPublic: false, isEmpty: true);
+  }
 
   /// Channels deleted by «Начать заново» or a silent recreation.
   final deletedStorages = <int>[];
@@ -240,6 +260,18 @@ class FakeSession implements TelegramSession {
     closed = true;
     loggedOut = logOut;
   }
+
+  /// What [logOut] answers: false as Telegram unreachable.
+  bool logOutWorks = true;
+  int logOuts = 0;
+
+  @override
+  Future<bool> logOut({Duration timeout = const Duration(seconds: 10)}) async {
+    logOuts++;
+    closed = true;
+    loggedOut = logOutWorks;
+    return logOutWorks;
+  }
 }
 
 class FakeSessions implements TelegramSessions {
@@ -277,5 +309,31 @@ class FakeSessions implements TelegramSessions {
     }
     this.dir = dir;
     return session;
+  }
+}
+
+/// Telegram of a new process for [cleanupOrphans] (stage 3 review, В8):
+/// every session it starts is at [step]; its logout answers [logOutWorks].
+class OrphanSessions implements TelegramSessions {
+  OrphanSessions({this.step = const LoginReady(777), this.logOutWorks = true});
+  LoginStep step;
+  bool logOutWorks;
+
+  /// The TDLib folders started, in order.
+  final dirs = <String>[];
+  final sessions = <FakeSession>[];
+
+  /// Sessions logged out of Telegram.
+  int get loggedOut => sessions.where((s) => s.loggedOut).length;
+
+  @override
+  Future<TelegramSession> start(String dir, Uint8List dbKey) async {
+    expect(dbKey, hasLength(32));
+    dirs.add(dir);
+    final s = FakeSession({})
+      ..step = step
+      ..logOutWorks = logOutWorks;
+    sessions.add(s);
+    return s;
   }
 }

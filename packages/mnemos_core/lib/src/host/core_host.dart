@@ -402,9 +402,24 @@ final class CoreHost {
     return p;
   }
 
-  Future<void> closeProfile(String id) async {
+  /// How long a close waits for a running key change or sync by default (a
+  /// switch, the app lock, the app's exit): the order of the other waits
+  /// on the network (the logout's 20 s). Offline a change never ends (TDLib
+  /// holds the send until the network is back), so the wait is bounded;
+  /// a change cut by the close is restart-safe by its crash points (stage
+  /// 3 review of PR 102, finding 1).
+  static const keysCloseWait = Duration(seconds: 20);
+
+  /// Closes profile [id]. A running key change and a running sync are
+  /// waited for at most [keysWait] in all ([Duration.zero]: not at all —
+  /// the local data wipe); then the profile closes anyway and its keys are
+  /// wiped.
+  Future<void> closeProfile(
+    String id, {
+    Duration keysWait = keysCloseWait,
+  }) async {
     final p = _profiles.remove(id);
-    await p?._close();
+    await p?._close(keysWait);
   }
 
   Future<void> dispose() async {
@@ -626,14 +641,30 @@ final class Profile {
   /// does not start meanwhile (review of PR 68, second check, Г).
   int _keysChanging = 0;
 
-  Future<T> _keysChange<T>(Future<T> Function() body) => _withoutLive(() async {
+  /// Stage 3 review, Б3: a key change is an active task of the profile.
+  /// [isIdle] is false while it runs, and [_close] waits for it to end
+  /// instead of tearing it down halfway (a switch or the app lock closing
+  /// a strict profile). Completed when the last running change ends.
+  Completer<void>? _keysDone;
+
+  /// Set by [_close]: no new key change starts.
+  bool _closing = false;
+
+  Future<T> _keysChange<T>(Future<T> Function() body) async {
+    if (_closing || _closed) throw StateError('profile is closing');
     _keysChanging++;
+    _activeTasks++;
+    _keysDone ??= Completer<void>();
     try {
-      return await body();
+      return await _withoutLive(body);
     } finally {
-      _keysChanging--;
+      _activeTasks--;
+      if (--_keysChanging == 0) {
+        _keysDone?.complete();
+        _keysDone = null;
+      }
     }
-  });
+  }
 
   Future<T> _withoutLive<T>(Future<T> Function() body) async {
     _holdLive++;
@@ -1820,9 +1851,9 @@ final class Profile {
       );
       crashPoint('keys.rotate.sent');
       if (engine.readOnly) throw StateError('profile is read-only');
-      // One transaction: a record torn between these writes (rot_version
-      // without rot_msg) would block every later key change, and the MK
-      // must be kept whenever `keys.rotate` may go out.
+      // CRYPTO-10-b. One transaction: a record torn between these writes
+      // (rot_version without rot_msg) would block every later key change,
+      // and the MK must be kept whenever `keys.rotate` may go out.
       engine.transaction(() {
         engine.sql.setLocal('rot_mk', mk.extractBytes());
         engine.sql.setLocal('rot_version', v + 1);
@@ -1906,7 +1937,10 @@ final class Profile {
         announced != null &&
         crypto.constantTimeEquals(announced, hash);
     if (!won && kv < v && ownPending) return false;
-    void forget() {
+    // CRYPTO-10-b: the record goes in one transaction, as it came; a kill
+    // between the deletes would leave rot_version without rot_mk, never
+    // decided, and every later key change refused.
+    void forget() => engine.transaction(() {
       for (final k in const ['rot_mk', 'rot_version', 'rot_hash', 'rot_msg']) {
         engine.sql.setLocal(k, null);
       }
@@ -1915,7 +1949,7 @@ final class Profile {
       if (sent is Uint8List && crypto.constantTimeEquals(sent, hash)) {
         engine.sql.setLocal(_keysSentKey, null);
       }
-    }
+    });
 
     if (won) {
       // Said once per change, not on every pass while the pin waits
@@ -2768,10 +2802,47 @@ final class Profile {
     return r;
   }
 
-  Future<void> _close() async {
+  Future<void> _close(Duration keysWait) async {
+    // Stage 3 review, Б3: a running key change ends first, with the
+    // profile still working (its syncs decide a rotation); only then does
+    // the closing stop the rest. The wait is bounded by [keysWait] (review
+    // of PR 102, finding 1): offline the change never ends, and the lock
+    // must still wipe the keys.
+    _closing = true;
+    final waited = Stopwatch()..start();
+    var cut = false;
+    while (_keysDone != null) {
+      final left = keysWait - waited.elapsed;
+      if (left <= Duration.zero) {
+        cut = true;
+        break;
+      }
+      try {
+        await _keysDone!.future.timeout(left);
+      } on TimeoutException {
+        cut = true;
+        break;
+      }
+    }
     _closed = true;
     _flushTimer?.cancel();
-    await _syncing;
+    // A running sync ends within the same bound (review of PR 102, the
+    // ordinary sync): offline its push never ends either, and the lock and
+    // the wipe must still wipe the keys. A cut change may hang in a sync on
+    // the same send: not waited for. A sync cut here fails later on the
+    // closed backend or the disposed database and keys; its error is caught
+    // like any (it never completes `_syncing` with an error).
+    final syncing = _syncing;
+    if (!cut && syncing != null) {
+      final left = keysWait - waited.elapsed;
+      if (left > Duration.zero) {
+        try {
+          await syncing.timeout(left);
+        } on TimeoutException {
+          // Closing anyway.
+        }
+      }
+    }
     await _live?.cancel();
     // The profile owns its backend (INVARIANTS.md #31: closing the profile
     // closes the TDLib client).

@@ -83,8 +83,13 @@ void requireStrongPassword(Uint8List password) {
 
 /// The real profile.
 final class ProfileKeyChanges implements KeyChanges {
-  ProfileKeyChanges(this.profile);
+  ProfileKeyChanges(this.profile, {this.strict = false});
   final Profile profile;
+
+  /// A strict profile (requirements 8.5, CRYPTO-4.5-h): its MK is never
+  /// stored, so it never starts a rotation, whose new MK waits in the
+  /// profile's database (`rot_mk`, CRYPTO-10-b, INVARIANTS.md #7).
+  final bool strict;
 
   @override
   AccountStatus get accountStatus => profile.accountStatus;
@@ -111,6 +116,9 @@ final class ProfileKeyChanges implements KeyChanges {
 
   @override
   Future<RotationResult> rotate(Uint8List password) async {
+    // The screen forbids it already; refused here a second time, before
+    // the core (stage 3 review, minor 13).
+    if (strict) throw StateError('a strict profile does not rotate');
     requireStrongPassword(password);
     return profile.rotate(password);
   }
@@ -159,7 +167,9 @@ final keyChangesProvider = Provider<KeyChanges?>((ref) {
   ref.onDispose(() => sessions.removeListener(changed));
   final id = list.defaultId;
   final open = id == null ? null : sessions[id];
-  return open == null ? null : ProfileKeyChanges(open.profile);
+  return open == null
+      ? null
+      : ProfileKeyChanges(open.profile, strict: open.record.strict);
 });
 
 /// How a key change ended, for the screens.

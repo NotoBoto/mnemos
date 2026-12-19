@@ -1496,7 +1496,7 @@ abstract class MnemosL10n {
   /// No description provided for @dWipeAfterFailures.
   ///
   /// In ru, this message translates to:
-  /// **'На ПК не защищает от того, кто заранее скопировал папку приложения. Данные в Telegram не затрагиваются'**
+  /// **'На ПК не защищает от того, кто заранее скопировал папку приложения. Данные в Telegram не затрагиваются. Изменения, которые ещё не отправлены в Telegram, пропадут.'**
   String get dWipeAfterFailures;
 
   /// No description provided for @sWipeAttempts.
@@ -3898,6 +3898,12 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Слишком много попыток.'**
   String get frWaitTitle;
+
+  /// No description provided for @frFloodWait.
+  ///
+  /// In ru, this message translates to:
+  /// **'Telegram просит подождать. Попробуйте позже.'**
+  String get frFloodWait;
 
   /// No description provided for @frWaitText.
   ///

@@ -3,6 +3,7 @@
 /// wizard is tested without TDLib.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -63,6 +64,11 @@ abstract interface class TelegramSession {
   Future<List<FoundChannel>> findChannels();
   Future<void> deleteUnfinished(FoundChannel channel);
 
+  /// Whether a channel the user made may hold a new storage now
+  /// (SYNC-13-a: empty and private; SYNC-13-b now). Null: no longer a
+  /// channel of the account.
+  Future<NewStorageCheck?> checkForNewStorage(int chatId);
+
   /// «Начать заново» (requirements 4.1): deletes a storage channel this
   /// account owns; [StateError] when it may not ([StorageFinder]). A
   /// channel with messages of the user, or any with [keepChannel], is
@@ -95,6 +101,12 @@ abstract interface class TelegramSession {
   /// Ends the session: [logOut] when the wizard is abandoned after a
   /// login (the session must not stay on the account).
   Future<void> close({bool logOut = false});
+
+  /// Logs out and ends the session. True once Telegram confirmed it (TDLib
+  /// closed after `logOut` within [timeout]); false when that is not known
+  /// (no network): the session may still be on the account (stage 3
+  /// review, В8).
+  Future<bool> logOut({Duration timeout = const Duration(seconds: 10)});
 }
 
 /// Starts a [TelegramSession] for a new profile.
@@ -194,6 +206,9 @@ final class _TdlibSession implements TelegramSession {
   Future<void> deleteUnfinished(FoundChannel c) =>
       StorageFinder(client).deleteUnfinished(c);
   @override
+  Future<NewStorageCheck?> checkForNewStorage(int chatId) =>
+      StorageFinder(client).checkForNewStorage(chatId);
+  @override
   Future<StorageDeletion> deleteStorage(
     FoundChannel c, {
     Future<void> Function()? beforeDelete,
@@ -223,6 +238,35 @@ final class _TdlibSession implements TelegramSession {
     );
     _channels.add(b);
     return b;
+  }
+
+  @override
+  Future<bool> logOut({Duration timeout = const Duration(seconds: 10)}) async {
+    for (final b in _channels) {
+      await b.close();
+    }
+    _channels.clear();
+    var done = false;
+    if (!client.isClosed) {
+      login.loggingOutHere();
+      // Its answer may be cut by the close that ends the logout, and one
+      // already running (after a restart) may refuse a second: only the
+      // close tells.
+      unawaited(
+        client.send({'@type': 'logOut'}).then<void>((_) {}, onError: (_) {}),
+      );
+      try {
+        // TDLib closes the client once the logout is complete: the end of
+        // its updates.
+        await client.updates.drain<void>().timeout(timeout);
+        done = client.isClosed;
+      } on Object {
+        // Not known: kept for a later try.
+      }
+    }
+    await login.dispose();
+    if (!client.isClosed) await client.close();
+    return done;
   }
 
   @override

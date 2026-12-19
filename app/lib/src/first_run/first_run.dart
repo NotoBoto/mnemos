@@ -14,6 +14,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_tdlib/mnemos_tdlib.dart';
@@ -104,6 +105,10 @@ enum FirstRunProblem {
 
   /// A further storage's login was another Telegram account.
   otherAccount,
+
+  /// Telegram asks to wait (FLOOD_WAIT) before the next request: until
+  /// [FirstRun.waitUntil], not «no network» (stage 3 review, minor 3).
+  wait,
   network,
   other,
 }
@@ -189,6 +194,10 @@ final class FirstRun extends ChangeNotifier {
 
   FirstRunStage stage = FirstRunStage.welcome;
   FirstRunProblem? problem;
+
+  /// [FirstRunProblem.wait]: when Telegram takes requests again; null when
+  /// it did not say.
+  DateTime? waitUntil;
   bool busy = false;
 
   TelegramSession? _session;
@@ -278,6 +287,11 @@ final class FirstRun extends ChangeNotifier {
 
   /// The account the wizard logged in with (from [LoginReady]).
   int? _userId;
+
+  /// [_userId], kept from [LoginReady]: the session's own step may have
+  /// moved on (a session ended while the storage was made must still be
+  /// saved; stage 3 review, minor of «Мастер и профили»).
+  int _accountId(TelegramSession session) => _userId ?? session.userId;
 
   bool _onDevice(FoundChannel c) {
     final user = _userId;
@@ -421,8 +435,8 @@ final class FirstRun extends ChangeNotifier {
       return await f();
     } on NetworkError {
       problem = FirstRunProblem.network;
-    } on FloodWait {
-      problem = FirstRunProblem.network;
+    } on FloodWait catch (e) {
+      _waitFor(e);
     } on Object {
       // Anything else (a TDLib error, a key store failure, a search cut
       // short): the step stays and says so; nothing is left hanging.
@@ -442,6 +456,15 @@ final class FirstRun extends ChangeNotifier {
 
   /// The session was ended in Telegram ([LoginEnded]).
   bool _ended = false;
+
+  /// A pause asked by Telegram: shown as a wait with its end, never as «no
+  /// network» (stage 3 review, minor 3).
+  void _waitFor(FloodWait e) {
+    problem = FirstRunProblem.wait;
+    waitUntil = e.seconds > 0
+        ? clock.now().add(Duration(seconds: e.seconds))
+        : null;
+  }
 
   /// Welcome → login: a new profile id, its folder and TDLib key.
   Future<void> begin() async {
@@ -602,8 +625,8 @@ final class FirstRun extends ChangeNotifier {
   }
 
   /// The account of [session] as [createdChannelsFile] names it.
-  static String _account(TelegramSession session) =>
-      '${session.userId} ${session.testDc ? 'test' : 'main'}';
+  String _account(TelegramSession session) =>
+      '${_accountId(session)} ${session.testDc ? 'test' : 'main'}';
 
   /// The lines of [createdChannelsFile]; unreadable: none.
   Future<List<String>> _createdChannelLines() async {
@@ -620,7 +643,7 @@ final class FirstRun extends ChangeNotifier {
   }
 
   /// The chat id of a [createdChannelsFile] line of [session]'s account.
-  static int? _createdChannelOf(String line, TelegramSession session) {
+  int? _createdChannelOf(String line, TelegramSession session) {
     final parts = line.split(' ');
     if (parts.length != 3) return null;
     if ('${parts[1]} ${parts[2]}' != _account(session)) return null;
@@ -865,6 +888,44 @@ final class FirstRun extends ChangeNotifier {
   /// A new storage in a channel the user made (the «cannot create»
   /// branch).
   Future<void> useChannel(FoundChannel c) async {
+    final session = _session;
+    if (session == null || busy) return;
+    // Asked again right before the channel is used: it may have got a
+    // post, a public name or other rights since the list was shown
+    // (SYNC-13-a, SYNC-13-b; stage 3 review, В4 and a minor of «Мастер и
+    // профили»).
+    NewStorageCheck? now;
+    if (c.kind == StorageChannelKind.other) {
+      busy = true;
+      notifyListeners();
+      try {
+        now = await session.checkForNewStorage(c.chatId);
+      } on Object catch (e) {
+        debugPrint('channel check: ${e.runtimeType}');
+        busy = false;
+        if (e is FloodWait) {
+          _waitFor(e);
+        } else {
+          problem = FirstRunProblem.network;
+        }
+        notifyListeners();
+        return;
+      }
+      busy = false;
+      if (_session != session) return;
+      if (now == null || now.isPublic || !now.isEmpty) {
+        problem = now == null || now.isPublic
+            ? FirstRunProblem.cannotCreateChannel
+            : FirstRunProblem.channelNotEmpty;
+        _channels = [
+          for (final o in _channels)
+            if (o.chatId != c.chatId) o,
+        ];
+        notifyListeners();
+        return;
+      }
+      c = _withCheck(c, now.check);
+    }
     if (c.check.holdsWrites) {
       problem = FirstRunProblem.channelUnfit;
       notifyListeners();
@@ -874,6 +935,34 @@ final class FirstRun extends ChangeNotifier {
     createdHere = true;
     await _create();
   }
+
+  /// The «cannot create» branch offers only channels of the user that may
+  /// hold a new storage (SYNC-13-a, owner's decision of 17.12.2026 on
+  /// finding В4 of the stage 3 review): a public one or one holding
+  /// anything but Telegram service messages is not listed, as the list
+  /// says («Пустые каналы…»). Settings are those of now (SYNC-13-b).
+  Future<void> _offerOnlyFit(TelegramSession session) async {
+    final kept = <FoundChannel>[];
+    for (final c in _channels) {
+      if (c.kind != StorageChannelKind.other) {
+        kept.add(c);
+        continue;
+      }
+      final now = await session.checkForNewStorage(c.chatId);
+      if (now == null || now.isPublic || !now.isEmpty) continue;
+      kept.add(_withCheck(c, now.check));
+    }
+    _channels = kept;
+  }
+
+  static FoundChannel _withCheck(FoundChannel c, ChannelCheck check) =>
+      FoundChannel(
+        chatId: c.chatId,
+        title: c.title,
+        kind: c.kind,
+        isOwner: check.isOwner,
+        check: check,
+      );
 
   /// A storage on the list: the password, or the second-device screen for
   /// one without a password.
@@ -1289,7 +1378,25 @@ final class FirstRun extends ChangeNotifier {
         crypto: crypto,
         keysService: keysService,
       );
-      final t = target;
+      var t = target;
+      // SYNC-13-d, asked again right before the storage is built: a
+      // channel this run did not make (an unfinished one finished
+      // silently, a storage rebuilt in a channel of the user, one the user
+      // chose) may have got a public name since. A public one is never
+      // used: keys.bin there is read by anyone. A new channel is made
+      // instead (review of PR 102, finding 2).
+      if (t != null && t.chatId != _createdChat) {
+        final now = await session.checkForNewStorage(t.chatId);
+        if (now == null || now.isPublic) {
+          final gone = t.chatId;
+          if (_rebuiltChat == gone) _rebuiltChat = null;
+          _channels = [
+            for (final o in _channels)
+              if (o.chatId != gone) o,
+          ];
+          t = target = null;
+        }
+      }
       int chatId;
       if (t == null && _createdChat != null) {
         chatId = _createdChat!;
@@ -1310,6 +1417,7 @@ final class FirstRun extends ChangeNotifier {
           restricted = true;
           channels = await session.findChannels();
           await _classify(session);
+          await _offerOnlyFit(session);
           _listShown = true;
           stage = FirstRunStage.storages;
           problem = FirstRunProblem.cannotCreateChannel;
@@ -1404,7 +1512,7 @@ final class FirstRun extends ChangeNotifier {
       jsonEncode({
         'chat_id': chatId,
         'storage_id': hexOf(s.storageId),
-        'user_id': session.userId,
+        'user_id': _accountId(session),
         'test_dc': session.testDc,
         'keys_hash': hexOf(s.keysHash),
         'key_version': s.keys.currentVersion,
@@ -1724,7 +1832,7 @@ final class FirstRun extends ChangeNotifier {
         chatId: _openedChat!,
         storageId: s.storageId,
         deviceId: crypto.randomBytes(16),
-        userId: session.userId,
+        userId: _accountId(session),
         testDc: session.testDc,
       );
       await finish(record, s, newStorage: createdHere);
@@ -1954,11 +2062,18 @@ final class FirstRun extends ChangeNotifier {
 /// not list. Unmarked folders are never touched, and neither is a folder
 /// whose storage was published ([FirstRun.publishedMarker]): its MK may be
 /// the only copy (CRYPTO_SPEC.md 10); [finishInterrupted] lists it.
+///
+/// Its TDLib session is logged out of Telegram first ([telegram]), or it
+/// stays in the account's devices as a dead «Mnemos» (stage 3 review, В8).
+/// When that is not known (no network), the folder and its keys are kept,
+/// still marked, for the next start; [wait]: for each step of a session.
 Future<void> cleanupOrphans(
   String supportDir,
   ProfileList list,
-  ProfileKeyStore keys,
-) async {
+  ProfileKeyStore keys, {
+  required TelegramSessions telegram,
+  Duration wait = const Duration(seconds: 5),
+}) async {
   final sep = Platform.pathSeparator;
   final root = Directory('$supportDir${sep}profiles');
   if (!root.existsSync()) return;
@@ -1972,8 +2087,71 @@ Future<void> cleanupOrphans(
     if (File('${e.path}$sep${FirstRun.publishedMarker}').existsSync()) {
       continue;
     }
+    if (!await _logOutOrphan(e.path, id, keys, telegram, wait)) continue;
+    crashPoint('first_run.cleanup.logged_out');
     await keys.deleteAll(id);
     await e.delete(recursive: true);
+  }
+}
+
+/// Whether no session of the orphan [id] is left on the account: logged
+/// out now, or it never logged in (stage 3 review, В8).
+Future<bool> _logOutOrphan(
+  String profileDir,
+  String id,
+  ProfileKeyStore keys,
+  TelegramSessions telegram,
+  Duration wait,
+) async {
+  final dir = '$profileDir${Platform.pathSeparator}tdlib';
+  // Killed before TDLib started: no session.
+  if (!Directory(dir).existsSync()) return true;
+  final Uint8List key;
+  try {
+    key = await keys.tdlibKey(id);
+  } on ProfileKeyMissing {
+    // Without its key the session can never be opened, so never logged
+    // out either: kept, the folder would stay forever.
+    return true;
+  } on Object catch (e) {
+    // The key store cannot be read now: the next start tries again.
+    debugPrint('orphan key: ${e.runtimeType}');
+    return false;
+  }
+  TelegramSession? s;
+  var closed = false;
+  try {
+    s = await telegram.start(dir, key);
+    if (s.step is LoginStarting) {
+      await s.steps.firstWhere((x) => x is! LoginStarting).timeout(wait);
+    }
+    switch (s.step) {
+      // Logged in, or an earlier logout of it still running (TDLib goes on
+      // with it after a restart): done once TDLib closes.
+      case LoginReady() || LoginEnded():
+        closed = true;
+        return await s.logOut(timeout: wait);
+      // Never logged in, or the account is one the build never works with
+      // (its session is dropped without a request to it, INVARIANTS.md
+      // #22).
+      case LoginPhone() ||
+          LoginCode() ||
+          LoginPassword() ||
+          LoginQr() ||
+          LoginNeedsRegistration() ||
+          LoginNeedsOfficialApp() ||
+          LoginRefused():
+        return true;
+      // Not known (no network, TDLib not answering).
+      case LoginStarting() || LoginCheckFailed() || LoginClosed():
+        return false;
+    }
+  } on Object catch (e) {
+    debugPrint('orphan logout: ${e.runtimeType}');
+    return false;
+  } finally {
+    key.fillRange(0, key.length, 0);
+    if (s != null && !closed) await s.close();
   }
 }
 

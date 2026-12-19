@@ -315,7 +315,7 @@ void main() {
     for (final r in put) {
       l = l.put(r);
     }
-    await cleanupOrphans(support.path, l, keys);
+    await cleanupOrphans(support.path, l, keys, telegram: OrphanSessions());
     return put;
   }
 
@@ -386,6 +386,22 @@ void main() {
       await pumpUntil(() => w.stage == FirstRunStage.done);
       expect(tg.created, 1);
       expect(finished.single.$2, isTrue);
+    });
+
+    test('FLOOD_WAIT on a step after the login is a wait with its end, '
+        'not «no network» (stage 3 review, minor 3)', () async {
+      tg.findFails = const FloodWait(90, 'searchChats');
+      final before = DateTime.now();
+      final w = await signIn(until: FirstRunStage.searchFailed);
+      expect(w.problem, FirstRunProblem.wait);
+      final left = w.waitUntil!.difference(before).inSeconds;
+      expect(left, inInclusiveRange(89, 91));
+      // Telegram did not say how long: a wait without a time.
+      tg.findFails = const FloodWait(0);
+      await w.findStorages();
+      expect(w.problem, FirstRunProblem.wait);
+      expect(w.waitUntil, isNull);
+      expect(tg.created, 0);
     });
 
     test('finding В6: a found storage whose keys.bin cannot be read is not '
@@ -530,6 +546,25 @@ void main() {
       expect(finished.single.$1.chatId, -500);
       expect(ch.messages.where((m) => m.text == storageNotice), hasLength(1));
       expect(keysFiles(ch).single.passwordUnset, isTrue);
+    });
+
+    test('review of PR 102, finding 2 (SYNC-13-d): an unfinished channel '
+        'that got a public name is not finished silently — keys.bin never '
+        'goes there, a new private channel is made', () async {
+      final ch = channels[-500] = InMemoryChannelBackend(chatId: -500);
+      final notice = await ch.sendText(storageNotice);
+      await ch.setPinned(notice.id, pinned: true);
+      tg.found = [found(-500, kind: StorageChannelKind.unfinished)];
+      tg.newStorageChecks[-500] = const NewStorageCheck(
+        check: ChannelCheck(),
+        isPublic: true,
+        isEmpty: false,
+      );
+      await signIn();
+      expect(tg.newStorageAsked, contains(-500));
+      expect(keysFiles(ch), isEmpty, reason: 'nothing in the public channel');
+      expect(tg.created, 1);
+      expect(finished.single.$1.chatId, isNot(-500));
     });
 
     test(
@@ -1579,7 +1614,12 @@ void main() {
       expect(marker.existsSync(), isTrue);
       w.dispose();
       // The wizard's own clean-up first (any order is safe).
-      await cleanupOrphans(support.path, const ProfileList([]), keys);
+      await cleanupOrphans(
+        support.path,
+        const ProfileList([]),
+        keys,
+        telegram: OrphanSessions(),
+      );
       expect(marker.existsSync(), isTrue);
       expect(vault.hasMasters(id), isTrue);
       final put = await restartApp();
@@ -1819,6 +1859,21 @@ void main() {
       await w.abandon();
       w.dispose();
     });
+  });
+
+  test('stage 3 review, minor of «Мастер и профили»: a session ended in '
+      'Telegram right as keys.bin goes out still saves the storage it '
+      'published (the account id is kept from the login, not read from the '
+      'ended session)', () async {
+    tg.made = (id) =>
+        ProbeChannel(chatId: id)
+          ..beforeDocument = (name) => tg.emit(const LoginEnded());
+    final w = await signIn();
+    expect(tg.created, 1);
+    expect(finished, hasLength(1));
+    expect(finished.single.$1.userId, 777);
+    await w.abandon();
+    w.dispose();
   });
 
   // ------------------------------------------------------------------
@@ -2162,7 +2217,7 @@ void main() {
         deviceId: Uint8List(16),
       ),
     ]);
-    await cleanupOrphans(support.path, list, keys);
+    await cleanupOrphans(support.path, list, keys, telegram: OrphanSessions());
     expect(Directory('${root.path}${sep}p-00000001').existsSync(), isTrue);
     expect(Directory('${root.path}${sep}p-00000002').existsSync(), isFalse);
     expect(Directory('${root.path}${sep}p-00000003').existsSync(), isTrue);
@@ -2173,6 +2228,109 @@ void main() {
       () => keys.tdlibKey('p-00000002'),
       throwsA(isA<ProfileKeyMissing>()),
     );
+  });
+
+  group('stage 3 review, В8: an orphan leaves no session in Telegram', () {
+    String orphan(String id, {bool tdlib = true, bool key = true}) {
+      final d = '${support.path}${sep}profiles$sep$id';
+      Directory(tdlib ? '$d${sep}tdlib' : d).createSync(recursive: true);
+      File('$d$sep${FirstRun.unfinishedMarker}').writeAsStringSync('');
+      return d;
+    }
+
+    test('a wizard killed after the login: its session is logged out, then '
+        'its folder and keys go', () async {
+      // Logged in; the search waits on «Повторить» when it is killed.
+      tg.findFails = const NetworkError('offline');
+      final w = await signIn(until: FirstRunStage.searchFailed);
+      final id = profileDirId(support)!;
+      // Killed: no abandon. The next start.
+      final telegram = OrphanSessions();
+      await cleanupOrphans(
+        support.path,
+        ProfileList.empty,
+        keys,
+        telegram: telegram,
+      );
+      expect(telegram.dirs, ['${profileDir(id)}${sep}tdlib']);
+      expect(telegram.loggedOut, 1);
+      expect(Directory(profileDir(id)).existsSync(), isFalse);
+      await expectLater(keys.tdlibKey(id), throwsA(isA<ProfileKeyMissing>()));
+      w.dispose();
+    });
+
+    test('no network: the folder and its keys are kept, still marked, and '
+        'go at a start with one', () async {
+      final d = orphan('p-00000007');
+      await keys.tdlibKey('p-00000007', create: true);
+      for (final t in [
+        OrphanSessions(logOutWorks: false),
+        // Logged in, but asking who it is failed: not known either.
+        OrphanSessions(step: const LoginCheckFailed()),
+        OrphanSessions(step: const LoginStarting()),
+      ]) {
+        await cleanupOrphans(
+          support.path,
+          ProfileList.empty,
+          keys,
+          telegram: t,
+          wait: const Duration(milliseconds: 10),
+        );
+        expect(t.dirs, hasLength(1));
+        expect(t.sessions.single.closed, isTrue, reason: 'its client closed');
+        expect(Directory(d).existsSync(), isTrue);
+        expect(File('$d$sep${FirstRun.unfinishedMarker}').existsSync(), isTrue);
+        expect(await keys.tdlibKey('p-00000007'), hasLength(32));
+      }
+      final t = OrphanSessions();
+      await cleanupOrphans(support.path, ProfileList.empty, keys, telegram: t);
+      expect(t.loggedOut, 1);
+      expect(Directory(d).existsSync(), isFalse);
+    });
+
+    test('nothing to log out: never logged in, a refused account, an '
+        'earlier logout still running, no TDLib folder or no key', () async {
+      for (final step in const [
+        LoginPhone(),
+        LoginCode(delivery: CodeDelivery.sms, length: 5),
+        LoginRefused(),
+      ]) {
+        final d = orphan('p-00000008');
+        await keys.tdlibKey('p-00000008', create: true);
+        final t = OrphanSessions(step: step);
+        await cleanupOrphans(
+          support.path,
+          ProfileList.empty,
+          keys,
+          telegram: t,
+        );
+        expect(t.sessions.single.logOuts, 0, reason: '$step');
+        expect(t.sessions.single.closed, isTrue, reason: '$step');
+        expect(Directory(d).existsSync(), isFalse, reason: '$step');
+      }
+      // A logout cut short before: TDLib finishes it.
+      final ended = orphan('p-00000009');
+      await keys.tdlibKey('p-00000009', create: true);
+      final t = OrphanSessions(step: const LoginEnded());
+      await cleanupOrphans(support.path, ProfileList.empty, keys, telegram: t);
+      expect(t.loggedOut, 1);
+      expect(Directory(ended).existsSync(), isFalse);
+      // Killed before TDLib started, or its key gone: nothing can be
+      // logged in, and nothing could ever log it out.
+      final noTdlib = orphan('p-0000000a', tdlib: false);
+      await keys.tdlibKey('p-0000000a', create: true);
+      final noKey = orphan('p-0000000b');
+      final none = OrphanSessions();
+      await cleanupOrphans(
+        support.path,
+        ProfileList.empty,
+        keys,
+        telegram: none,
+      );
+      expect(none.dirs, isEmpty);
+      expect(Directory(noTdlib).existsSync(), isFalse);
+      expect(Directory(noKey).existsSync(), isFalse);
+    });
   });
 }
 

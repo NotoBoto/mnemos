@@ -1199,6 +1199,139 @@ void main() {
       expect(await a.checkPassword(pw(newPw)), isTrue);
     });
 
+    // Stage 3 review, Б3: a key change is an active task; closing the
+    // profile meanwhile (a switch, the app lock) waits for it to end.
+    for (final kind in ['password', 'recovery key', 'rotation']) {
+      test('stage 3 review Б3: a $kind change keeps the profile busy, a '
+          'close waits for it and it ends whole; no change starts on a '
+          'closing profile', () async {
+        final s = await create();
+        s.recoveryKey!.dispose();
+        final a = await open('A', s);
+        await a.flush();
+        await pumpEventQueue();
+        expect(a.isIdle, isTrue);
+        final Future<bool> change = switch (kind) {
+          'password' =>
+            a
+                .changePassword(pw(newPw), keysService: fastKeys())
+                .then((r) => r == KeysUpdateResult.done),
+          'recovery key' => a.newRecoveryKey(keysService: fastKeys()).then((r) {
+            r.$2.dispose();
+            return r.$1 == KeysUpdateResult.done;
+          }),
+          _ => a.rotate(pw(newPw), keysService: fastKeys()).then((r) {
+            r.recoveryKey?.dispose();
+            return r.won && r.verified;
+          }),
+        };
+        expect(a.isIdle, isFalse);
+        var ended = false;
+        unawaited(change.whenComplete(() => ended = true));
+        final close = host.closeProfile('A').then((_) => ended);
+        await Future<void>.delayed(Duration.zero);
+        await expectLater(
+          a.changePassword(pw('yet another password'), keysService: fastKeys()),
+          throwsStateError,
+        );
+        expect(await change, isTrue);
+        expect(await close, isTrue, reason: 'closed after the change ended');
+        // The change is in the channel: a login with the new password
+        // works (for the recovery key the old password still does).
+        final c = await openStorage(
+          crypto: crypto,
+          channel: channel.reopen(),
+          password: pw(kind == 'recovery key' ? oldPw : newPw),
+          keysService: fastKeys(),
+        );
+        expect(c.keys.currentVersion, kind == 'rotation' ? 2 : 1);
+        c.keys.dispose();
+        expect(keysCopies(), hasLength(1), reason: 'old copies deleted');
+      });
+    }
+
+    // Review of PR 102, finding 1: offline a key change never ends (TDLib
+    // holds the send). A close waits for it only a bounded time — not at
+    // all for the local data wipe — and then wipes the keys anyway.
+    for (final wait in [Duration.zero, const Duration(milliseconds: 200)]) {
+      test('review of PR 102, finding 1: a key change whose send never ends '
+          'does not hold a close (wait ${wait.inMilliseconds} ms); the '
+          'keys are wiped', () async {
+        final s = await create();
+        s.recoveryKey!.dispose();
+        final a = await open('A', s);
+        await a.flush();
+        await pumpEventQueue();
+        // Every request from now on hangs, as a send offline does.
+        channel.latency = const Duration(milliseconds: 1);
+        channel.sleep = (_) => Completer<void>().future;
+        final change = a.changePassword(pw(newPw), keysService: fastKeys());
+        unawaited(change.then((_) {}, onError: (_) {}));
+        await pumpEventQueue();
+        expect(a.isIdle, isFalse);
+        // No wall clock: a Stopwatch may read a little less than the timer
+        // the close waits on (CI, Linux: 199.6 ms for 200 ms). With a wait,
+        // the close is still pending once the event queue has run; it then
+        // ends by itself, well before the timeout.
+        var done = false;
+        final closing = host
+            .closeProfile('A', keysWait: wait)
+            .whenComplete(() => done = true);
+        await pumpEventQueue();
+        expect(done, wait == Duration.zero, reason: 'waits only with a bound');
+        await closing.timeout(const Duration(seconds: 5));
+        expect(host.profile('A'), isNull);
+        expect(
+          () => s.keys.master(1),
+          throwsA(anything),
+          reason: 'the MK is not left in memory',
+        );
+      });
+    }
+
+    // The same for an ordinary sync: offline its push never ends.
+    for (final wait in [Duration.zero, const Duration(milliseconds: 200)]) {
+      test('review of PR 102: a sync whose push never ends does not hold a '
+          'close (wait ${wait.inMilliseconds} ms); the keys are wiped, the '
+          'record stays queued in the database', () async {
+        final s = await create();
+        s.recoveryKey!.dispose();
+        final db = sqlite3.openInMemory();
+        dbs.add(db);
+        final a = await open('A', s, reuse: db);
+        await a.flush();
+        await pumpEventQueue();
+        channel.latency = const Duration(milliseconds: 1);
+        channel.sleep = (_) => Completer<void>().future;
+        a.mkdirs('офлайн');
+        unawaited(a.flush().then((_) {}, onError: (_) {}));
+        await pumpEventQueue();
+        expect(a.isIdle, isFalse);
+        // No wall clock: a Stopwatch may read a little less than the timer
+        // the close waits on (CI, Linux: 199.6 ms for 200 ms). With a wait,
+        // the close is still pending once the event queue has run; it then
+        // ends by itself, well before the timeout.
+        var done = false;
+        final closing = host
+            .closeProfile('A', keysWait: wait)
+            .whenComplete(() => done = true);
+        await pumpEventQueue();
+        expect(done, wait == Duration.zero, reason: 'waits only with a bound');
+        await closing.timeout(const Duration(seconds: 5));
+        expect(
+          () => s.keys.master(1),
+          throwsA(anything),
+          reason: 'the MK is not left in memory',
+        );
+        expect(
+          db.select('SELECT 1 FROM pending_ops'),
+          isNotEmpty,
+          reason: 'sent at the next opening',
+        );
+        await pumpEventQueue();
+      });
+    }
+
     test('CRYPTO-4.4-b: a password change is announced, read back, old '
         'copies go; the other device accepts it; the old password no longer '
         'opens', () async {

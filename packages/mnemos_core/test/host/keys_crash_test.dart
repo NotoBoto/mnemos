@@ -515,11 +515,13 @@ void main() {
     return (rig, s.storageId, login);
   }
 
-  test('keys.rotate (CRYPTO-4.5-a, CRYPTO-4.5-d, CRYPTO-10-a): killed at any '
-      'point, the new MK is never lost once keys.rotate may go out — after '
-      'the restart the device holds version 2, or asks for the password '
-      'that opens it (the app had not stored the ring yet); killed before, '
-      'nothing changed and the next rotation is not blocked', () async {
+  test('keys.rotate (CRYPTO-4.5-a, CRYPTO-4.5-d, CRYPTO-10-a, CRYPTO-10-b): '
+      'killed at any point, the new MK is never lost once keys.rotate may go '
+      'out — after the restart the device holds version 2 (an undecided '
+      'rotation is decided from rot_mk, KeysChanged stores the ring), or '
+      'asks for the password that opens it (the app had not stored the ring '
+      'yet); killed before, nothing changed and the next rotation is not '
+      'blocked; once decided, the rotation record is gone', () async {
     late Rig rig;
     late Uint8List sid;
     final points = await checkCrashPoints<Files>(
@@ -543,9 +545,40 @@ void main() {
       check: (files, point) async {
         final (r2, a) = await restart(files, sid);
         final ch = r2.channel;
+        // CRYPTO-10-b: killed after the record and before any pass decided
+        // it, the new MK waits in the profile's database, with its version,
+        // hash and message id (killed later, the pass of the flush itself
+        // has decided it).
+        final undecided = point == 'keys.rotate.recorded';
+        if (undecided) {
+          expect(
+            a.engine.sql.local('rot_mk'),
+            isA<Uint8List>(),
+            reason: '$point',
+          );
+          expect(a.engine.sql.local('rot_version'), 2, reason: '$point');
+          expect(a.engine.sql.local('rot_hash'), isA<Uint8List>());
+          expect(a.engine.sql.local('rot_msg'), isA<int>());
+        }
         await a.flush();
         await a.flush();
         expect(a.rotationPending, isFalse, reason: 'decided ($point)');
+        for (final k in const [
+          'rot_mk',
+          'rot_version',
+          'rot_hash',
+          'rot_msg',
+        ]) {
+          expect(a.engine.sql.local(k), isNull, reason: 'erased: $k ($point)');
+        }
+        if (undecided) {
+          // Decided from rot_mk: no password asked, the ring stored by the
+          // app on KeysChanged (CRYPTO-10-a).
+          expect(a.needsPassword, isFalse, reason: '$point');
+          expect(r2.events.whereType<KeysChanged>(), isNotEmpty);
+          expect(r2.store.keys, contains(2), reason: '$point');
+          expect(r2.storeCurrent, 2, reason: '$point');
+        }
         if (point == 'keys.rotate.sent') {
           // Never queued: the old key and password stay; the next rotation
           // goes (no record left to block it).
@@ -601,7 +634,42 @@ void main() {
     ]);
   });
 
-  test('keys.rotate_lost (CRYPTO-4.5-d): a rotation queued offline loses to '
+  test('review of PR 102, finding 3 (CRYPTO-10-b): the rotation record is '
+      'erased in one transaction — a delete failing halfway leaves all four '
+      'values, and the next pass decides the rotation', () async {
+    final (rig, _, _) = await storageWithA(
+      InMemoryChannelBackend(random: null),
+    );
+    final a = rig.profiles['A']!;
+    final db = a.config.db as Database;
+    // The third delete of the record fails (after rot_mk and rot_version).
+    db.execute(
+      'CREATE TRIGGER no_rot_hash BEFORE DELETE ON sync_state '
+      "WHEN OLD.key = 'rot_hash' BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    );
+    try {
+      final r = await a.rotate(pw(newPw), keysService: fastKeys());
+      r.recoveryKey?.dispose();
+    } on Object {
+      // The pass that decides it failed: the record must be whole.
+    }
+    for (final k in const ['rot_mk', 'rot_version', 'rot_hash', 'rot_msg']) {
+      expect(a.engine.sql.local(k), isNotNull, reason: 'kept: $k');
+    }
+    expect(a.rotationPending, isTrue);
+    db.execute('DROP TRIGGER no_rot_hash');
+    await a.flush();
+    await a.flush();
+    expect(a.rotationPending, isFalse, reason: 'decided');
+    for (final k in const ['rot_mk', 'rot_version', 'rot_hash', 'rot_msg']) {
+      expect(a.engine.sql.local(k), isNull, reason: 'erased: $k');
+    }
+    expect(a.engine.keyVersion, 2);
+    expect(a.needsPassword, isFalse);
+  });
+
+  test('keys.rotate_lost (CRYPTO-4.5-d, CRYPTO-10-b): a rotation queued '
+      'offline loses to '
       'one of another device; killed while it drops its file, the restart '
       'drops it again, keeps no MK of its own and asks for the winner\'s '
       'password', () async {
@@ -654,6 +722,7 @@ void main() {
         final ch = r2.channel;
         await a.flush();
         expect(a.rotationPending, isFalse, reason: '$point');
+        expect(a.engine.sql.local('rot_mk'), isNull, reason: 'dropped');
         expect(a.needsPassword, isTrue, reason: '$point');
         expect(keysCopies(ch), hasLength(1), reason: 'own file gone ($point)');
         expect(await opensWith(ch, newPw), isNull, reason: '$point');

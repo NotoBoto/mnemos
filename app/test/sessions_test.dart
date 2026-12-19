@@ -161,6 +161,21 @@ void main() {
     expect(copyStuck.last, ('p1', null));
   });
 
+  test('stage 3 review, В9: an opening that fails lets go of the TDLib '
+      'client, the database and the keys it was given', () async {
+    final (record, config) = await newProfile('p-release');
+    dbs.remove(config.db);
+    await host.dispose(); // host.openProfile now throws.
+    await expectLater(
+      sessions.openProfile(record, config, isDefault: true),
+      throwsStateError,
+    );
+    expect(sessions[record.id], isNull);
+    expect(() => config.keys.dupKey, throwsA(anything)); // disposed
+    expect(() => config.db.select('SELECT 1'), throwsA(anything));
+    await expectLater(channel.sendText('x'), throwsA(isA<ChannelError>()));
+  });
+
   test('AccountStateChanged reaches the notices; «ok» clears them', () async {
     final (r, c) = await newProfile('p1');
     final p = await sessions.openProfile(r, c, isDefault: true);
@@ -211,27 +226,6 @@ void main() {
     expect((channel.calls['sendText'] ?? 0) > before, isTrue);
   });
 
-  test('the user\'s own logout is not shown as «сеанс завершён» '
-      '(review of 3d); a revoked session is', () async {
-    final (r, c) = await newProfile('p1');
-    await sessions.openProfile(r, c, isDefault: true);
-    sessions.expectLogout('p1');
-    channel.endSession();
-    await settle();
-    expect(account, isEmpty);
-  });
-
-  test('after the logout ends (or fails), a revoke is shown again', () async {
-    final (r, c) = await newProfile('p1');
-    await sessions.openProfile(r, c, isDefault: true);
-    sessions
-      ..expectLogout('p1')
-      ..logoutEnded('p1');
-    channel.endSession();
-    await settle();
-    expect(account.map((e) => e.status), [AccountStatus.sessionEnded]);
-  });
-
   test('events of a closed profile are dropped; closing clears its '
       'notice', () async {
     final closed = <String>[];
@@ -244,9 +238,8 @@ void main() {
     );
     final (r, c) = await newProfile('p1');
     await sessions.openProfile(r, c, isDefault: true);
-    // The user's logout: the session ends and the profile closes before
-    // the host's event is delivered.
-    sessions.expectLogout('p1');
+    // The session ends and the profile closes before the host's event is
+    // delivered.
     channel.endSession();
     await sessions.closeProfile('p1');
     expect(closed, ['p1']);
@@ -412,6 +405,29 @@ void main() {
         utf8.encode('1'),
       );
       expect(await keys.loadMasters('p1'), isNull);
+    });
+
+    test('stage 3 review, minor 10: a missing or damaged old version reads '
+        'as no keys (the opener says ProfileKeyMissing), never as a ring '
+        'that cannot read the older data', () async {
+      final vault = MemoryKeyVault();
+      final keys = ProfileKeyStore(vault, crypto);
+      final ring = KeyRing(crypto, currentVersion: 3)
+        ..addMaster(1, crypto.randomKey())
+        ..addMaster(2, crypto.randomKey())
+        ..addMaster(3, crypto.randomKey());
+      await keys.saveMasters('p1', ring, strict: false);
+      ring.dispose();
+      final whole = (await keys.loadMasters('p1'))!;
+      expect(whole.versions.toSet(), {1, 2, 3});
+      whole.dispose();
+      final v2 = vault.values['mnemos.p1.mk.2']!;
+      vault.values.remove('mnemos.p1.mk.2');
+      expect(await keys.loadMasters('p1'), isNull);
+      vault.values['mnemos.p1.mk.2'] = Uint8List(5); // damaged
+      expect(await keys.loadMasters('p1'), isNull);
+      vault.values['mnemos.p1.mk.2'] = v2;
+      expect(await keys.loadMasters('p1'), isNotNull);
     });
   });
 

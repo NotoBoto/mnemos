@@ -209,8 +209,11 @@ class _Frame extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       child: SeverityBanner(
                         key: const ValueKey('fr-problem'),
-                        severity: Severity.error,
-                        text: _problemText(l, problem),
+                        // A pause from Telegram is «waiting» (8.1).
+                        severity: problem == FirstRunProblem.wait
+                            ? Severity.waiting
+                            : Severity.error,
+                        text: _problemText(context, l, problem, w.waitUntil),
                       ),
                     ),
                   child,
@@ -424,7 +427,12 @@ class _PhaseBar extends StatelessWidget {
   }
 }
 
-String _problemText(MnemosL10n l, FirstRunProblem p) => switch (p) {
+String _problemText(
+  BuildContext context,
+  MnemosL10n l,
+  FirstRunProblem p,
+  DateTime? waitUntil,
+) => switch (p) {
   FirstRunProblem.cannotCreateChannel => l.frCannotCreate,
   FirstRunProblem.channelUnfit => l.frChannelUnfit,
   FirstRunProblem.channelNotEmpty => l.frChannelNotEmpty,
@@ -433,6 +441,9 @@ String _problemText(MnemosL10n l, FirstRunProblem p) => switch (p) {
   FirstRunProblem.stillNoPassword => l.frStillNoPassword,
   FirstRunProblem.notDeleted => l.frNotDeleted,
   FirstRunProblem.otherAccount => l.frOtherAccount,
+  // The time of the login steps' pause (stage 3 review, minor 3).
+  FirstRunProblem.wait =>
+    waitUntil == null ? l.frFloodWait : l.frWaitAt(_when(context, waitUntil)),
   FirstRunProblem.network => l.frNetwork,
   FirstRunProblem.other => l.frOther,
 };
@@ -705,7 +716,12 @@ class _LoginState extends ConsumerState<_Login> {
     final step = s.step;
     _onStep(step);
     final problem = _problem;
-    final waiting = problem != null && _isWait(problem);
+    // A pause from Telegram: the wait banner. Its controls wait only for a
+    // known end; one of unknown length (PHONE_NUMBER_FLOOD gives none) is
+    // shown without a time and locks nothing, or nothing would ever let the
+    // user go on (stage 3 review, minor 4).
+    final pause = problem != null && _isWait(problem);
+    final waiting = pause && _waitAt != null;
     final children = <Widget>[];
 
     Widget field(
@@ -737,9 +753,7 @@ class _LoginState extends ConsumerState<_Login> {
       decoration: InputDecoration(
         labelText: label,
         // A pause from Telegram is «waiting», shown above (8.1).
-        errorText: problem == null || waiting
-            ? null
-            : _loginProblem(l, problem),
+        errorText: problem == null || pause ? null : _loginProblem(l, problem),
         errorMaxLines: 3,
         suffixIcon: obscure
             ? IconButton(
@@ -795,7 +809,7 @@ class _LoginState extends ConsumerState<_Login> {
       ),
     );
 
-    if (waiting) {
+    if (pause) {
       children.add(
         SeverityBanner(
           key: const ValueKey('fr-login-wait'),
@@ -851,7 +865,7 @@ class _LoginState extends ConsumerState<_Login> {
               ),
             );
           }
-          if (problem != null && !waiting) {
+          if (problem != null && !pause) {
             children.add(
               Padding(
                 padding: const EdgeInsets.only(top: 12),
@@ -1044,9 +1058,18 @@ class _LoginState extends ConsumerState<_Login> {
             ..add(Text(l.frNetwork))
             ..add(_next(l.frRetry, () => _try(s.retry)));
         case LoginRefused():
+          // A way on: a new login with another account (stage 3 review,
+          // minor 5). Its session was closed without a request to it.
           children
             ..add(_title(context, l.frRefusedTitle))
-            ..add(Text(l.frRefusedText));
+            ..add(Text(l.frRefusedText))
+            ..add(
+              _next(
+                l.frStartOver,
+                w.busy ? null : w.restart,
+                key: const ValueKey('fr-start-over'),
+              ),
+            );
         case LoginReady():
           children.add(const Center(child: CircularProgressIndicator()));
         case LoginEnded() || LoginClosed():
@@ -1067,7 +1090,7 @@ class _LoginState extends ConsumerState<_Login> {
             );
       }
     }
-    if (waiting && _waitAt != null) {
+    if (waiting) {
       final at = _when(context, _waitAt!);
       children.addAll([
         const SizedBox(height: 24),

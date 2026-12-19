@@ -31,7 +31,9 @@ import 'package:mnemos_tdlib/mnemos_tdlib.dart'
         LoginPassword,
         LoginPhone,
         LoginProblem,
-        LoginProblemKind;
+        LoginProblemKind,
+        LoginRefused,
+        NewStorageCheck;
 import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:sodium/sodium_sumo.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -763,6 +765,52 @@ void main() {
       expect(find.byKey(const ValueKey('fr-banned')), findsOneWidget);
     });
 
+    testWidgets('PHONE_NUMBER_FLOOD (stage 3 review, minor 4): a pause of '
+        'unknown length is the wait banner without a time, never an error '
+        'under the field; the number may be typed again later', (tester) async {
+      final tg = await toLogin(tester);
+      tg.phoneProblem = const LoginProblem(
+        LoginProblemKind.tooManyAttempts,
+        code: 'PHONE_NUMBER_FLOOD',
+      );
+      await tapKey(tester, 'fr-method-phone');
+      await phone(tester, '+99966');
+      final banner = tester.widget<SeverityBanner>(
+        find.byKey(const ValueKey('fr-login-wait')),
+      );
+      expect(banner.severity, Severity.waiting);
+      expect((banner.title, banner.text), (l.frWaitTitle, l.frWaitText));
+      expect(find.byKey(const ValueKey('fr-wait-at')), findsNothing);
+      expect(find.text(l.frOther), findsNothing);
+      expect(find.text(l.frNetwork), findsNothing);
+      // The pause has no end the app knows: the number is not locked out
+      // for good, it may be typed again, and no error is under the field.
+      final field = find.byKey(const ValueKey('fr-field'));
+      expect(field, findsOneWidget);
+      expect(tester.widget<TextField>(field).decoration?.errorText, isNull);
+      await phone(tester, '+99966');
+      expect(find.text(l.frCodeTitle), findsOneWidget);
+    });
+
+    testWidgets('an account the build never works with: «Начать заново» '
+        'starts a new login, nothing logged out (stage 3 review, minor 5)', (
+      tester,
+    ) async {
+      final tg = await toLogin(tester);
+      tg.emit(const LoginRefused());
+      await tester.pumpAndSettle();
+      expect(find.text(l.frRefusedTitle), findsOneWidget);
+      tg.step = const LoginPhone();
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const ValueKey('fr-start-over')));
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettle();
+      expect(tg.closed, isTrue);
+      expect(tg.loggedOut, isFalse, reason: 'no request to that account');
+      expect(find.text(l.frLoginHow), findsOneWidget);
+    });
+
     testWidgets('no account: «Другой номер» types the number again', (
       tester,
     ) async {
@@ -1031,6 +1079,45 @@ void main() {
       await appOpened(tester, opener);
       expect(tg.created, 1);
       expect((await profiles.read()).profiles.single.chatId, -200);
+      await closeHost(tester, opener);
+    });
+
+    testWidgets('FLOOD_WAIT after the login (stage 3 review, minor 3): a '
+        'wait with its time, not «no network»; «Повторить» goes on', (
+      tester,
+    ) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      tg.findFails = const FloodWait(600, 'searchChats');
+      await logIn(tester);
+      await waitFor(tester, find.byKey(const ValueKey('fr-search-failed')));
+      final banner = tester.widget<SeverityBanner>(
+        find.byKey(const ValueKey('fr-problem')),
+      );
+      expect(banner.severity, Severity.waiting);
+      final at = RegExp.escape(l.frWaitAt('TIME'))
+          .replaceFirst('TIME', r'\d{1,2}:\d{2}.*');
+      expect(banner.text, matches(RegExp('^$at\$')));
+      expect(banner.text, isNot(l.frNetwork));
+      tg.findFails = null;
+      await tapGo(tester, find.byKey(const ValueKey('fr-retry')));
+      await appOpened(tester, opener);
+      expect((await profiles.read()).profiles.single.chatId, -200);
+      await closeHost(tester, opener);
+    });
+
+    testWidgets('FLOOD_WAIT without a time (stage 3 review of PR 102, '
+        'owner\'s text of 19.12.2026): «Telegram просит подождать», not «too '
+        'many tries»', (tester) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      tg.findFails = const FloodWait(0, 'searchChats');
+      await logIn(tester);
+      await waitFor(tester, find.byKey(const ValueKey('fr-search-failed')));
+      final banner = tester.widget<SeverityBanner>(
+        find.byKey(const ValueKey('fr-problem')),
+      );
+      expect(banner.severity, Severity.waiting);
+      expect(banner.text, l.frFloodWait);
+      expect(banner.text, isNot(l.frWaitTitle));
       await closeHost(tester, opener);
     });
 
@@ -1454,6 +1541,62 @@ void main() {
       );
       await appOpened(tester, opener);
       expect((await profiles.read()).profiles.single.chatId, -600);
+      await closeHost(tester, opener);
+    });
+
+    testWidgets('SYNC-13-a (stage 3 review, В4): a public channel or one '
+        'with posts of the user is not offered; one that got a post after '
+        'the list is refused when used, and nothing is created in it', (
+      tester,
+    ) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      tg
+        ..restricted = true
+        ..found = [
+          channelOf(-610, 'empty', kind: StorageChannelKind.other),
+          channelOf(-611, 'public', kind: StorageChannelKind.other),
+          channelOf(-612, 'with photos', kind: StorageChannelKind.other),
+          channelOf(-613, 'gone', kind: StorageChannelKind.other),
+        ]
+        ..newStorageChecks.addAll({
+          -611: const NewStorageCheck(
+            check: ChannelCheck(),
+            isPublic: true,
+            isEmpty: true,
+          ),
+          -612: const NewStorageCheck(
+            check: ChannelCheck(),
+            isPublic: false,
+            isEmpty: false,
+          ),
+          -613: null,
+        });
+      await logIn(tester);
+      await waitFor(tester, find.text(l.frRestrictedText));
+      expect(find.byKey(const ValueKey('fr-ch--610')), findsOneWidget);
+      for (final id in [-611, -612, -613]) {
+        expect(find.byKey(ValueKey('fr-ch-$id')), findsNothing);
+      }
+      // A post arrives in the listed channel before «use».
+      tg
+        ..newStorageChecks[-610] = const NewStorageCheck(
+          check: ChannelCheck(),
+          isPublic: false,
+          isEmpty: false,
+        )
+        ..newStorageAsked.clear();
+      await tapGo(
+        tester,
+        find.descendant(
+          of: find.byKey(const ValueKey('fr-ch--610')),
+          matching: find.byType(FilledButton),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tg.newStorageAsked, [-610]);
+      expect(problem(tester), l.frChannelNotEmpty);
+      expect(find.byKey(const ValueKey('fr-ch--610')), findsNothing);
+      expect((await profiles.read()).profiles, isEmpty);
       await closeHost(tester, opener);
     });
   });

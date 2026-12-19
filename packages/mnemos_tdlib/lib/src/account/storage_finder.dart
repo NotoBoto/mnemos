@@ -29,6 +29,27 @@ final class FoundChannel {
   final ChannelCheck check;
 }
 
+/// What [StorageFinder.checkForNewStorage] found (SYNC-13-a, SYNC-13-b).
+final class NewStorageCheck {
+  const NewStorageCheck({
+    required this.check,
+    required this.isPublic,
+    required this.isEmpty,
+  });
+
+  /// SYNC-13-b now.
+  final ChannelCheck check;
+
+  /// An active public name: never a new storage (SYNC-13-d).
+  final bool isPublic;
+
+  /// Only Telegram service messages (SYNC-13-a); not read for a public one.
+  final bool isEmpty;
+
+  /// May hold a new storage: private, empty and fit for writes.
+  bool get fits => !isPublic && isEmpty && !check.holdsWrites;
+}
+
 /// The chat lists were not loaded to the end: the search cannot say that
 /// the account has no storage, so nothing is created (requirements 8.4,
 /// finding В6 of the stage 3 review). Not a dead end: TDLib keeps what it
@@ -223,6 +244,53 @@ final class StorageFinder {
     } finally {
       await b.close();
     }
+  }
+
+  /// Whether a channel the user made may hold a new storage (SYNC-13-a,
+  /// stage 3 review В4, owner's decision of 17.12.2026), asked right
+  /// before it is offered and again before it is used: its settings as
+  /// they are now (SYNC-13-b; not those of the search, review of stage 3,
+  /// minor of «Мастер и профили»), whether it is private (no active public
+  /// name: keys.bin of a public channel is read by anyone) and empty (only
+  /// Telegram service messages, [TdlibChannelBackend.serviceContents]; the
+  /// history is read until the first other message). Null: not a channel
+  /// the account owns or administers any more.
+  Future<NewStorageCheck?> checkForNewStorage(int chatId) async {
+    final (TdObject, TdObject)? got;
+    try {
+      got = await _channel(chatId);
+    } on ChannelNotFound {
+      return null; // Deleted, or the account left it.
+    }
+    if (got == null) return null;
+    final (chat, sg) = got;
+    final names = sg['usernames'] as TdObject?;
+    final public =
+        ((names?['active_usernames'] as List?) ?? const []).isNotEmpty;
+    var empty = true;
+    if (!public) {
+      final b = TdlibChannelBackend(
+        client,
+        chatId: chatId,
+        tempDir: Directory.systemTemp,
+        ownsClient: false,
+      );
+      try {
+        await for (final e in readWholeChannel(b)) {
+          if (!e.service) {
+            empty = false;
+            break;
+          }
+        }
+      } finally {
+        await b.close();
+      }
+    }
+    return NewStorageCheck(
+      check: TdlibChannelBackend.channelCheckOf(chat, sg),
+      isPublic: public,
+      isEmpty: empty,
+    );
   }
 
   /// Deletes a channel Mnemos created with this account and left

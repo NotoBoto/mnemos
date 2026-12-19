@@ -781,7 +781,7 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get dWipeAfterFailures =>
-      'На ПК не защищает от того, кто заранее скопировал папку приложения. Данные в Telegram не затрагиваются';
+      'На ПК не защищает от того, кто заранее скопировал папку приложения. Данные в Telegram не затрагиваются. Изменения, которые ещё не отправлены в Telegram, пропадут.';
 
   @override
   String get sWipeAttempts => 'Число попыток';
@@ -2122,6 +2122,9 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get frWaitTitle => 'Слишком много попыток.';
+
+  @override
+  String get frFloodWait => 'Telegram просит подождать. Попробуйте позже.';
 
   @override
   String get frWaitText =>

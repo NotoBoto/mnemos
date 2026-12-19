@@ -113,7 +113,6 @@ final class ProfileSessions extends ChangeNotifier {
 
   /// Being opened: their events (emitted while the host opens them) count.
   final Set<String> _opening = {};
-  final Set<String> _loggingOut = {};
 
   /// The synced values last given to the settings (review: refresh only on
   /// a change, not after every sync pass).
@@ -173,6 +172,10 @@ final class ProfileSessions extends ChangeNotifier {
       p = await host.openProfile(configure(base));
     } on Object {
       _keysChanged.remove(record.id);
+      // Stage 3 review, В9: nothing owns the config now. Its TDLib client,
+      // database and keys are let go here, or «Повторить» would start a
+      // second client on the same folder (INVARIANTS.md #31).
+      await _release(base);
       rethrow;
     } finally {
       _opening.remove(record.id);
@@ -199,8 +202,29 @@ final class ProfileSessions extends ChangeNotifier {
     return p;
   }
 
-  /// Closes a profile (and its TDLib client, rule 31).
-  Future<void> closeProfile(String id) async {
+  /// What [openProfile] was given and no profile took: the backend (and
+  /// its TDLib client), the database and the keys. Each part is let go
+  /// even if another one fails.
+  static Future<void> _release(ProfileConfig c) async {
+    try {
+      await c.backend.close();
+    } on Object catch (e) {
+      debugPrint('release backend: ${e.runtimeType}');
+    }
+    try {
+      c.db.close();
+    } on Object catch (e) {
+      debugPrint('release db: ${e.runtimeType}');
+    }
+    c.keys.dispose();
+  }
+
+  /// Closes a profile (and its TDLib client, rule 31). A running key
+  /// change is waited for at most [keysWait] (`CoreHost.closeProfile`).
+  Future<void> closeProfile(
+    String id, {
+    Duration keysWait = CoreHost.keysCloseWait,
+  }) async {
     final was = _open.remove(id);
     if (was == null) return;
     if (_defaultId == id) {
@@ -210,7 +234,7 @@ final class ProfileSessions extends ChangeNotifier {
     }
     _closing[id] = was;
     try {
-      await host.closeProfile(id);
+      await host.closeProfile(id, keysWait: keysWait);
       // Events the closing pass emitted are delivered first; then the
       // stores they started are waited for.
       await Future<void>.delayed(Duration.zero);
@@ -218,27 +242,15 @@ final class ProfileSessions extends ChangeNotifier {
     } finally {
       _closing.remove(id);
     }
-    _loggingOut.remove(id);
     onClosed?.call(id);
     notifyListeners();
   }
-
-  /// The user logs out of Telegram in [id]: the session end that follows is
-  /// not an account problem (review of 3d). Call [logoutEnded] when the
-  /// logout finished or failed: a later revoke is shown again.
-  void expectLogout(String id) => _loggingOut.add(id);
-
-  void logoutEnded(String id) => _loggingOut.remove(id);
 
   void _onEvent(HostEvent e) {
     switch (e) {
       case AccountStateChanged(:final profile, :final status):
         // A late event of a closed profile is not shown (review).
         if (!_open.containsKey(profile) && !_opening.contains(profile)) {
-          return;
-        }
-        if (status == AccountStatus.sessionEnded &&
-            _loggingOut.contains(profile)) {
           return;
         }
         onAccountState(e);
@@ -391,10 +403,10 @@ final class ProfileSessions extends ChangeNotifier {
       a.backupWifiOnly == b.backupWifiOnly &&
       a.maintenanceWifiOnly == b.maintenanceWifiOnly;
 
-  /// Closes every profile.
-  Future<void> closeAll() async {
+  /// Closes every profile; [keysWait] as in [closeProfile].
+  Future<void> closeAll({Duration keysWait = CoreHost.keysCloseWait}) async {
     for (final id in _open.keys.toList()) {
-      await closeProfile(id);
+      await closeProfile(id, keysWait: keysWait);
     }
   }
 

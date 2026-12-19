@@ -136,6 +136,19 @@ void main() {
     expect(await opensWith('correct horse battery staple'), isFalse);
   });
 
+  test('stage 3 review, minor 13, INVARIANTS #7, CRYPTO-4.5-h, '
+      'CRYPTO-10-b: a strict profile never starts a rotation, so no MK of it '
+      'is ever kept in its database (rot_mk)', () async {
+    final keys = ProfileKeyChanges(await open(), strict: true);
+    final v = keys.keyVersion;
+    await expectLater(
+      keys.rotate(pw('a brand new long password for it')),
+      throwsStateError,
+    );
+    expect(keys.rotationPending, isFalse);
+    expect(keys.keyVersion, v);
+  });
+
   test('review of #100: a weak new password is refused by ProfileKeyChanges '
       'before the core (CRYPTO-4.1-c, CRYPTO-4.1-d): «failed», nothing '
       'changes, for the password change and for the rotation', () async {

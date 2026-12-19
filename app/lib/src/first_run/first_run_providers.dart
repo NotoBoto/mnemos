@@ -77,7 +77,8 @@ final firstRunProvider = FutureProvider.autoDispose<FirstRun>((ref) async {
   // Folders it finished or removed: the screens search again.
   ref.invalidate(publishedUnlistedProvider);
   final list = await ref.read(profilesProvider.future);
-  await cleanupOrphans(support, list, keys);
+  // Their Telegram sessions are logged out first (stage 3 review, В8).
+  await cleanupOrphans(support, list, keys, telegram: telegram);
   final w = FirstRun(
     telegram: telegram,
     keys: keys,
