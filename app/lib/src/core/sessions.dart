@@ -249,12 +249,16 @@ final class ProfileSessions extends ChangeNotifier {
           final p = _open[profile]?.profile;
           if (p != null) unawaited(p.runTransfers().catchError((_) => 0));
         }
+      // CRYPTO-4.5-b: a rotation won on another device; the banner asks
+      // for its password.
       case PasswordNeeded(:final profile)
           when _open.containsKey(profile) || _opening.contains(profile):
         onKeysNotice?.call(profile, KeysNotice.passwordNeeded);
+      // CRYPTO-4.3-f: keys changed outside the app: the warning banner.
       case KeysNotAccepted(:final profile)
           when _open.containsKey(profile) || _opening.contains(profile):
         onKeysNotice?.call(profile, KeysNotice.keysNotAccepted);
+      // CRYPTO-10-a: the new key ring goes to the system key store.
       case KeysChanged(:final profile):
         // A password was entered (or a rotation decided): the core asks
         // again by itself if it is still not enough.
@@ -270,6 +274,7 @@ final class ProfileSessions extends ChangeNotifier {
       case KeysFlagsChanged(:final profile) when _open.containsKey(profile):
         _flagsChanged(_open[profile]!);
         notifyListeners();
+      // CRYPTO-4.4-a (М2): the copy given up on, in the keys banner.
       case KeysCopyStuck(:final profile, :final kind)
           when _open.containsKey(profile):
         onCopyStuck?.call(profile, kind);

@@ -911,7 +911,20 @@ final class Profile {
     if (accepted != null && crypto.constantTimeEquals(latest, accepted.hash)) {
       return;
     }
+    // Announced and not found: looked for again at most once an hour
+    // (energy; review of PR 68, fourth check, 3), sooner for another hash.
+    final missing = engine.sql.local(_missingHash);
+    final missingAt = engine.sql.local(_missingTried);
+    if (missing is Uint8List &&
+        crypto.constantTimeEquals(missing, latest) &&
+        missingAt is int &&
+        missingAt <= _nowSeconds &&
+        _nowSeconds - missingAt < unverifiedRetrySeconds) {
+      return;
+    }
     final found = await _findKeysFile(latest);
+    engine.sql.setLocal(_missingHash, found == null ? latest : null);
+    engine.sql.setLocal(_missingTried, found == null ? _nowSeconds : null);
     if (found == null) {
       // Announced but not (yet) visible: the integrity check reports it.
       if (!_keysMissingShown) {
@@ -1357,6 +1370,10 @@ final class Profile {
     return KeysUpdateResult.done;
   }
 
+  /// The announced `keys.bin` not found ([_checkKeys]): its hash and when.
+  static const _missingHash = 'keys_missing_hash';
+  static const _missingTried = 'keys_missing_tried_s';
+
   // ---- CRYPTO-4.4-a: a new keys.bin not confirmed yet (review of PR 68, 4)
 
   static const _unvBytes = 'keys_unv_bytes';
@@ -1573,8 +1590,11 @@ final class Profile {
           for (final f in {...failed, ...present})
             if (f != target) f,
         ];
-        _setUnverified(bytes, replaced is int ? replaced : 0, [target]);
-        _setIds(_unvCopies, [target]);
+        // Kept in the record until deleted: a pass cut on the way leaves
+        // them to the next one (review of PR 68, fourth check, 2).
+        final keep = replaced is int ? replaced : 0;
+        _setUnverified(bytes, keep, [...older, target]);
+        _setIds(_unvCopies, [...older, target]);
         sql.setLocal(_unvBad, bad + 1);
         if (bad + 1 == unverifiedMaxChecks) {
           host._emit(KeysCopyStuck(id, keysCopyStuckKind!));
@@ -1590,6 +1610,10 @@ final class Profile {
                 : older.length,
           );
           await scheduler.request(() => backend.deleteMessages(part));
+        }
+        if (still()) {
+          _setUnverified(bytes, keep, [target]);
+          _setIds(_unvCopies, [target]);
         }
         return;
       }

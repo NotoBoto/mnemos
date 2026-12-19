@@ -1323,17 +1323,18 @@ void main() {
 
       channel.onDownload = hook;
       final r = await a.changePassword(pw(newPw), keysService: fastKeys());
-      damaging = false;
-      expect(r, KeysUpdateResult.verifyFailed);
-      expect(a.keysCopyUnverified, isTrue, reason: 'kept for later');
-      // The MK for the next opening (a password change keeps it).
-      final s2 = await login(oldPw);
-      // The app is closed before any later pass could republish.
+      // The app is closed before any later pass could republish (set
+      // before any await: a background pass may run at once).
       channel.injectFailure(
         const NetworkError('down'),
         op: 'sendDocument',
         times: 1000,
       );
+      damaging = false;
+      expect(r, KeysUpdateResult.verifyFailed);
+      expect(a.keysCopyUnverified, isTrue, reason: 'kept for later');
+      // The MK for the next opening (a password change keeps it).
+      final s2 = await login(oldPw);
       await host.closeProfile('A');
       expect(keysCopies(), hasLength(first.length + 3), reason: 'unrepaired');
       nowMs += Profile.unverifiedRetrySeconds * 1000;
@@ -1570,6 +1571,38 @@ void main() {
         hexOf(b.engine.acceptedKeys!.hash),
         hexOf(b.engine.announcedKeysHash!),
       );
+      s2.keys.dispose();
+    });
+
+    test(
+      'CRYPTO-4.4-a (review of PR 68, fourth check, 2): a pass cut while '
+      'deleting the older damaged copies leaves them to the next one',
+      () async {
+        final (b, ch, old, s2) = await stablyDamaged();
+        nowMs += Profile.unverifiedRetrySeconds * 1000;
+        ch.injectFailure(const NetworkError('cut'), op: 'delete', times: 1000);
+        await b.flush().catchError((_) {});
+        ch.clearFailures();
+        expect(newCopies(ch, old), hasLength(2), reason: 'not deleted yet');
+        nowMs += Profile.unverifiedRetrySeconds * 1000;
+        await b.flush();
+        expect(newCopies(ch, old), hasLength(1), reason: 'picked up later');
+        expect(ch.pinned, contains(newCopies(ch, old).single));
+        s2.keys.dispose();
+      },
+    );
+
+    test('CRYPTO-4.4-a (review of PR 68, fourth check, 3): the announced '
+        'keys.bin not found is looked for at most once an hour', () async {
+      final (b, ch, old, s2) = await stablyDamaged();
+      var downloads = ch.calls['download'] ?? 0;
+      await b.flush();
+      expect(ch.calls['download'] ?? 0, downloads, reason: 'nothing due');
+      nowMs += Profile.unverifiedRetrySeconds * 1000;
+      downloads = ch.calls['download'] ?? 0;
+      await b.flush();
+      // The pinned copies looked at again, and the repair's own check.
+      expect(ch.calls['download'] ?? 0, greaterThan(downloads + 1));
       s2.keys.dispose();
     });
 
