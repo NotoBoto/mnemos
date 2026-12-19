@@ -40,6 +40,7 @@ import '../sync/maintenance.dart';
 import '../sync/names.dart';
 import '../sync/object_io.dart';
 import '../sync/ops.dart';
+import '../testing/crash_point.dart';
 import '../sync/reencrypt.dart';
 import '../sync/relocation.dart';
 import '../sync/snapshots.dart';
@@ -1280,14 +1281,18 @@ final class Profile {
     // fate is known, so a copy that does not verify is published again
     // later ([_repairKeysCopy]), across a restart too.
     _beginUnverified(bytes, oldMsg, kind);
+    crashPoint('keys.update.recorded');
     final sent = await _sendKeysCopy(bytes);
+    crashPoint('keys.update.sent');
     await scheduler.request(() => backend.setPinned(sent.id, pinned: true));
+    crashPoint('keys.update.pinned');
     _queue([
       KnownOp('keys.update', {
         'key_version': engine.keyVersion,
         'keys_hash': hash,
       }),
     ]);
+    crashPoint('keys.update.queued');
     try {
       await flush();
     } on ChannelException {
@@ -1315,6 +1320,7 @@ final class Profile {
     // published again with the same bytes (the hash announced stays the
     // same), up to [_republishTries] times; the new secret stays in force
     // either way and reaches the caller.
+    crashPoint('keys.update.announced');
     var copy = sent.id;
     final failed = <int>[];
     for (var attempt = 0; ; attempt++) {
@@ -1338,6 +1344,7 @@ final class Profile {
       } on ChannelException {
         return KeysUpdateResult.verifyFailed;
       }
+      crashPoint('keys.update.republished');
     }
     // A verified copy exists: the ones that did not open go.
     try {
@@ -1351,6 +1358,7 @@ final class Profile {
       // Unannounced by content they are not: the integrity check sees
       // copies that do not open.
     }
+    crashPoint('keys.update.failed_deleted');
     final published = KeysFile.parse(bytes);
     _accept(
       AcceptedKeys(
@@ -1360,8 +1368,10 @@ final class Profile {
       ),
     );
     engine.sql.setLocal(_keysSentKey, null);
+    crashPoint('keys.update.accepted');
     try {
       await _deleteOlderKeysCopies(oldMsg, hash);
+      crashPoint('keys.update.old_deleted');
       _setUnverified(null, 0, const []);
     } on ChannelException {
       // Verified: the old copies are deleted by the next pass
@@ -1508,7 +1518,18 @@ final class Profile {
     final latest = engine.announcedKeysHash;
     if (latest == null || !crypto.constantTimeEquals(latest, hash)) {
       if (engine.pendingOps().any((o) => _announces(o, hash))) return;
-      _setUnverified(null, 0, const []);
+      // A change killed before its `keys.update` was queued (crash bench,
+      // `keys.update.sent`/`pinned`): its copy is pinned and announced by
+      // nothing. Left until the next change (which may never come), it is
+      // the newest pinned copy: a new device logs in with it (CRYPTO-4.3-f)
+      // and is told the keys were changed outside the app. It goes now.
+      if (engine.writesBlocked || guard.writesHeld) return;
+      try {
+        await _dropUnannouncedOwnCopy();
+      } on ChannelException {
+        return; // the next pass
+      }
+      if (still()) _setUnverified(null, 0, const []);
       return;
     }
     if (engine.keysHeld ||
@@ -1575,9 +1596,13 @@ final class Profile {
       // М2: past the limit no new copy; the last failed one is checked.
       final last = present.isEmpty ? null : present.last;
       copy ??= stuck ? last : null;
-      copy ??= (await _sendKeysCopy(bytes, own: still)).id;
+      if (copy == null) {
+        copy = (await _sendKeysCopy(bytes, own: still)).id;
+        crashPoint('keys.repair.sent');
+      }
       final target = copy;
       await scheduler.request(() => backend.setPinned(target, pinned: true));
+      crashPoint('keys.repair.pinned');
       final down = await scheduler.request(
         () => backend.downloadDocument(target),
       );
@@ -1599,6 +1624,7 @@ final class Profile {
         if (bad + 1 == unverifiedMaxChecks) {
           host._emit(KeysCopyStuck(id, keysCopyStuckKind!));
         }
+        crashPoint('keys.repair.bad_recorded');
         for (final m in older) {
           await scheduler.request(() => backend.setPinned(m, pinned: false));
         }
@@ -1611,6 +1637,7 @@ final class Profile {
           );
           await scheduler.request(() => backend.deleteMessages(part));
         }
+        crashPoint('keys.repair.bad_deleted');
         if (still()) {
           _setUnverified(bytes, keep, [target]);
           _setIds(_unvCopies, [target]);
@@ -1631,6 +1658,7 @@ final class Profile {
           crypto.constantTimeEquals(sent, hash)) {
         sql.setLocal(_keysSentKey, null);
       }
+      crashPoint('keys.repair.accepted');
       final own = [
         for (final f in {...failed, ...present})
           if (f != target) f,
@@ -1641,7 +1669,9 @@ final class Profile {
       if (own.isNotEmpty) {
         await scheduler.request(() => backend.deleteMessages(own));
       }
+      crashPoint('keys.repair.own_deleted');
       if (replaced is int) await _deleteOlderKeysCopies(replaced, hash);
+      crashPoint('keys.repair.old_deleted');
       if (still()) _setUnverified(null, 0, const []);
     } on ChannelException {
       // Cut on the way: the record stays, the next due pass goes on.
@@ -1753,13 +1783,22 @@ final class Profile {
       final sent = await scheduler.request(
         () => backend.sendDocumentMessage(keysFileName, bytes),
       );
-      engine.sql.setLocal('rot_mk', mk.extractBytes());
-      engine.sql.setLocal('rot_version', v + 1);
-      engine.sql.setLocal('rot_hash', hash);
-      engine.sql.setLocal('rot_msg', sent.id);
-      _queue([
-        KnownOp('keys.rotate', {'new_version': v + 1, 'keys_hash': hash}),
-      ]);
+      crashPoint('keys.rotate.sent');
+      if (engine.readOnly) throw StateError('profile is read-only');
+      // One transaction: a record torn between these writes (rot_version
+      // without rot_msg) would block every later key change, and the MK
+      // must be kept whenever `keys.rotate` may go out.
+      engine.transaction(() {
+        engine.sql.setLocal('rot_mk', mk.extractBytes());
+        engine.sql.setLocal('rot_version', v + 1);
+        engine.sql.setLocal('rot_hash', hash);
+        engine.sql.setLocal('rot_msg', sent.id);
+        engine.enqueue([
+          KnownOp('keys.rotate', {'new_version': v + 1, 'keys_hash': hash}),
+        ], nowMs: host.nowMs());
+      });
+      _scheduleFlush();
+      crashPoint('keys.rotate.recorded');
     } on Object {
       change.recoveryKey.dispose();
       rethrow;
@@ -1768,6 +1807,7 @@ final class Profile {
     }
     try {
       await flush();
+      crashPoint('keys.rotate.flushed');
       await _resolveRotation();
     } on Exception {
       // Decided by a later sync; the recovery key is shown now (review: it
@@ -1795,6 +1835,7 @@ final class Profile {
           () => backend.downloadDocument(msg),
         );
         verified = ks.verifyPublished(down, bytes, password);
+        crashPoint('keys.rotate.read_back');
         if (verified) await _deleteOlderKeysCopies(oldMsg, hash);
       }
     } on ChannelException {
@@ -1849,14 +1890,17 @@ final class Profile {
       _accept(AcceptedKeys(hash: hash, keyVersion: v));
       _passwordAsked = false;
       if (changed) host._emit(KeysChanged(id));
+      crashPoint('keys.rotate.switched');
       // SYNC-13-c: the pin is a write; the rotation stays remembered until
       // it is done (pinning again is harmless).
       if (!guard.mayWrite) return true;
       await scheduler.request(() => backend.setPinned(msg, pinned: true));
+      crashPoint('keys.rotate.pinned');
       forget();
     } else {
       if (!guard.mayWrite) return false;
       await scheduler.request(() => backend.deleteMessages([msg]));
+      crashPoint('keys.rotate_lost.deleted');
       forget();
       _askPassword();
     }
