@@ -596,6 +596,68 @@ void main() {
     },
   );
 
+  test('SYNC-13-a (stage 3 review, В4): a channel of the user fits a new '
+      'storage only when private and holding Telegram service messages '
+      'alone; its settings are read now (SYNC-13-b)', () async {
+    Map<String, dynamic> msg(String type, int chat) => {
+      '@type': 'message',
+      'id': nextId += 1 << 20,
+      'chat_id': chat,
+      'date': 1,
+      'is_pinned': false,
+      'content': {'@type': type},
+    };
+    tg.chats[-2201] = FakeChat(
+      title: 'empty, service only',
+      supergroupId: 2201,
+      unpinned: [
+        msg('messageSupergroupChatCreate', -2201),
+        msg('messageChatChangeTitle', -2201),
+      ],
+    );
+    tg.chats[-2202] = FakeChat(
+      title: 'a photo of the user',
+      supergroupId: 2202,
+      unpinned: [
+        msg('messageSupergroupChatCreate', -2202),
+        msg('messagePhoto', -2202),
+      ],
+    );
+    tg.chats[-2203] = FakeChat(
+      title: 'a post of the user',
+      supergroupId: 2203,
+      unpinned: [text('my notes', -2203, pinned: false)],
+    );
+    tg.chats[-2204] = FakeChat(
+      title: 'public, empty',
+      supergroupId: 2204,
+      publicName: 'somename',
+    );
+    tg.chats[-2205] = FakeChat(
+      title: 'empty, auto-delete on',
+      supergroupId: 2205,
+      autoDelete: 86400,
+    );
+    final f = StorageFinder(client);
+    final empty = (await f.checkForNewStorage(-2201))!;
+    expect((empty.isEmpty, empty.isPublic, empty.fits), (true, false, true));
+    final photo = (await f.checkForNewStorage(-2202))!;
+    expect((photo.isEmpty, photo.fits), (false, false));
+    final post = (await f.checkForNewStorage(-2203))!;
+    expect((post.isEmpty, post.fits), (false, false));
+    final public = (await f.checkForNewStorage(-2204))!;
+    expect((public.isPublic, public.fits), (true, false));
+    final unfit = (await f.checkForNewStorage(-2205))!;
+    expect(
+      (unfit.isEmpty, unfit.check.holdsWrites, unfit.fits),
+      (true, true, false),
+    );
+    expect(await f.checkForNewStorage(-9999), isNull);
+    // The excerpt holds only what Mnemos reads; these contents are built
+    // bare here, only their type matters.
+    tg.schemaErrors.removeWhere((e) => e.contains('unknown constructor'));
+  });
+
   test('stage 3 review, Б2, INVARIANTS #38: «Удалить» refuses a channel '
       'with the notice and a photo, video, voice note or poll of the user '
       '(no text, file name or caption), while Telegram service messages '
@@ -608,7 +670,7 @@ void main() {
       'is_pinned': false,
       'content': {'@type': type},
     };
-    final unfinished = (int id) => FoundChannel(
+    FoundChannel unfinished(int id) => FoundChannel(
       chatId: id,
       title: '',
       kind: StorageChannelKind.unfinished,

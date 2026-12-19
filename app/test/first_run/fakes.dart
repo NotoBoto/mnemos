@@ -130,6 +130,22 @@ class FakeSession implements TelegramSession {
   @override
   Future<void> deleteUnfinished(FoundChannel c) async => deleted.add(c.chatId);
 
+  /// What [checkForNewStorage] says of a channel (SYNC-13-a); absent: an
+  /// empty private one with the settings of [found].
+  final newStorageChecks = <int, NewStorageCheck?>{};
+
+  /// Channels asked by [checkForNewStorage], in order.
+  final newStorageAsked = <int>[];
+
+  @override
+  Future<NewStorageCheck?> checkForNewStorage(int chatId) async {
+    newStorageAsked.add(chatId);
+    if (newStorageChecks.containsKey(chatId)) return newStorageChecks[chatId];
+    final c = found.where((c) => c.chatId == chatId).firstOrNull;
+    if (c == null) return null;
+    return NewStorageCheck(check: c.check, isPublic: false, isEmpty: true);
+  }
+
   /// Channels deleted by «Начать заново» or a silent recreation.
   final deletedStorages = <int>[];
 

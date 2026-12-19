@@ -865,6 +865,40 @@ final class FirstRun extends ChangeNotifier {
   /// A new storage in a channel the user made (the «cannot create»
   /// branch).
   Future<void> useChannel(FoundChannel c) async {
+    final session = _session;
+    if (session == null || busy) return;
+    // Asked again right before the channel is used: it may have got a
+    // post, a public name or other rights since the list was shown
+    // (SYNC-13-a, SYNC-13-b; stage 3 review, В4 and a minor of «Мастер и
+    // профили»).
+    NewStorageCheck? now;
+    if (c.kind == StorageChannelKind.other) {
+      busy = true;
+      notifyListeners();
+      try {
+        now = await session.checkForNewStorage(c.chatId);
+      } on Object catch (e) {
+        debugPrint('channel check: ${e.runtimeType}');
+        busy = false;
+        problem = FirstRunProblem.network;
+        notifyListeners();
+        return;
+      }
+      busy = false;
+      if (_session != session) return;
+      if (now == null || now.isPublic || !now.isEmpty) {
+        problem = now == null || now.isPublic
+            ? FirstRunProblem.cannotCreateChannel
+            : FirstRunProblem.channelNotEmpty;
+        _channels = [
+          for (final o in _channels)
+            if (o.chatId != c.chatId) o,
+        ];
+        notifyListeners();
+        return;
+      }
+      c = _withCheck(c, now.check);
+    }
     if (c.check.holdsWrites) {
       problem = FirstRunProblem.channelUnfit;
       notifyListeners();
@@ -874,6 +908,34 @@ final class FirstRun extends ChangeNotifier {
     createdHere = true;
     await _create();
   }
+
+  /// The «cannot create» branch offers only channels of the user that may
+  /// hold a new storage (SYNC-13-a, owner's decision of 17.12.2026 on
+  /// finding В4 of the stage 3 review): a public one or one holding
+  /// anything but Telegram service messages is not listed, as the list
+  /// says («Пустые каналы…»). Settings are those of now (SYNC-13-b).
+  Future<void> _offerOnlyFit(TelegramSession session) async {
+    final kept = <FoundChannel>[];
+    for (final c in _channels) {
+      if (c.kind != StorageChannelKind.other) {
+        kept.add(c);
+        continue;
+      }
+      final now = await session.checkForNewStorage(c.chatId);
+      if (now == null || now.isPublic || !now.isEmpty) continue;
+      kept.add(_withCheck(c, now.check));
+    }
+    _channels = kept;
+  }
+
+  static FoundChannel _withCheck(FoundChannel c, ChannelCheck check) =>
+      FoundChannel(
+        chatId: c.chatId,
+        title: c.title,
+        kind: c.kind,
+        isOwner: check.isOwner,
+        check: check,
+      );
 
   /// A storage on the list: the password, or the second-device screen for
   /// one without a password.
@@ -1310,6 +1372,7 @@ final class FirstRun extends ChangeNotifier {
           restricted = true;
           channels = await session.findChannels();
           await _classify(session);
+          await _offerOnlyFit(session);
           _listShown = true;
           stage = FirstRunStage.storages;
           problem = FirstRunProblem.cannotCreateChannel;

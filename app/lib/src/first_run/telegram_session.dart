@@ -63,6 +63,11 @@ abstract interface class TelegramSession {
   Future<List<FoundChannel>> findChannels();
   Future<void> deleteUnfinished(FoundChannel channel);
 
+  /// Whether a channel the user made may hold a new storage now
+  /// (SYNC-13-a: empty and private; SYNC-13-b now). Null: no longer a
+  /// channel of the account.
+  Future<NewStorageCheck?> checkForNewStorage(int chatId);
+
   /// «Начать заново» (requirements 4.1): deletes a storage channel this
   /// account owns; [StateError] when it may not ([StorageFinder]). A
   /// channel with messages of the user, or any with [keepChannel], is
@@ -193,6 +198,9 @@ final class _TdlibSession implements TelegramSession {
   @override
   Future<void> deleteUnfinished(FoundChannel c) =>
       StorageFinder(client).deleteUnfinished(c);
+  @override
+  Future<NewStorageCheck?> checkForNewStorage(int chatId) =>
+      StorageFinder(client).checkForNewStorage(chatId);
   @override
   Future<StorageDeletion> deleteStorage(
     FoundChannel c, {

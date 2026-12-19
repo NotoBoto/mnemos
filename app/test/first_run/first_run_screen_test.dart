@@ -31,7 +31,8 @@ import 'package:mnemos_tdlib/mnemos_tdlib.dart'
         LoginPassword,
         LoginPhone,
         LoginProblem,
-        LoginProblemKind;
+        LoginProblemKind,
+        NewStorageCheck;
 import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:sodium/sodium_sumo.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -1454,6 +1455,62 @@ void main() {
       );
       await appOpened(tester, opener);
       expect((await profiles.read()).profiles.single.chatId, -600);
+      await closeHost(tester, opener);
+    });
+
+    testWidgets('SYNC-13-a (stage 3 review, В4): a public channel or one '
+        'with posts of the user is not offered; one that got a post after '
+        'the list is refused when used, and nothing is created in it', (
+      tester,
+    ) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      tg
+        ..restricted = true
+        ..found = [
+          channelOf(-610, 'empty', kind: StorageChannelKind.other),
+          channelOf(-611, 'public', kind: StorageChannelKind.other),
+          channelOf(-612, 'with photos', kind: StorageChannelKind.other),
+          channelOf(-613, 'gone', kind: StorageChannelKind.other),
+        ]
+        ..newStorageChecks.addAll({
+          -611: const NewStorageCheck(
+            check: ChannelCheck(),
+            isPublic: true,
+            isEmpty: true,
+          ),
+          -612: const NewStorageCheck(
+            check: ChannelCheck(),
+            isPublic: false,
+            isEmpty: false,
+          ),
+          -613: null,
+        });
+      await logIn(tester);
+      await waitFor(tester, find.text(l.frRestrictedText));
+      expect(find.byKey(const ValueKey('fr-ch--610')), findsOneWidget);
+      for (final id in [-611, -612, -613]) {
+        expect(find.byKey(ValueKey('fr-ch-$id')), findsNothing);
+      }
+      // A post arrives in the listed channel before «use».
+      tg
+        ..newStorageChecks[-610] = const NewStorageCheck(
+          check: ChannelCheck(),
+          isPublic: false,
+          isEmpty: false,
+        )
+        ..newStorageAsked.clear();
+      await tapGo(
+        tester,
+        find.descendant(
+          of: find.byKey(const ValueKey('fr-ch--610')),
+          matching: find.byType(FilledButton),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tg.newStorageAsked, [-610]);
+      expect(problem(tester), l.frChannelNotEmpty);
+      expect(find.byKey(const ValueKey('fr-ch--610')), findsNothing);
+      expect((await profiles.read()).profiles, isEmpty);
       await closeHost(tester, opener);
     });
   });
