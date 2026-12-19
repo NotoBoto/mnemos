@@ -860,7 +860,9 @@ void main() {
       await password(tester, 'a brand new long password');
       await tap(tester, 'protect-go');
       expect(find.byKey(const ValueKey('sec-verify-failed')), findsOneWidget);
-      expect(find.text(l.secVerifyFailed), findsOneWidget);
+      // No password before: no «old password» named (second check, М4).
+      expect(find.text(l.secVerifyFailedFirst), findsOneWidget);
+      expect(find.text(l.secVerifyFailed), findsNothing);
       expect(find.text('a brand new long password'), findsNothing);
       keys.result = KeysUpdateResult.done;
       await password(tester, 'a brand new long password');

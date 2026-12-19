@@ -4151,6 +4151,12 @@ abstract class MnemosL10n {
   /// **'Новый ключ уже действует, запишите его. Копию файла ключей в канале проверить не удалось: приложение само опубликует её снова, а старые копии удалит после проверки. До этого старый ключ тоже открывает хранилище.'**
   String get secVerifyFailedKey;
 
+  /// No description provided for @secVerifyFailedFirst.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль уже действует, но копию файла ключей в канале проверить не удалось. Приложение само опубликует её снова, а старые копии удалит после проверки.'**
+  String get secVerifyFailedFirst;
+
   /// No description provided for @secFailed.
   ///
   /// In ru, this message translates to:

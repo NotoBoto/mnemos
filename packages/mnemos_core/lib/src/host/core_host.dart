@@ -606,6 +606,20 @@ final class Profile {
   /// snapshot S of «Сжать историю» is checked against the state at its
   /// own position (SYNC-7.4-a), so its own parts must not be applied while
   /// it is made.
+  /// A password, recovery-key or master-key change runs: from its first
+  /// step (before the sync and Argon2id) to its end. [_repairKeysCopy]
+  /// does not start meanwhile (review of PR 68, second check, Г).
+  int _keysChanging = 0;
+
+  Future<T> _keysChange<T>(Future<T> Function() body) => _withoutLive(() async {
+    _keysChanging++;
+    try {
+      return await body();
+    } finally {
+      _keysChanging--;
+    }
+  });
+
   Future<T> _withoutLive<T>(Future<T> Function() body) async {
     _holdLive++;
     try {
@@ -1152,7 +1166,7 @@ final class Profile {
   Future<KeysUpdateResult> changePassword(
     Uint8List newPassword, {
     KeysService? keysService,
-  }) => _withoutLive(() async {
+  }) => _keysChange(() async {
     final (oldMsg, _, file) = await _readyForKeys();
     final ks = keysService ?? KeysService(host.crypto);
     final bytes = ks.changePassword(file, engine.keys, newPassword).encode();
@@ -1170,7 +1184,7 @@ final class Profile {
   Future<(KeysUpdateResult, RecoveryKey)> newRecoveryKey({
     KeysService? keysService,
     void Function()? beforeSend,
-  }) => _withoutLive(() async {
+  }) => _keysChange(() async {
     final (oldMsg, _, file) = await _readyForKeys();
     final ks = keysService ?? KeysService(host.crypto);
     final change = ks.newRecoveryKey(file, engine.keys);
@@ -1201,17 +1215,7 @@ final class Profile {
     bool Function(Uint8List downloaded) verify, {
     void Function()? beforeSend,
   }) async {
-    _publishing = true;
-    try {
-      return await _publishUpdateOnce(
-        oldMsg,
-        bytes,
-        verify,
-        beforeSend: beforeSend,
-      );
-    } finally {
-      _publishing = false;
-    }
+    return _publishUpdateOnce(oldMsg, bytes, verify, beforeSend: beforeSend);
   }
 
   Future<KeysUpdateResult> _publishUpdateOnce(
@@ -1330,8 +1334,6 @@ final class Profile {
 
   static const _unvBytes = 'keys_unv_bytes';
 
-  /// [_publishUpdate] runs: its own record is not judged meanwhile.
-  bool _publishing = false;
   static const _unvReplaced = 'keys_unv_replaced';
   static const _unvFailed = 'keys_unv_failed';
   static const _unvTried = 'keys_unv_tried_s';
@@ -1366,9 +1368,18 @@ final class Profile {
   Future<void> _repairKeysCopy() async {
     final sql = engine.sql;
     final bytes = sql.local(_unvBytes);
-    if (bytes is! Uint8List || _publishing) return;
+    if (bytes is! Uint8List || _keysChanging > 0) return;
     final crypto = host.crypto;
     final hash = keysFileHash(crypto, bytes);
+    // A change started meanwhile owns the record now: this pass leaves
+    // it as that change wrote it (review of PR 68, second check, Г).
+    bool still() {
+      final now = sql.local(_unvBytes);
+      return _keysChanging == 0 &&
+          now is Uint8List &&
+          crypto.constantTimeEquals(now, bytes);
+    }
+
     final latest = engine.announcedKeysHash;
     if (latest == null || !crypto.constantTimeEquals(latest, hash)) {
       if (engine.pendingOps().any((o) => _announces(o, hash))) return;
@@ -1383,7 +1394,12 @@ final class Profile {
       return;
     }
     final tried = sql.local(_unvTried);
-    if (tried is int && _nowSeconds - tried < unverifiedRetrySeconds) return;
+    // A mark in the future (the clock set back) counts as expired.
+    if (tried is int &&
+        tried <= _nowSeconds &&
+        _nowSeconds - tried < unverifiedRetrySeconds) {
+      return;
+    }
     sql.setLocal(_unvTried, _nowSeconds);
     final replaced = sql.local(_unvReplaced);
     final failed = [
@@ -1406,6 +1422,7 @@ final class Profile {
       );
       if (!crypto.constantTimeEquals(down, bytes)) {
         // Damaged again: tried at the next due pass.
+        if (!still()) return;
         _setUnverified(bytes, replaced is int ? replaced : 0, [
           ...failed,
           copy,
@@ -1420,7 +1437,12 @@ final class Profile {
           flags: file.flags,
         ),
       );
-      sql.setLocal(_keysSentKey, null);
+      final sent = sql.local(_keysSentKey);
+      if (still() &&
+          sent is Uint8List &&
+          crypto.constantTimeEquals(sent, hash)) {
+        sql.setLocal(_keysSentKey, null);
+      }
       final own = [
         for (final f in failed)
           if (f != copy) f,
@@ -1432,7 +1454,7 @@ final class Profile {
         await scheduler.request(() => backend.deleteMessages(own));
       }
       if (replaced is int) await _deleteOlderKeysCopies(replaced, hash);
-      _setUnverified(null, 0, const []);
+      if (still()) _setUnverified(null, 0, const []);
     } on ChannelException {
       // Cut on the way: the record stays, the next due pass goes on.
     }
@@ -1530,7 +1552,7 @@ final class Profile {
   Future<RotationResult> rotate(
     Uint8List password, {
     KeysService? keysService,
-  }) => _withoutLive(() async {
+  }) => _keysChange(() async {
     final (oldMsg, _, file) = await _readyForKeys();
     final crypto = host.crypto;
     final ks = keysService ?? KeysService(crypto);

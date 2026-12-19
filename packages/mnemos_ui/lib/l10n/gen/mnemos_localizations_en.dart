@@ -2274,6 +2274,10 @@ class MnemosL10nEn extends MnemosL10n {
       'The new key is already in force: write it down. The copy of the key file in the channel could not be checked: the app will publish it again by itself and delete the old copies once it is checked. Until then the old key opens the storage too.';
 
   @override
+  String get secVerifyFailedFirst =>
+      'The password is already in force, but the copy of the key file in the channel could not be checked. The app will publish it again by itself and delete the old copies once it is checked.';
+
+  @override
   String get secFailed =>
       'It did not work. Check the connection and try again.';
 

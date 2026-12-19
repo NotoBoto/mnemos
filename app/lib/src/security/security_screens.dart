@@ -29,11 +29,13 @@ import 'key_changes.dart';
 import 'recovery_key_state.dart';
 
 /// The banner of an outcome that is not «done». [ofKeys]: the screen is
-/// not about the password, so «superseded» does not name it.
+/// not about the password, so «superseded» does not name it. [first]: the
+/// storage had no password before («Защитить»), so no old one is named.
 Widget? outcomeBanner(
   MnemosL10n l,
   KeyChangeOutcome? o, {
   bool ofKeys = false,
+  bool first = false,
 }) => switch (o) {
   null || KeyChangeOutcome.done => null,
   KeyChangeOutcome.restricted => SeverityBanner(
@@ -56,7 +58,11 @@ Widget? outcomeBanner(
   KeyChangeOutcome.verifyFailed => SeverityBanner(
     key: const ValueKey('sec-verify-failed'),
     severity: Severity.risk,
-    text: ofKeys ? l.secVerifyFailedKey : l.secVerifyFailed,
+    text: ofKeys
+        ? l.secVerifyFailedKey
+        : first
+        ? l.secVerifyFailedFirst
+        : l.secVerifyFailed,
   ),
   KeyChangeOutcome.failed => SeverityBanner(
     key: const ValueKey('sec-failed'),
@@ -1383,7 +1389,7 @@ class _ProtectScreenState extends ConsumerState<ProtectScreen> {
           // Set meanwhile (another device): nothing to protect here.
           return [Text(l.protectDone)];
         }
-        final banner = outcomeBanner(l, _outcome);
+        final banner = outcomeBanner(l, _outcome, first: true);
         final needsLock = (lock?.enabled ?? false) && !_lockPassed;
         return [
           Text(l.protectText),

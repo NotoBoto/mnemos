@@ -1416,6 +1416,68 @@ void main() {
       s2.keys.dispose();
     });
 
+    test('CRYPTO-4.4-a (review of PR 68, second check, Г): a change that '
+        'starts while a repair runs keeps its own record', () async {
+      final (s2, db, _, hook) = await unverifiedChange();
+      final ch = channel.reopen();
+      ch.injectFailure(const NetworkError('cut'), op: 'sendDocument');
+      final b = await open('A', s2, reuse: db, on: ch, noLogin: true);
+      expect(b.keysCopyUnverified, isTrue);
+      nowMs += Profile.unverifiedRetrySeconds * 1000;
+      // The new change writes its record while the repair reads back.
+      final mine = Uint8List.fromList(List.filled(64, 7));
+      final mineHash = keysFileHash(crypto, mine);
+      var armed = true;
+      final top = ch.messages.map((m) => m.id).reduce((x, y) => x > y ? x : y);
+      ch.onDownload = (id, bytes) {
+        // The copy the repair republished, read back.
+        if (armed && id > top) {
+          armed = false;
+          b.engine.sql.setLocal('keys_unv_bytes', mine);
+          b.engine.sql.setLocal('keys_sent_hash', mineHash);
+          // Its keys.update queued and not sent yet (offline for text).
+          ch.injectFailure(
+            const NetworkError('down'),
+            op: 'sendText',
+            times: 1000,
+          );
+          b.engine.enqueue([
+            KnownOp('keys.update', {
+              'key_version': b.engine.keyVersion,
+              'keys_hash': mineHash,
+            }),
+          ], nowMs: nowMs);
+        }
+        return hook(id, bytes);
+      };
+      await b.flush().catchError((_) {});
+      expect(armed, isFalse, reason: 'the repair ran');
+      expect(b.engine.sql.local('keys_unv_bytes'), mine);
+      // The repair finished the old file and left the new change's mark:
+      // its unannounced copy is still found and deleted later (a fake
+      // record with no keys.update is then forgotten by a later pass, as
+      // any never-announced change).
+      expect(b.engine.sql.local('keys_sent_hash'), mineHash);
+      expect(
+        hexOf(b.engine.acceptedKeys!.hash),
+        hexOf(b.engine.announcedKeysHash!),
+      );
+      s2.keys.dispose();
+    });
+
+    test('CRYPTO-4.4-a (review of PR 68, second check, М3): a clock set '
+        'back does not hold the repair', () async {
+      final (s2, db, _, hook) = await unverifiedChange();
+      final ch = channel.reopen()..onDownload = hook;
+      ch.injectFailure(const NetworkError('cut'), op: 'sendDocument');
+      final b = await open('A', s2, reuse: db, on: ch, noLogin: true);
+      expect(b.keysCopyUnverified, isTrue, reason: 'the first try cut');
+      nowMs -= 2 * Profile.unverifiedRetrySeconds * 1000;
+      await b.flush();
+      expect(b.keysCopyUnverified, isFalse);
+      s2.keys.dispose();
+    });
+
     test('CRYPTO-4.4-a (review of PR 68, В): a later republished copy of '
         'the replaced file goes with it', () async {
       final s = await create();
