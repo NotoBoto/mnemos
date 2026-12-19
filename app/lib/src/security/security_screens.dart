@@ -42,9 +42,20 @@ Widget? outcomeBanner(
   bool ofKeys = false,
   bool first = false,
   bool copyStuck = false,
+  bool password = false,
   ChannelNotice? channel,
 }) => switch (o) {
   null || KeyChangeOutcome.done => null,
+  // The password change in a public channel says why, in its own words
+  // (decision of 19.12.2026); the other cases keep the banner's words
+  // until their texts are agreed.
+  KeyChangeOutcome.channelUnfit
+      when password && channel == ChannelNotice.public =>
+    SeverityBanner(
+      key: const ValueKey('sec-channel-public-password'),
+      severity: Severity.error,
+      text: l.secPasswordChannelPublic,
+    ),
   // SYNC-13-b (review A of PR 106, 2): the channel banner's own words.
   // Fixed meanwhile, or unfit without an agreed text (a group): «failed»
   // below — trying again is right then.
@@ -129,7 +140,15 @@ class _PageState extends ConsumerState<_Page> {
       if (widget.replace?.call(keys) case final other?) return other;
     }
     return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
+      // Long titles shrink to one line, not cut (the user's check of
+      // 19.12.2026: «Сменить пароль хранили…» at a large font).
+      appBar: AppBar(
+        title: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: AlignmentDirectional.centerStart,
+          child: Text(widget.title),
+        ),
+      ),
       body: BannerSlot(
         except: widget.except,
         child: keys == null
@@ -263,20 +282,23 @@ class _CurrentSecretGateState extends ConsumerState<CurrentSecretGate> {
         const SizedBox(height: 16),
         // The recovery key typed in is always out of captures (8.5).
         if (_usesKey) SecretScreen(child: field) else field,
-        Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: TextButton(
-            key: const ValueKey('sec-current-mode'),
-            onPressed: _busy
-                ? null
-                : () => setState(() {
-                    _usesKey = !_usesKey;
-                    _field.clear();
-                    _error = null;
-                  }),
-            child: Text(_usesKey ? l.secGateUsePassword : l.secGateUseKey),
+        // No key saved yet: nothing to type in, the link would lead
+        // nowhere (requirements 8.5; the user's check of 19.12.2026).
+        if (_usesKey || !recoveryKeyUnsaved(ref))
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              key: const ValueKey('sec-current-mode'),
+              onPressed: _busy
+                  ? null
+                  : () => setState(() {
+                      _usesKey = !_usesKey;
+                      _field.clear();
+                      _error = null;
+                    }),
+              child: Text(_usesKey ? l.secGateUsePassword : l.secGateUseKey),
+            ),
           ),
-        ),
         const SizedBox(height: 8),
         Align(
           alignment: AlignmentDirectional.centerEnd,
@@ -293,7 +315,7 @@ class _CurrentSecretGateState extends ConsumerState<CurrentSecretGate> {
 
 /// A new password twice, hidden: at least [minPasswordLength] code points
 /// after NFKC («Ещё N символов»), the strength, a weak one refused («Слишком
-/// простой — добавьте ещё слово»), «Пароли не совпадают» (requirements 4;
+/// простой — сделайте пароль длиннее»), «Пароли не совпадают» (requirements 4;
 /// review of stage 3, Б6). No suggested phrase (owner's decision
 /// 17.12.2026, CRYPTO-4.1-e).
 class PasswordPair extends ConsumerStatefulWidget {
@@ -479,6 +501,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
           l,
           _outcome,
           copyStuck: keys.keysCopyStuck,
+          password: true,
           channel: channelNoticeOf(keys.channelProblems),
         );
         return [

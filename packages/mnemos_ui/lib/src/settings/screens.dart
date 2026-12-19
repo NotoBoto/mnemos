@@ -74,9 +74,15 @@ class SettingsHomeScreen extends StatefulWidget {
     required this.onEditor,
     this.showSoon,
     this.actions,
+    this.marked = const {},
   });
 
   final SettingsStore store;
+
+  /// Categories with a dot: something there waits for the user (the
+  /// recovery key put off with «Позже», requirements 4.1); the value is
+  /// what a screen reader says of the dot.
+  final Map<SettingCategory, String> marked;
   final void Function(BuildContext context, SettingCategory c) onOpenCategory;
 
   /// App bar actions (the app adds «О программе»).
@@ -122,6 +128,8 @@ class SettingsHomeScreenState extends State<SettingsHomeScreen> {
             );
             final searching = _query.text.trim().isNotEmpty;
             return ListView(
+              // A toast does not hide the last item (8.1).
+              padding: const EdgeInsets.only(bottom: toastClearance),
               children: [
                 if (store.saveFailed)
                   ListTile(
@@ -167,9 +175,12 @@ class SettingsHomeScreenState extends State<SettingsHomeScreen> {
                   for (final c in categories)
                     ListTile(
                       key: ValueKey('category-${c.id}'),
-                      leading: Icon(
-                        c.icon,
-                        color: c.iconColor(Theme.of(context).brightness),
+                      leading: MarkDot(
+                        label: widget.marked[c],
+                        child: Icon(
+                          c.icon,
+                          color: c.iconColor(Theme.of(context).brightness),
+                        ),
                       ),
                       title: Text(categoryTitle(l, c)),
                       trailing: const Icon(Icons.chevron_right),
@@ -216,6 +227,8 @@ class SettingsCategoryScreen extends StatelessWidget {
         child: ListenableBuilder(
           listenable: store,
           builder: (context, _) => ListView(
+            // A toast does not hide the last item (8.1).
+            padding: const EdgeInsets.only(bottom: toastClearance),
             children: [
               ...header,
               for (final d in defs)

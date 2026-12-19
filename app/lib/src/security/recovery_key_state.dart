@@ -304,6 +304,11 @@ bool recoveryKeyUnsaved(WidgetRef ref) {
       );
 }
 
+/// What a screen reader says of the dot of [recoveryKeyDot], or null when
+/// there is none: the words of the banner it stands for.
+String? recoveryKeyDotLabel(BuildContext context, WidgetRef ref) =>
+    recoveryKeyDot(ref) ? MnemosL10n.of(context).rkUnseenBanner : null;
+
 /// The dot at «Ещё», «Настройки» and «Безопасность»: the yellow banner was
 /// put off with «Позже» and the key is still not saved (decision of
 /// 19.12.2026, requirements 4.1).

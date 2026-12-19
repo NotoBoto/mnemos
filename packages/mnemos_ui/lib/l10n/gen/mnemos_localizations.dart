@@ -4427,6 +4427,12 @@ abstract class MnemosL10n {
   /// **'Канал был публичным: файл ключей мог скопировать кто угодно. Если пароль хранилища мог быть угадан, смените главный ключ: Безопасность → «Сменить главный ключ».'**
   String get channelWasPublicBanner;
 
+  /// No description provided for @secPasswordChannelPublic.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль не сменить, пока канал публичный: новый файл ключей увидели бы все. Сделайте канал частным в его настройках в Telegram.'**
+  String get secPasswordChannelPublic;
+
   /// No description provided for @keysBannerCopyStuck.
   ///
   /// In ru, this message translates to:
@@ -5216,7 +5222,7 @@ abstract class MnemosL10n {
   /// No description provided for @pwTooSimple.
   ///
   /// In ru, this message translates to:
-  /// **'Слишком простой — добавьте ещё слово'**
+  /// **'Слишком простой — сделайте пароль длиннее'**
   String get pwTooSimple;
 
   /// No description provided for @photosQuestionTitle.

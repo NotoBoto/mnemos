@@ -38,6 +38,8 @@ class AppShell extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l = MnemosL10n.of(context);
     final wide = MediaQuery.sizeOf(context).width >= compactWidth;
+    // The recovery key put off with «Позже» (requirements 4.1).
+    final dot = recoveryKeyDotLabel(context, ref);
     if (!wide) {
       return Scaffold(
         body: AccountBannerArea(child: shell),
@@ -47,8 +49,14 @@ class AppShell extends ConsumerWidget {
           destinations: [
             for (final s in Section.values)
               NavigationDestination(
-                icon: Icon(s.icon),
-                selectedIcon: Icon(s.selectedIcon),
+                icon: MarkDot(
+                  label: s == Section.more ? dot : null,
+                  child: Icon(s.icon),
+                ),
+                selectedIcon: MarkDot(
+                  label: s == Section.more ? dot : null,
+                  child: Icon(s.selectedIcon),
+                ),
                 label: s.label(l),
               ),
           ],
@@ -60,6 +68,7 @@ class AppShell extends ConsumerWidget {
       body: Row(
         children: [
           SidePanel(
+            settingsDot: dot,
             currentIndex: shell.currentIndex,
             onSection: _go,
             desktop: desktop,
@@ -293,7 +302,11 @@ class SidePanel extends StatelessWidget {
     required this.currentIndex,
     required this.onSection,
     required this.desktop,
+    this.settingsDot,
   });
+
+  /// What a screen reader says of the dot at «Настройки», or null.
+  final String? settingsDot;
 
   final int currentIndex;
   final void Function(int) onSection;
@@ -319,6 +332,7 @@ class SidePanel extends StatelessWidget {
       required bool selected,
       required VoidCallback onTap,
       Key? key,
+      String? dot,
     }) => Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
       child: ListTile(
@@ -328,15 +342,18 @@ class SidePanel extends StatelessWidget {
         selectedTileColor: theme.colorScheme.secondaryContainer,
         selectedColor: theme.colorScheme.onSecondaryContainer,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        leading: Icon(icon),
+        leading: MarkDot(label: dot, child: Icon(icon)),
         title: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
         onTap: onTap,
       ),
     );
+    // Wider with a larger font, so that the labels are not cut in the
+    // middle of a word (the user's check of 19.12.2026, landscape).
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
     return Material(
       color: theme.colorScheme.surfaceContainerLow,
       child: SizedBox(
-        width: width,
+        width: width * scale.clamp(1.0, 1.5),
         child: SafeArea(
           child: Column(
             children: [
@@ -381,6 +398,7 @@ class SidePanel extends StatelessWidget {
                 key: const ValueKey('side-settings'),
                 icon: Icons.settings_outlined,
                 label: l.navSettings,
+                dot: settingsDot,
                 selected: location.startsWith('/more/settings'),
                 onTap: () => context.go('/more/settings'),
               ),

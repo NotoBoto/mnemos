@@ -2443,6 +2443,10 @@ class MnemosL10nEn extends MnemosL10n {
       'The channel was public: anyone could have copied the key file. If the storage password could have been guessed, change the main key: Security → “Change the main key”.';
 
   @override
+  String get secPasswordChannelPublic =>
+      'The password can\'t be changed while the channel is public: everyone would see the new key file. Make the channel private in its Telegram settings.';
+
+  @override
   String get keysBannerCopyStuck =>
       'The copy of the key file in the channel cannot be checked: the downloaded file differs from the one sent. The new password is in force, but the old copies are not deleted, and the old password also opens the storage. Check the connection; if that does not help, report the error.';
 
@@ -2938,7 +2942,7 @@ class MnemosL10nEn extends MnemosL10n {
   }
 
   @override
-  String get pwTooSimple => 'Too simple — add another word';
+  String get pwTooSimple => 'Too simple — make the password longer';
 
   @override
   String get photosQuestionTitle => 'Save photos from the phone?';

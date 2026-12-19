@@ -119,3 +119,22 @@ extension ReplaceSnackBar on ScaffoldMessengerState {
     return showSnackBar(bar);
   }
 }
+
+/// [child] with a small dot when [label] is given: something there waits
+/// for the user; [label] is what a screen reader says of it.
+class MarkDot extends StatelessWidget {
+  const MarkDot({super.key, required this.child, this.label});
+
+  final Widget child;
+  final String? label;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = this.label;
+    if (label == null) return child;
+    return Semantics(
+      label: label,
+      child: Badge(key: const ValueKey('mark-dot'), smallSize: 8, child: child),
+    );
+  }
+}

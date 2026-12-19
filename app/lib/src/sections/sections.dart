@@ -1,3 +1,4 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
@@ -5,6 +6,7 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 import '../core/profile_switcher.dart';
 
 import '../shell/destinations.dart';
+import '../security/recovery_key_state.dart';
 
 /// Empty state of a section: icon and one line.
 class EmptyState extends StatelessWidget {
@@ -163,15 +165,19 @@ class SharedScreen extends StatelessWidget {
 }
 
 /// «Ещё» (requirements 8.2).
-class MoreScreen extends StatelessWidget {
+class MoreScreen extends ConsumerWidget {
   const MoreScreen({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l = MnemosL10n.of(context);
+    final dot = recoveryKeyDotLabel(context, ref);
     Widget tile(IconData icon, String label, String path) => ListTile(
       key: ValueKey('more-$path'),
-      leading: Icon(icon),
+      leading: MarkDot(
+        label: path == '/more/settings' ? dot : null,
+        child: Icon(icon),
+      ),
       title: Text(label),
       trailing: const Icon(Icons.chevron_right),
       onTap: () => context.go(path),
@@ -180,6 +186,7 @@ class MoreScreen extends StatelessWidget {
       appBar: AppBar(title: Text(l.navMore), actions: const [ProfileAvatar()]),
       body: BannerSlot(
         child: ListView(
+          padding: const EdgeInsets.only(bottom: toastClearance),
           children: [
             for (final e in [
               Extra.deviceBackup,
