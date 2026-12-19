@@ -924,8 +924,10 @@ void main() {
         () => requireStrongPassword(Uint8List.fromList([0xff, 0x41])),
         weak,
       );
-      // A leading BOM counts, as in the core (CRYPTO-4.1-a): 11 + BOM = 12.
-      expect(checkPassword('\ufeffxk9vbz2mqtr').length, 12);
+      // A leading BOM goes to the core but is invisible: not counted
+      // (CRYPTO-4.1-c); 11 + BOM is too short.
+      expect(checkPassword('\ufeffxk9vbz2mqtr').length, 11);
+      expect(() => requireStrongPassword(b('\ufeffxk9vbz2mqtr')), weak);
       requireStrongPassword(b('a brand new long password'));
     });
 

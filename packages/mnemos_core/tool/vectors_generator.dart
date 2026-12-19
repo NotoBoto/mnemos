@@ -567,9 +567,32 @@ Map<String, Object?> _link(SodiumSumo sodium) {
       msgId: 504,
       manifestKey: mfk,
     );
+    // CRYPTO-11-b: a link password typed in a form that is not NFKC; the
+    // KDF input normalises it (review of #100), so every form opens it.
+    const typed = '\ufeffＳｈａｒｅ тихи\u0438\u0306 ﬁ';
+    const otherForm = '\ufeffＳｈａｒｅ тихий ﬁ';
+    final wrappedTyped = wrapLinkKey(
+      crypto: c,
+      password: Uint8List.fromList(utf8.encode(typed)),
+      params: params,
+      invite: 'invite-hash-example',
+      msgId: 504,
+      manifestKey: mfk,
+    );
     return {
       'description':
           'Password link wrap (CRYPTO-11-b) and link fragments (SHARE-5.1-a)',
+      'nfkc': {
+        'note':
+            'wrapped from password_utf8 (not NFKC, leading U+FEFF); '
+            'password_other_form_utf8 and nfkc_utf8 open it, '
+            'without_bom_utf8 does not',
+        'password_utf8': _hex(utf8.encode(typed)),
+        'password_other_form_utf8': _hex(utf8.encode(otherForm)),
+        'nfkc_utf8': _hex(passwordBytes(typed)),
+        'without_bom_utf8': _hex(utf8.encode(typed.substring(1))),
+        'wrapped': _hex(wrappedTyped),
+      },
       'password_utf8': _hex(utf8.encode(password)),
       'salt': _hex(params.salt),
       'opslimit': 2,

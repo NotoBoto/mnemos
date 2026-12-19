@@ -10,7 +10,7 @@ import {
   openKeysWithPassword,
   openKeysWithRecovery,
   parseKeysBin,
-  storagePasswordBytes,
+  argon2PasswordInput,
   wordsToEntropy,
 } from '../../src/format/keys';
 import { unwrapFk } from '../../src/format/envelope';
@@ -94,8 +94,8 @@ describe('keys.bin (CRYPTO-4.3)', () => {
     const c = V.keysBin.v1_nfkc;
     const k = parseKeysBin(fromHex(c.keys_bin));
     expect(c.password_utf8).not.toBe(c.nfkc_utf8);
-    expect(toHex(storagePasswordBytes(fromHex(c.password_utf8)))).toBe(c.nfkc_utf8);
-    expect(toHex(storagePasswordBytes(fromHex(c.password_other_form_utf8)))).toBe(c.nfkc_utf8);
+    expect(toHex(argon2PasswordInput(fromHex(c.password_utf8)))).toBe(c.nfkc_utf8);
+    expect(toHex(argon2PasswordInput(fromHex(c.password_other_form_utf8)))).toBe(c.nfkc_utf8);
     for (const pw of [c.password_utf8, c.password_other_form_utf8, c.nfkc_utf8]) {
       expect(toHex(openKeysWithPassword(k, fromHex(pw)).mk(1))).toBe(c.mk);
     }
@@ -104,7 +104,7 @@ describe('keys.bin (CRYPTO-4.3)', () => {
   it('a leading U+FEFF is part of the password, as in the core (CRYPTO-4.1-a)', () => {
     for (const c of [V.keysBin.v1_bom, V.keysBin.v1_bom2]) {
       const k = parseKeysBin(fromHex(c.keys_bin));
-      expect(toHex(storagePasswordBytes(fromHex(c.password_utf8)))).toBe(c.nfkc_utf8);
+      expect(toHex(argon2PasswordInput(fromHex(c.password_utf8)))).toBe(c.nfkc_utf8);
       expect(toHex(openKeysWithPassword(k, fromHex(c.password_utf8)).mk(1))).toBe(c.mk);
       expect(() => openKeysWithPassword(k, fromHex(c.without_bom_utf8))).toThrow(/wrong-password/);
     }
@@ -221,6 +221,15 @@ describe('password link (CRYPTO-11-b)', () => {
   };
   it('unwraps MfK', () => {
     expect(toHex(unwrapLinkKey(link, fromHex(l.password_utf8)))).toBe(l.mfk);
+  });
+  it('normalises the password like the core: every form opens, without the BOM it is wrong', () => {
+    const c = l.nfkc;
+    const typed = { ...link, wrapped: fromHex(c.wrapped) };
+    expect(toHex(argon2PasswordInput(fromHex(c.password_utf8)))).toBe(c.nfkc_utf8);
+    for (const pw of [c.password_utf8, c.password_other_form_utf8, c.nfkc_utf8]) {
+      expect(toHex(unwrapLinkKey(typed, fromHex(pw)))).toBe(l.mfk);
+    }
+    expect(() => unwrapLinkKey(typed, fromHex(c.without_bom_utf8))).toThrow(/link-wrong-password/);
   });
   it('AD binds invite, msg_id and parameters', () => {
     const pw = fromHex(l.password_utf8);

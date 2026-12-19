@@ -156,11 +156,11 @@ function finishOpen(k: KeysBin, mk: Uint8Array): KeyRing {
 const passwordDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /**
- * Argon2id input for a storage password (CRYPTO-4.1-a): the UTF-8 bytes as typed,
+ * Argon2id input for a storage password (CRYPTO-4.1-a) and a link password (CRYPTO-11-b): the UTF-8 bytes as typed,
  * normalised here to NFKC (pinned Unicode 15.1 tables), then UTF-8 again. Same as
- * KeysService._kekPw in the core; bytes already in NFKC stay the same.
+ * argon2PasswordInput in the core; bytes already in NFKC stay the same.
  */
-export function storagePasswordBytes(passwordUtf8: Uint8Array): Uint8Array {
+export function argon2PasswordInput(passwordUtf8: Uint8Array): Uint8Array {
   let typed: string;
   try {
     typed = passwordDecoder.decode(passwordUtf8);
@@ -177,7 +177,7 @@ export function openKeysWithPassword(k: KeysBin, passwordUtf8: Uint8Array): KeyR
   // No password exists (CRYPTO-4.1-f, CRYPTO-4.3-g): never run Argon2id.
   if ((k.flags & KEYS_FLAG_PW_UNSET) !== 0) fail('wrong-password');
   if (k.kdfAlg !== 1 || k.memlimitKib < 65536 || k.memlimitKib > 1048576 || k.opslimit < 2 || k.opslimit > 10) fail('keys-params');
-  const kek = argon2id(storagePasswordBytes(passwordUtf8), k.salt, k.opslimit, k.memlimitKib);
+  const kek = argon2id(argon2PasswordInput(passwordUtf8), k.salt, k.opslimit, k.memlimitKib);
   const ad = concat(
     adPrefix(k),
     Uint8Array.of(k.kdfAlg),

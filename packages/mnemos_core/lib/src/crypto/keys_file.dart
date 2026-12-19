@@ -309,17 +309,12 @@ final class KeysService {
 
   SecureKey _kekPw(Uint8List password, Uint8List salt, int ops, int memKiB) {
     // CRYPTO-4.1-a: one place for every storage password, so no caller can
-    // reach Argon2id with another normalisation form. ASCII is already NFKC:
-    // it is used as it is, without a String copy that cannot be zeroed.
+    // reach Argon2id with another normalisation form.
     final Uint8List normalized;
-    if (password.every((b) => b < 0x80)) {
-      normalized = Uint8List.fromList(password);
-    } else {
-      try {
-        normalized = passwordBytes(passwordFromUtf8(password));
-      } on FormatException {
-        throw const CryptoUsageError('password bytes are not UTF-8');
-      }
+    try {
+      normalized = argon2PasswordInput(password);
+    } on FormatException {
+      throw const CryptoUsageError('password bytes are not UTF-8');
     }
     try {
       return _crypto.argon2id(

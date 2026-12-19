@@ -9,6 +9,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
+import 'package:sodium/sodium_sumo.dart' show SecureKey;
 import 'package:test/test.dart';
 
 import '../tool/vectors_generator.dart';
@@ -405,6 +406,42 @@ void main() {
     expect(hexOf(k.extractBytes()), v['mfk']);
     k.dispose();
   });
+
+  test(
+    'CRYPTO-11-b link password: the KDF input normalises it (NFKC, '
+    'leading U+FEFF kept); every form opens, without the BOM it is wrong',
+    () {
+      final v = load('link_wrap');
+      final c = v['nfkc']! as Map<String, Object?>;
+      final params = LinkKdfParams(
+        salt: h(v['salt']),
+        opsLimit: v['opslimit']! as int,
+        memLimitKiB: v['memlimit_kib']! as int,
+      );
+      SecureKey open(String key) => unwrapLinkKey(
+        crypto: crypto,
+        password: h(c[key]),
+        params: params,
+        invite: v['invite']! as String,
+        msgId: v['msg_id']! as int,
+        wrapped: h(c['wrapped']),
+      );
+      expect(c['nfkc_utf8'], isNot(c['password_utf8']));
+      for (final key in [
+        'password_utf8',
+        'password_other_form_utf8',
+        'nfkc_utf8',
+      ]) {
+        final k = open(key);
+        expect(hexOf(k.extractBytes()), v['mfk'], reason: key);
+        k.dispose();
+      }
+      expect(
+        () => open('without_bom_utf8'),
+        throwsA(isA<WrongPasswordException>()),
+      );
+    },
+  );
 
   test('SHARE-5.1-a link fragment vectors parse and round-trip', () {
     final v = load('link_wrap');

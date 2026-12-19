@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' as dart_crypto;
@@ -231,11 +232,83 @@ void main() {
       );
     });
 
-    test('what checkPassword counts is what goes to Argon2id', () {
+    test('the BOM goes to Argon2id but, invisible, is not counted', () {
       const typed = '\ufeffabcdefghijk'; // 11 + BOM
-      final check = checkPassword(typed);
-      expect(check.length, 12);
+      expect(checkPassword(typed).length, 11);
       expect(passwordFromUtf8(passwordBytes(typed)).runes.length, 12);
+    });
+
+    test('argon2PasswordInput: ASCII as it is, the rest NFKC; not UTF-8 '
+        'throws', () {
+      expect(argon2PasswordInput(utf8.encode('abc')), utf8.encode('abc'));
+      expect(
+        argon2PasswordInput(utf8.encode('\ufeffＡ\u0438\u0306')),
+        utf8.encode('\ufeffAй'),
+      );
+      expect(
+        () => argon2PasswordInput(Uint8List.fromList([0xc3])),
+        throwsFormatException,
+      );
+    });
+  });
+
+  group('CRYPTO-4.1-c invisible characters are not counted (user 19.12)', () {
+    test('Default_Ignorable_Code_Point of Unicode 15.1', () {
+      for (final c in [
+        0x00ad, 0x034f, 0x061c, 0x115f, 0x180e, 0x200b, 0x200c, 0x200d, //
+        0x2060, 0x2064, 0x206f, 0x3164, 0xfe0f, 0xfeff, 0xffa0, 0x1d173,
+        0xe0001, 0xe0100,
+      ]) {
+        expect(isDefaultIgnorable(c), isTrue, reason: c.toRadixString(16));
+      }
+      for (final c in [0x20, 0x41, 0x0439, 0x00a0, 0x2010, 0x1f600]) {
+        expect(isDefaultIgnorable(c), isFalse, reason: c.toRadixString(16));
+      }
+    });
+
+    test('padding with invisible characters does not reach 12', () {
+      for (final pad in ['\u200b', '\u00ad', '\u200d', '\ufe0f', '\u2060']) {
+        final c = checkPassword('xk9vbz${pad * 6}');
+        expect(c.length, 6, reason: pad);
+        expect(c.problem, PasswordProblem.tooShort, reason: pad);
+      }
+      // Invisible characters do not make a weak password strong either.
+      final c = checkPassword('password\u200b1\u200b2\u200b3\u200b4');
+      expect(c.length, 12);
+      expect(c.problem, PasswordProblem.weak);
+    });
+  });
+
+  group('CRYPTO-4.1-d look-alike Cyrillic and Latin letters (user 19.12)', () {
+    test('a mix is scored by its skeletons, the worst counts', () {
+      for (final mixed in [
+        'pаssword1234', // Cyrillic а
+        'раѕѕwоrd2024', // р, а, ѕ, о Cyrillic
+        'qwеrtyuiор12', // е, о, р Cyrillic
+        'пaрoль123456', // Latin a, o in a Russian word
+        'PАSSWОRD2024',
+      ]) {
+        expect(
+          checkPassword(mixed).problem,
+          PasswordProblem.weak,
+          reason: mixed,
+        );
+      }
+      expect(lookAlikeSkeletons('раѕѕwоrd'), contains('password'));
+      expect(lookAlikeSkeletons('пaрoль'), contains('пароль'));
+    });
+
+    test('one script is not a mix: no skeletons, strong passwords pass', () {
+      expect(lookAlikeSkeletons('тихий вечер над рекой'), isEmpty);
+      expect(lookAlikeSkeletons('a brand new long password'), isEmpty);
+      for (final ok in [
+        'тихий вечер над рекой',
+        'собака-рыбак-2019',
+        'a brand new long password',
+        'Москва2019 sunrise orbit', // a real mix of words, not look-alikes
+      ]) {
+        expect(checkPassword(ok).ok, isTrue, reason: ok);
+      }
     });
   });
 }

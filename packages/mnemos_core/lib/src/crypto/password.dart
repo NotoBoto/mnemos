@@ -8,7 +8,10 @@ import 'dart:typed_data';
 
 import '../text/unicode_normalization.dart';
 import 'bip39_english.dart';
+import 'password_lookalike.dart';
 import 'password_strength.dart';
+
+export 'password_lookalike.dart' show isDefaultIgnorable, lookAlikeSkeletons;
 import 'random.dart';
 
 /// Minimum length in code points after NFKC (CRYPTO-4.1-c).
@@ -20,6 +23,16 @@ const passwordMinScore = 3;
 /// Password bytes for Argon2id: NFKC, then UTF-8 (CRYPTO-4.1-a). The
 /// password is taken as it is, a leading U+FEFF included.
 Uint8List passwordBytes(String password) => utf8.encode(nfkc(password));
+
+/// The Argon2id input for a password given as its UTF-8 bytes (storage
+/// password, CRYPTO-4.1-a; link password, CRYPTO-11-b): read with
+/// [passwordFromUtf8], then NFKC and UTF-8. ASCII is already NFKC and is
+/// copied without a String that cannot be zeroed. The caller zeroes the
+/// result. Throws [FormatException] for bytes that are not UTF-8.
+Uint8List argon2PasswordInput(Uint8List password) {
+  if (password.every((b) => b < 0x80)) return Uint8List.fromList(password);
+  return passwordBytes(passwordFromUtf8(password));
+}
 
 /// The password typed, from its UTF-8 bytes: strict (malformed bytes throw
 /// [FormatException]) and keeping leading U+FEFF (BOM) characters, which
@@ -53,15 +66,25 @@ final class PasswordCheck {
   bool get ok => problem == null;
 }
 
-/// Checks a storage password (CRYPTO-4.1-c, CRYPTO-4.1-d). [userInputs]:
+/// Checks a storage password (CRYPTO-4.1-c, CRYPTO-4.1-d). Length and
+/// strength are taken on the visible text after NFKC: invisible code points
+/// (Default_Ignorable_Code_Point) stay in the password but do not count.
+/// With look-alike Cyrillic and Latin letters, the worst score of the text
+/// and of its two skeletons is taken. [userInputs]:
 /// words an attacker may know (profile name, "mnemos", e-mail name).
 PasswordCheck checkPassword(
   String password, {
   List<String> userInputs = const ['mnemos', 'мнемос', 'telegram', 'телеграм'],
 }) {
-  final normalized = nfkc(password);
-  final length = normalized.runes.length;
-  final strength = estimatePasswordStrength(normalized, userInputs: userInputs);
+  final visible = String.fromCharCodes(
+    nfkc(password).runes.where((c) => !isDefaultIgnorable(c)),
+  );
+  final length = visible.runes.length;
+  var strength = estimatePasswordStrength(visible, userInputs: userInputs);
+  for (final skeleton in lookAlikeSkeletons(visible)) {
+    final s = estimatePasswordStrength(skeleton, userInputs: userInputs);
+    if (s.guesses < strength.guesses) strength = s;
+  }
   final PasswordProblem? problem;
   if (length < passwordMinLength) {
     problem = PasswordProblem.tooShort;
