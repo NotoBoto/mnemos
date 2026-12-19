@@ -67,6 +67,7 @@ final class ProfileSessions extends ChangeNotifier {
     this.onClosed,
     this.onKeysChanged,
     this.onKeysNotice,
+    this.onCopyStuck,
     this.onFlagsChanged,
   });
 
@@ -88,6 +89,11 @@ final class ProfileSessions extends ChangeNotifier {
   /// The profile now waits for its storage password ([KeysNotice]), or
   /// no longer does (null: the password was entered).
   final void Function(String id, KeysNotice? notice)? onKeysNotice;
+
+  /// CRYPTO-4.4-a (review of PR 68, second check, М2): the new `keys.bin`
+  /// of the profile's own change cannot be confirmed and no new copies go
+  /// out ([Profile.keysCopyStuck]), or (null) no longer so.
+  final void Function(String id, KeysCopyKind? kind)? onCopyStuck;
 
   /// The flags of an open profile's accepted `keys.bin` changed
   /// (CRYPTO-4.3-g), or it was just opened: its record keeps them.
@@ -180,6 +186,7 @@ final class ProfileSessions extends ChangeNotifier {
       onKeysNotice?.call(record.id, KeysNotice.passwordNeeded);
     }
     _flagsChanged(o);
+    onCopyStuck?.call(record.id, p.keysCopyStuckKind);
     if (isDefault) {
       _defaultId = record.id;
       await settings.attachStorage(
@@ -263,9 +270,15 @@ final class ProfileSessions extends ChangeNotifier {
       case KeysFlagsChanged(:final profile) when _open.containsKey(profile):
         _flagsChanged(_open[profile]!);
         notifyListeners();
-      case SyncProgress(:final profile) when profile == _defaultId:
+      case KeysCopyStuck(:final profile, :final kind)
+          when _open.containsKey(profile):
+        onCopyStuck?.call(profile, kind);
+      case SyncProgress(:final profile):
         final p = _open[profile]?.profile;
         if (p == null) return;
+        // М2: the banner goes once a later pass confirmed the copy.
+        onCopyStuck?.call(profile, p.keysCopyStuckKind);
+        if (profile != _defaultId) return;
         final now = _syncedOf(p);
         if (now != _syncedSeen) {
           _syncedSeen = now;

@@ -20,6 +20,10 @@ abstract interface class KeyChanges {
   /// The recovery key was never shown (CRYPTO-4.2-e).
   bool get recoveryKeyUnseen;
 
+  /// CRYPTO-4.4-a (М2): the new `keys.bin` of a change here cannot be
+  /// confirmed and is no longer republished; the keys banner says so.
+  bool get keysCopyStuck;
+
   Future<KeysUpdateResult> changePassword(Uint8List password);
 
   /// The new key is shown once; the caller disposes it. [beforeSend] is
@@ -60,6 +64,9 @@ final class ProfileKeyChanges implements KeyChanges {
 
   @override
   bool get recoveryKeyUnseen => profile.recoveryKeyUnseen;
+
+  @override
+  bool get keysCopyStuck => profile.keysCopyStuck;
 
   @override
   Future<KeysUpdateResult> changePassword(Uint8List password) =>

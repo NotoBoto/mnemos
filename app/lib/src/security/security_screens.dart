@@ -27,17 +27,23 @@ import '../lock/lock_screen.dart' show pauseText;
 import '../lock/secret_screen.dart';
 import 'key_changes.dart';
 import 'recovery_key_state.dart';
+import 'storage_unlock_screen.dart' show keysCopyStuckProvider;
 
 /// The banner of an outcome that is not «done». [ofKeys]: the screen is
 /// not about the password, so «superseded» does not name it. [first]: the
 /// storage had no password before («Защитить»), so no old one is named.
+/// [copyStuck]: the copy is no longer republished (CRYPTO-4.4-a, М2): the
+/// keys banner says so, and «verifyFailed» (which promises it) is not
+/// shown.
 Widget? outcomeBanner(
   MnemosL10n l,
   KeyChangeOutcome? o, {
   bool ofKeys = false,
   bool first = false,
+  bool copyStuck = false,
 }) => switch (o) {
   null || KeyChangeOutcome.done => null,
+  KeyChangeOutcome.verifyFailed when copyStuck => null,
   KeyChangeOutcome.restricted => SeverityBanner(
     key: const ValueKey('sec-restricted'),
     severity: Severity.waiting,
@@ -105,6 +111,8 @@ class _PageState extends ConsumerState<_Page> {
     // The account status is read anew on every account event (SYNC-13-c):
     // the banner, the buttons and the re-encryption follow it.
     ref.watch(accountNoticesProvider);
+    // CRYPTO-4.4-a (М2): the copy given up on hides «verifyFailed».
+    ref.watch(keysCopyStuckProvider);
     if (keys != null) {
       if (widget.replace?.call(keys) case final other?) return other;
     }
@@ -434,7 +442,11 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
         return _protecting ? const ProtectScreen() : null;
       },
       builder: (context, keys) {
-        final banner = outcomeBanner(l, _outcome);
+        final banner = outcomeBanner(
+          l,
+          _outcome,
+          copyStuck: keys.keysCopyStuck,
+        );
         return [
           Text(l.secPasswordText),
           const SizedBox(height: 8),
@@ -726,7 +738,12 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
           keys.passwordUnset != false ? const ProtectScreen() : null,
       builder: (context, keys) {
         final words = _words;
-        final banner = outcomeBanner(l, _outcome, ofKeys: true);
+        final banner = outcomeBanner(
+          l,
+          _outcome,
+          ofKeys: true,
+          copyStuck: keys.keysCopyStuck,
+        );
         if (words != null) {
           return [
             if (banner != null) ...[banner, const SizedBox(height: 16)],
@@ -891,7 +908,11 @@ class _RotateKeyScreenState extends ConsumerState<RotateKeyScreen> {
             ),
           ];
         }
-        final banner = outcomeBanner(l, _outcome);
+        final banner = outcomeBanner(
+          l,
+          _outcome,
+          copyStuck: keys.keysCopyStuck,
+        );
         return [
           Text(l.secRotateWhat),
           const SizedBox(height: 8),
@@ -1389,7 +1410,12 @@ class _ProtectScreenState extends ConsumerState<ProtectScreen> {
           // Set meanwhile (another device): nothing to protect here.
           return [Text(l.protectDone)];
         }
-        final banner = outcomeBanner(l, _outcome, first: true);
+        final banner = outcomeBanner(
+          l,
+          _outcome,
+          first: true,
+          copyStuck: keys.keysCopyStuck,
+        );
         final needsLock = (lock?.enabled ?? false) && !_lockPassed;
         return [
           Text(l.protectText),

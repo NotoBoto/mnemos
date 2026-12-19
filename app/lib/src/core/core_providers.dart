@@ -8,7 +8,8 @@ import 'package:sodium/sodium_sumo.dart';
 
 import '../account/account_state.dart';
 import '../providers.dart';
-import '../security/storage_unlock_screen.dart' show keysNoticesProvider;
+import '../security/storage_unlock_screen.dart'
+    show keysCopyStuckProvider, keysNoticesProvider;
 import 'key_vault.dart';
 import 'profile_keys.dart';
 import 'profiles.dart';
@@ -109,6 +110,7 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
   final host = await ref.watch(coreHostProvider.future);
   final notices = ref.read(accountNoticesProvider.notifier);
   final keysNotices = ref.read(keysNoticesProvider.notifier);
+  final copyStuck = ref.read(keysCopyStuckProvider.notifier);
   final s = ProfileSessions(
     host: host,
     settings: ref.read(settingsStoreProvider),
@@ -116,9 +118,12 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
     onClosed: (id) {
       notices.clear(id);
       keysNotices.clear(id);
+      copyStuck.set(id, null);
     },
     // CRYPTO-4.5-b, CRYPTO-4.3-f: the banner and the password screen.
     onKeysNotice: keysNotices.set,
+    // CRYPTO-4.4-a (М2): the copy that cannot be confirmed, in the banner.
+    onCopyStuck: copyStuck.set,
     // CRYPTO-10-a: a decided rotation or a newer password: the ring goes
     // to the vault, so a restart opens without the password. Never for a
     // strict profile (INVARIANTS.md #7).

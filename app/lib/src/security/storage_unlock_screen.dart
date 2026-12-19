@@ -45,6 +45,29 @@ class KeysNotices extends Notifier<Map<String, KeysNotice>> {
 final keysNoticesProvider =
     NotifierProvider<KeysNotices, Map<String, KeysNotice>>(KeysNotices.new);
 
+/// CRYPTO-4.4-a (review of PR 68, second check, М2): profiles whose new
+/// `keys.bin` cannot be confirmed ([Profile.keysCopyStuck]), by id.
+class KeysCopyStuckNotices extends Notifier<Map<String, KeysCopyKind>> {
+  @override
+  Map<String, KeysCopyKind> build() => const {};
+
+  void set(String profile, KeysCopyKind? kind) {
+    if (state[profile] == kind) return;
+    final next = {...state};
+    if (kind == null) {
+      next.remove(profile);
+    } else {
+      next[profile] = kind;
+    }
+    state = next;
+  }
+}
+
+final keysCopyStuckProvider =
+    NotifierProvider<KeysCopyStuckNotices, Map<String, KeysCopyKind>>(
+      KeysCopyStuckNotices.new,
+    );
+
 /// What the screen needs from the profile; tests give a fake.
 abstract interface class KeysUnlock {
   /// Throws [WrongPasswordException] / [WrongRecoveryKeyException]; other
@@ -112,16 +135,27 @@ final keysUnlockProvider = Provider.family<KeysUnlock?, String>((ref, id) {
   return ProfileKeysUnlock(open.profile, crypto);
 });
 
-/// The banner above the sections while a profile waits for its password.
+/// The banner above the sections while a profile waits for its password,
+/// or (CRYPTO-4.4-a, М2; [copyStuck]) while the new `keys.bin` of its own
+/// change cannot be confirmed: then a warning without an action.
 class KeysNoticeBanner extends StatelessWidget {
   const KeysNoticeBanner({
     super.key,
-    required this.notice,
-    required this.onEnter,
+    required KeysNotice this.notice,
+    required VoidCallback this.onEnter,
     this.profileName,
-  });
-  final KeysNotice notice;
-  final VoidCallback onEnter;
+  }) : copyStuck = null;
+
+  const KeysNoticeBanner.copyStuck({
+    super.key,
+    required KeysCopyKind this.copyStuck,
+    this.profileName,
+  }) : notice = null,
+       onEnter = null;
+
+  final KeysNotice? notice;
+  final VoidCallback? onEnter;
+  final KeysCopyKind? copyStuck;
 
   /// Said when the device has several profiles.
   final String? profileName;
@@ -129,7 +163,20 @@ class KeysNoticeBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
-    final text = switch (notice) {
+    final stuck = copyStuck;
+    if (stuck != null) {
+      final text = switch (stuck) {
+        KeysCopyKind.password => l.keysBannerCopyStuck,
+        KeysCopyKind.recoveryKey => l.keysBannerCopyStuckKey,
+        KeysCopyKind.firstPassword => l.keysBannerCopyStuckFirst,
+      };
+      return SeverityBanner(
+        key: const ValueKey('keys-copy-stuck'),
+        severity: Severity.risk,
+        text: profileName == null ? text : '$profileName: $text',
+      );
+    }
+    final text = switch (notice!) {
       KeysNotice.passwordNeeded => l.keysBannerNeed,
       KeysNotice.keysNotAccepted => l.keysBannerHeld,
     };

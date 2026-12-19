@@ -193,6 +193,14 @@ class AccountBannerArea extends ConsumerWidget {
           profileName: nameOf(id),
           onEnter: () => openStorageUnlock(context, id),
         ),
+      // CRYPTO-4.4-a (review of PR 68, second check, М2).
+      for (final MapEntry(key: id, value: kind)
+          in ref.watch(keysCopyStuckProvider).entries)
+        KeysNoticeBanner.copyStuck(
+          key: ValueKey('keys-copy-stuck-$id'),
+          copyStuck: kind,
+          profileName: nameOf(id),
+        ),
     ];
     if (notices.isEmpty) {
       if (keysBanners.isEmpty && rkArea == null) return child;

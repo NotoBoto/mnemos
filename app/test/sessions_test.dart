@@ -49,6 +49,7 @@ void main() {
   final dbs = <Database>[];
   Future<void> Function(OpenProfile o, KeyRing ring)? keysHook;
   late List<(String, KeysNotice?)> keysNotices;
+  late List<(String, KeysCopyKind?)> copyStuck;
 
   setUp(() async {
     channel = InMemoryChannelBackend();
@@ -62,8 +63,10 @@ void main() {
       onAccountState: account.add,
       onKeysChanged: (o, ring) async => keysHook?.call(o, ring),
       onKeysNotice: (id, n) => keysNotices.add((id, n)),
+      onCopyStuck: (id, k) => copyStuck.add((id, k)),
     );
     keysNotices = [];
+    copyStuck = [];
     keysHook = null;
   });
 
@@ -120,6 +123,43 @@ void main() {
       await Future<void>.delayed(Duration.zero);
     }
   }
+
+  test('CRYPTO-4.4-a (review of PR 68, second check, М2): a copy given up '
+      'on reaches the keys banner after a pass, with the kind of the change; '
+      'it goes once the record does', () async {
+    final (r, c) = await newProfile('p1');
+    final p = await sessions.openProfile(r, c, isDefault: true);
+    await p.flush();
+    await settle();
+    expect(copyStuck.where((e) => e.$2 != null), isEmpty);
+    // What a new recovery key leaves after 5 failed later checks: the bytes
+    // of the file announced, checked a moment ago (the next check is a
+    // day away).
+    final (done, rk) = await p.newRecoveryKey(keysService: fastKeys());
+    rk.dispose();
+    expect(done, KeysUpdateResult.done);
+    final current = channel.messages.lastWhere(
+      (m) => m.fileName == keysFileName,
+    );
+    final sql = p.engine.sql;
+    sql.setLocal('keys_unv_bytes', await channel.downloadDocument(current.id));
+    sql.setLocal('keys_unv_replaced', 0);
+    sql.setLocal('keys_unv_bad', Profile.unverifiedMaxChecks);
+    sql.setLocal('keys_unv_kind', KeysCopyKind.recoveryKey.index);
+    sql.setLocal(
+      'keys_unv_tried_s',
+      DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    );
+    expect(p.keysCopyStuckKind, KeysCopyKind.recoveryKey);
+    await p.flush();
+    await settle();
+    expect(copyStuck.last, ('p1', KeysCopyKind.recoveryKey));
+    // The copy confirmed (the record forgotten): the banner goes.
+    sql.setLocal('keys_unv_bytes', null);
+    await p.flush();
+    await settle();
+    expect(copyStuck.last, ('p1', null));
+  });
 
   test('AccountStateChanged reaches the notices; «ok» clears them', () async {
     final (r, c) = await newProfile('p1');

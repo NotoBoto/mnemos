@@ -88,8 +88,14 @@ final class IntegrityWarning extends HostEvent {
 /// [Profile.unverifiedMaxChecks] later checks: no new copies go out; the
 /// last one is checked again once a day ([Profile.keysCopyStuck]).
 final class KeysCopyStuck extends HostEvent {
-  const KeysCopyStuck(super.profile);
+  const KeysCopyStuck(super.profile, this.kind);
+  final KeysCopyKind kind;
 }
+
+/// What the change of a `keys.bin` waiting to be confirmed was: the app
+/// says «the old password» or «the old key», or neither after a first
+/// password («Защитить»).
+enum KeysCopyKind { password, recoveryKey, firstPassword }
 
 /// The profile moved to the channel of a new epoch (INDEX_SYNC_SPEC.md
 /// 12.6): [notMoved] files stayed in the old channel without a local
@@ -1181,6 +1187,9 @@ final class Profile {
     return _publishUpdate(
       oldMsg,
       bytes,
+      kind: file.flags & KeysFormat.flagPwUnset != 0
+          ? KeysCopyKind.firstPassword
+          : KeysCopyKind.password,
       (down) => ks.verifyPublished(down, bytes, newPassword),
     );
   });
@@ -1199,17 +1208,23 @@ final class Profile {
     final bytes = change.keysFile.encode();
     final KeysUpdateResult r;
     try {
-      r = await _publishUpdate(oldMsg, bytes, beforeSend: beforeSend, (down) {
-        if (!host.crypto.constantTimeEquals(down, bytes)) return false;
-        try {
-          ks
-              .openWithRecoveryKey(KeysFile.parse(down), change.recoveryKey)
-              .dispose();
-          return true;
-        } on MnemosCryptoException {
-          return false;
-        }
-      });
+      r = await _publishUpdate(
+        oldMsg,
+        bytes,
+        beforeSend: beforeSend,
+        kind: KeysCopyKind.recoveryKey,
+        (down) {
+          if (!host.crypto.constantTimeEquals(down, bytes)) return false;
+          try {
+            ks
+                .openWithRecoveryKey(KeysFile.parse(down), change.recoveryKey)
+                .dispose();
+            return true;
+          } on MnemosCryptoException {
+            return false;
+          }
+        },
+      );
     } on Object {
       change.recoveryKey.dispose();
       rethrow;
@@ -1221,15 +1236,23 @@ final class Profile {
     int oldMsg,
     Uint8List bytes,
     bool Function(Uint8List downloaded) verify, {
+    required KeysCopyKind kind,
     void Function()? beforeSend,
   }) async {
-    return _publishUpdateOnce(oldMsg, bytes, verify, beforeSend: beforeSend);
+    return _publishUpdateOnce(
+      oldMsg,
+      bytes,
+      verify,
+      kind: kind,
+      beforeSend: beforeSend,
+    );
   }
 
   Future<KeysUpdateResult> _publishUpdateOnce(
     int oldMsg,
     Uint8List bytes,
     bool Function(Uint8List downloaded) verify, {
+    required KeysCopyKind kind,
     void Function()? beforeSend,
   }) async {
     final crypto = host.crypto;
@@ -1243,7 +1266,7 @@ final class Profile {
     // CRYPTO-4.4-a (review of PR 68, 4): the bytes kept until the change's
     // fate is known, so a copy that does not verify is published again
     // later ([_repairKeysCopy]), across a restart too.
-    _beginUnverified(bytes, oldMsg);
+    _beginUnverified(bytes, oldMsg, kind);
     final sent = await _sendKeysCopy(bytes);
     await scheduler.request(() => backend.setPinned(sent.id, pinned: true));
     _queue([
@@ -1353,6 +1376,9 @@ final class Profile {
   /// Later checks in a row whose download differed from the bytes (М2).
   static const _unvBad = 'keys_unv_bad';
 
+  /// [KeysCopyKind.index] of the change (for the app's banner).
+  static const _unvKind = 'keys_unv_kind';
+
   /// Republication tries at most this often while the copy stays
   /// unconfirmed (energy: one send and one download an hour at most).
   static const unverifiedRetrySeconds = 3600;
@@ -1376,16 +1402,17 @@ final class Profile {
     sql.setLocal(_unvReplaced, bytes == null ? null : replaced);
     sql.setLocal(_unvFailed, bytes == null ? null : failed.join(','));
     if (bytes == null) {
-      for (final k in [_unvTried, _unvCopies, _unvSending, _unvBad]) {
+      for (final k in [_unvTried, _unvCopies, _unvSending, _unvBad, _unvKind]) {
         sql.setLocal(k, null);
       }
     }
   }
 
   /// A new record: nothing known of an earlier change's copies.
-  void _beginUnverified(Uint8List bytes, int replaced) {
+  void _beginUnverified(Uint8List bytes, int replaced, KeysCopyKind kind) {
     _setUnverified(null, 0, const []);
     _setUnverified(bytes, replaced, const []);
+    engine.sql.setLocal(_unvKind, kind.index);
   }
 
   List<int> _idsOf(String key) => [
@@ -1422,6 +1449,15 @@ final class Profile {
   bool get keysCopyStuck =>
       keysCopyUnverified &&
       (engine.sql.local(_unvBad) as int? ?? 0) >= unverifiedMaxChecks;
+
+  /// What change [keysCopyStuck] is about; null when it is not stuck.
+  KeysCopyKind? get keysCopyStuckKind {
+    if (!keysCopyStuck) return null;
+    final k = engine.sql.local(_unvKind);
+    return k is int && k >= 0 && k < KeysCopyKind.values.length
+        ? KeysCopyKind.values[k]
+        : KeysCopyKind.password;
+  }
 
   /// CRYPTO-4.4-a (review of PR 68, 4): finishes a change whose copy was
   /// not confirmed (not read back, did not verify, or the process killed
@@ -1540,7 +1576,9 @@ final class Profile {
         _setUnverified(bytes, replaced is int ? replaced : 0, [target]);
         _setIds(_unvCopies, [target]);
         sql.setLocal(_unvBad, bad + 1);
-        if (bad + 1 == unverifiedMaxChecks) host._emit(KeysCopyStuck(id));
+        if (bad + 1 == unverifiedMaxChecks) {
+          host._emit(KeysCopyStuck(id, keysCopyStuckKind!));
+        }
         for (final m in older) {
           await scheduler.request(() => backend.setPinned(m, pinned: false));
         }

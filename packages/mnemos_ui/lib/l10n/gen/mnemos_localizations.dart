@@ -4391,6 +4391,24 @@ abstract class MnemosL10n {
   /// **'Ввести пароль'**
   String get keysBannerAction;
 
+  /// No description provided for @keysBannerCopyStuck.
+  ///
+  /// In ru, this message translates to:
+  /// **'Копию файла ключей в канале не удаётся проверить: скачанный файл не совпадает с отправленным. Новый пароль действует, но старые копии не удалены, и старый пароль тоже открывает хранилище. Проверьте связь; если не поможет — сообщите об ошибке.'**
+  String get keysBannerCopyStuck;
+
+  /// No description provided for @keysBannerCopyStuckKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Копию файла ключей в канале не удаётся проверить: скачанный файл не совпадает с отправленным. Новый ключ действует, но старые копии не удалены, и старый ключ тоже открывает хранилище. Проверьте связь; если не поможет — сообщите об ошибке.'**
+  String get keysBannerCopyStuckKey;
+
+  /// No description provided for @keysBannerCopyStuckFirst.
+  ///
+  /// In ru, this message translates to:
+  /// **'Копию файла ключей в канале не удаётся проверить: скачанный файл не совпадает с отправленным. Пароль действует, но старые копии не удалены. Проверьте связь; если не поможет — сообщите об ошибке.'**
+  String get keysBannerCopyStuckFirst;
+
   /// No description provided for @keysUnlockTitle.
   ///
   /// In ru, this message translates to:

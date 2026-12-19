@@ -25,6 +25,8 @@ import 'package:mnemos/src/security/key_changes.dart';
 import 'package:mnemos/src/lock/app_lock_screen.dart' show AppLockScreen;
 import 'package:mnemos/src/security/recovery_key_state.dart' show clockProvider;
 import 'package:mnemos/src/security/security_screens.dart';
+import 'package:mnemos/src/security/storage_unlock_screen.dart'
+    show keysCopyStuckProvider;
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:sodium/sodium_sumo.dart';
@@ -80,6 +82,10 @@ final class FakeKeys implements KeyChanges {
   /// clears it.
   @override
   bool recoveryKeyUnseen = false;
+
+  /// CRYPTO-4.4-a (М2): no more republication of the new copy.
+  @override
+  bool keysCopyStuck = false;
   bool rotated = false;
   bool complete = false;
 
@@ -193,6 +199,8 @@ final class _View implements KeyChanges {
   bool get passwordUnset => k.passwordUnset;
   @override
   bool get recoveryKeyUnseen => k.recoveryKeyUnseen;
+  @override
+  bool get keysCopyStuck => k.keysCopyStuck;
   @override
   bool get rotationPending => k.rotationPending;
   @override
@@ -1119,6 +1127,27 @@ void main() {
     keys.throwing = StateError('no connection');
     await tap(tester, 'sec-change');
     expect(find.byKey(const ValueKey('sec-failed')), findsOneWidget);
+  });
+
+  testWidgets('CRYPTO-4.4-a (review of PR 68, second check, М2): once the '
+      'copy is given up on, «verifyFailed» (which promises a new copy) is '
+      'no longer shown; the keys banner says it', (tester) async {
+    final keys = FakeKeys()..result = KeysUpdateResult.verifyFailed;
+    await open(tester, keys, '/more/settings/change-password');
+    await password(tester, 'a brand new long password');
+    await tap(tester, 'sec-change');
+    expect(find.byKey(const ValueKey('sec-verify-failed')), findsOneWidget);
+    keys.keysCopyStuck = true;
+    ProviderScope.containerOf(tester.element(find.byType(MnemosApp)))
+        .read(keysCopyStuckProvider.notifier)
+        .set('p', KeysCopyKind.password);
+    await settle(tester);
+    expect(find.byKey(const ValueKey('sec-verify-failed')), findsNothing);
+    expect(outcomeBanner(l, KeyChangeOutcome.verifyFailed), isNotNull);
+    expect(
+      outcomeBanner(l, KeyChangeOutcome.verifyFailed, copyStuck: true),
+      isNull,
+    );
   });
 
   testWidgets('a restricted account: «ожидание» at once and nothing can '

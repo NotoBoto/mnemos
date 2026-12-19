@@ -2420,6 +2420,18 @@ class MnemosL10nEn extends MnemosL10n {
   String get keysBannerAction => 'Enter password';
 
   @override
+  String get keysBannerCopyStuck =>
+      'The copy of the key file in the channel cannot be checked: the downloaded file differs from the one sent. The new password is in force, but the old copies are not deleted, and the old password also opens the storage. Check the connection; if that does not help, report the error.';
+
+  @override
+  String get keysBannerCopyStuckKey =>
+      'The copy of the key file in the channel cannot be checked: the downloaded file differs from the one sent. The new key is in force, but the old copies are not deleted, and the old key also opens the storage. Check the connection; if that does not help, report the error.';
+
+  @override
+  String get keysBannerCopyStuckFirst =>
+      'The copy of the key file in the channel cannot be checked: the downloaded file differs from the one sent. The password is in force, but the old copies are not deleted. Check the connection; if that does not help, report the error.';
+
+  @override
   String get keysUnlockTitle => 'Storage password';
 
   @override

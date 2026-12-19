@@ -283,4 +283,39 @@ void main() {
     expect(find.textContaining(l.keysBannerNeed), findsOneWidget);
     expect(find.textContaining(l.keysBannerHeld), findsOneWidget);
   });
+
+  testWidgets('CRYPTO-4.4-a (review of PR 68, second check, М2): a copy that '
+      'cannot be confirmed: a warning in the keys banner, its words by the '
+      'change (password, recovery key, first password), no button; gone '
+      'once confirmed', (tester) async {
+    await open(tester, _FakeUnlock(), KeysNotice.passwordNeeded);
+    final keys = container(tester).read(keysNoticesProvider.notifier);
+    keys.clear(record.id);
+    final stuck = container(tester).read(keysCopyStuckProvider.notifier);
+    for (final (kind, text) in [
+      (KeysCopyKind.password, l.keysBannerCopyStuck),
+      (KeysCopyKind.recoveryKey, l.keysBannerCopyStuckKey),
+      (KeysCopyKind.firstPassword, l.keysBannerCopyStuckFirst),
+    ]) {
+      stuck.set(record.id, kind);
+      await settle(tester);
+      expect(find.byKey(const ValueKey('keys-copy-stuck')), findsOneWidget);
+      expect(find.text(text), findsOneWidget, reason: '$kind');
+      expect(find.byKey(const ValueKey('keys-notice-enter')), findsNothing);
+      final banner = tester.widget<SeverityBanner>(
+        find.byKey(const ValueKey('keys-copy-stuck')),
+      );
+      expect(banner.severity, Severity.risk);
+    }
+    expect(l.keysBannerCopyStuckFirst, isNot(contains('старый пароль')));
+    // Together with a password notice: both are said.
+    keys.set(record.id, KeysNotice.passwordNeeded);
+    await settle(tester);
+    expect(find.byKey(const ValueKey('keys-notice')), findsOneWidget);
+    expect(find.byKey(const ValueKey('keys-copy-stuck')), findsOneWidget);
+    stuck.set(record.id, null);
+    await settle(tester);
+    expect(find.byKey(const ValueKey('keys-copy-stuck')), findsNothing);
+    expect(find.byKey(const ValueKey('keys-notice')), findsOneWidget);
+  });
 }

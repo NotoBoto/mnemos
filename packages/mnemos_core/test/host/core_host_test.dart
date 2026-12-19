@@ -1527,6 +1527,11 @@ void main() {
       }
       expect(checks, Profile.unverifiedMaxChecks);
       expect(events.whereType<KeysCopyStuck>(), hasLength(1));
+      expect(
+        events.whereType<KeysCopyStuck>().single.kind,
+        KeysCopyKind.password,
+      );
+      expect(b.keysCopyStuckKind, KeysCopyKind.password);
       final last = newCopies(ch, old).single;
       // Past the limit: an hour later nothing; a day later only a check.
       final sends = ch.calls['sendDocument'];
@@ -1558,6 +1563,7 @@ void main() {
       await b.flush();
       expect(b.keysCopyUnverified, isFalse);
       expect(b.keysCopyStuck, isFalse);
+      expect(b.keysCopyStuckKind, isNull);
       expect(ch.calls['sendDocument'], sends);
       expect(copiesOn(ch), [last], reason: 'old copies gone');
       expect(
