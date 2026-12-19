@@ -9,7 +9,7 @@ void main() {
   test('the wipe setting says unsent changes are lost', () {
     expect(
       lookupMnemosL10n(const Locale('ru')).dWipeAfterFailures,
-      endsWith('Изменения, которые ещё не отправлены в Telegram, пропадут.'),
+      endsWith('Изменения, которые ещё не отправлены в\u00a0Telegram, пропадут.'),
     );
     expect(
       lookupMnemosL10n(const Locale('en')).dWipeAfterFailures,
