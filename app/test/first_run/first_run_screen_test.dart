@@ -1,4 +1,7 @@
-// The wizard's screens: the router gate, login, the storage, the answers.
+// The wizard's screens (requirements 8.4, 4.1): the router gate, login,
+// the search, a new storage without a password, the password of an
+// existing one, the second device, «Начать заново», and leaving midway
+// (ПР-14).
 
 import 'dart:async';
 import 'dart:convert';
@@ -6,6 +9,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos/src/app.dart';
@@ -14,11 +18,9 @@ import 'package:mnemos/src/core/profile_keys.dart';
 import 'package:mnemos/src/core/profile_opener.dart';
 import 'package:mnemos/src/core/profiles.dart';
 import 'package:mnemos/src/first_run/first_run_providers.dart';
-import 'package:mnemos/src/first_run/key_clipboard.dart';
-import 'package:mnemos/src/first_run/key_printer.dart';
 import 'package:mnemos/src/first_run/first_run_screen.dart';
 import 'package:mnemos/src/first_run/telegram_session.dart';
-import 'package:mnemos/src/lock/secret_screen.dart';
+import 'package:mnemos/src/security/security_screens.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_tdlib/mnemos_tdlib.dart'
     show
@@ -80,31 +82,8 @@ typedef Wizard = ({
   FakeSession tg,
   FakeOpener opener,
   MemoryProfilesFile profiles,
+  String support,
 });
-
-/// Pages sent to print, as text.
-final printed = <String>[];
-
-/// The clipboard of the tests: what was copied as a secret.
-final class _Clip implements SecretClipboard {
-  final secret = <String>[];
-  @override
-  Future<void> copySecret(String text) async => secret.add(text);
-  @override
-  Future<String?> read() async => secret.isEmpty ? null : secret.last;
-  @override
-  Future<void> clear() async => secret.clear();
-}
-
-final clip = _Clip();
-
-class _FakePrinter implements KeyPrinter {
-  @override
-  Future<bool> print(Uint8List page) async {
-    printed.add(utf8.decode(page));
-    return true;
-  }
-}
 
 /// The app with no profile and a build that can log in.
 /// The settings of the last [startWizard].
@@ -126,27 +105,7 @@ Future<Wizard> startWizard(
     size: size,
     platform: platform,
     profiles: profiles,
-    overrides: [
-      telegramBuildProvider.overrideWithValue(
-        const TelegramBuild(apiId: 1, apiHash: 'test', testDc: true),
-      ),
-      telegramSessionsProvider.overrideWithValue(FakeSessions(tg)),
-      supportDirProvider.overrideWithValue(support.path),
-      keyPrinterProvider.overrideWithValue(_FakePrinter()),
-      keyClipboardProvider.overrideWithValue(KeyClipboard(clip)),
-      cryptoProvider.overrideWith((ref) async => crypto),
-      firstRunKeysServiceProvider.overrideWithValue(
-        KeysService(
-          crypto,
-          opsLimit: KeysFormat.minOpsLimit,
-          memLimitKiB: KeysFormat.minMemLimitKiB,
-        ),
-      ),
-      profileOpenerProvider.overrideWith((ref) async {
-        opener.keys = await ref.watch(profileKeysProvider.future);
-        return opener;
-      }),
-    ],
+    overrides: wizardOverrides(tg, opener, support.path),
   );
   expect(find.byType(FirstRunScreen), findsOneWidget);
   // The wizard is made with real I/O (keys, the profiles folder).
@@ -154,7 +113,186 @@ Future<Wizard> startWizard(
     () => Future<void>.delayed(const Duration(milliseconds: 200)),
   );
   await tester.pumpAndSettle();
-  return (tg: tg, opener: opener, profiles: profiles);
+  return (tg: tg, opener: opener, profiles: profiles, support: support.path);
+}
+
+/// What [startWizard] puts in place of Telegram, the keys and the opener.
+List<Override> wizardOverrides(
+  FakeSession tg,
+  FakeOpener opener,
+  String support,
+) => [
+  telegramBuildProvider.overrideWithValue(
+    const TelegramBuild(apiId: 1, apiHash: 'test', testDc: true),
+  ),
+  telegramSessionsProvider.overrideWithValue(FakeSessions(tg)),
+  supportDirProvider.overrideWithValue(support),
+  cryptoProvider.overrideWith((ref) async => crypto),
+  firstRunKeysServiceProvider.overrideWithValue(fastKeys()),
+  profileOpenerProvider.overrideWith((ref) async {
+    opener.keys = await ref.watch(profileKeysProvider.future);
+    return opener;
+  }),
+];
+
+KeysService fastKeys() => KeysService(
+  crypto,
+  opsLimit: KeysFormat.minOpsLimit,
+  memLimitKiB: KeysFormat.minMemLimitKiB,
+);
+
+/// Polls (real time and fake time) until [f] finds something.
+Future<void> waitFor(WidgetTester tester, Finder f, {int tries = 100}) async {
+  for (var i = 0; i < tries && f.evaluate().isEmpty; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+  expect(f, findsWidgets);
+}
+
+Future<void> tapIt(WidgetTester tester, Finder f) async {
+  await tester.ensureVisible(f);
+  await tester.pumpAndSettle();
+  await tester.runAsync(() async {
+    await tester.tap(f);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  });
+  await tester.pumpAndSettle();
+}
+
+Future<void> tapKey(WidgetTester tester, String key) =>
+    tapIt(tester, find.byKey(ValueKey(key)));
+
+/// A tap that starts work under a spinner: nothing settles until it ends.
+Future<void> tapGo(WidgetTester tester, Finder f) async {
+  await tester.ensureVisible(f);
+  await tester.pumpAndSettle();
+  await tester.runAsync(() async {
+    await tester.tap(f);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  });
+  await tester.pump(const Duration(milliseconds: 100));
+}
+
+/// Welcome → «По номеру телефона» → the number → the code; the search runs
+/// after it.
+Future<void> logIn(WidgetTester tester) async {
+  await tapKey(tester, 'fr-next');
+  await tapKey(tester, 'fr-method-phone');
+  await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
+  await tester.pump();
+  await tapKey(tester, 'fr-next');
+  await tester.runAsync(() async {
+    await tester.enterText(find.byKey(const ValueKey('fr-field')), '22222');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+  });
+}
+
+/// The keys the other (first) device keeps for a storage without a
+/// password it made in a channel, for its «Защитить».
+final _firstDevice = <int, NewStorage>{};
+
+/// A storage made in [id] by another device: with [password], or without
+/// one (CRYPTO-4.1-f).
+Future<void> storageIn(
+  WidgetTester tester,
+  FakeSession tg,
+  int id, {
+  String? password,
+}) => tester.runAsync(() async {
+  final ch = tg.channels[id] = InMemoryChannelBackend(chatId: id);
+  if (password == null) {
+    final draft = _firstDevice[id] = prepareStorage(
+      crypto: crypto,
+      keysService: fastKeys(),
+    );
+    await createStorage(crypto: crypto, channel: ch, prepared: draft);
+    return;
+  }
+  final made = await createStorage(
+    crypto: crypto,
+    channel: ch,
+    password: Uint8List.fromList(utf8.encode(password)),
+    keysService: fastKeys(),
+  );
+  made.recoveryKey?.dispose();
+  made.keys.dispose();
+});
+
+/// The first device taps «Защитить» (CRYPTO-4.4-b): a new `keys.bin` of
+/// the same storage without `pw_unset` is pinned in place of the old one
+/// (CRYPTO-4.3-g).
+Future<void> passwordSetElsewhere(
+  WidgetTester tester,
+  FakeSession tg,
+  int id,
+) => tester.runAsync(() async {
+  final first = _firstDevice[id]!;
+  final next = fastKeys().changePassword(
+    first.keysFile,
+    first.keyRing,
+    Uint8List.fromList(utf8.encode('set on the first device')),
+  );
+  final ch = tg.channels[id]!;
+  for (final m in [...ch.messages]) {
+    if (m.fileName == keysFileName) await ch.setPinned(m.id, pinned: false);
+  }
+  final sent = await ch.sendDocumentMessage(keysFileName, next.encode());
+  await ch.setPinned(sent.id, pinned: true);
+});
+
+FoundChannel channelOf(
+  int id,
+  String title, {
+  StorageChannelKind kind = StorageChannelKind.storage,
+  bool owner = true,
+  ChannelCheck check = const ChannelCheck(),
+}) => FoundChannel(
+  chatId: id,
+  title: title,
+  kind: kind,
+  isOwner: owner,
+  check: check,
+);
+
+/// The wizard is over and the app opened the new profile: its core host
+/// is closed for real before the next test (one host per process).
+Future<void> appOpened(WidgetTester tester, FakeOpener opener) async {
+  for (
+    var i = 0;
+    i < 100 &&
+        (find.byType(FirstRunScreen).evaluate().isNotEmpty ||
+            opener.opened.isEmpty);
+    i++
+  ) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+  expect(find.byType(FirstRunScreen), findsNothing);
+  expect(find.byKey(const ValueKey('startup-error')), findsNothing);
+}
+
+Future<void> closeHost(WidgetTester tester, FakeOpener opener) async {
+  final container = ProviderScope.containerOf(
+    tester.element(find.byType(MnemosApp)),
+  );
+  await tester.runAsync(
+    () async => (await container.read(coreHostProvider.future)).dispose(),
+  );
+  for (final d in opener.dbs) {
+    d.close();
+  }
+}
+
+/// Profile folders left in [support] (a removed unfinished one is gone).
+List<String> profileDirs(String support) {
+  final d = Directory('$support${Platform.pathSeparator}profiles');
+  if (!d.existsSync()) return const [];
+  return [for (final e in d.listSync()) e.path];
 }
 
 void main() {
@@ -251,26 +389,18 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('no profile: the wizard in four phases; login, «Вход '
-      'выполнен», password strength, the recovery key with its QR, two '
-      'words, account security; the profile is listed; the final screen', (
-    tester,
-  ) async {
-    final (:tg, :opener, :profiles) = await startWizard(tester);
+  testWidgets('requirements 4.1, 8.4: no profile, nothing in the account: '
+      'only the login, then a storage without a password made at once; the '
+      'app opens with the red banner and the wipe off; the wizard is not in '
+      'the history', (tester) async {
+    final (:tg, :opener, :profiles, :support) = await startWizard(tester);
     final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    // The wipe after wrong tries goes off with a storage without a password
+    // (requirements 8.5, 4.1).
+    await wizardStore.set('wipe_after_failures', true);
     expect(find.text(l.frWelcomeTitle), findsOneWidget);
     expect(find.byKey(const ValueKey('fr-phase')), findsNothing);
     expect(find.byKey(const ValueKey('fr-cancel')), findsNothing);
-
-    Future<void> waitFor(Finder f) async {
-      for (var i = 0; i < 100 && f.evaluate().isEmpty; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
-        );
-        await tester.pump(const Duration(milliseconds: 50));
-      }
-      expect(f, findsOneWidget);
-    }
 
     // «использует Telegram API» on the screen itself (8.4).
     expect(find.text(l.frUsesApi), findsOneWidget);
@@ -283,23 +413,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('help-close')));
     await tester.pumpAndSettle();
 
-    Future<void> tap(Key k) async {
-      await tester.ensureVisible(find.byKey(k));
-      await tester.pumpAndSettle();
-      await tester.runAsync(() async {
-        await tester.tap(find.byKey(k));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await tester.pumpAndSettle();
-    }
-
-    Future<void> type(Key k, String text) async {
-      await tester.enterText(find.byKey(k), text);
-      await tester.pump();
-    }
-
-    await tap(const ValueKey('fr-next'));
+    await tapKey(tester, 'fr-next');
     expect(find.text(l.frPhoneTitle), findsWidgets);
+    expect(find.byKey(const ValueKey('fr-cancel')), findsOneWidget);
     // The ways to log in are cards; on a phone the number comes first.
     expect(
       tester.getTopLeft(find.byKey(const ValueKey('fr-method-phone'))).dy,
@@ -307,9 +423,10 @@ void main() {
         tester.getTopLeft(find.byKey(const ValueKey('fr-method-qr'))).dy,
       ),
     );
-    await tap(const ValueKey('fr-method-phone'));
-    await type(const ValueKey('fr-field'), '+99966');
-    await tap(const ValueKey('fr-next'));
+    await tapKey(tester, 'fr-method-phone');
+    await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
+    await tester.pump();
+    await tapKey(tester, 'fr-next');
     expect(find.text(l.frCodeTitle), findsOneWidget);
     // The 5-digit code goes by itself.
     await tester.runAsync(() async {
@@ -318,156 +435,29 @@ void main() {
     });
     await tester.pump();
     expect(find.text(l.frSignedIn), findsOneWidget);
-    // Nothing found in the account: a new storage at once.
-    await waitFor(find.text(l.frPasswordTitle));
-    expect(find.text(l.frPhaseStorage(1, 4)), findsOneWidget);
-    expect(find.byKey(const ValueKey('fr-cancel')), findsOneWidget);
-    // Passwords are not kept out of captures; the key is (8.5).
-    expect(SecureWindow.instance.held, isFalse);
-
-    // A generated phrase of English words is there by default (plan 3b,
-    // requirements 4), shown, in both fields.
-    String text(String k) =>
-        tester.widget<TextField>(find.byKey(ValueKey(k))).controller!.text;
-    FilledButton next() =>
-        tester.widget<FilledButton>(find.byKey(const ValueKey('fr-next')));
-    await waitFor(find.byKey(const ValueKey('fr-pw')));
-    for (var i = 0; i < 100 && text('fr-pw').isEmpty; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pump();
-    }
-    await tester.pump();
-    expect(text('fr-pw'), isNotEmpty, reason: 'the phrase is filled in');
-    final phrase = text('fr-pw');
-    expect(phrase.split(' ').length, inInclusiveRange(5, 6));
-    expect(RegExp(r'^[a-z ]+$').hasMatch(phrase), isTrue);
-    expect(text('fr-pw2'), phrase);
-    expect(
-      tester.widget<TextField>(find.byKey(const ValueKey('fr-pw'))).obscureText,
-      isFalse,
-    );
-    expect(next().onPressed, isNotNull);
-    // Question 8 (17.12.2026): the phrase shown is out of captures, with
-    // a line under the field.
-    expect(SecureWindow.instance.held, isTrue);
-    expect(find.text(l.frSuggestedHint), findsOneWidget);
-    // One's own password: the phrase leaves the second field as well.
-    await type(const ValueKey('fr-pw'), 'short');
-    expect(text('fr-pw2'), isEmpty);
-    expect(find.text(l.frSuggestedHint), findsNothing);
-    // Hidden by dots: captures allowed again.
-    await tester.tap(find.byTooltip(l.frHide));
-    await tester.pumpAndSettle();
-    expect(SecureWindow.instance.held, isFalse);
-    await type(const ValueKey('fr-pw2'), 'short');
-    expect(next().onPressed, isNull, reason: 'under 12 characters');
-    await tap(const ValueKey('fr-suggest'));
-    expect(next().onPressed, isNotNull);
-    expect(find.text(l.frStrength(l.frStrength4)), findsOneWidget);
-    await tap(const ValueKey('fr-next'));
-
-    expect(find.text(l.frKeyTitle), findsOneWidget);
-    expect(SecureWindow.instance.held, isTrue);
-    expect(find.byType(QrView), findsOneWidget);
-    final words = tester
-        .widget<RecoveryWordsGrid>(find.byType(RecoveryWordsGrid))
-        .words;
-    expect(words, hasLength(24));
-    expect(find.text(words[23]), findsOneWidget);
-    // «Скопировать»: as a secret, with the 5-minute line (8.4).
-    clip.secret.clear();
-    await tap(const ValueKey('fr-key-copy'));
-    expect(clip.secret, [words.join(' ')]);
-    expect(find.text(l.frKeyCopied), findsOneWidget);
-    await tester.pump(const Duration(seconds: 5));
-    await tester.pumpAndSettle();
-    printed.clear();
-    await tap(const ValueKey('fr-key-print'));
-    expect(printed, hasLength(1), reason: 'the phone prints the key');
-    for (final w in words) {
-      expect(printed.single, contains('<td>$w</td>'));
-    }
-    expect(find.byKey(const ValueKey('fr-key-save')), findsNothing);
-    await tap(const ValueKey('fr-next'));
-    expect(find.text(l.frVerifyTitle), findsOneWidget);
-    String wordFor(Key k) {
-      final label = tester
-          .widget<TextField>(find.byKey(k))
-          .decoration!
-          .labelText!;
-      final n = int.parse(RegExp(r'\d+').firstMatch(label)!.group(0)!);
-      return words[n - 1];
-    }
-
-    // The fields keep the words out of the keyboard's dictionary.
-    final f1 = tester.widget<TextField>(find.byKey(const ValueKey('fr-w1')));
-    expect(
-      (f1.autocorrect, f1.enableSuggestions, f1.keyboardType),
-      (false, false, TextInputType.visiblePassword),
-    );
-    // Autocomplete: four letters name the word; a tap puts it in.
-    final first = wordFor(const ValueKey('fr-w1'));
-    if (first.length > 4) {
-      await type(const ValueKey('fr-w1'), first.substring(0, 4));
-      await tap(ValueKey('fr-suggest-$first'));
-      expect(
-        tester
-            .widget<TextField>(find.byKey(const ValueKey('fr-w1')))
-            .controller!
-            .text,
-        first,
-      );
-    } else {
-      await type(const ValueKey('fr-w1'), first);
-    }
-    await type(const ValueKey('fr-w2'), wordFor(const ValueKey('fr-w2')));
-    await tester.tap(find.byKey(const ValueKey('fr-next')));
-    // Real work (keys, the channel) under a spinner, then «Настройка».
-    await waitFor(find.text(l.frSecurityTitle));
-    expect(find.text(l.frPhaseSetup), findsOneWidget);
-    expect(find.byKey(const ValueKey('fr-cancel')), findsNothing);
-    expect(find.byKey(const ValueKey('fr-finish-later')), findsOneWidget);
-    expect(find.text(l.frTwoFaOff), findsOneWidget);
-    await tap(const ValueKey('fr-ttl'));
-    expect(tg.ttl, 730, reason: 'only on the tap (rule 23)');
-    // The profile is written now (a spinner runs: no settling).
-    await tester.tap(find.byKey(const ValueKey('fr-next')));
-    await waitFor(find.text(l.frProtectTitle));
-    await tester.pumpAndSettle();
+    // No password, no key, no mode, no «Настройка»: the storage is made
+    // and the app opens (owner's decisions 17–18.12.2026).
+    await appOpened(tester, opener);
+    expect(tg.created, 1);
+    expect(tg.closed, isTrue);
+    expect(tg.loggedOut, isFalse, reason: 'the profile keeps the session');
     final list = await profiles.read();
     expect(list.profiles.single.chatId, -200);
     expect(list.defaultId, list.profiles.single.id);
-    expect(opener.opened, isEmpty, reason: 'opened by the start-up path');
-    await tap(const ValueKey('fr-protect-skip'));
-    expect(find.text(l.frBackupTitle), findsOneWidget);
-    await tap(const ValueKey('fr-yes'));
-    expect(find.text(l.frMirrorTitle), findsOneWidget);
-    // The system «Назад» goes one step back inside the wizard.
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
-    expect(find.text(l.frBackupTitle), findsOneWidget);
-    await tap(const ValueKey('fr-yes'));
-    await tap(const ValueKey('fr-later'));
-    // The answers are kept (stage 5 and stage 7 ask the ones who agreed).
-    expect(wizardStore.value('first_run_backup'), 'yes');
-    expect(wizardStore.value('first_run_mirror'), 'later');
-    // The final screen: what is done and what is left.
-    expect(find.text(l.frReadyTitle), findsOneWidget);
-    expect(find.text(l.frReadyBackup), findsOneWidget);
-    expect(find.text(l.frDoneLater(l.frDoneMirror)), findsOneWidget);
-    expect(find.text(l.frDoneLater(l.frDoneLock)), findsOneWidget);
-    await tap(const ValueKey('fr-open'));
-    expect(find.byType(FirstRunScreen), findsNothing);
-    for (var i = 0; i < 40 && opener.opened.isEmpty; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pump();
-    }
     expect(opener.opened, [list.profiles.single.id]);
-    expect(find.byKey(const ValueKey('startup-error')), findsNothing);
+    expect(profileDirs(support), hasLength(1));
+    expect(wizardStore.value('wipe_after_failures'), isFalse);
+
+    // ПР-10: the red banner, no «Позже»; «Защитить» opens its screen.
+    await waitFor(tester, find.byKey(const ValueKey('pw-unset')));
+    expect(
+      tester
+          .widget<SeverityBanner>(find.byKey(const ValueKey('pw-unset')))
+          .severity,
+      Severity.error,
+    );
+    expect(find.byKey(const ValueKey('rk-later')), findsNothing);
+    expect(find.byKey(const ValueKey('rk-unseen')), findsNothing);
 
     // After the wizard: the start section; the wizard is not in the
     // history, and Back from settings goes to «Ещё», not to the wizard.
@@ -497,22 +487,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(at(), '/photos', reason: 'never back into the wizard');
     expect(find.byType(FirstRunScreen), findsNothing);
-    // One host per process: closed for real before the next test.
-    final container = ProviderScope.containerOf(
-      tester.element(find.byType(Scaffold).first),
-    );
-    await tester.runAsync(
-      () async => (await container.read(coreHostProvider.future)).dispose(),
-    );
-    for (final d in opener.dbs) {
-      d.close();
-    }
+    await tapKey(tester, 'pw-protect');
+    expect(find.byType(ProtectScreen), findsOneWidget);
+    // Pushed over the main screen: «Готово» comes back here (owner's live
+    // pass of PR 64).
+    expect(at(), '/photos');
+    await closeHost(tester, opener);
   });
-
   testWidgets('the phone number goes once: «OK» on the keyboard and '
       '«Далее» while it is on its way; a late refusal is not shown on the '
       'code step', (tester) async {
-    final (:tg, :opener, :profiles) = await startWizard(tester);
+    final (:tg, :opener, :profiles, :support) = await startWizard(tester);
     final l = await MnemosL10n.delegate.load(const Locale('ru'));
     await tester.runAsync(() async {
       await tester.tap(find.byKey(const ValueKey('fr-next')));
@@ -544,7 +529,7 @@ void main() {
 
   testWidgets('a pause from Telegram is «waiting», not an error under the '
       'field (requirements 8.1)', (tester) async {
-    final (:tg, :opener, :profiles) = await startWizard(tester);
+    final (:tg, :opener, :profiles, :support) = await startWizard(tester);
     await tester.runAsync(() async {
       await tester.tap(find.byKey(const ValueKey('fr-next')));
       await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -592,7 +577,7 @@ void main() {
     late MnemosL10n l;
 
     Future<FakeSession> toLogin(WidgetTester tester) async {
-      final (:tg, :opener, :profiles) = await startWizard(tester);
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
       l = await MnemosL10n.delegate.load(const Locale('ru'));
       await tester.runAsync(() async {
         await tester.tap(find.byKey(const ValueKey('fr-next')));
@@ -815,57 +800,17 @@ void main() {
       'на», a checksum; nothing is tried until the words add up', (
     tester,
   ) async {
-    final (:tg, :opener, :profiles) = await startWizard(tester);
+    final (:tg, :opener, :profiles, :support) = await startWizard(tester);
     final l = await MnemosL10n.delegate.load(const Locale('ru'));
-    tg.found = [
-      const FoundChannel(
-        chatId: -400,
-        title: 'Mnemos',
-        kind: StorageChannelKind.storage,
-        isOwner: true,
-        check: ChannelCheck(),
-      ),
-    ];
-    Future<void> tapIt(Finder f) async {
-      await tester.ensureVisible(f);
-      await tester.pumpAndSettle();
-      await tester.runAsync(() async {
-        await tester.tap(f);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await tester.pumpAndSettle();
-    }
-
-    await tapIt(find.byKey(const ValueKey('fr-next')));
-    await tapIt(find.byKey(const ValueKey('fr-method-phone')));
-    await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
-    await tester.pump();
-    await tapIt(find.byKey(const ValueKey('fr-next')));
-    await tester.runAsync(() async {
-      await tester.enterText(find.byKey(const ValueKey('fr-field')), '22222');
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    });
-    for (
-      var i = 0;
-      i < 100 && find.byKey(const ValueKey('fr-ch--400')).evaluate().isEmpty;
-      i++
-    ) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pump(const Duration(milliseconds: 100));
-    }
-    // Checked already: one storage, one button.
-    expect(
-      tester
-          .widget<CheckboxListTile>(find.byKey(const ValueKey('fr-ch--400')))
-          .value,
-      isTrue,
-    );
-    await tapIt(find.byKey(const ValueKey('fr-connect')));
-    expect(find.text(l.frUnlockTitle), findsOneWidget);
-    // One storage: nothing to put off.
+    // One storage with a password: its password screen at once (8.4).
+    await storageIn(tester, tg, -400, password: 'the password of -400');
+    tg.found = [channelOf(-400, 'Mnemos')];
+    await logIn(tester);
+    await waitFor(tester, find.text(l.frUnlockTitle));
+    // One storage: nothing to put off; a new one beside it is a small link
+    // (requirements 8.4).
     expect(find.byKey(const ValueKey('fr-later')), findsNothing);
+    expect(find.byKey(const ValueKey('fr-create')), findsOneWidget);
     await tester.tap(find.text(l.frKeyWords).first);
     await tester.pumpAndSettle();
     final field = find.byKey(const ValueKey('fr-unlock'));
@@ -876,7 +821,7 @@ void main() {
     Future<void> connectWith(String text) async {
       await tester.enterText(field, text);
       await tester.pump();
-      await tapIt(find.byKey(const ValueKey('fr-next')));
+      await tapIt(tester, find.byKey(const ValueKey('fr-next')));
     }
 
     String problem() => tester
@@ -928,75 +873,23 @@ void main() {
   testWidgets('4d-2: several storages: all checked, a password for each '
       'with «N из M»; the next one\'s own login with «Подключить позже»; '
       'the final screen shows the one put off with a clock', (tester) async {
-    final (:tg, :opener, :profiles) = await startWizard(tester);
+    final (:tg, :opener, :profiles, :support) = await startWizard(tester);
     final l = await MnemosL10n.delegate.load(const Locale('ru'));
-    await tester.runAsync(() async {
-      for (final id in [-401, -402]) {
-        final ch = tg.channels[id] = InMemoryChannelBackend(chatId: id);
-        final made = await createStorage(
-          crypto: crypto,
-          channel: ch,
-          password: Uint8List.fromList(utf8.encode('password of $id!')),
-          keysService: KeysService(
-            crypto,
-            opsLimit: KeysFormat.minOpsLimit,
-            memLimitKiB: KeysFormat.minMemLimitKiB,
-          ),
-        );
-        made.recoveryKey?.dispose();
-        made.keys.dispose();
-      }
-    });
-    tg.found = [
-      for (final (id, t) in [(-401, 'Личное'), (-402, 'Работа')])
-        FoundChannel(
-          chatId: id,
-          title: t,
-          kind: StorageChannelKind.storage,
-          isOwner: true,
-          check: const ChannelCheck(),
-        ),
-    ];
-    Future<void> tapIt(Finder f) async {
-      await tester.ensureVisible(f);
-      await tester.pumpAndSettle();
-      await tester.runAsync(() async {
-        await tester.tap(f);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await tester.pumpAndSettle();
-    }
-
-    Future<void> waitFor(Finder f) async {
-      for (var i = 0; i < 100 && f.evaluate().isEmpty; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
-        );
-        await tester.pump(const Duration(milliseconds: 50));
-      }
-      expect(f, findsOneWidget);
-    }
-
-    await tapIt(find.byKey(const ValueKey('fr-next')));
-    await tapIt(find.byKey(const ValueKey('fr-method-phone')));
-    await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
-    await tester.pump();
-    await tapIt(find.byKey(const ValueKey('fr-next')));
-    await tester.runAsync(() async {
-      await tester.enterText(find.byKey(const ValueKey('fr-field')), '22222');
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    });
-    await waitFor(find.byKey(const ValueKey('fr-connect')));
+    await storageIn(tester, tg, -401, password: 'password of -401!');
+    await storageIn(tester, tg, -402, password: 'password of -402!');
+    tg.found = [channelOf(-401, 'Личное'), channelOf(-402, 'Работа')];
+    await logIn(tester);
+    await waitFor(tester, find.byKey(const ValueKey('fr-connect')));
     bool checked(int id) => tester
         .widget<CheckboxListTile>(find.byKey(ValueKey('fr-ch-$id')))
         .value!;
     expect((checked(-401), checked(-402)), (true, true));
     expect(find.text(l.frConnectChosen(2)), findsOneWidget);
     expect(find.text(l.frChooseHint), findsOneWidget);
-    await tapIt(find.byKey(const ValueKey('fr-ch--402')));
+    await tapIt(tester, find.byKey(const ValueKey('fr-ch--402')));
     expect(find.text(l.frConnectChosen(1)), findsOneWidget);
-    await tapIt(find.byKey(const ValueKey('fr-ch--402')));
-    await tapIt(find.byKey(const ValueKey('fr-connect')));
+    await tapIt(tester, find.byKey(const ValueKey('fr-ch--402')));
+    await tapIt(tester, find.byKey(const ValueKey('fr-connect')));
     expect(find.text(l.frUnlockWhich('Личное', 1, 2)), findsOneWidget);
     await tester.enterText(
       find.byKey(const ValueKey('fr-unlock')),
@@ -1004,7 +897,7 @@ void main() {
     );
     // «Работаю…» spins: no settling until the storage is open.
     await tester.tap(find.byKey(const ValueKey('fr-next')));
-    await waitFor(find.text(l.frUnlockWhich('Работа', 2, 2)));
+    await waitFor(tester, find.text(l.frUnlockWhich('Работа', 2, 2)));
     await tester.pumpAndSettle();
     expect((await profiles.read()).profiles.single.name, 'Личное');
     await tester.enterText(
@@ -1013,19 +906,17 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('fr-next')));
     // Its own login, on the login screen (QR or number).
-    await waitFor(find.text(l.frExtraLoginTitle('Работа')));
+    await waitFor(tester, find.text(l.frExtraLoginTitle('Работа')));
     await tester.pumpAndSettle();
     expect(find.text(l.frExtraLoginText), findsOneWidget);
     expect(find.byKey(const ValueKey('fr-method-phone')), findsOneWidget);
-    await tapIt(find.byKey(const ValueKey('fr-later')));
-    await waitFor(find.text(l.frSecurityTitle));
-    await tester.pumpAndSettle();
-    await tapIt(find.byKey(const ValueKey('fr-finish-later')));
-    await tapIt(find.byKey(const ValueKey('fr-later-yes')));
-    await waitFor(find.byKey(const ValueKey('fr-ready')));
-    expect(find.text(l.frDoneStorage('Личное')), findsOneWidget);
-    expect(find.text(l.frDoneLater(l.frDoneStorage('Работа'))), findsOneWidget);
-    expect(find.byKey(const ValueKey('fr-later-hint')), findsOneWidget);
+    await tapIt(tester, find.byKey(const ValueKey('fr-later')));
+    // Nothing more to ask: the app opens with «Личное»; «Работа» waits for
+    // «Добавить профиль» (4d-2).
+    await appOpened(tester, opener);
+    expect((await profiles.read()).profiles.single.name, 'Личное');
+    expect(find.byKey(const ValueKey('pw-unset')), findsNothing);
+    await closeHost(tester, opener);
   });
 
   testWidgets('while the wizard is open, settings and «О программе» lead '
@@ -1114,85 +1005,361 @@ void main() {
     expect(opener.calls, 2);
   });
 
-  group('3b checklist: parts with no test before (STAGE_03 «Сверка»)', () {
+  group('requirements 8.4, 4.1: after the login', () {
     late MnemosL10n l;
+    setUp(() async {
+      l = await MnemosL10n.delegate.load(const Locale('ru'));
+    });
 
-    Future<void> tapIt(WidgetTester tester, Finder f) async {
-      await tester.ensureVisible(f);
-      await tester.pumpAndSettle();
-      await tester.runAsync(() async {
-        await tester.tap(f);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await tester.pumpAndSettle();
-    }
+    String problem(WidgetTester tester) => tester
+        .widget<SeverityBanner>(find.byKey(const ValueKey('fr-problem')))
+        .text;
 
-    Future<void> waitFor(WidgetTester tester, Finder f) async {
-      for (var i = 0; i < 100 && f.evaluate().isEmpty; i++) {
+    testWidgets('В6: a search cut short is an error with «Повторить»; '
+        'nothing is created until it finishes; then the storage is made', (
+      tester,
+    ) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      tg.findFails = const NetworkError('offline');
+      await logIn(tester);
+      await waitFor(tester, find.byKey(const ValueKey('fr-search-failed')));
+      expect(find.text(l.frSearchFailedTitle), findsOneWidget);
+      expect(problem(tester), l.frNetwork);
+      expect(tg.created, 0, reason: 'never a second storage by mistake');
+      expect(tg.closed, isFalse);
+      await tapGo(tester, find.byKey(const ValueKey('fr-retry')));
+      await appOpened(tester, opener);
+      expect(tg.created, 1);
+      expect((await profiles.read()).profiles.single.chatId, -200);
+      await closeHost(tester, opener);
+    });
+
+    testWidgets('ПР-14: creating fails midway: «Не удалось создать», '
+        '«Повторить» goes on in the channel already made, not a new one', (
+      tester,
+    ) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      tg.failChannel = const NetworkError('offline');
+      await logIn(tester);
+      await waitFor(tester, find.byKey(const ValueKey('fr-search-failed')));
+      expect(find.text(l.frCreateFailedTitle), findsOneWidget);
+      expect(tg.created, 1);
+      expect((await profiles.read()).profiles, isEmpty);
+      tg.failChannel = null;
+      await tapGo(tester, find.byKey(const ValueKey('fr-retry')));
+      await appOpened(tester, opener);
+      expect(tg.created, 1, reason: 'the channel made is used');
+      expect((await profiles.read()).profiles.single.chatId, -200);
+      await closeHost(tester, opener);
+    });
+
+    testWidgets('«Прервать» and Back ask first; «Остаться» keeps the step; '
+        'leaving before the storage logs out and removes the unfinished '
+        'profile; the wizard starts again (ПР-14)', (tester) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      tg.findFails = const NetworkError('offline');
+      await logIn(tester);
+      await waitFor(tester, find.byKey(const ValueKey('fr-search-failed')));
+      expect(profileDirs(support), hasLength(1));
+      // The system «Назад»: the same question as «Прервать».
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text(l.frCancelTitle), findsOneWidget);
+      await tester.tap(find.text(l.frStay));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('fr-search-failed')), findsOneWidget);
+      expect(tg.closed, isFalse);
+      await tapKey(tester, 'fr-cancel');
+      expect(find.text(l.frCancelTitle), findsOneWidget);
+      await tapKey(tester, 'fr-cancel-yes');
+      for (var i = 0; i < 10; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      expect(find.text(l.frWelcomeTitle), findsOneWidget);
+      expect((tg.closed, tg.loggedOut), (true, true));
+      expect(profileDirs(support), isEmpty, reason: 'nothing half-made');
+      expect(tg.created, 0);
+      expect((await profiles.read()).profiles, isEmpty);
+      // And again from the start.
+      tg
+        ..step = const LoginPhone()
+        ..closed = false;
+      await tapKey(tester, 'fr-next');
+      expect(find.text(l.frLoginHow), findsOneWidget);
+    });
+
+    testWidgets('ПР-14: the window closed in the middle: the session is '
+        'logged out, the unfinished profile removed; the next start is the '
+        'wizard again', (tester) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      final gate = tg.findGate = Completer<void>();
+      await logIn(tester);
+      await waitFor(tester, find.text(l.frSignedIn));
+      // «Вход выполнен» for a moment, then the search, held on its way.
+      for (var i = 0; i < 30; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      // The search is on its way: Back does nothing.
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text(l.frCancelTitle), findsNothing);
+      expect(profileDirs(support), hasLength(1));
+      // The window closes.
+      await tester.pumpWidget(const SizedBox());
+      gate.complete();
+      // The wizard's clean-up runs on (real I/O and microtasks).
+      for (var i = 0; i < 60 && profileDirs(support).isNotEmpty; i++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
         await tester.pump(const Duration(milliseconds: 50));
       }
-      expect(f, findsWidgets);
-    }
+      expect((tg.closed, tg.loggedOut), (true, true));
+      expect(profileDirs(support), isEmpty);
+      expect(tg.created, 0);
+      // The next start: the wizard from the beginning.
+      tg
+        ..step = const LoginPhone()
+        ..closed = false;
+      await pumpApp(
+        tester,
+        profiles: profiles,
+        overrides: wizardOverrides(tg, opener, support),
+      );
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 200)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(l.frWelcomeTitle), findsOneWidget);
+    });
 
-    /// Welcome → phone → code; the search runs after it.
-    Future<void> login(WidgetTester tester) async {
-      l = await MnemosL10n.delegate.load(const Locale('ru'));
-      await tapIt(tester, find.byKey(const ValueKey('fr-next')));
-      await tapIt(tester, find.byKey(const ValueKey('fr-method-phone')));
-      await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
-      await tester.pump();
-      await tapIt(tester, find.byKey(const ValueKey('fr-next')));
-      await tester.runAsync(() async {
-        await tester.enterText(find.byKey(const ValueKey('fr-field')), '22222');
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      });
-    }
-
-    /// Password (the suggested phrase) → the key; returns its words.
-    Future<List<String>> toKey(WidgetTester tester) async {
-      await waitFor(tester, find.text(l.frPasswordTitle));
-      await tapIt(tester, find.byKey(const ValueKey('fr-suggest')));
-      await tapIt(tester, find.byKey(const ValueKey('fr-next')));
-      expect(find.text(l.frKeyTitle), findsOneWidget);
-      return tester
-          .widget<RecoveryWordsGrid>(find.byType(RecoveryWordsGrid))
-          .words;
-    }
-
-    testWidgets('an unfinished channel: «Удалить» asks first and deletes '
-        'only the own one; «Достроить» goes on to the password', (
-      tester,
-    ) async {
-      final (:tg, :opener, :profiles) = await startWizard(tester);
-      tg.found = [
-        const FoundChannel(
-          chatId: -500,
-          title: 'Mnemos (mine)',
-          kind: StorageChannelKind.unfinished,
-          isOwner: true,
-          check: ChannelCheck(),
+    testWidgets('requirements 4.1, second device: «Проверить снова» while '
+        'there is no password; «Первого устройства больше нет» → Back; '
+        '«Начать заново» needs the typed word and names the action; the '
+        'own channel is deleted, a new storage made', (tester) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      await storageIn(tester, tg, -300);
+      tg.found = [channelOf(-300, 'Mnemos')];
+      await logIn(tester);
+      await waitFor(tester, find.byKey(const ValueKey('fr-second-device')));
+      expect(find.text(l.frSecondDeviceTitle), findsOneWidget);
+      expect(find.text(l.frSecondDeviceText('Mnemos')), findsOneWidget);
+      expect(tg.created, 0);
+      await tapKey(tester, 'fr-check-again');
+      expect(problem(tester), l.frStillNoPassword);
+      // ПР-11: the rare ways are small links, not the main button.
+      expect(
+        find.ancestor(
+          of: find.byKey(const ValueKey('fr-first-gone')),
+          matching: find.byType(FilledButton),
         ),
-        const FoundChannel(
-          chatId: -501,
-          title: 'Mnemos (shared)',
-          kind: StorageChannelKind.unfinished,
-          isOwner: false,
-          check: ChannelCheck(isOwner: false),
+        findsNothing,
+      );
+      await tapKey(tester, 'fr-first-gone');
+      expect(find.text(l.frFirstDeviceGoneTitle), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('fr-second-device')), findsOneWidget);
+      await tapKey(tester, 'fr-first-gone');
+      await tapKey(tester, 'fr-to-start-over');
+      expect(find.text(l.frStartOverText('Mnemos')), findsOneWidget);
+      // ПР-11, ПР-12 (review of PR 64): the deletion is not the main
+      // button; «Оставить» is next to it and goes back.
+      ButtonStyleButton go() => tester.widget<ButtonStyleButton>(
+        find.byKey(const ValueKey('fr-start-over-go')),
+      );
+      expect(go(), isNot(isA<FilledButton>()));
+      expect(find.text(l.frStartOverButton), findsOneWidget);
+      expect(go().onPressed, isNull);
+      await tapKey(tester, 'fr-start-over-keep');
+      expect(find.text(l.frFirstDeviceGoneTitle), findsOneWidget);
+      await tapKey(tester, 'fr-to-start-over');
+      // 200% font: the two buttons wrap, nothing overflows.
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey('fr-start-over-keep')), findsOneWidget);
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('fr-start-over-word')),
+        'удали',
+      );
+      await tester.pump();
+      expect(go().onPressed, isNull);
+      expect(tg.deletedStorages, isEmpty);
+      await tester.enterText(
+        find.byKey(const ValueKey('fr-start-over-word')),
+        l.frStartOverWord.toUpperCase(),
+      );
+      await tester.pump();
+      expect(go().onPressed, isNotNull);
+      await tapGo(tester, find.byKey(const ValueKey('fr-start-over-go')));
+      await appOpened(tester, opener);
+      expect(tg.deletedStorages, [-300]);
+      expect(tg.created, 1);
+      expect((await profiles.read()).profiles.single.chatId, -200);
+      await closeHost(tester, opener);
+    });
+
+    testWidgets('owner\'s decision 5б: a channel with posts of the user — the '
+        'screen says only the messages of Mnemos go; Back and «Оставить» '
+        'leave it (ПР-14); then only they are deleted, the posts and the '
+        'channel stay, a new storage is made in a new channel', (tester) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      await storageIn(tester, tg, -300);
+      final ch = tg.channels[-300]!;
+      final post = ch.post('my own post');
+      final photo = ch.post(null, service: false);
+      ch.post('μj1:a journal record');
+      tg.found = [channelOf(-300, 'Notes')];
+      await logIn(tester);
+      await waitFor(tester, find.byKey(const ValueKey('fr-second-device')));
+      await tapKey(tester, 'fr-first-gone');
+      await tapKey(tester, 'fr-to-start-over');
+      expect(find.text(l.frStartOverTextKeep('Notes')), findsOneWidget);
+      expect(find.text(l.frStartOverText('Notes')), findsNothing);
+      // ПР-14: Back leaves it, nothing deleted.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text(l.frFirstDeviceGoneTitle), findsOneWidget);
+      await tapKey(tester, 'fr-to-start-over');
+      await tapKey(tester, 'fr-start-over-keep');
+      expect(find.text(l.frFirstDeviceGoneTitle), findsOneWidget);
+      expect(tg.keptStorages, isEmpty);
+      expect(tg.deletedStorages, isEmpty);
+      await tapKey(tester, 'fr-to-start-over');
+      expect(find.text(l.frStartOverTextKeep('Notes')), findsOneWidget);
+      final go = find.byKey(const ValueKey('fr-start-over-go'));
+      expect(tester.widget<ButtonStyleButton>(go), isNot(isA<FilledButton>()));
+      expect(tester.widget<ButtonStyleButton>(go).onPressed, isNull);
+      await tester.enterText(
+        find.byKey(const ValueKey('fr-start-over-word')),
+        l.frStartOverWord,
+      );
+      await tester.pump();
+      await tapGo(tester, go);
+      await appOpened(tester, opener);
+      expect(tg.deletedStorages, isEmpty);
+      expect(tg.keptStorages, [-300]);
+      expect(ch.messages.map((m) => m.id), [post, photo]);
+      expect(tg.created, 1);
+      expect((await profiles.read()).profiles.single.chatId, -200);
+      await closeHost(tester, opener);
+    });
+
+    testWidgets('requirements 4.1, second device: a password set meanwhile '
+        'opens its field — from «Проверить снова», and from «Начать '
+        'заново» right before deleting (nothing deleted)', (tester) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      await storageIn(tester, tg, -300);
+      tg.found = [channelOf(-300, 'Mnemos')];
+      await logIn(tester);
+      await waitFor(tester, find.byKey(const ValueKey('fr-second-device')));
+      await tapKey(tester, 'fr-first-gone');
+      await tapKey(tester, 'fr-to-start-over');
+      await tester.enterText(
+        find.byKey(const ValueKey('fr-start-over-word')),
+        l.frStartOverWord,
+      );
+      await tester.pump();
+      await passwordSetElsewhere(tester, tg, -300);
+      await tapGo(tester, find.byKey(const ValueKey('fr-start-over-go')));
+      await waitFor(tester, find.text(l.frUnlockTitle));
+      expect(tg.deletedStorages, isEmpty);
+      expect(tg.created, 0);
+    });
+
+    testWidgets('requirements 4.1, second device: «Проверить снова» after the '
+        'password was set: the password field', (tester) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      await storageIn(tester, tg, -300);
+      tg.found = [channelOf(-300, 'Mnemos')];
+      await logIn(tester);
+      await waitFor(tester, find.byKey(const ValueKey('fr-second-device')));
+      await passwordSetElsewhere(tester, tg, -300);
+      await tapKey(tester, 'fr-check-again');
+      await waitFor(tester, find.text(l.frUnlockTitle));
+      expect(find.byKey(const ValueKey('fr-problem')), findsNothing);
+    });
+
+    testWidgets('«Начать заново» in a channel of another owner: it is kept, '
+        'the text says how to delete it, no word to type; a new storage is '
+        'made', (tester) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      await storageIn(tester, tg, -310);
+      tg.found = [
+        channelOf(
+          -310,
+          'Shared',
+          owner: false,
+          check: const ChannelCheck(isOwner: false),
         ),
       ];
-      await login(tester);
+      await logIn(tester);
+      await waitFor(tester, find.byKey(const ValueKey('fr-second-device')));
+      await tapKey(tester, 'fr-first-gone');
+      await tapKey(tester, 'fr-to-start-over');
+      expect(find.text(l.frStartOverNotOwner('Shared')), findsOneWidget);
+      expect(find.byKey(const ValueKey('fr-start-over-word')), findsNothing);
+      await tapGo(tester, find.byKey(const ValueKey('fr-start-over-go')));
+      await appOpened(tester, opener);
+      expect(tg.deletedStorages, isEmpty);
+      expect(tg.channels, contains(-310));
+      expect(tg.created, 1);
+      await closeHost(tester, opener);
+    });
+
+    testWidgets('the list: a storage without a password is marked and leads '
+        'to the second-device screen (Back returns); an unfinished channel: '
+        '«Удалить» asks first and deletes only the own one; «Достроить» makes '
+        'the storage there', (tester) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      await storageIn(tester, tg, -401, password: 'password of -401!');
+      await storageIn(tester, tg, -402);
+      tg.found = [
+        channelOf(-401, 'Личное'),
+        channelOf(-402, 'Без пароля'),
+        channelOf(-500, 'Mnemos (mine)', kind: StorageChannelKind.unfinished),
+        channelOf(
+          -501,
+          'Mnemos (shared)',
+          kind: StorageChannelKind.unfinished,
+          owner: false,
+          check: const ChannelCheck(isOwner: false),
+        ),
+      ];
+      await logIn(tester);
       await waitFor(tester, find.byKey(const ValueKey('fr-ch--500')));
-      expect(find.text(l.frStorageUnfinished), findsNWidgets(2));
       Finder inRow(int id, String text) => find.descendant(
         of: find.byKey(ValueKey('fr-ch-$id')),
         matching: find.text(text),
       );
+      expect(inRow(-402, l.frNoPasswordMark), findsOneWidget);
+      expect(
+        tester
+            .widget<CheckboxListTile>(find.byKey(const ValueKey('fr-ch--401')))
+            .value,
+        isTrue,
+      );
+      expect(find.text(l.frConnect), findsOneWidget, reason: 'one to connect');
+      expect(find.text(l.frStorageUnfinished), findsNWidgets(2));
       // Not the owner: nothing to delete (INVARIANTS #38).
       expect(inRow(-501, l.frDelete), findsNothing);
       expect(inRow(-501, l.frFinish), findsOneWidget);
+
+      await tapKey(tester, 'fr-ch--402');
+      expect(find.byKey(const ValueKey('fr-second-device')), findsOneWidget);
+      expect(find.text(l.frSecondDeviceText('Без пароля')), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('fr-ch--500')), findsOneWidget);
 
       await tapIt(tester, inRow(-500, l.frDelete));
       expect(find.text(l.frDeleteText('Mnemos (mine)')), findsOneWidget);
@@ -1200,7 +1367,10 @@ void main() {
       expect(tg.deleted, isEmpty, reason: '«Остаться» deletes nothing');
       await tapIt(tester, inRow(-500, l.frDelete));
       // The search after the delete no longer finds it.
-      tg.found = [tg.found[1]];
+      tg.found = [
+        for (final c in tg.found)
+          if (c.chatId != -500) c,
+      ];
       await tapIt(
         tester,
         find.descendant(
@@ -1208,63 +1378,57 @@ void main() {
           matching: find.text(l.frDelete),
         ),
       );
+      await waitFor(tester, find.byKey(const ValueKey('fr-ch--501')));
       expect(tg.deleted, [-500]);
       expect(find.byKey(const ValueKey('fr-ch--500')), findsNothing);
 
-      await tapIt(tester, inRow(-501, l.frFinish));
-      await waitFor(tester, find.text(l.frPasswordTitle));
+      await tapGo(tester, inRow(-501, l.frFinish));
+      await appOpened(tester, opener);
+      expect(tg.created, 0);
+      expect((await profiles.read()).profiles.single.chatId, -501);
+      await closeHost(tester, opener);
     });
 
-    testWidgets('Telegram refuses a channel: the empty channels are listed; '
-        'one of another owner warns that the owner can delete it; an unfit '
-        'one cannot be used', (tester) async {
-      final (:tg, :opener, :profiles) = await startWizard(tester);
-      tg.restricted = true;
-      await login(tester);
-      final words = await toKey(tester);
-      await tapIt(tester, find.byKey(const ValueKey('fr-next')));
-      String wordFor(Key k) {
-        final label = tester
-            .widget<TextField>(find.byKey(k))
-            .decoration!
-            .labelText!;
-        return words[int.parse(RegExp(r'\d+').firstMatch(label)![0]!) - 1];
-      }
-
+    testWidgets('requirements 8.4: an unfinished channel of the account, '
+        'nothing else: finished silently, no list', (tester) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
       tg.found = [
-        const FoundChannel(
-          chatId: -600,
-          title: 'mine',
-          kind: StorageChannelKind.other,
-          isOwner: true,
-          check: ChannelCheck(),
-        ),
-        const FoundChannel(
-          chatId: -601,
-          title: 'a friend\'s',
-          kind: StorageChannelKind.other,
-          isOwner: false,
-          check: ChannelCheck(isOwner: false),
-        ),
-        const FoundChannel(
-          chatId: -602,
-          title: 'auto-delete',
-          kind: StorageChannelKind.other,
-          isOwner: true,
-          check: ChannelCheck(autoDeleteSeconds: 86400),
-        ),
+        channelOf(-500, 'Mnemos', kind: StorageChannelKind.unfinished),
       ];
-      await tester.enterText(
-        find.byKey(const ValueKey('fr-w1')),
-        wordFor(const ValueKey('fr-w1')),
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('fr-w2')),
-        wordFor(const ValueKey('fr-w2')),
-      );
-      await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('fr-next')));
+      await logIn(tester);
+      await appOpened(tester, opener);
+      expect(tg.created, 0);
+      expect((await profiles.read()).profiles.single.chatId, -500);
+      await closeHost(tester, opener);
+    });
+
+    testWidgets('Telegram refuses a channel: the error and the empty '
+        'channels; one of another owner warns that the owner can delete it; '
+        'an unfit one cannot be used; a fit one becomes the storage', (
+      tester,
+    ) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      tg
+        ..restricted = true
+        ..found = [
+          channelOf(-600, 'mine', kind: StorageChannelKind.other),
+          channelOf(
+            -601,
+            'a friend\'s',
+            kind: StorageChannelKind.other,
+            owner: false,
+            check: const ChannelCheck(isOwner: false),
+          ),
+          channelOf(
+            -602,
+            'auto-delete',
+            kind: StorageChannelKind.other,
+            check: const ChannelCheck(autoDeleteSeconds: 86400),
+          ),
+        ];
+      await logIn(tester);
       await waitFor(tester, find.text(l.frRestrictedText));
+      expect(problem(tester), l.frCannotCreate);
       Finder inRow(int id, String text) => find.descendant(
         of: find.byKey(ValueKey('fr-ch-$id')),
         matching: find.text(text),
@@ -1281,90 +1445,62 @@ void main() {
       expect(use(-600).onPressed, isNotNull);
       expect(use(-601).onPressed, isNotNull);
       expect(use(-602).onPressed, isNull);
-    });
-
-    testWidgets('account TTL: 365 days is not the longest, 730 is offered; '
-        'when Telegram keeps 365 the offer is not shown again', (tester) async {
-      final (:tg, :opener, :profiles) = await startWizard(tester);
-      tg
-        ..ttl = 365
-        ..lengthenTo = 365;
-      await login(tester);
-      final words = await toKey(tester);
-      await tapIt(tester, find.byKey(const ValueKey('fr-next')));
-      for (final k in const ['fr-w1', 'fr-w2']) {
-        final label = tester
-            .widget<TextField>(find.byKey(ValueKey(k)))
-            .decoration!
-            .labelText!;
-        await tester.enterText(
-          find.byKey(ValueKey(k)),
-          words[int.parse(RegExp(r'\d+').firstMatch(label)![0]!) - 1],
-        );
-      }
-      await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('fr-next')));
-      await waitFor(tester, find.text(l.frSecurityTitle));
-      expect(find.text(l.frTtlText(365)), findsOneWidget);
-      expect(find.byKey(const ValueKey('fr-ttl')), findsOneWidget);
-      await tapIt(tester, find.byKey(const ValueKey('fr-ttl')));
-      expect(tg.ttl, 365);
-      expect(find.text(l.frTtlText(365)), findsOneWidget);
-      expect(find.byKey(const ValueKey('fr-ttl')), findsNothing);
-    });
-
-    testWidgets('PC: «Сохранить в файл» writes the numbered words where the '
-        'user chose; a failed write says so', (tester) async {
-      final dir = Directory.systemTemp.createTempSync('mnemos_key_save');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      var target = '${dir.path}${Platform.pathSeparator}key.txt';
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel('plugins.flutter.io/file_selector'),
-        (call) async => call.method == 'getSavePath' ? target : null,
-      );
-      addTearDown(
-        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          const MethodChannel('plugins.flutter.io/file_selector'),
-          null,
+      await tapGo(
+        tester,
+        find.descendant(
+          of: find.byKey(const ValueKey('fr-ch--600')),
+          matching: find.byType(FilledButton),
         ),
       );
-      await startWizard(tester, size: desktop, platform: UiPlatform.windows);
-      await login(tester);
-      final words = await toKey(tester);
-      await tapIt(tester, find.byKey(const ValueKey('fr-key-save')));
-      // The whole file, not only its creation (review: slow CI).
-      bool written() =>
-          File(target).existsSync() &&
-          File(target).readAsStringSync().contains('24. ${words[23]}');
-      for (var i = 0; i < 100 && !written(); i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
-        );
-      }
-      final lines = File(target).readAsLinesSync();
-      expect(lines.first, l.frKeyFileHeader);
-      for (var i = 0; i < 24; i++) {
-        expect(lines, contains('${i + 1}. ${words[i]}'));
-      }
-      expect(find.text(l.frKeyFileWarning), findsOneWidget);
-
-      // A folder that does not exist: the write fails, the user is told.
-      target =
-          '${dir.path}${Platform.pathSeparator}no${Platform.pathSeparator}key.txt';
-      await tapIt(tester, find.byKey(const ValueKey('fr-key-save')));
-      for (
-        var i = 0;
-        i < 40 && find.text(l.frKeySaveFailed).evaluate().isEmpty;
-        i++
-      ) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
-        );
-        await tester.pump();
-      }
-      expect(find.text(l.frKeySaveFailed), findsOneWidget);
+      await appOpened(tester, opener);
+      expect((await profiles.read()).profiles.single.chatId, -600);
+      await closeHost(tester, opener);
     });
   });
+
+  testWidgets('a profile whose key is gone: the honest text, no promise of '
+      'a password (CRYPTO_SPEC.md 10)', (tester) async {
+    final record = ProfileRecord(
+      id: 'p-0000000a',
+      name: 'Mnemos',
+      chatId: -1,
+      storageId: Uint8List(16),
+      deviceId: Uint8List(16),
+    );
+    await pumpApp(
+      tester,
+      profiles: MemoryProfilesFile(ProfileList([record], defaultId: record.id)),
+      overrides: [
+        telegramBuildProvider.overrideWithValue(
+          const TelegramBuild(apiId: 1, apiHash: 'test'),
+        ),
+        cryptoProvider.overrideWith((ref) async => crypto),
+        profileOpenerProvider.overrideWith((ref) async => _KeyGoneOpener()),
+      ],
+    );
+    for (var i = 0; i < 10; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(seconds: 5));
+    }
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    expect(find.byType(FirstRunScreen), findsNothing);
+    expect(find.text(l.keyMissingNoPassword('Mnemos')), findsOneWidget);
+    expect(find.text(l.frOpenFailed), findsNothing);
+  });
+}
+
+final class _KeyGoneOpener implements ProfileOpener {
+  @override
+  Future<bool> checkStrict(ProfileRecord r, Uint8List password) async => false;
+
+  @override
+  Future<ProfileConfig> config(
+    ProfileRecord r, {
+    AcceptedKeys? loginKeys,
+    StrictSecret? secret,
+  }) async => throw const ProfileKeyMissing('mk');
 }
 
 final class _LostOpener implements ProfileOpener {

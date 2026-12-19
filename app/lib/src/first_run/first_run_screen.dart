@@ -5,7 +5,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:clock/clock.dart';
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,14 +18,8 @@ import '../brand/brand.dart';
 import '../lock/secret_screen.dart';
 import '../providers.dart';
 import '../shell/destinations.dart';
-import '../lock/app_lock.dart' show LockKind;
-import '../lock/app_lock_screen.dart';
-import '../lock/lock_providers.dart';
 import 'first_run.dart';
 import 'first_run_providers.dart';
-import 'key_clipboard.dart';
-import 'key_printer.dart';
-import '../lock/outside_app.dart';
 
 class FirstRunScreen extends ConsumerStatefulWidget {
   const FirstRunScreen({super.key});
@@ -124,30 +117,13 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
       ],
     ),
     FirstRunStage.signedIn => const _SignedIn(),
-    FirstRunStage.security => _Security(w),
     FirstRunStage.storages => _Storages(w, onLeave: () => _toApp(context, ref)),
-    FirstRunStage.password => _Password(w),
-    FirstRunStage.recoveryKey => SecretScreen(child: _RecoveryKey(w)),
-    FirstRunStage.verifyKey => SecretScreen(child: _VerifyKey(w)),
+    FirstRunStage.searchFailed => _SearchFailed(w),
+    FirstRunStage.secondDevice => _SecondDevice(w),
+    FirstRunStage.firstDeviceGone => _FirstDeviceGone(w),
+    FirstRunStage.startOver => _StartOver(w),
     FirstRunStage.unlock => SecretScreen(child: _Unlock(w)),
     FirstRunStage.working || FirstRunStage.done => _Working(w),
-    FirstRunStage.protect => _Protect(w),
-    FirstRunStage.backup => _Question(
-      w,
-      setting: 'first_run_backup',
-      title: (l) => l.frBackupTitle,
-      text: (l) => l.frBackupText,
-      yes: (l) => l.frEnableBackup,
-      next: (on) => w.afterBackup(on: on),
-    ),
-    FirstRunStage.mirror => _Question(
-      w,
-      setting: 'first_run_mirror',
-      title: (l) => l.frMirrorTitle,
-      text: (l) => l.frMirrorText,
-      next: (on) => w.afterMirror(on: on),
-    ),
-    FirstRunStage.ready => _Ready(w),
   };
 }
 
@@ -173,10 +149,6 @@ class _Frame extends StatelessWidget {
         w.stage != FirstRunStage.welcome &&
         w.stage.index < FirstRunStage.working.index &&
         !w.busy;
-    final later =
-        w.place.phase == WizardPhase.setup &&
-        w.stage != FirstRunStage.ready &&
-        !w.busy;
     final problem = w.problem;
     // The system «Назад» goes one step back (dispatcher 16.12.2026); on
     // the first step it is the system's. A route that cannot pop tells
@@ -192,7 +164,7 @@ class _Frame extends StatelessWidget {
         }
         if (w.back() == WizardBack.confirmLeave) _confirmLeave(context, w);
       },
-      child: _scaffold(context, l, w, canLeave, later, problem),
+      child: _scaffold(context, l, w, canLeave, problem),
     );
   }
 
@@ -201,12 +173,10 @@ class _Frame extends StatelessWidget {
     MnemosL10n l,
     FirstRun w,
     bool canLeave,
-    bool later,
     FirstRunProblem? problem,
   ) {
-    // The welcome and the final screen have no header: nothing to leave.
-    final header =
-        w.stage != FirstRunStage.welcome && w.stage != FirstRunStage.ready;
+    // The welcome has no header: nothing to leave.
+    final header = w.stage != FirstRunStage.welcome;
     return Scaffold(
       appBar: !header
           ? null
@@ -220,12 +190,6 @@ class _Frame extends StatelessWidget {
                     key: const ValueKey('fr-cancel'),
                     onPressed: () => _confirmLeave(context, w),
                     child: Text(l.frCancel),
-                  ),
-                if (later)
-                  TextButton(
-                    key: const ValueKey('fr-finish-later'),
-                    onPressed: () => _confirmLater(context, w),
-                    child: Text(l.frFinishLater),
                   ),
                 const SizedBox(width: 8),
               ],
@@ -291,30 +255,6 @@ class _Frame extends StatelessWidget {
     // Adding a profile: «Прервать» returns to the app.
     if (w.adding) onLeave();
   }
-
-  /// «Закончить позже»: no threat of a logout, the storage exists.
-  Future<void> _confirmLater(BuildContext context, FirstRun w) async {
-    final l = MnemosL10n.of(context);
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: Text(l.frLaterTitle),
-        content: Text(l.frLaterText),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c, false),
-            child: Text(l.frLaterContinue),
-          ),
-          TextButton(
-            key: const ValueKey('fr-later-yes'),
-            onPressed: () => Navigator.pop(c, true),
-            child: Text(l.frLaterFinish),
-          ),
-        ],
-      ),
-    );
-    if (ok == true) await w.finishLater();
-  }
 }
 
 /// The panel left of the wizard on a wide window (the designer's PC
@@ -360,7 +300,6 @@ class _WizardHero extends StatelessWidget {
         WizardPhase.intro => l.frPhaseIntro,
         WizardPhase.login => l.frPhaseLogin,
         WizardPhase.storage => l.frPhaseStorageOnly,
-        WizardPhase.setup => l.frPhaseSetup,
       };
       content = Padding(
         padding: const EdgeInsets.symmetric(horizontal: 48),
@@ -445,7 +384,6 @@ class _PhaseBar extends StatelessWidget {
         place.of,
       ),
       WizardPhase.storage => l.frPhaseStorageOnly,
-      WizardPhase.setup => l.frPhaseSetup,
     };
     double fill(int i) => i < p
         ? 1
@@ -493,7 +431,8 @@ String _problemText(MnemosL10n l, FirstRunProblem p) => switch (p) {
   FirstRunProblem.channelNotEmpty => l.frChannelNotEmpty,
   FirstRunProblem.wrongPassword => l.frWrongPassword,
   FirstRunProblem.wrongRecoveryKey => l.frWrongRecoveryKey,
-  FirstRunProblem.wrongWords => l.frWrongWords,
+  FirstRunProblem.stillNoPassword => l.frStillNoPassword,
+  FirstRunProblem.notDeleted => l.frNotDeleted,
   FirstRunProblem.otherAccount => l.frOtherAccount,
   FirstRunProblem.network => l.frNetwork,
   FirstRunProblem.other => l.frOther,
@@ -1268,39 +1207,6 @@ String _when(BuildContext context, DateTime t) {
   return today ? time : '${ml.formatMediumDate(t)}, $time';
 }
 
-class _Security extends StatelessWidget {
-  const _Security(this.w);
-  final FirstRun w;
-
-  @override
-  Widget build(BuildContext context) {
-    final l = MnemosL10n.of(context);
-    // Unknown when Telegram did not answer: the step goes on without it
-    // (review).
-    final s = w.security;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _title(context, l.frSecurityTitle),
-        if (s != null) Text(l.frTtlText(s.ttlDays)),
-        // Up to the longest Telegram allows (requirements, 6), once.
-        if (s != null && s.canLengthen && !w.ttlLengthened)
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: TextButton(
-              key: const ValueKey('fr-ttl'),
-              onPressed: w.busy ? null : w.lengthenTtl,
-              child: Text(l.frTtlLengthen),
-            ),
-          ),
-        const SizedBox(height: 16),
-        if (s != null) Text(s.hasPassword ? l.frTwoFaOn : l.frTwoFaOff),
-        _next(l.frNext, w.busy ? null : w.afterSecurity),
-      ],
-    );
-  }
-}
-
 class _Storages extends StatelessWidget {
   const _Storages(this.w, {required this.onLeave});
   final FirstRun w;
@@ -1318,6 +1224,7 @@ class _Storages extends StatelessWidget {
         .where((c) => c.kind == StorageChannelKind.storage)
         .toList();
     final picked = found.where((c) => w.chosen.contains(c.chatId)).length;
+    final withPassword = found.where((c) => !w.passwordUnset(c)).length;
     final others = w.channels
         .where((c) => c.kind == StorageChannelKind.other)
         .toList();
@@ -1340,13 +1247,24 @@ class _Storages extends StatelessWidget {
         // Found storages: checked, all by default; each becomes a profile
         // of its own (4d-2).
         for (final c in found)
-          CheckboxListTile(
-            key: ValueKey('fr-ch-${c.chatId}'),
-            value: w.chosen.contains(c.chatId),
-            onChanged: w.busy ? null : (_) => w.toggle(c),
-            title: Text(c.title),
-            subtitle: Text(l.frStorageFound),
-          ),
+          // Without a password: not checked, its own screen (requirements
+          // 8.4, «Новое устройство»).
+          if (w.passwordUnset(c))
+            ListTile(
+              key: ValueKey('fr-ch-${c.chatId}'),
+              leading: const Icon(Icons.lock_open_outlined),
+              title: Text(c.title),
+              subtitle: Text(l.frNoPasswordMark),
+              onTap: w.busy ? null : () => w.connect(c),
+            )
+          else
+            CheckboxListTile(
+              key: ValueKey('fr-ch-${c.chatId}'),
+              value: w.chosen.contains(c.chatId),
+              onChanged: w.busy ? null : (_) => w.toggle(c),
+              title: Text(c.title),
+              subtitle: Text(l.frStorageFound),
+            ),
         for (final c in storages)
           if (c.kind != StorageChannelKind.storage)
             ListTile(
@@ -1397,11 +1315,12 @@ class _Storages extends StatelessWidget {
             ),
           ),
         ] else if (found.isNotEmpty) ...[
-          _next(
-            found.length == 1 ? l.frConnect : l.frConnectChosen(picked),
-            w.busy || picked == 0 ? null : w.connectChosen,
-            key: const ValueKey('fr-connect'),
-          ),
+          if (withPassword > 0)
+            _next(
+              withPassword == 1 ? l.frConnect : l.frConnectChosen(picked),
+              w.busy || picked == 0 ? null : w.connectChosen,
+              key: const ValueKey('fr-connect'),
+            ),
           Align(
             alignment: AlignmentDirectional.centerEnd,
             child: TextButton(
@@ -1452,346 +1371,10 @@ class _Storages extends StatelessWidget {
   }
 }
 
-class _Password extends ConsumerStatefulWidget {
-  const _Password(this.w);
-  final FirstRun w;
-
-  @override
-  ConsumerState<_Password> createState() => _PasswordState();
-}
-
-class _PasswordState extends ConsumerState<_Password> {
-  final _a = TextEditingController();
-  final _b = TextEditingController();
-  bool _show = false;
-
-  /// The phrase put in the fields (requirements 4: a generated phrase of
-  /// English words is offered by default; one's own password can replace
-  /// it).
-  String? _phrase;
-
-  @override
-  void initState() {
-    super.initState();
-    _a.addListener(() {
-      // Typing one's own password: the phrase leaves the second field too,
-      // so it is typed again, not left different.
-      final p = _phrase;
-      if (p != null && _a.text != p && _b.text == p) _b.clear();
-      setState(() {});
-    });
-    _b.addListener(() => setState(() {}));
-    unawaited(_suggest(onlyIfEmpty: true));
-  }
-
-  Future<void> _suggest({bool onlyIfEmpty = false}) async {
-    final crypto = await ref.read(firstRunCryptoProvider.future);
-    if (!mounted) return;
-    if (onlyIfEmpty && (_a.text.isNotEmpty || _b.text.isNotEmpty)) return;
-    final p = generatePassphrase(crypto.random);
-    setState(() {
-      _phrase = p;
-      _a.text = p;
-      _b.text = p;
-      _show = true;
-    });
-  }
-
-  @override
-  void dispose() {
-    _a.dispose();
-    _b.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l = MnemosL10n.of(context);
-    final text = _a.text;
-    final long = text.runes.length >= minPasswordLength;
-    final same = text == _b.text;
-    final score = text.isEmpty ? 0 : estimatePasswordStrength(text).score;
-    final labels = [
-      l.frStrength0,
-      l.frStrength1,
-      l.frStrength2,
-      l.frStrength3,
-      l.frStrength4,
-    ];
-    final suggested = _phrase != null && text == _phrase;
-    // One group: a password manager sees the new password and its repeat.
-    // Shown in clear text (the phrase by default): out of captures.
-    return SecretWhen(
-      active: _show && (text.isNotEmpty || _b.text.isNotEmpty),
-      child: AutofillGroup(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _title(context, l.frPasswordTitle),
-            Text(l.frPasswordText(minPasswordLength)),
-            const SizedBox(height: 16),
-            TextField(
-              key: const ValueKey('fr-pw'),
-              controller: _a,
-              obscureText: !_show,
-              autofillHints: const [AutofillHints.newPassword],
-              decoration: InputDecoration(
-                labelText: l.frPassword,
-                suffixIcon: IconButton(
-                  tooltip: _show ? l.frHide : l.frShow,
-                  icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
-                  onPressed: () => setState(() => _show = !_show),
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Semantics(
-              label: l.frStrength(labels[score]),
-              child: LinearProgressIndicator(
-                value: text.isEmpty ? 0 : (score + 1) / 5,
-              ),
-            ),
-            Text(l.frStrength(labels[score])),
-            if (suggested)
-              Text(key: const ValueKey('fr-suggested-hint'), l.frSuggestedHint),
-            TextField(
-              key: const ValueKey('fr-pw2'),
-              controller: _b,
-              obscureText: !_show,
-              autofillHints: const [AutofillHints.newPassword],
-              decoration: InputDecoration(
-                labelText: l.frPasswordAgain,
-                errorText: _b.text.isNotEmpty && !same
-                    ? l.frPasswordsDiffer
-                    : null,
-              ),
-            ),
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TextButton(
-                key: const ValueKey('fr-suggest'),
-                onPressed: _suggest,
-                child: Text(l.frSuggest),
-              ),
-            ),
-            _next(
-              l.frNext,
-              long && same
-                  ? () {
-                      final bytes = Uint8List.fromList(utf8.encode(_a.text));
-                      // A password manager may keep the new password now.
-                      TextInput.finishAutofillContext();
-                      _phrase = null;
-                      _a.clear();
-                      _b.clear();
-                      widget.w.setPassword(bytes);
-                    }
-                  : null,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _RecoveryKey extends ConsumerWidget {
-  const _RecoveryKey(this.w);
-  final FirstRun w;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final l = MnemosL10n.of(context);
-    final words = w.recoveryWords;
-    // file_selector cannot save on Android: there the system print dialog
-    // prints the key or saves it as a PDF (key_printer.dart).
-    final canSave = ref.watch(platformProvider).isDesktop;
-    final printer = ref.watch(keyPrinterProvider);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _title(context, l.frKeyTitle),
-        Text(l.frKeyText),
-        const SizedBox(height: 16),
-        RecoveryWordsGrid(words: words),
-        const SizedBox(height: 16),
-        Center(
-          child: QrView(data: w.recoveryText, semanticLabel: l.frKeyQrLabel),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            if (printer != null)
-              OutlinedButton.icon(
-                key: const ValueKey('fr-key-print'),
-                icon: const Icon(Icons.print_outlined),
-                label: Text(l.frKeyPrint),
-                onPressed: () => _print(context, printer),
-              ),
-            if (canSave)
-              OutlinedButton.icon(
-                key: const ValueKey('fr-key-save'),
-                icon: const Icon(Icons.save_alt),
-                label: Text(l.frKeySave),
-                onPressed: () => _save(context),
-              ),
-            // On the phone and the PC (owner's decision 16.12.2026): a
-            // secret copy, cleared after 5 minutes if still ours.
-            OutlinedButton.icon(
-              key: const ValueKey('fr-key-copy'),
-              icon: const Icon(Icons.copy),
-              label: Text(l.frKeyCopy),
-              onPressed: () => _copy(context, ref),
-            ),
-          ],
-        ),
-        if (canSave) ...[const SizedBox(height: 8), Text(l.frKeyFileWarning)],
-        if (printer != null) ...[
-          const SizedBox(height: 8),
-          Text(l.frKeyPrintWarning),
-        ],
-        _next(l.frKeyWritten, w.toVerify),
-      ],
-    );
-  }
-
-  Future<void> _copy(BuildContext context, WidgetRef ref) async {
-    final l = MnemosL10n.of(context);
-    final messenger = ScaffoldMessenger.of(context);
-    await ref
-        .read(keyClipboardProvider)
-        .copy(w.recoveryText, (b) => w.crypto.blake2b(Uint8List.fromList(b)));
-    messenger.showSnackBar(SnackBar(content: Text(l.frKeyCopied)));
-  }
-
-  Future<void> _print(BuildContext context, KeyPrinter printer) async {
-    final l = MnemosL10n.of(context);
-    final page = recoveryKeyPage(
-      title: l.frKeyTitle,
-      header: l.frKeyFileHeader,
-      words: w.recoveryWords,
-    );
-    final ok = await OutsideApp.run(() => printer.print(page));
-    if (!ok && context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(l.frKeyPrintFailed)));
-    }
-  }
-
-  Future<void> _save(BuildContext context) async {
-    final l = MnemosL10n.of(context);
-    final loc = await OutsideApp.run(
-      () => getSaveLocation(suggestedName: 'mnemos-recovery-key.txt'),
-    );
-    if (loc == null) return;
-    final words = w.recoveryWords;
-    final lines = [
-      l.frKeyFileHeader,
-      '',
-      for (var i = 0; i < words.length; i++) '${i + 1}. ${words[i]}',
-      '',
-    ];
-    final data = Uint8List.fromList(utf8.encode(lines.join('\n')));
-    try {
-      await XFile.fromData(data, mimeType: 'text/plain').saveTo(loc.path);
-    } on Object {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(l.frKeySaveFailed)));
-      }
-    } finally {
-      data.fillRange(0, data.length, 0);
-    }
-  }
-}
-
-class _VerifyKey extends StatefulWidget {
-  const _VerifyKey(this.w);
-  final FirstRun w;
-
-  @override
-  State<_VerifyKey> createState() => _VerifyKeyState();
-}
-
-class _VerifyKeyState extends State<_VerifyKey> {
-  final _a = TextEditingController();
-  final _b = TextEditingController();
-
-  @override
-  void dispose() {
-    _a.dispose();
-    _b.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l = MnemosL10n.of(context);
-    final w = widget.w;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _title(context, l.frVerifyTitle),
-        Text(l.frVerifyText),
-        const SizedBox(height: 8),
-        _KeyWordField(
-          fieldKey: const ValueKey('fr-w1'),
-          controller: _a,
-          label: l.frWordNo(w.checkWords[0] + 1),
-        ),
-        _KeyWordField(
-          fieldKey: const ValueKey('fr-w2'),
-          controller: _b,
-          label: l.frWordNo(w.checkWords[1] + 1),
-        ),
-        Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: TextButton(onPressed: w.backToKey, child: Text(l.frBack)),
-        ),
-        _next(
-          l.frCreate,
-          w.busy ? null : () => w.verifyAndCreate(_a.text, _b.text),
-        ),
-      ],
-    );
-  }
-}
-
 /// Keyboard settings of every key field (requirements 8.4): no
 /// autocorrection, no suggestions, a «password» keyboard, so that the
 /// words do not land in the keyboard's dictionary.
 const _keyKeyboard = TextInputType.visiblePassword;
-
-/// One word of the key: autocomplete from the BIP39 list after three
-/// letters (the first four letters name every word).
-class _KeyWordField extends StatelessWidget {
-  const _KeyWordField({
-    required this.fieldKey,
-    required this.controller,
-    required this.label,
-  });
-  final Key fieldKey;
-  final TextEditingController controller;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      TextField(
-        key: fieldKey,
-        controller: controller,
-        autocorrect: false,
-        enableSuggestions: false,
-        keyboardType: _keyKeyboard,
-        decoration: InputDecoration(labelText: label),
-      ),
-      _WordSuggestions(controller: controller, last: false),
-    ],
-  );
-}
 
 /// Words of the list that start as the word being typed (the whole field,
 /// or its [last] word); a tap puts the word in.
@@ -1985,6 +1568,22 @@ class _UnlockState extends State<_Unlock> {
             ),
           ),
         _next(l.frConnect, widget.w.busy ? null : _go),
+        // A new storage beside the existing one: a small link, nothing is
+        // deleted (requirements 8.4).
+        if (widget.w.queueTotal <= 1)
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton(
+              key: const ValueKey('fr-create'),
+              onPressed: widget.w.busy
+                  ? null
+                  : () {
+                      _field.clear();
+                      unawaited(widget.w.createNew());
+                    },
+              child: Text(l.frCreateNew),
+            ),
+          ),
         // Each of several storages can wait (requirements 8.4, 4d-2).
         if (widget.w.queueTotal > 1)
           Align(
@@ -2013,6 +1612,16 @@ class _Working extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
     final t = w.target;
+    // Writing the profile failed: the storage is there, «Повторить».
+    if (w.problem != null && !w.busy) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(l.frWriteFailed),
+          _next(l.frRetry, w.retryWrite, key: const ValueKey('fr-retry')),
+        ],
+      );
+    }
     return Column(
       children: [
         const SizedBox(height: 48),
@@ -2028,102 +1637,201 @@ class _Working extends StatelessWidget {
   }
 }
 
-/// «Бэкап фото» and «Зеркало»: the answer is remembered (stages 5 and 7
-/// act on it).
-class _Question extends ConsumerWidget {
-  const _Question(
-    this.w, {
-    required this.setting,
-    required this.title,
-    required this.text,
-    required this.next,
-    this.yes,
-  });
+/// A small link under a step (requirements 8.4: ПР-11 — the rarer way).
+Widget _link(String label, VoidCallback? onPressed, {required Key key}) =>
+    Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: TextButton(key: key, onPressed: onPressed, child: Text(label)),
+    );
+
+/// «Не удалось проверить, есть ли у аккаунта хранилище · Повторить»
+/// (finding В6): nothing is created; «Войти другим аккаунтом» logs out.
+/// No mockup (docs/design/DEVIATIONS.md).
+class _SearchFailed extends StatelessWidget {
+  const _SearchFailed(this.w);
   final FirstRun w;
-  final String setting;
-  final String Function(MnemosL10n) title;
-  final String Function(MnemosL10n) text;
-  final String Function(MnemosL10n)? yes;
-  final void Function(bool on) next;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
-    Future<void> answer(String v) async {
-      await ref.read(settingsStoreProvider).set(setting, v);
-      next(v == 'yes');
-    }
-
+    final creating = w.creating;
     return Column(
+      key: const ValueKey('fr-search-failed'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _title(context, title(l)),
-        Text(text(l)),
-        const SizedBox(height: 24),
-        Wrap(
-          alignment: WrapAlignment.end,
-          spacing: 8,
-          children: [
-            TextButton(
-              key: const ValueKey('fr-later'),
-              onPressed: () => answer('later'),
-              child: Text(l.frLater),
-            ),
-            FilledButton(
-              key: const ValueKey('fr-yes'),
-              onPressed: () => answer('yes'),
-              child: Text(yes?.call(l) ?? l.frYes),
-            ),
-          ],
+        _title(
+          context,
+          creating ? l.frCreateFailedTitle : l.frSearchFailedTitle,
+        ),
+        Text(creating ? l.frCreateFailedText : l.frSearchFailedText),
+        _next(
+          l.frRetry,
+          w.busy ? null : w.findStorages,
+          key: const ValueKey('fr-retry'),
+        ),
+        _link(
+          l.frOtherAccountLogin,
+          w.busy ? null : w.restart,
+          key: const ValueKey('fr-other-account'),
         ),
       ],
     );
   }
 }
 
-/// «Защитите приложение» (requirements 8.4): a PIN or app password now,
-/// or later in the settings.
-class _Protect extends ConsumerWidget {
-  const _Protect(this.w);
+/// A storage without a password made on another device (requirements
+/// 4.1). No mockup (docs/design/DEVIATIONS.md).
+class _SecondDevice extends StatelessWidget {
+  const _SecondDevice(this.w);
   final FirstRun w;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
-    final lock = ref.watch(appLockProvider).value;
-    Future<void> set(LockKind kind) async {
-      if (lock == null) return;
-      if (await setLockSecret(context, lock, kind)) w.afterProtect(on: true);
-    }
-
     return Column(
+      key: const ValueKey('fr-second-device'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _title(context, l.frProtectTitle),
-        Text(l.frProtectText),
-        const SizedBox(height: 24),
-        Wrap(
-          alignment: WrapAlignment.end,
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            TextButton(
-              key: const ValueKey('fr-protect-skip'),
-              onPressed: () => w.afterProtect(on: false),
-              child: Text(l.frProtectSkip),
-            ),
-            OutlinedButton(
-              key: const ValueKey('fr-protect-password'),
-              onPressed: lock == null ? null : () => set(LockKind.password),
-              child: Text(l.alSetPassword),
-            ),
-            FilledButton(
-              key: const ValueKey('fr-protect-pin'),
-              onPressed: lock == null ? null : () => set(LockKind.pin),
-              child: Text(l.alSetPin),
-            ),
-          ],
+        _title(context, l.frSecondDeviceTitle),
+        Text(l.frSecondDeviceText(w.target?.title ?? '')),
+        _next(
+          l.frCheckAgain,
+          w.busy ? null : w.checkAgain,
+          key: const ValueKey('fr-check-again'),
         ),
+        const SizedBox(height: 8),
+        _link(
+          l.frFirstDeviceGoneLink,
+          w.busy ? null : w.firstDeviceGone,
+          key: const ValueKey('fr-first-gone'),
+        ),
+        _link(
+          l.frOtherAccountLogin,
+          w.busy ? null : w.restart,
+          key: const ValueKey('fr-other-account'),
+        ),
+      ],
+    );
+  }
+}
+
+/// «Первого устройства больше нет»: what it means, then «Начать заново».
+class _FirstDeviceGone extends StatelessWidget {
+  const _FirstDeviceGone(this.w);
+  final FirstRun w;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    return Column(
+      key: const ValueKey('fr-first-gone-text'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _title(context, l.frFirstDeviceGoneTitle),
+        Text(l.frFirstDeviceGoneText),
+        const SizedBox(height: 16),
+        _link(
+          l.frStartOver,
+          w.busy ? null : w.toStartOver,
+          key: const ValueKey('fr-to-start-over'),
+        ),
+      ],
+    );
+  }
+}
+
+/// «Начать заново» (requirements 4.1, ПР-11): the consequences, the word
+/// typed, the button naming the action. A channel with messages of the
+/// user: the text says only the messages of Mnemos go (owner's decision
+/// 5б). A channel the account does not own is kept: nothing to confirm,
+/// the text says how to delete it.
+class _StartOver extends StatefulWidget {
+  const _StartOver(this.w);
+  final FirstRun w;
+
+  @override
+  State<_StartOver> createState() => _StartOverState();
+}
+
+class _StartOverState extends State<_StartOver> {
+  final _word = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _word.addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _word.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = MnemosL10n.of(context);
+    final w = widget.w;
+    final t = w.target;
+    final owner = t?.isOwner ?? false;
+    final word = l.frStartOverWord;
+    final typed = _word.text.trim().toLowerCase() == word.toLowerCase();
+    return Column(
+      key: const ValueKey('fr-start-over'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _title(context, l.frStartOver),
+        if (owner) ...[
+          Text(
+            w.startOverKeepsChannel
+                ? l.frStartOverTextKeep(t?.title ?? '')
+                : l.frStartOverText(t?.title ?? ''),
+            key: const ValueKey('fr-start-over-text'),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            key: const ValueKey('fr-start-over-word'),
+            controller: _word,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: InputDecoration(labelText: l.frStartOverType(word)),
+          ),
+          // ПР-11, ПР-12: the deletion is not the main button and not the
+          // default; «Оставить» is next to it.
+          Padding(
+            padding: const EdgeInsets.only(top: 24),
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                TextButton(
+                  key: const ValueKey('fr-start-over-keep'),
+                  onPressed: w.busy ? null : w.back,
+                  child: Text(l.frStartOverKeep),
+                ),
+                OutlinedButton(
+                  key: const ValueKey('fr-start-over-go'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.error,
+                    side: BorderSide(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                  onPressed: w.busy || !typed ? null : w.startOver,
+                  child: Text(l.frStartOverButton),
+                ),
+              ],
+            ),
+          ),
+        ] else ...[
+          Text(l.frStartOverNotOwner(t?.title ?? '')),
+          _next(
+            l.frCreateNew,
+            w.busy ? null : w.startOver,
+            key: const ValueKey('fr-start-over-go'),
+          ),
+        ],
       ],
     );
   }
@@ -2148,83 +1856,6 @@ class _SignedIn extends StatelessWidget {
           Text(l.frSignedIn, style: Theme.of(context).textTheme.titleLarge),
         ],
       ),
-    );
-  }
-}
-
-/// «Хранилище готово» (or «подключено»): what is done and what is left for
-/// later; required (designer's review of package 1).
-class _Ready extends ConsumerWidget {
-  const _Ready(this.w);
-  final FirstRun w;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final l = MnemosL10n.of(context);
-    // The lock as it is now (a step back and «Пропустить» does not undo a
-    // PIN set before; review).
-    final lockOn =
-        ref.watch(appLockProvider).value?.enabled ?? w.lockOn == true;
-    final s = Theme.of(context).colorScheme;
-    Widget row(String text, {required bool done}) => ListTile(
-      contentPadding: EdgeInsets.zero,
-      leading: Icon(
-        done ? Icons.check_circle_outline : Icons.schedule,
-        color: done ? s.primary : s.onSurfaceVariant,
-      ),
-      title: Text(done ? text : l.frDoneLater(text)),
-    );
-    return Column(
-      key: const ValueKey('fr-ready'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const SizedBox(height: 24),
-        const Center(
-          child: BrandImage(
-            BrandArt.coin,
-            key: ValueKey('fr-coin'),
-            width: 104,
-          ),
-        ),
-        const SizedBox(height: 24),
-        _title(
-          context,
-          w.createdHere
-              ? l.frReadyTitle
-              : w.connected.length > 1
-              ? l.frConnectedManyTitle
-              : l.frConnectedTitle,
-        ),
-        if (!w.createdHere)
-          Text(l.frConnectedText)
-        else if (w.backupOn == true)
-          Text(l.frReadyBackup),
-        const SizedBox(height: 8),
-        if (w.createdHere) row(l.frDoneKeys, done: true),
-        // Several storages (4d-2): each connected one, each put off with
-        // a clock, like the mirror.
-        if (w.connected.length + w.deferred.length + w.failed.length > 1) ...[
-          for (final c in w.connected)
-            row(l.frDoneStorage(c.title), done: true),
-          for (final c in w.deferred)
-            row(l.frDoneStorage(c.title), done: false),
-          for (final c in w.failed)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.schedule, color: s.onSurfaceVariant),
-              title: Text(l.frDoneFailed(c.title)),
-            ),
-          if (w.deferred.isNotEmpty || w.failed.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text(l.frLaterHint, key: const ValueKey('fr-later-hint')),
-            ),
-        ],
-        row(l.frDoneLock, done: lockOn),
-        if (w.askBackup) row(l.frDoneBackup, done: w.backupOn == true),
-        row(l.frDoneMirror, done: w.mirrorOn == true),
-        _next(l.frOpenApp, w.done, key: const ValueKey('fr-open')),
-      ],
     );
   }
 }

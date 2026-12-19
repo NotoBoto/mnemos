@@ -27,6 +27,8 @@ void openSettingEditor(
       context.go('/more/settings/change-password');
     case 'new_recovery_key':
       context.go('/more/settings/new-recovery-key');
+    case 'verify_recovery_key':
+      context.go('/more/settings/verify-recovery-key');
     case 'rotate_main_key':
       // A change already started shows its progress.
       context.go('/more/settings/rotate-key');

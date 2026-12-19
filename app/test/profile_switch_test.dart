@@ -182,9 +182,12 @@ void main() {
     await opener.make(-12);
     final file = MemoryProfilesFile(ProfileList([a, b], defaultId: a.id));
     final store = await newStore();
+    final support = await Directory.systemTemp.createTemp('mnemos_ps');
+    addTearDown(() => support.deleteSync(recursive: true));
     final c = ProviderContainer(
       overrides: [
         settingsStoreProvider.overrideWithValue(store),
+        supportDirProvider.overrideWithValue(support.path),
         profilesFileProvider.overrideWithValue(file),
         cryptoProvider.overrideWith((ref) async => crypto),
         telegramBuildProvider.overrideWithValue(

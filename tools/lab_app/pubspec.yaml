@@ -1,0 +1,33 @@
+# Mnemos Lab: developer app for the checks of stage 1 (plan/STAGE_01.md).
+# A separate app (user decision 14.12.2026), so that neither its code nor its
+# dependencies (media_kit, shelf, secure storage) reach the Mnemos app.
+name: mnemos_lab
+description: "Mnemos Lab: developer app for the checks of stage 1."
+publish_to: none
+resolution: workspace
+version: 0.0.1+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  sodium: ^4.1.5+1
+  mnemos_tdlib:
+    path: ../../packages/mnemos_tdlib
+  flutter_secure_storage: ^11.2.0
+  path_provider: ^2.1.6
+  shelf: ^1.4.3
+  media_kit: ^1.2.6
+  media_kit_video: ^2.0.1
+  media_kit_libs_video: ^1.0.7
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

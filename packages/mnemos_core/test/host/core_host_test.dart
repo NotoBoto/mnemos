@@ -58,9 +58,11 @@ void main() {
     OpenedStorage s, {
     InMemoryChannelBackend? on,
     DiagLog? log,
+    bool noLogin = false,
+    Database? reuse,
   }) {
-    final db = sqlite3.openInMemory();
-    dbs.add(db);
+    final db = reuse ?? sqlite3.openInMemory();
+    if (reuse == null) dbs.add(db);
     return host.openProfile(
       ProfileConfig(
         id: id,
@@ -76,10 +78,13 @@ void main() {
             sinks.putIfAbsent(k, MemorySink.new),
         batchDelay: Duration.zero,
         log: log,
-        loginKeys: AcceptedKeys(
-          hash: s.keysHash,
-          keyVersion: s.keys.currentVersion,
-        ),
+        loginKeys: noLogin
+            ? null
+            : AcceptedKeys(
+                hash: s.keysHash,
+                keyVersion: s.keys.currentVersion,
+                flags: s.flags,
+              ),
       ),
     );
   }
@@ -202,6 +207,44 @@ void main() {
     s.recoveryKey!.dispose();
   });
 
+  test('CRYPTO-4.3-f, CRYPTO-4.3-g (review of PR 64, minor 4): planted '
+      'copies with pw_unset do not use up the attempts of a password '
+      'login; ATTACK', () async {
+    final s = await create();
+    // More pinned copies than maxKeysAttempts, a higher key version each,
+    // so they come first in the order of CRYPTO-4.3-c.
+    for (var i = 0; i < maxKeysAttempts + 4; i++) {
+      final planted = KeysFile(
+        storageId: s.storageId,
+        currentKeyVersion: 2 + i,
+        opsLimit: KeysFormat.minOpsLimit,
+        memLimitKiB: KeysFormat.minMemLimitKiB,
+        salt: Uint8List(16),
+        wrapPw: Uint8List(KeysFormat.wrapSize),
+        wrapRk: Uint8List(KeysFormat.wrapSize),
+        oldKeys: const [],
+        keysMac: Uint8List(KeysFormat.macSize),
+        flags: KeysFormat.flagPwUnset,
+      ).encode();
+      final p = channel.post(null, fileName: keysFileName, bytes: planted);
+      await channel.setPinned(p, pinned: true);
+    }
+    final j = await join();
+    expect(j.keysHash, s.keysHash);
+    j.keys.dispose();
+    await expectLater(
+      openStorage(
+        crypto: crypto,
+        channel: channel,
+        password: pw('wrong password here'),
+        keysService: fastKeys(),
+      ),
+      throwsA(isA<WrongPasswordException>()),
+    );
+    s.keys.dispose();
+    s.recoveryKey!.dispose();
+  });
+
   test('SYNC-1-a, SYNC-13-a: a channel with Telegram service messages and '
       'foreign '
       'posts is empty for a new storage; one with Mnemos data is not (review '
@@ -215,7 +258,7 @@ void main() {
       (c) => c.post('μj1:AAAA'),
       (c) => c.post(storageNotice),
       (c) => c.post(null, fileName: keysFileName, bytes: Uint8List(10)),
-      (c) => c.post(null, fileName: '00.0.mnm', bytes: Uint8List(10)),
+      (c) => c.post(null, fileName: '${'00' * 16}.0.mnm', bytes: Uint8List(10)),
       (c) => c.post(null, fileName: 'x', caption: 'μ1:AAAA'),
     ]) {
       final other = InMemoryChannelBackend(random: null, chatId: -1009);
@@ -251,6 +294,25 @@ void main() {
       );
       expect(storageKindOf([e(text: 'hello')]), StorageChannelKind.other);
       expect(storageKindOf(const []), StorageChannelKind.other);
+    });
+
+    test('CRYPTO-4.2-e (review of PR 64, minor 6): without a password the '
+        'recovery key is wiped as soon as wrap_rk is made, before any '
+        'network step; the storage still opens', () async {
+      final draft = prepareStorage(crypto: crypto, keysService: fastKeys());
+      expect(
+        () => draft.recoveryKey.toWords(),
+        throwsA(isA<CryptoUsageError>()),
+      );
+      expect(draft.keysFile.recoveryKeyUnseen, isTrue);
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: draft,
+      );
+      expect(s.storageId, draft.keysFile.storageId);
+      expect(s.passwordUnset, isTrue);
+      s.keys.dispose();
     });
 
     test('the recovery key exists before the channel is touched; the '
@@ -985,6 +1047,135 @@ void main() {
     expect(a.engine.readOnlyReason, contains('no snapshot left'));
   });
 
+  group('CRYPTO-4.3-g flags of the accepted keys.bin (CRYPTO-4.1-f, '
+      'CRYPTO-4.2-e)', () {
+    test('a storage without a password: both flags until a password is set '
+        'here; the other device logs in with it and sees the recovery key '
+        'still unseen; a new recovery key clears it on both, each told '
+        'by KeysFlagsChanged', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+      );
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      expect(a.passwordUnset, isTrue, reason: 'login flags before the sync');
+      expect(a.recoveryKeyUnseen, isTrue);
+      await a.flush();
+      expect(a.engine.acceptedKeys!.passwordUnset, isTrue);
+      expect(a.passwordUnset, isTrue);
+      expect(
+        await storagePasswordState(channel: channel),
+        StoragePasswordState.unset,
+      );
+      events.clear();
+      final r = await a.changePassword(
+        pw('a long storage password'),
+        keysService: fastKeys(),
+      );
+      expect(r, KeysUpdateResult.done);
+      expect(a.passwordUnset, isFalse);
+      expect(a.recoveryKeyUnseen, isTrue);
+      expect(events.whereType<KeysFlagsChanged>(), hasLength(1));
+      expect(
+        await storagePasswordState(channel: channel),
+        StoragePasswordState.set,
+      );
+      final b = await open('B', await login('a long storage password'));
+      await b.flush();
+      expect(b.passwordUnset, isFalse);
+      expect(b.recoveryKeyUnseen, isTrue);
+      events.clear();
+      final (r2, key) = await a.newRecoveryKey(keysService: fastKeys());
+      key.dispose();
+      expect(r2, KeysUpdateResult.done);
+      expect(a.recoveryKeyUnseen, isFalse);
+      await b.flush();
+      expect(b.recoveryKeyUnseen, isFalse);
+      expect(
+        events.whereType<KeysFlagsChanged>().map((e) => e.profile).toSet(),
+        {'A', 'B'},
+      );
+    });
+
+    test('review of PR 64, Б1: neither an accepted file nor login keys '
+        '(a new storage, its journal empty): the flags are not known, never '
+        'taken as «a password is set»', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+      );
+      s.recoveryKey!.dispose();
+      final a = await open('A', s, noLogin: true);
+      await a.flush();
+      expect(a.keysAccepted, isFalse);
+      expect(a.acceptedKeysFlags, isNull);
+      expect(a.passwordUnset, isNull);
+      expect(a.recoveryKeyUnseen, isFalse);
+    });
+
+    test('login keys only: their flags until the journal is read, then those '
+        'of the accepted file', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+      );
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      expect(a.keysAccepted, isFalse);
+      expect(a.passwordUnset, isTrue);
+      await a.flush();
+      expect(a.keysAccepted, isTrue);
+      expect(a.passwordUnset, isTrue);
+    });
+
+    test('review of PR 64, Б1: login keys a record kept too long (killed '
+        'before it dropped them) are ignored once a file is accepted: no '
+        'false «keys changed», the password set since stands', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+      );
+      s.recoveryKey!.dispose();
+      final db = sqlite3.openInMemory();
+      dbs.add(db);
+      final a = await open('A', s, reuse: db);
+      await a.flush();
+      expect(
+        await a.changePassword(
+          pw('a long storage password'),
+          keysService: fastKeys(),
+        ),
+        KeysUpdateResult.done,
+      );
+      await host.closeProfile('A');
+      final again = await open('A', s, reuse: db, on: channel.reopen());
+      await again.flush();
+      expect(again.keysHeld, isFalse);
+      expect(again.passwordUnset, isFalse);
+    });
+
+    test('a rotation is refused while no password is set', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+      );
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      await a.flush();
+      await expectLater(
+        a.rotate(pw('a long storage password'), keysService: fastKeys()),
+        throwsA(anything),
+      );
+      expect(a.passwordUnset, isTrue);
+    });
+  });
+
   group('keys flows (CRYPTO-4.3-f, 4.4, 4.5; decision 6 of the stage 2 '
       'review)', () {
     const oldPw = 'correct horse battery';
@@ -1106,6 +1297,48 @@ void main() {
       oldRk.dispose();
     });
 
+    test('CRYPTO-4.4-b (review of PR 64, minor 3): a change killed between '
+        'sending its keys.bin and the pin leaves a copy nobody announces; '
+        'the next change after a restart deletes it — the forgotten '
+        'password opens nothing', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      await a.flush();
+      // The pin never happens: the process is "killed" there.
+      channel.injectFailure(
+        const ChannelError(400, 'killed'),
+        op: 'pin',
+        times: 1000,
+      );
+      await expectLater(
+        a.changePassword(
+          pw('a forgotten long password'),
+          keysService: fastKeys(),
+        ),
+        throwsA(isA<ChannelException>()),
+      );
+      expect(keysCopies(), hasLength(2), reason: 'the unannounced copy');
+      final config = a.config;
+      await host.closeProfile('A');
+      final again = channel.reopen();
+      channel = again;
+      final ring = (await login(oldPw)).keys;
+      final a2 = await host.openProfile(
+        config.copyWith(backend: again, keys: ring),
+      );
+      await a2.flush();
+      final r = await a2.changePassword(pw(newPw), keysService: fastKeys());
+      expect(r, KeysUpdateResult.done);
+      expect(keysCopies(), hasLength(1));
+      await expectLater(
+        login('a forgotten long password'),
+        throwsA(isA<WrongPasswordException>()),
+      );
+      final c = await login(newPw);
+      c.keys.dispose();
+    });
+
     test('CRYPTO-4.4-c: a new recovery key opens the storage, the old one '
         'does not', () async {
       final s = await create();
@@ -1132,6 +1365,32 @@ void main() {
       );
       rk.dispose();
       oldRk.dispose();
+    });
+
+    test('review of PR 64 (verifier): newRecoveryKey calls beforeSend only '
+        'when its keys.bin is about to go out — a sync failing before it '
+        'leaves nothing sent and beforeSend not called', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      await a.flush();
+      final sentBefore = channel.messages.length;
+      channel.online = false;
+      var called = 0;
+      await expectLater(
+        a.newRecoveryKey(keysService: fastKeys(), beforeSend: () => called++),
+        throwsA(isA<NetworkError>()),
+      );
+      expect(called, 0);
+      expect(channel.messages.length, sentBefore);
+      channel.online = true;
+      final (r, rk) = await a.newRecoveryKey(
+        keysService: fastKeys(),
+        beforeSend: () => called++,
+      );
+      rk.dispose();
+      expect(r, KeysUpdateResult.done);
+      expect(called, 1);
     });
 
     test(

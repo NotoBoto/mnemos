@@ -49,6 +49,40 @@ class ProfileAvatar extends ConsumerWidget {
   }
 }
 
+/// Before switching away from [from]: work going on in it is said first,
+/// it stops and goes on when the user comes back (review of 4d-1). False:
+/// the user stays.
+Future<bool> confirmLeave(
+  BuildContext context,
+  WidgetRef ref,
+  ProfileRecord? from,
+) async {
+  final open = from == null
+      ? null
+      : ref.read(sessionsProvider).value?[from.id]?.profile;
+  if (open == null || !profileBusy(open)) return true;
+  final l = MnemosL10n.of(context);
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(l.pfBusyTitle),
+      content: Text(l.pfBusyText(from!.name)),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(c, false),
+          child: Text(l.cancel),
+        ),
+        FilledButton(
+          key: const ValueKey('profile-switch-anyway'),
+          onPressed: () => Navigator.pop(c, true),
+          child: Text(l.pfSwitch),
+        ),
+      ],
+    ),
+  );
+  return ok == true;
+}
+
 Future<void> showProfilesSheet(BuildContext context) =>
     showModalBottomSheet<void>(
       context: context,
@@ -73,31 +107,7 @@ class ProfilesSheet extends ConsumerWidget {
       navigator.pop();
       return;
     }
-    final open = from == null
-        ? null
-        : ref.read(sessionsProvider).value?[from.id]?.profile;
-    if (open != null && profileBusy(open)) {
-      final l = MnemosL10n.of(context);
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (c) => AlertDialog(
-          title: Text(l.pfBusyTitle),
-          content: Text(l.pfBusyText(from!.name)),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(c, false),
-              child: Text(l.cancel),
-            ),
-            FilledButton(
-              key: const ValueKey('profile-switch-anyway'),
-              onPressed: () => Navigator.pop(c, true),
-              child: Text(l.pfSwitch),
-            ),
-          ],
-        ),
-      );
-      if (ok != true) return;
-    }
+    if (!await confirmLeave(context, ref, from)) return;
     if (navigator.mounted) navigator.pop();
     await ref.read(profilesProvider.notifier).setDefault(to.id);
   }

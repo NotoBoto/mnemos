@@ -89,3 +89,36 @@ SHARE-9.2-j stage 6b — strict CSP in <meta> and SRI
 SHARE-9.2-k stage 6b — GitHub: 2FA, protected main, pages environment, pinned actions
 SHARE-9.2-l stage 6b — login page explains the risks
 SHARE-9.2-m stage 6b — "What is Mnemos" page
+SYNC-14-a stage 7a — whole-storage deletion: storage.delete and the read-only state (MNEMOS_REQUIREMENTS.md 3.6)
+SYNC-14-b stage 7a — storage.undelete before the deadline
+SYNC-14-c stage 7a — execution after 7 days by Telegram time, or now
+SYNC-14-d stage 7a — other devices wipe only after they applied storage.delete
+# Small-file containers (decision B8, 18.12.2026, PR #95): rules written before the code;
+# the code branch stage-02-containers (plan/STAGE_02.md) adds the tests and removes these lines.
+CRYPTO-4.5-g stage 2 (containers) — small-file containers, code branch stage-02-containers
+CRYPTO-5.7-b stage 2 (containers) — small-file containers, code branch stage-02-containers
+CRYPTO-5.7-c stage 2 (containers) — small-file containers, code branch stage-02-containers
+CRYPTO-5.7-d stage 2 (containers) — small-file containers, code branch stage-02-containers
+CRYPTO-5.7-e stage 2 (containers) — small-file containers, code branch stage-02-containers
+CRYPTO-5.7-f stage 2 (containers) — small-file containers, code branch stage-02-containers
+CRYPTO-5.7-g stage 2 (containers) — small-file containers, code branch stage-02-containers
+CRYPTO-11-c stage 2 (containers) — small-file containers, code branch stage-02-containers
+SHARE-3-e stage 2 (containers) — small-file containers, code branch stage-02-containers
+SHARE-4-f stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-4.3-f stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-4.5-a stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-4.5-b stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-4.5-c stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-4.5-d stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-4.5-e stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-4.5-f stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-4.5-g stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-4.5-h stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-7.2-d stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-7.3-d stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-7.3-e stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-7.3-f stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-7.3-g stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-7.4-d stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-10-e stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-12.1-e stage 2 (containers) — small-file containers, code branch stage-02-containers

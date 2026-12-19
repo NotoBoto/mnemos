@@ -1009,6 +1009,16 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     title: (l) => l.sNewRecoveryKey,
     description: (l) => l.dNewRecoveryKey,
   ),
+  // Checks the key typed in (requirements 8.4 «Напоминания о ключе
+  // восстановления»).
+  SettingDef(
+    key: 'verify_recovery_key',
+    ready: true,
+    category: _C.security,
+    kind: _K.action,
+    title: (l) => l.sVerifyRecoveryKey,
+    description: (l) => l.dVerifyRecoveryKey,
+  ),
   SettingDef(
     key: 'rotate_main_key',
     ready: true,

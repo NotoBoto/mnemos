@@ -101,6 +101,78 @@ void main() {
     }
   });
 
+  test('CRYPTO-4.3-g keys.bin vectors without a password and after it', () {
+    final v = load('keys_bin');
+    final none = v['v1_no_password']! as Map<String, Object?>;
+    final file = KeysFile.parse(h(none['keys_bin']));
+    expect(file.flags, none['flags']);
+    expect(file.passwordUnset && file.recoveryKeyUnseen, isTrue);
+    final rk = RecoveryKey.fromEntropyForVectors(
+      crypto,
+      h(none['recovery_entropy']),
+    );
+    addTearDown(rk.dispose);
+    final ring = fastKeys().openWithRecoveryKey(file, rk);
+    addTearDown(ring.dispose);
+    expect(hexOf(ring.master(1).extractBytes()), none['mk']);
+    final set = v['v1_password_set']! as Map<String, Object?>;
+    final f2 = KeysFile.parse(h(set['keys_bin']));
+    expect(f2.flags, set['flags']);
+    expect(f2.passwordUnset, isFalse);
+    final ring2 = fastKeys().openWithPassword(f2, h(set['password_utf8']));
+    addTearDown(ring2.dispose);
+    expect(hexOf(ring2.master(1).extractBytes()), set['mk']);
+  });
+
+  test('CRYPTO-4.3-g review of PR 64, minor 9: pw_unset without rk_unseen '
+      'is read as it is; a flipped flag with the old keys_mac parses, opens '
+      'MK and then fails keys_mac', () {
+    final v = load('keys_bin');
+    final seen = v['v1_pw_unset_rk_seen']! as Map<String, Object?>;
+    final file = KeysFile.parse(h(seen['keys_bin']));
+    expect(file.flags, seen['flags']);
+    expect(file.passwordUnset, isTrue);
+    expect(file.recoveryKeyUnseen, isFalse);
+    final rk = RecoveryKey.fromEntropyForVectors(
+      crypto,
+      h(seen['recovery_entropy']),
+    );
+    addTearDown(rk.dispose);
+    final ring = fastKeys().openWithRecoveryKey(file, rk);
+    addTearDown(ring.dispose);
+    expect(hexOf(ring.master(1).extractBytes()), seen['mk']);
+    // No password exists: refused without Argon2id.
+    expect(
+      () => fastKeys().openWithPassword(file, Uint8List(0)),
+      throwsA(isA<WrongPasswordException>()),
+    );
+    final flips = (v['flag_flipped']! as List).cast<Map<String, Object?>>();
+    expect(flips, hasLength(2));
+    for (final f in flips) {
+      final file = KeysFile.parse(h(f['keys_bin']));
+      expect(file.flags, f['flags'], reason: '${f['note']}');
+      expect(f['expect'], 'keys_mac');
+      if (f['password_utf8'] case final String pw) {
+        expect(
+          () => fastKeys().openWithPassword(file, h(pw)),
+          throwsA(isA<IntegrityException>()),
+          reason: '${f['note']}',
+        );
+      } else {
+        final rk = RecoveryKey.fromEntropyForVectors(
+          crypto,
+          h(f['recovery_entropy']),
+        );
+        addTearDown(rk.dispose);
+        expect(
+          () => fastKeys().openWithRecoveryKey(file, rk),
+          throwsA(isA<IntegrityException>()),
+          reason: '${f['note']}',
+        );
+      }
+    }
+  });
+
   test(
     'CRYPTO-5 object vectors decrypt (incl. CRYPTO-5.6-b split tail)',
     () async {

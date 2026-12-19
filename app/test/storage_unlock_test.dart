@@ -2,6 +2,7 @@
 // B4; CRYPTO-4.5-b, CRYPTO-4.3-f): the banner above the sections, the
 // screen it opens, tries counted with the PIN, the notice gone once the
 // password is in. The real host path is in sessions_test.dart.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -30,10 +31,12 @@ final class _FakeUnlock implements KeysUnlock {
   final words = <List<String>>[];
   List<String> rightWords = const [];
   Object? throwing;
+  Completer<void>? gate;
 
   @override
   Future<void> withPassword(Uint8List password) async {
     if (throwing case final e?) throw e;
+    await gate?.future;
     final p = utf8.decode(password);
     passwords.add(p);
     if (p != rightPassword) throw const WrongPasswordException();
@@ -167,6 +170,40 @@ void main() {
     await settle(tester);
     await enter(tester, 'whatever it is');
     expect(find.text(l.secGateUnavailable), findsOneWidget);
+    final lock = await tester.runAsync(
+      () => container(tester).read(appLockProvider.future),
+    );
+    expect(lock!.failures, 0);
+  });
+
+  testWidgets('ПР-14: "Back" while the password is checked leaves no half '
+      'state: the check ends, the try is not counted, the banner goes', (
+    tester,
+  ) async {
+    final fake = _FakeUnlock()..gate = Completer<void>();
+    await open(tester, fake, KeysNotice.passwordNeeded);
+    container(tester)
+        .read(routerProvider)
+        .go('/more/settings/storage-unlock/${record.id}');
+    await settle(tester);
+    await tester.enterText(
+      find.byKey(const ValueKey('keys-unlock-field')),
+      rightPassword,
+    );
+    await tester.tap(find.byKey(const ValueKey('keys-unlock-enter')));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump();
+    container(tester).read(routerProvider).go('/files');
+    await settle(tester);
+    expect(find.byType(StorageUnlockScreen), findsNothing);
+    fake.gate!.complete();
+    await settle(tester);
+    expect(tester.takeException(), isNull);
+    expect(fake.passwords, [rightPassword]);
+    expect(container(tester).read(keysNoticesProvider), isEmpty);
+    expect(find.byKey(const ValueKey('keys-notice')), findsNothing);
     final lock = await tester.runAsync(
       () => container(tester).read(appLockProvider.future),
     );

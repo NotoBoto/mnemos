@@ -136,7 +136,17 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
                       ),
                       GoRoute(
                         path: 'app-lock',
-                        pageBuilder: (c, s) => page(s, const AppLockScreen()),
+                        pageBuilder: (c, s) => page(
+                          s,
+                          ProtectFirst(
+                            title: MnemosL10n.of(c).sAppLock,
+                            child: const AppLockScreen(),
+                          ),
+                        ),
+                      ),
+                      GoRoute(
+                        path: 'protect',
+                        pageBuilder: (c, s) => page(s, const ProtectScreen()),
                       ),
                       GoRoute(
                         path: 'change-password',
@@ -149,8 +159,19 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
                             page(s, const NewRecoveryKeyScreen()),
                       ),
                       GoRoute(
+                        path: 'verify-recovery-key',
+                        pageBuilder: (c, s) =>
+                            page(s, const VerifyRecoveryKeyScreen()),
+                      ),
+                      GoRoute(
                         path: 'rotate-key',
-                        pageBuilder: (c, s) => page(s, const RotateKeyScreen()),
+                        pageBuilder: (c, s) => page(
+                          s,
+                          ProtectFirst(
+                            title: MnemosL10n.of(c).sRotateMainKey,
+                            child: const RotateKeyScreen(),
+                          ),
+                        ),
                       ),
                       GoRoute(
                         path: 'storage-unlock/:profile',
@@ -179,6 +200,10 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
                                 : SettingsCategoryScreen(
                                     store: store,
                                     category: cat,
+                                    header: [
+                                      if (cat == SettingCategory.security)
+                                        const WipeBlockedNotice(),
+                                    ],
                                     onEditor: (ctx, d) =>
                                         openSettingEditor(ctx, d, store),
                                   ),

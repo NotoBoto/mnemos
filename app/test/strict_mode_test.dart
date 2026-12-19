@@ -227,6 +227,9 @@ void main() {
           const TelegramBuild(apiId: 1, apiHash: 'test', testDc: true),
         ),
         profileOpenerProvider.overrideWith((ref) async => opener),
+        // The start looks for an interrupted first run there
+        // (finishInterrupted): nothing is there.
+        supportDirProvider.overrideWithValue('no-support-dir'),
       ],
     );
     await settle(tester);
@@ -685,4 +688,7 @@ final class _LockReadFails implements KeyVault {
 
   @override
   Future<void> deletePrefix(String prefix) => _inner.deletePrefix(prefix);
+
+  @override
+  Future<List<String>> names() => _inner.names();
 }

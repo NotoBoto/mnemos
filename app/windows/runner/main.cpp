@@ -5,8 +5,39 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+namespace {
+
+// One instance per user session (stage 3 review, B5): two processes on the
+// same key files, databases and TDLib folders lose data. Held until exit.
+constexpr const wchar_t kSingleInstanceMutex[] =
+    L"Local\\io.github.notoboto.mnemos.single";
+
+// Brings the first instance's window to the front (restored if minimised).
+void ShowFirstInstance() {
+  HWND window = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"Mnemos");
+  if (window == nullptr) return;
+  if (::IsIconic(window)) {
+    ::ShowWindow(window, SW_RESTORE);
+  } else {
+    ::ShowWindow(window, SW_SHOW);
+  }
+  ::SetForegroundWindow(window);
+}
+
+}  // namespace
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  HANDLE single = ::CreateMutexW(nullptr, TRUE, kSingleInstanceMutex);
+  const DWORD mutex_error = ::GetLastError();
+  // ACCESS_DENIED: the first instance runs elevated and holds it.
+  if (mutex_error == ERROR_ALREADY_EXISTS ||
+      (single == nullptr && mutex_error == ERROR_ACCESS_DENIED)) {
+    if (single != nullptr) ::CloseHandle(single);
+    ShowFirstInstance();
+    return EXIT_SUCCESS;
+  }
+
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
@@ -39,5 +70,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 
   ::CoUninitialize();
+  if (single != nullptr) {
+    ::ReleaseMutex(single);
+    ::CloseHandle(single);
+  }
   return EXIT_SUCCESS;
 }

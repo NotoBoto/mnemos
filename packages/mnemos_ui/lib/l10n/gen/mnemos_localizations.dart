@@ -4750,6 +4750,432 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Мы предложили фразу. Запишите её или введите свой пароль.'**
   String get frSuggestedHint;
+
+  /// No description provided for @frModeTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Как настроить?'**
+  String get frModeTitle;
+
+  /// No description provided for @frModeText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Всё, что пропустите сейчас, можно настроить потом в настройках.'**
+  String get frModeText;
+
+  /// No description provided for @frModeQuick.
+  ///
+  /// In ru, this message translates to:
+  /// **'Быстрая настройка'**
+  String get frModeQuick;
+
+  /// No description provided for @frModeQuickText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Рекомендуется. Пароль — и хранилище готово. Ключ восстановления сохраните позже, остальное — по умолчанию.'**
+  String get frModeQuickText;
+
+  /// No description provided for @frModeDetailed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Подробная'**
+  String get frModeDetailed;
+
+  /// No description provided for @frModeDetailedText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ восстановления сейчас, затем защита приложения, бэкап и зеркало.'**
+  String get frModeDetailedText;
+
+  /// No description provided for @frVerifyLater.
+  ///
+  /// In ru, this message translates to:
+  /// **'Проверить позже'**
+  String get frVerifyLater;
+
+  /// No description provided for @frSkipSetup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пропустить всё, настроить потом'**
+  String get frSkipSetup;
+
+  /// No description provided for @frDonePassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль хранилища'**
+  String get frDonePassword;
+
+  /// No description provided for @frDoneKeyUnsaved.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ восстановления не сохранён — сохраните его на главном экране'**
+  String get frDoneKeyUnsaved;
+
+  /// No description provided for @frDoneKeyUnverified.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ восстановления не проверен — проверьте в настройках'**
+  String get frDoneKeyUnverified;
+
+  /// No description provided for @rkUnsavedBanner.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ восстановления не сохранён. Если забудете пароль хранилища, без ключа восстановления данные не вернуть.'**
+  String get rkUnsavedBanner;
+
+  /// No description provided for @rkUnsavedBannerNamed.
+  ///
+  /// In ru, this message translates to:
+  /// **'«{name}»: ключ восстановления не сохранён. Если забудете пароль хранилища, без ключа восстановления данные не вернуть.'**
+  String rkUnsavedBannerNamed(String name);
+
+  /// No description provided for @rkSave.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сохранить ключ'**
+  String get rkSave;
+
+  /// No description provided for @rkUnverifiedBanner.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ восстановления не проверен. Убедитесь, что он записан без ошибок.'**
+  String get rkUnverifiedBanner;
+
+  /// No description provided for @rkUnverifiedBannerNamed.
+  ///
+  /// In ru, this message translates to:
+  /// **'«{name}»: ключ восстановления не проверен. Убедитесь, что он записан без ошибок.'**
+  String rkUnverifiedBannerNamed(String name);
+
+  /// No description provided for @rkCheck.
+  ///
+  /// In ru, this message translates to:
+  /// **'Проверить'**
+  String get rkCheck;
+
+  /// No description provided for @secNewKeyUnsaved.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ восстановления ещё не сохранён. Создадим его и покажем один раз: запишите, распечатайте или скопируйте.'**
+  String get secNewKeyUnsaved;
+
+  /// No description provided for @secNewKeyShow.
+  ///
+  /// In ru, this message translates to:
+  /// **'Создать и показать ключ'**
+  String get secNewKeyShow;
+
+  /// No description provided for @sVerifyRecoveryKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Проверить ключ восстановления'**
+  String get sVerifyRecoveryKey;
+
+  /// No description provided for @dVerifyRecoveryKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ввести 24 слова и убедиться, что ключ подходит'**
+  String get dVerifyRecoveryKey;
+
+  /// No description provided for @secVerifyText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Введите все 24 слова ключа восстановления — через пробел или вставкой. Ключ сверяется с файлом ключей хранилища и нигде не сохраняется.'**
+  String get secVerifyText;
+
+  /// No description provided for @secVerifyCheck.
+  ///
+  /// In ru, this message translates to:
+  /// **'Проверить'**
+  String get secVerifyCheck;
+
+  /// No description provided for @secVerifyOk.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ подходит. Храните его в надёжном месте.'**
+  String get secVerifyOk;
+
+  /// No description provided for @secVerifyWrong.
+  ///
+  /// In ru, this message translates to:
+  /// **'Этот ключ не открывает хранилище. Проверьте слова или создайте новый ключ.'**
+  String get secVerifyWrong;
+
+  /// No description provided for @secVerifyNewKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Создать новый ключ'**
+  String get secVerifyNewKey;
+
+  /// No description provided for @secVerifyDone.
+  ///
+  /// In ru, this message translates to:
+  /// **'Готово'**
+  String get secVerifyDone;
+
+  /// No description provided for @frSearchFailedTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не удалось проверить, есть ли у аккаунта хранилище'**
+  String get frSearchFailedTitle;
+
+  /// No description provided for @frSearchFailedText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пока это не ясно, новое хранилище не создаётся: иначе у аккаунта появилось бы второе. Проверьте связь и повторите.'**
+  String get frSearchFailedText;
+
+  /// No description provided for @frCreateFailedTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не удалось создать хранилище'**
+  String get frCreateFailedTitle;
+
+  /// No description provided for @frCreateFailedText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Проверьте связь и повторите: уже начатое хранилище будет достроено.'**
+  String get frCreateFailedText;
+
+  /// No description provided for @frOtherAccountLogin.
+  ///
+  /// In ru, this message translates to:
+  /// **'Войти другим аккаунтом'**
+  String get frOtherAccountLogin;
+
+  /// No description provided for @frSecondDeviceTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Откройте Mnemos на первом устройстве и нажмите «Защитить»'**
+  String get frSecondDeviceTitle;
+
+  /// No description provided for @frSecondDeviceText.
+  ///
+  /// In ru, this message translates to:
+  /// **'У хранилища «{title}» ещё нет пароля: ключ к нему есть только на устройстве, где его создали. Задайте там пароль — и здесь можно будет войти с ним.'**
+  String frSecondDeviceText(String title);
+
+  /// No description provided for @frCheckAgain.
+  ///
+  /// In ru, this message translates to:
+  /// **'Проверить снова'**
+  String get frCheckAgain;
+
+  /// No description provided for @frStillNoPassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль ещё не задан. Нажмите «Защитить» на первом устройстве и проверьте снова.'**
+  String get frStillNoPassword;
+
+  /// No description provided for @frFirstDeviceGoneLink.
+  ///
+  /// In ru, this message translates to:
+  /// **'Первого устройства больше нет'**
+  String get frFirstDeviceGoneLink;
+
+  /// No description provided for @frFirstDeviceGoneTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Без первого устройства файлы не открыть'**
+  String get frFirstDeviceGoneTitle;
+
+  /// No description provided for @frFirstDeviceGoneText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ к этому хранилищу был только на первом устройстве. Если Mnemos там переустановили или устройство сбросили, ключ пропал вместе с ним, и файлы этого хранилища не открыть ничем. Можно начать заново: удалить старое хранилище и создать новое.'**
+  String get frFirstDeviceGoneText;
+
+  /// No description provided for @frStartOverText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Канал «{title}» и все файлы в нём будут удалены. Если первое устройство на самом деле есть — например, ПК выключен, — файлы пропадут. Это нельзя отменить.'**
+  String frStartOverText(String title);
+
+  /// No description provided for @frStartOverTextKeep.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сообщения Mnemos в канале «{title}» будут удалены: старое хранилище и все его файлы. Ваши сообщения и сам канал останутся. Если первое устройство на самом деле есть — например, ПК выключен, — файлы пропадут. Это нельзя отменить.'**
+  String frStartOverTextKeep(String title);
+
+  /// No description provided for @frStartOverWord.
+  ///
+  /// In ru, this message translates to:
+  /// **'удалить'**
+  String get frStartOverWord;
+
+  /// No description provided for @frStartOverType.
+  ///
+  /// In ru, this message translates to:
+  /// **'Чтобы продолжить, введите слово «{word}»'**
+  String frStartOverType(String word);
+
+  /// No description provided for @frStartOverButton.
+  ///
+  /// In ru, this message translates to:
+  /// **'Удалить и начать заново'**
+  String get frStartOverButton;
+
+  /// No description provided for @frStartOverKeep.
+  ///
+  /// In ru, this message translates to:
+  /// **'Оставить'**
+  String get frStartOverKeep;
+
+  /// No description provided for @frStartOverNotOwner.
+  ///
+  /// In ru, this message translates to:
+  /// **'Канал «{title}» нельзя удалить из Mnemos: этот аккаунт в нём не владелец. Канал останется в Telegram; удалить его может владелец (канал → ⋮ → «Удалить канал»). Новое хранилище создадим сейчас.'**
+  String frStartOverNotOwner(String title);
+
+  /// No description provided for @frNoPasswordMark.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль не задан — открывается только на первом устройстве'**
+  String get frNoPasswordMark;
+
+  /// No description provided for @frNotDeleted.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не удалось удалить канал. Ничего не изменилось — повторите.'**
+  String get frNotDeleted;
+
+  /// No description provided for @frWriteFailed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не удалось записать профиль на это устройство. Повторите.'**
+  String get frWriteFailed;
+
+  /// No description provided for @pwUnsetBanner.
+  ///
+  /// In ru, this message translates to:
+  /// **'Файлы можно потерять'**
+  String get pwUnsetBanner;
+
+  /// No description provided for @pwUnsetBannerNamed.
+  ///
+  /// In ru, this message translates to:
+  /// **'«{name}»: файлы можно потерять'**
+  String pwUnsetBannerNamed(String name);
+
+  /// No description provided for @pwUnsetDetailsTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Почему файлы можно потерять'**
+  String get pwUnsetDetailsTitle;
+
+  /// No description provided for @pwUnsetDetails.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ к файлам сейчас только на этом устройстве. Удаление приложения, сброс или потеря телефона, переустановка системы — и файлы не открыть ничем. Задайте пароль — и файлы не пропадут.'**
+  String get pwUnsetDetails;
+
+  /// No description provided for @protectAction.
+  ///
+  /// In ru, this message translates to:
+  /// **'Защитить'**
+  String get protectAction;
+
+  /// No description provided for @rkUnseenBanner.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сохраните ключ на случай, если забудете пароль'**
+  String get rkUnseenBanner;
+
+  /// No description provided for @rkUnseenBannerNamed.
+  ///
+  /// In ru, this message translates to:
+  /// **'«{name}»: сохраните ключ на случай, если забудете пароль'**
+  String rkUnseenBannerNamed(String name);
+
+  /// No description provided for @rkSaveShort.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сохранить'**
+  String get rkSaveShort;
+
+  /// No description provided for @protectTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Защитить хранилище'**
+  String get protectTitle;
+
+  /// No description provided for @protectText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ к файлам сейчас только на этом устройстве. Задайте пароль — и файлы не пропадут.'**
+  String get protectText;
+
+  /// No description provided for @protectLockFirst.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сначала введите PIN-код или пароль приложения.'**
+  String get protectLockFirst;
+
+  /// No description provided for @protectDone.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль задан. Теперь сохраните ключ восстановления — на случай, если забудете пароль.'**
+  String get protectDone;
+
+  /// No description provided for @protectFirstText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сначала защитите хранилище: задайте пароль. Без него это недоступно — ключ к файлам только на этом устройстве.'**
+  String get protectFirstText;
+
+  /// No description provided for @wpProtectFirstNamed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сначала защитите «{name}»: пока у хранилища нет пароля, стирание после неверных попыток выключено — иначе оно уничтожило бы единственный ключ к его файлам.'**
+  String wpProtectFirstNamed(String name);
+
+  /// No description provided for @wpResumed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Стирание после {count} ошибок снова включено'**
+  String wpResumed(int count);
+
+  /// No description provided for @wpDamagedSetup.
+  ///
+  /// In ru, this message translates to:
+  /// **'Стирание после неверных попыток недоступно: прерванное создание хранилища оставило на устройстве повреждённую запись. Ключ к файлам этого хранилища может быть только здесь, поэтому Mnemos его не сотрёт.'**
+  String get wpDamagedSetup;
+
+  /// No description provided for @pwMoreChars.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ещё {count} символов'**
+  String pwMoreChars(int count);
+
+  /// No description provided for @photosQuestionTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сохранять фото с телефона?'**
+  String get photosQuestionTitle;
+
+  /// No description provided for @photosQuestionText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Фото и видео с этого телефона будут сохраняться в хранилище — по Wi-Fi и на зарядке. Папки и сеть можно изменить в настройках.'**
+  String get photosQuestionText;
+
+  /// No description provided for @photosEnable.
+  ///
+  /// In ru, this message translates to:
+  /// **'Включить'**
+  String get photosEnable;
+
+  /// No description provided for @sSetPassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Задать пароль хранилища'**
+  String get sSetPassword;
+
+  /// No description provided for @keyMissingNoPassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключ к хранилищу «{name}» на этом устройстве не прочитать. Если у хранилища есть пароль, удалите профиль и подключите хранилище заново с паролем. Если пароля не было, файлы этого хранилища открыть нечем — можно начать заново с новым хранилищем.'**
+  String keyMissingNoPassword(String name);
 }
 
 class _MnemosL10nDelegate extends LocalizationsDelegate<MnemosL10n> {

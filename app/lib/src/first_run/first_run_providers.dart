@@ -3,6 +3,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 
@@ -13,6 +14,7 @@ import '../core/strict_mode.dart';
 import '../lock/app_lock.dart';
 import '../lock/lock_providers.dart';
 import '../providers.dart';
+import '../security/recovery_key_state.dart' show publishedUnlistedProvider;
 import 'first_run.dart';
 import 'telegram_session.dart';
 
@@ -57,6 +59,23 @@ final firstRunProvider = FutureProvider.autoDispose<FirstRun>((ref) async {
   final keys = await ref.watch(profileKeysProvider.future);
   final crypto = await ref.watch(cryptoProvider.future);
   final support = ref.watch(supportDirProvider);
+  // A first run killed after its keys.bin was published, with no other
+  // profile: the router opens the wizard before the shell, so the profile
+  // is finished here, before any search could recreate its storage over
+  // the only MK (CRYPTO_SPEC.md 10). The listed profile leaves the wizard.
+  final profiles = ref.read(profilesProvider.notifier);
+  final made = <String>[];
+  await finishInterrupted(support, await profiles.latest(), keys, crypto, (
+    r,
+  ) async {
+    await listInterrupted(ref, r);
+    made.add(r.id);
+  });
+  if (made.isNotEmpty && (await profiles.latest()).defaultId == null) {
+    await profiles.setDefault(made.first);
+  }
+  // Folders it finished or removed: the screens search again.
+  ref.invalidate(publishedUnlistedProvider);
   final list = await ref.read(profilesProvider.future);
   await cleanupOrphans(support, list, keys);
   final w = FirstRun(
@@ -66,7 +85,6 @@ final firstRunProvider = FutureProvider.autoDispose<FirstRun>((ref) async {
     supportDir: support,
     existing: list,
     keysService: ref.watch(firstRunKeysServiceProvider),
-    askBackup: !ref.read(platformProvider).isDesktop,
     desktop: ref.read(platformProvider).isDesktop,
     finish: (record, storage, {required newStorage, makeCurrent = true}) =>
         openNewProfile(
@@ -83,12 +101,6 @@ final firstRunProvider = FutureProvider.autoDispose<FirstRun>((ref) async {
   return w;
 });
 
-/// `loginKeys` of profiles the wizard just made, for their first opening
-/// (CRYPTO-4.3-f); taken once the profile opens.
-final pendingLoginKeysProvider = Provider<Map<String, AcceptedKeys>>(
-  (ref) => {},
-);
-
 /// The wizard's last step: the profile is listed (after its keys) and made
 /// the default; the start-up path opens it, one way for every opening.
 Future<void> openNewProfile(
@@ -101,35 +113,65 @@ Future<void> openNewProfile(
   final login = AcceptedKeys(
     hash: storage.keysHash,
     keyVersion: storage.keys.currentVersion,
+    flags: storage.flags,
   );
   if (newStorage) ref.read(newStorageIdsProvider).add(record.id);
+  // A storage without a password: the wipe after wrong tries goes off
+  // while it has none (requirements 8.5, 4.1).
+  if (storage.passwordUnset) await _suspendWipeQuietly(ref);
   final profiles = ref.read(profilesProvider.notifier);
-  if (!makeCurrent) {
-    // Opened on a switch, maybe after a restart: the keys it logged in
-    // with go into its record until then (CRYPTO-4.3-f; review of 4d-2).
-    await profiles.put(
-      ProfileRecord(
-        id: record.id,
-        name: record.name,
-        chatId: record.chatId,
-        storageId: record.storageId,
-        deviceId: record.deviceId,
-        userId: record.userId,
-        testDc: record.testDc,
-        strict: record.strict,
-        loginKeys: login,
-      ),
-    );
-    return;
-  }
-  ref.read(pendingLoginKeysProvider)[record.id] = login;
-  await profiles.put(record);
+  // Known while it is closed too (the wipe, the banners). The keys it
+  // logged in with go into its record until its first opening, which may
+  // come after a restart (CRYPTO-4.3-f; review of 4d-2, review of PR 64,
+  // Б1): its journal may stay empty, and nothing else tells its flags.
+  await profiles.put(
+    record.copyWith(passwordUnset: storage.passwordUnset, loginKeys: login),
+  );
   // One added later becomes the current one too (the first one already
   // is); further storages of the same run are only listed (4d-2).
   if (!makeCurrent) return;
   final list = await ref.read(profilesProvider.future);
   if (list.defaultId != record.id) await profiles.setDefault(record.id);
 }
+
+/// Turns off the wipe after wrong tries: a storage without a password was
+/// added (requirements 8.5: it stays off until «Защитить»). The reason is
+/// kept ([AppLock.suspendWipe]): it comes back on after «Защитить»
+/// ([resumeWipeIfAllowed]).
+Future<void> suspendWipe(Ref ref) async {
+  final lock = await ref.read(appLockProvider.future);
+  // The confirmation first: LockGate drops one whose setting is off.
+  if (lock.wipeArmed) await lock.suspendWipe();
+  final store = ref.read(settingsStoreProvider);
+  if (store.value('wipe_after_failures') == true) {
+    await store.set('wipe_after_failures', false);
+  }
+}
+
+/// [suspendWipe]; a failure is not a reason to lose the profile.
+Future<void> _suspendWipeQuietly(Ref ref) async {
+  try {
+    await suspendWipe(ref);
+  } on Object catch (e) {
+    // The lock or the settings did not load: the wipe cannot fire then,
+    // and it never fires while this profile has no password
+    // (lock_providers.dart, `wipeOn`).
+    debugPrint('wipe not turned off: ${e.runtimeType}');
+  }
+}
+
+/// A profile finished by [finishInterrupted]: listed with its password
+/// state, and the wipe goes off if it has none (requirements 8.5).
+Future<void> listInterrupted(Ref ref, ProfileRecord r) async {
+  final unset = r.loginKeys?.passwordUnset;
+  if (unset != false) await _suspendWipeQuietly(ref);
+  await ref
+      .read(profilesProvider.notifier)
+      .put(unset == null ? r : r.copyWith(passwordUnset: unset));
+}
+
+/// [finishInterrupted] runs once per process.
+bool _interruptedChecked = false;
 
 /// Profiles whose storage this device just created (their settings start
 /// from the local values, ProfileSessions.openProfile).
@@ -146,7 +188,32 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
   await ref.watch(profilesProvider.future);
   final profiles = ref.read(profilesProvider.notifier);
   final sessions = await ref.read(sessionsProvider.future);
-  final pending = ref.read(pendingLoginKeysProvider);
+  // A first run killed after its keys.bin was published: the profile is
+  // listed now (CRYPTO_SPEC.md 10).
+  if (!_interruptedChecked) {
+    _interruptedChecked = true;
+    final keys = await ref.read(profileKeysProvider.future);
+    final crypto = await ref.read(cryptoProvider.future);
+    final made = <String>[];
+    await finishInterrupted(
+      ref.read(supportDirProvider),
+      await profiles.latest(),
+      keys,
+      crypto,
+      (r) async {
+        await listInterrupted(ref, r);
+        made.add(r.id);
+      },
+    );
+    // Folders it finished or removed: the screens search again.
+    ref.invalidate(publishedUnlistedProvider);
+    if (made.isNotEmpty) {
+      final list = await profiles.latest();
+      if (list.defaultId == null) await profiles.setDefault(made.first);
+      ref.invalidateSelf();
+      return null;
+    }
+  }
   final fresh = ref.read(newStorageIdsProvider);
   final strictSecrets = ref.read(strictSecretsProvider);
   // The app lock closes strict profiles: their keys are wiped and their
@@ -203,7 +270,7 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
     try {
       config = await opener.config(
         record,
-        loginKeys: pending[record.id] ?? record.loginKeys,
+        loginKeys: record.loginKeys,
         secret: secret,
       );
     } on WrongPasswordException {
@@ -223,11 +290,15 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
       isDefault: true,
       newStorage: fresh.contains(record.id),
     );
-    pending.remove(record.id);
     fresh.remove(record.id);
     // Opened once: the accepted keys are the profile's own now.
+    // On the record as it is now: its password state may have been kept
+    // meanwhile (ProfileSessions.onFlagsChanged).
     if (record.loginKeys != null) {
-      await profiles.put(record.copyWith(dropLoginKeys: true));
+      await profiles.updateRecord(
+        record.id,
+        (r) => r.copyWith(dropLoginKeys: true),
+      );
     }
     return record.id;
   });

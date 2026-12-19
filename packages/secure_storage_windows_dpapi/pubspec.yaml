@@ -1,0 +1,27 @@
+# TEMPORARY Windows implementation of flutter_secure_storage on DPAPI, without
+# native code. The upstream plugin needs the "C++ ATL" component of Visual
+# Studio, which is not installed on the development PC (user decision
+# 14.12.2026, stage 1a). The root pubspec.yaml overrides the upstream package
+# with this one; remove the override once ATL is installed (stage 3).
+name: flutter_secure_storage_windows
+description: DPAPI-based Windows implementation of flutter_secure_storage (Mnemos, temporary).
+version: 4.2.2+mnemos
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+  flutter: '>=3.19.0'
+
+dependencies:
+  ffi: ^2.1.3
+  flutter:
+    sdk: flutter
+  flutter_secure_storage_platform_interface: ^2.0.0
+
+flutter:
+  plugin:
+    implements: flutter_secure_storage
+    platforms:
+      windows:
+        dartPluginClass: FlutterSecureStorageWindows
+        fileName: flutter_secure_storage_windows.dart

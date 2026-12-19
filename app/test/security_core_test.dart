@@ -214,6 +214,7 @@ void main() {
     expect((o, r, called), (KeyChangeOutcome.restricted, null, false));
   });
 
+  // CRYPTO-4.2-c: the optional check of all 24 words against wrap_rk.
   test('the current password and recovery key are checked against the '
       'channel; nothing changes', () async {
     final keys = ProfileKeyChanges(await open());

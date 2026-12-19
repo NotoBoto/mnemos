@@ -179,6 +179,7 @@ final class TdlibProfileOpener implements ProfileOpener {
         loginKeys = AcceptedKeys(
           hash: opened.keysHash,
           keyVersion: opened.keys.currentVersion,
+          flags: opened.flags,
         );
       }
       return ProfileConfig(

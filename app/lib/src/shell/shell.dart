@@ -5,6 +5,8 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../account/account_state.dart';
 import '../core/core_providers.dart';
+import '../security/recovery_key_state.dart';
+import '../core/profile_keys.dart' show ProfileKeyMissing;
 import '../core/profile_opener.dart';
 import '../first_run/first_run_providers.dart';
 import '../lock/profile_lock.dart';
@@ -142,11 +144,21 @@ class AccountBannerArea extends ConsumerWidget {
     if (startup.hasError && !startup.isLoading) {
       final l = MnemosL10n.of(context);
       final lost = startup.error is SessionLost;
+      // The MK is gone: no «введите пароль» promise — a storage without a
+      // password cannot be opened at all (CRYPTO_SPEC.md 10, honest text).
+      final keyGone = startup.error is ProfileKeyMissing;
+      final list = ref.watch(profilesProvider).value;
       return Column(
         children: [
           MaterialBanner(
             key: const ValueKey('startup-error'),
-            content: Text(lost ? l.frSessionLost : l.frOpenFailed),
+            content: Text(
+              lost
+                  ? l.frSessionLost
+                  : keyGone
+                  ? l.keyMissingNoPassword(list?.defaultProfile?.name ?? '')
+                  : l.frOpenFailed,
+            ),
             actions: [
               TextButton(
                 onPressed: () => ref.invalidate(startupProvider),
@@ -159,6 +171,12 @@ class AccountBannerArea extends ConsumerWidget {
       );
     }
     final keysNotices = ref.watch(keysNoticesProvider);
+    // The recovery key not saved or not checked (requirements 8.4): under
+    // the account banner, over everything else.
+    final rk = recoveryKeyBanner(context, ref);
+    final rkArea = rk == null
+        ? null
+        : Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 0), child: rk);
     // Named when the device has several profiles (review of 3d).
     final profiles = ref.watch(profilesProvider).value;
     String? nameOf(String id) =>
@@ -175,10 +193,11 @@ class AccountBannerArea extends ConsumerWidget {
             onEnter: () => openStorageUnlock(context, keysNotices.keys.first),
           );
     if (notices.isEmpty) {
-      if (keysBanner == null) return child;
+      if (keysBanner == null && rkArea == null) return child;
       return Column(
         children: [
-          keysBanner,
+          ?keysBanner,
+          ?rkArea,
           Expanded(child: child),
         ],
       );
@@ -201,6 +220,7 @@ class AccountBannerArea extends ConsumerWidget {
             onOpenLink: ref.read(linkOpenerProvider),
           ),
         ),
+        ?rkArea,
         Expanded(child: child),
       ],
     );

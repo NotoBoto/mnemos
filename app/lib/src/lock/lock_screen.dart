@@ -13,6 +13,8 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 import '../core/core_providers.dart';
 import '../first_run/first_run_providers.dart' show profileOpenerProvider;
 import '../providers.dart';
+import '../security/recovery_key_state.dart'
+    show readStoragePasswordsWith, storagePasswordsProvider;
 import 'app_lock.dart';
 import 'app_lock_screen.dart';
 import 'biometric.dart';
@@ -154,6 +156,56 @@ class _LockGateState extends ConsumerState<LockGate> {
     });
   }
 
+  bool _resuming = false;
+
+  /// A wipe turned off for a storage without a password comes back on once
+  /// every storage has one, and the user is told (owner's decision 1б on
+  /// the review of PR 64, В5). Never while the lock is closed: at a start
+  /// after a process killed between «Защитить» and this, the wipe comes
+  /// back only once the user unlocks, with the hint (owner's decision 3б
+  /// of 18.12.2026); until then wrong tries wipe nothing. After «Защитить»
+  /// in the same run the app is open, so nothing waits.
+  void _wipeBack() {
+    final lock = _lock;
+    if (lock == null || _resuming || !mounted) return;
+    if (lock.wipeSuspendedLimit == null) return _tellWipeBack();
+    // The gate's builder calls again when the lock opens.
+    if (lock.locked) return;
+    _resuming = true;
+    unawaited(
+      resumeWipeIfAllowed(
+            lock,
+            ref.read(settingsStoreProvider),
+            () => readStoragePasswordsWith(ref.read),
+          )
+          .catchError((Object e) {
+            debugPrint('wipe not turned back on: ${e.runtimeType}');
+            return false;
+          })
+          .whenComplete(() {
+            _resuming = false;
+            _tellWipeBack();
+          }),
+    );
+  }
+
+  /// «Стирание после N ошибок снова включено», once the app is open; the
+  /// notice is kept until then.
+  void _tellWipeBack() {
+    final lock = _lock;
+    final n = lock?.wipeResumedNotice;
+    if (lock == null || n == null || lock.locked || !mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger.showSnackBar(
+      SnackBar(
+        key: const ValueKey('wipe-resumed'),
+        content: Text(MnemosL10n.of(context).wpResumed(n)),
+      ),
+    );
+    unawaited(lock.wipeResumedSeen().catchError((Object _) {}));
+  }
+
   /// PC: locks after `idle_lock_minutes` without mouse or keyboard
   /// (requirements 8.5). Counted in ticks, not by the clock.
   static const idleTick = Duration(seconds: 15);
@@ -210,6 +262,7 @@ class _LockGateState extends ConsumerState<LockGate> {
   Widget build(BuildContext context) {
     final store = ref.watch(settingsStoreProvider);
     final async = ref.watch(appLockProvider);
+    ref.listen(storagePasswordsProvider, (_, _) => _wipeBack());
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) {
@@ -249,6 +302,9 @@ class _LockGateState extends ConsumerState<LockGate> {
       listenable: lock,
       builder: (context, _) {
         _applyRecents(lock.enabled);
+        if (lock.wipeSuspendedLimit != null || lock.wipeResumedNotice != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => _wipeBack());
+        }
         return _stack(lock);
       },
     );
