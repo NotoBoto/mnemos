@@ -1665,9 +1665,18 @@ class _ProtectScreenState extends ConsumerState<ProtectScreen> {
 /// wipe, strict mode, a new main key); the feature itself once there is
 /// one.
 class ProtectFirst extends ConsumerWidget {
-  const ProtectFirst({super.key, required this.title, required this.child});
+  const ProtectFirst({
+    super.key,
+    required this.title,
+    required this.child,
+    this.except = const {},
+  });
   final String title;
   final Widget child;
+
+  /// Banners that lead to [child] (requirements 8.1): not shown here
+  /// either.
+  final Set<BannerTopic> except;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1676,7 +1685,7 @@ class ProtectFirst extends ConsumerWidget {
     return Scaffold(
       appBar: AppBar(title: Text(title)),
       body: BannerSlot(
-        except: const {BannerTopic.protect},
+        except: {BannerTopic.protect, ...except},
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [

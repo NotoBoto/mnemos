@@ -145,13 +145,13 @@ class AccountBannerArea extends ConsumerWidget {
             : _content(context, ref, startup),
       );
     }
-    // Still opening: not the interface yet, then an empty screen, then
-    // the interface again (the user's check of 19.12.2026); the splash
-    // covers this.
-    if (startup.isLoading && !startup.hasValue && !startup.hasError) {
-      return const Scaffold(key: ValueKey('startup-wait'));
+    // Still opening (it may take long, a network wait): the interface
+    // stays, but the splash is let go only once it is known which screen
+    // comes, so that no empty frame shows between (the user's check of
+    // 19.12.2026).
+    if (!startup.isLoading || startup.hasValue || startup.hasError) {
+      SplashRelease.ready();
     }
-    SplashRelease.ready();
     return _content(context, ref, startup);
   }
 

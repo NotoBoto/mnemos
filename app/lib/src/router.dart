@@ -170,6 +170,7 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
                           s,
                           ProtectFirst(
                             title: MnemosL10n.of(c).sRotateMainKey,
+                            except: const {BannerTopic.publicAdvice},
                             child: const RotateKeyScreen(),
                           ),
                         ),

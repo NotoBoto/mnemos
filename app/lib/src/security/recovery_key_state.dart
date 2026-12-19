@@ -273,21 +273,29 @@ Future<void> protectProfile(
 /// «Сменить главный ключ» of the SYNC-13-e advice for profile [id]: another
 /// profile is switched to first, as with «Защитить».
 Future<void> openRotateKey(BuildContext context, WidgetRef ref, String id) =>
-    _openFor(context, ref, id, '/more/settings/rotate-key');
+    _openFor(context, ref, id, '/more/settings/rotate-key', push: false);
 
 Future<void> _openFor(
   BuildContext context,
   WidgetRef ref,
   String id,
-  String path,
-) async {
+  String path, {
+  bool push = true,
+}) async {
   final list = ref.read(profilesProvider).value;
   final current = list?.defaultProfile;
   if (current != null && current.id != id) {
     if (!await confirmLeave(context, ref, current)) return;
     await ref.read(profilesProvider.notifier).setDefault(id);
   }
-  if (context.mounted) unawaited(context.push(path));
+  if (!context.mounted) return;
+  // A page over the current one, or the screen in its place in «Ещё»
+  // (as «Сохранить» of the recovery key banner).
+  if (push) {
+    unawaited(context.push(path));
+  } else {
+    context.go(path);
+  }
 }
 
 /// Whether the recovery key of the open profile is still to be saved

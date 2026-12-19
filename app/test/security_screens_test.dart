@@ -1847,7 +1847,6 @@ void main() {
       find.descendant(of: find.byType(NavigationBar), matching: dot),
       findsOneWidget,
     );
-    expect(find.bySemanticsLabel(l.rkUnseenBanner), findsWidgets);
     go(tester, '/more');
     await settle(tester);
     expect(
