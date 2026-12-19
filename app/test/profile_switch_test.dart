@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mnemos/src/account/channel_notice.dart';
 import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/profile_opener.dart';
 import 'package:mnemos/src/core/profile_switcher.dart';
@@ -225,6 +226,92 @@ void main() {
     // Queued runs finish in order.
     await sessions.exclusive(() async {});
     expect(sessions.open.map((o) => o.record.id), [a.id]);
+  });
+
+  test('SYNC-13-b, SYNC-13-d, SYNC-13-e (review A of PR 106, 1, 4 and 5): the channel '
+      'check of an open profile reaches the banner through the app\'s own '
+      'wiring; public lifted, the next problem by priority is shown; the '
+      'profile closed, its banner goes', () async {
+    final opener = MemoryOpener();
+    await opener.make(-11);
+    await opener.make(-12);
+    // Public when it is opened (connected while public).
+    opener.channels[-11]!.setCheck(
+      const ChannelCheck(isPublic: true, autoDeleteSeconds: 3600),
+      signal: false,
+    );
+    final file = MemoryProfilesFile(ProfileList([a, b], defaultId: a.id));
+    final c = ProviderContainer(
+      overrides: [
+        settingsStoreProvider.overrideWithValue(await newStore()),
+        profilesFileProvider.overrideWithValue(file),
+        cryptoProvider.overrideWith((ref) async => crypto),
+        telegramBuildProvider.overrideWithValue(
+          const TelegramBuild(apiId: 1, apiHash: 'test', testDc: true),
+        ),
+        profileOpenerProvider.overrideWith((ref) async => opener),
+      ],
+    );
+    addTearDown(() async {
+      final s = await c.read(sessionsProvider.future);
+      await s.closeAll();
+      c.dispose();
+      for (final d in opener.dbs) {
+        d.close();
+      }
+    });
+    final sub = c.listen(startupProvider, (_, _) {});
+    addTearDown(sub.close);
+    await c.read(startupProvider.future);
+    Future<Map<String, ChannelNotice>> notices(
+      bool Function(Map<String, ChannelNotice>) until,
+    ) async {
+      for (var i = 0; i < 100; i++) {
+        final n = c.read(channelNoticesProvider);
+        if (until(n)) return n;
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      return c.read(channelNoticesProvider);
+    }
+
+    expect(await notices((n) => n.isNotEmpty), {a.id: ChannelNotice.public});
+    // Its check answered (public): known, but no advice while public.
+    expect(c.read(channelCheckedProvider), {a.id});
+    // SYNC-13-e: remembered for the profile, with its main key's version.
+    ProfileRecord? rec;
+    for (var i = 0; i < 100; i++) {
+      rec = (await file.read()).byId(a.id);
+      if (rec?.publicSeenKeyVersion != null) break;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(rec!.publicSeenKeyVersion, 1);
+    expect(rec.publicNoticeClosed, isFalse);
+    expect((await file.read()).byId(b.id)!.publicSeenKeyVersion, isNull);
+    // Private again, auto-delete still on: the banner of auto-delete, so
+    // «запись продолжится сама» is not left standing.
+    opener.channels[-11]!.setCheck(const ChannelCheck(autoDeleteSeconds: 3600));
+    expect(await notices((n) => n[a.id] != ChannelNotice.public), {
+      a.id: ChannelNotice.autoDelete,
+    });
+    opener.channels[-11]!.setCheck(ChannelCheck.fine);
+    expect(await notices((n) => n.isEmpty), isEmpty);
+    // Public again, then the profile closes (another becomes the default):
+    // its banner goes with it.
+    opener.channels[-11]!.setCheck(const ChannelCheck(isPublic: true));
+    expect(await notices((n) => n.isNotEmpty), {a.id: ChannelNotice.public});
+    await c.read(profilesProvider.notifier).setDefault(b.id);
+    expect(await c.read(startupProvider.future), b.id);
+    expect(c.read(channelNoticesProvider), isEmpty);
+    // SYNC-13-e (review A of PR 106, second look): the closed profile has
+    // no check of its own any more; b, fit from the start, is confirmed by
+    // its first check (no ChannelCheckChanged for it).
+    Set<String> checked = {};
+    for (var i = 0; i < 100; i++) {
+      checked = c.read(channelCheckedProvider);
+      if (checked.contains(b.id)) break;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(checked, {b.id});
   });
 
   test('4d-2: a storage connected along with another keeps the keys it '

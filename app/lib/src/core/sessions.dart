@@ -8,7 +8,8 @@
 //   - synced settings ↔ the default profile;
 //   - KeysChanged → the profile's key ring is stored (CRYPTO-10-a);
 //   - PasswordNeeded, KeysNotAccepted → the keys banner and the storage
-//     password screen (CRYPTO-4.5-b, CRYPTO-4.3-f; stage 3 review, B4).
+//     password screen (CRYPTO-4.5-b, CRYPTO-4.3-f; stage 3 review, B4);
+//   - ChannelCheckChanged → the channel banner (SYNC-13-b, SYNC-13-d).
 
 import 'dart:async';
 import 'dart:convert';
@@ -69,6 +70,7 @@ final class ProfileSessions extends ChangeNotifier {
     this.onKeysNotice,
     this.onCopyStuck,
     this.onFlagsChanged,
+    this.onChannelCheck,
   });
 
   final CoreHost host;
@@ -98,6 +100,16 @@ final class ProfileSessions extends ChangeNotifier {
   /// The flags of an open profile's accepted `keys.bin` changed
   /// (CRYPTO-4.3-g), or it was just opened: its record keeps them.
   final Future<void> Function(OpenProfile o)? onFlagsChanged;
+
+  /// SYNC-13-b: the newest problems of the profile's storage channel
+  /// (empty: fit again), with the version of its main key now (SYNC-13-e;
+  /// null: not known).
+  final void Function(
+    String id,
+    List<ChannelProblem> problems,
+    int? keyVersion,
+  )?
+  onChannelCheck;
 
   /// Changed while being opened: stored once it is open.
   final Set<String> _keysChanged = {};
@@ -290,6 +302,23 @@ final class ProfileSessions extends ChangeNotifier {
       case KeysCopyStuck(:final profile, :final kind)
           when _open.containsKey(profile):
         onCopyStuck?.call(profile, kind);
+      // SYNC-13-b, SYNC-13-d: the channel became unfit (or fit again).
+      case ChannelCheckChanged(:final profile, :final problems)
+          when _open.containsKey(profile) || _opening.contains(profile):
+        onChannelCheck?.call(
+          profile,
+          problems,
+          host.profile(profile)?.engine.keyVersion,
+        );
+      // SYNC-13-e: the first check found the channel fit (no change, so no
+      // ChannelCheckChanged): confirmed not public.
+      case ChannelConfirmed(:final profile)
+          when _open.containsKey(profile) || _opening.contains(profile):
+        onChannelCheck?.call(
+          profile,
+          const [],
+          host.profile(profile)?.engine.keyVersion,
+        );
       case SyncProgress(:final profile):
         final p = _open[profile]?.profile;
         if (p == null) return;

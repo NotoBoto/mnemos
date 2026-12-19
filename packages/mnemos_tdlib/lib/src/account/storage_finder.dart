@@ -264,9 +264,7 @@ final class StorageFinder {
     }
     if (got == null) return null;
     final (chat, sg) = got;
-    final names = sg['usernames'] as TdObject?;
-    final public =
-        ((names?['active_usernames'] as List?) ?? const []).isNotEmpty;
+    final public = TdlibChannelBackend.isPublicSupergroup(sg);
     var empty = true;
     if (!public) {
       final b = TdlibChannelBackend(

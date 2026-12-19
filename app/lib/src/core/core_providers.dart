@@ -2,11 +2,14 @@
 // one CoreHost per process, the profiles of this device, the open
 // sessions. Overridden in tests with memory files and an in-memory vault.
 
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:sodium/sodium_sumo.dart';
 
 import '../account/account_state.dart';
+import '../account/channel_notice.dart';
 import '../providers.dart';
 import '../security/storage_unlock_screen.dart'
     show keysCopyStuckProvider, keysNoticesProvider;
@@ -111,6 +114,8 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
   final notices = ref.read(accountNoticesProvider.notifier);
   final keysNotices = ref.read(keysNoticesProvider.notifier);
   final copyStuck = ref.read(keysCopyStuckProvider.notifier);
+  final channelNotices = ref.read(channelNoticesProvider.notifier);
+  final channelChecked = ref.read(channelCheckedProvider.notifier);
   final s = ProfileSessions(
     host: host,
     settings: ref.read(settingsStoreProvider),
@@ -119,6 +124,23 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
       notices.clear(id);
       keysNotices.clear(id);
       copyStuck.set(id, null);
+      channelNotices.clear(id);
+      channelChecked.clear(id);
+    },
+    // SYNC-13-b, SYNC-13-d: the channel banner; SYNC-13-e: a public
+    // channel seen here is remembered for the advice after it.
+    onChannelCheck: (id, problems, keyVersion) {
+      channelNotices.onCheck(id, problems);
+      channelChecked.add(id);
+      if (problems.contains(ChannelProblem.public) && keyVersion != null) {
+        unawaited(
+          rememberPublicSeen(
+            ref.read(profilesProvider.notifier),
+            id,
+            keyVersion,
+          ),
+        );
+      }
     },
     // CRYPTO-4.5-b, CRYPTO-4.3-f: the banner and the password screen.
     onKeysNotice: keysNotices.set,
@@ -127,12 +149,21 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
     // CRYPTO-10-a: a decided rotation or a newer password: the ring goes
     // to the vault, so a restart opens without the password. Never for a
     // strict profile (INVARIANTS.md #7).
-    onKeysChanged: (o, ring) async => storeChangedKeys(
-      await ref.read(profileKeysProvider.future),
-      ref.read(profilesFileProvider),
-      o,
-      ring: ring,
-    ),
+    onKeysChanged: (o, ring) async {
+      // SYNC-13-e: a newer main key ends the advice after a public channel.
+      final version = ring.currentVersion;
+      await storeChangedKeys(
+        await ref.read(profileKeysProvider.future),
+        ref.read(profilesFileProvider),
+        o,
+        ring: ring,
+      );
+      await forgetPublicSeen(
+        ref.read(profilesProvider.notifier),
+        o.record.id,
+        keyVersion: version,
+      );
+    },
     // CRYPTO-4.3-g: a password set (here or on another device) is kept in
     // the record, so the wipe and the banners know it while the profile
     // is closed (requirements 8.5, 4.1).

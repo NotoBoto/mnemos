@@ -137,6 +137,14 @@ final class AccountGuard implements ChannelBackend {
   /// Called after the channel problems changed.
   void Function()? onChannelChanged;
 
+  /// Called once, when the first check after opening found the channel
+  /// as it was assumed (fit, owned): no change, so no [onChannelChanged],
+  /// yet the state is now confirmed (SYNC-13-e, review A of PR 106).
+  void Function()? onChannelConfirmed;
+
+  /// A check has answered since opening (SYNC-13-e).
+  bool get channelChecked => !_unchecked;
+
   /// The last check of the channel (SYNC-13-b). Not stored: every opening
   /// checks again; until then the first write checks before it is sent.
   ChannelCheck get channelCheck => _check;
@@ -178,6 +186,7 @@ final class AccountGuard implements ChannelBackend {
   }
 
   void _setCheck(ChannelCheck c) {
+    final first = _unchecked;
     _unchecked = false;
     final before = _check;
     _check = c;
@@ -185,6 +194,7 @@ final class AccountGuard implements ChannelBackend {
     if (before.isOwner == c.isOwner &&
         was.length == now.length &&
         was.every(now.contains)) {
+      if (first) onChannelConfirmed?.call();
       return;
     }
     onChannelChanged?.call();

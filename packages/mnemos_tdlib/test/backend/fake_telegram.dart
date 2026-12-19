@@ -140,6 +140,9 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   var supergroupId = 4242;
   var isChannel = true;
   var isForum = false;
+
+  /// The supergroup's `usernames` (without `@type`); null: no field.
+  Map<String, dynamic>? usernames;
   var autoDelete = 0;
   var protectedContent = false;
 
@@ -167,6 +170,7 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
     'status': myStatus,
     'is_channel': isChannel,
     'is_forum': isForum,
+    if (usernames case final u?) 'usernames': {'@type': 'usernames', ...u},
   };
 
   /// The owner changes auto-delete: TDLib tells the client.
@@ -187,6 +191,13 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
       'chat_id': chatId,
       'has_protected_content': on,
     });
+  }
+
+  /// The owner gives the channel public names or takes them away
+  /// (SYNC-13-d): TDLib sends the whole supergroup again.
+  void setUsernames(Map<String, dynamic>? names) {
+    usernames = names;
+    push({'@type': 'updateSupergroup', 'supergroup': _supergroup()});
   }
 
   /// The account's rights change ([status] as in [myStatus]).

@@ -4,7 +4,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../account/account_state.dart';
+import '../account/channel_notice.dart';
 import '../core/core_providers.dart';
+import '../core/profiles.dart' show ProfileRecord;
 import '../security/recovery_key_state.dart';
 import '../core/profile_keys.dart' show ProfileKeyMissing;
 import '../core/profile_opener.dart';
@@ -185,6 +187,9 @@ class AccountBannerArea extends ConsumerWidget {
         : null;
     // Each profile that waits for its storage password (B4; review of PR
     // 68, 8): said first, its sync stands still until then.
+    final channelNotices = ref.watch(channelNoticesProvider);
+    final channelChecked = ref.watch(channelCheckedProvider);
+    final sessions = ref.watch(sessionsProvider).value;
     final keysBanners = [
       for (final MapEntry(key: id, value: notice) in keysNotices.entries)
         KeysNoticeBanner(
@@ -201,6 +206,31 @@ class AccountBannerArea extends ConsumerWidget {
           copyStuck: kind,
           profileName: nameOf(id),
         ),
+      // SYNC-13-b, SYNC-13-d: writes stopped until the channel is fixed.
+      for (final MapEntry(key: id, value: notice) in channelNotices.entries)
+        ChannelNoticeBanner(
+          key: ValueKey('channel-notice-$id'),
+          notice: notice,
+          profileName: nameOf(id),
+        ),
+      // SYNC-13-e: the channel was public: change the main key.
+      for (final r in profiles?.profiles ?? const <ProfileRecord>[])
+        if (publicAdviceShown(
+          r,
+          checked: channelChecked.contains(r.id),
+          now: channelNotices[r.id],
+          keyVersion: sessions?[r.id]?.profile.engine.keyVersion,
+        ))
+          PublicAdviceBanner(
+            key: ValueKey('channel-was-public-${r.id}'),
+            profileName: nameOf(r.id),
+            onClose: () => ref
+                .read(profilesProvider.notifier)
+                .updateRecord(
+                  r.id,
+                  (r) => r.copyWith(publicNoticeClosed: true),
+                ),
+          ),
     ];
     if (notices.isEmpty) {
       if (keysBanners.isEmpty && rkArea == null) return child;

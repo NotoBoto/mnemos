@@ -79,6 +79,8 @@ const excerptNames = [
   'chats',
   'chatTypeSupergroup',
   'supergroup',
+  // SYNC-13-d: the public names of a supergroup (review A of PR 106, 3).
+  'usernames',
   'chatMemberStatusCreator',
   'chatMemberStatusMember',
   'updateChatMessageAutoDeleteTime',

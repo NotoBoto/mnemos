@@ -93,6 +93,10 @@ final class FakeKeys implements KeyChanges {
   /// CRYPTO-4.4-a (М2): no more republication of the new copy.
   @override
   bool keysCopyStuck = false;
+
+  /// SYNC-13-b: what the storage channel's check says now.
+  @override
+  List<ChannelProblem> channelProblems = const [];
   bool rotated = false;
   bool complete = false;
 
@@ -216,6 +220,8 @@ final class _View implements KeyChanges {
   bool get recoveryKeyUnseen => k.recoveryKeyUnseen;
   @override
   bool get keysCopyStuck => k.keysCopyStuck;
+  @override
+  List<ChannelProblem> get channelProblems => k.channelProblems;
   @override
   bool get rotationPending => k.rotationPending;
   @override
@@ -1684,6 +1690,67 @@ void main() {
     await tap(tester, 'sec-key-done');
     expect(find.byKey(const ValueKey('sec-restricted')), findsOneWidget);
     expect(find.byKey(const ValueKey('sec-failed')), findsNothing);
+  });
+
+  testWidgets('SYNC-13-b (review A of PR 106, 2): a key change in an unfit '
+      'channel says why with the channel banner\'s words, not «проверьте '
+      'связь»; nothing is sent', (tester) async {
+    final keys = FakeKeys()..channelProblems = const [ChannelProblem.public];
+    await open(tester, keys, '/more/settings/change-password');
+    await password(tester, 'a brand new long password');
+    await tap(tester, 'sec-change');
+    expect(find.byKey(const ValueKey('channel-notice')), findsOneWidget);
+    expect(find.text(l.channelPublicBanner), findsOneWidget);
+    expect(find.byKey(const ValueKey('sec-failed')), findsNothing);
+    expect(keys.passwords, isEmpty);
+    // A new recovery key: the same, by priority.
+    keys.channelProblems = const [
+      ChannelProblem.cannotDelete,
+      ChannelProblem.autoDelete,
+    ];
+    go(tester, '/more/settings/new-recovery-key');
+    await settle(tester);
+    await passGate(tester);
+    await tap(tester, 'sec-new-key');
+    await tap(tester, 'sec-new-key-confirm');
+    expect(find.text(l.channelAutoDeleteBanner), findsOneWidget);
+    expect(keys.newKeys, 0);
+  });
+
+  testWidgets('SYNC-13-b (review A of PR 106, 2): turned unfit during the '
+      'change or the re-encryption: the channel banner; fixed meanwhile or '
+      'without an agreed text: «failed», trying again is right', (
+    tester,
+  ) async {
+    final keys = FakeKeys()
+      ..throwing = ChannelUnfit(const [ChannelProblem.protectedContent]);
+    await open(tester, keys, '/more/settings/change-password');
+    await password(tester, 'a brand new long password');
+    await tap(tester, 'sec-change');
+    // The check says it is fixed already.
+    expect(find.byKey(const ValueKey('channel-notice')), findsNothing);
+    expect(find.byKey(const ValueKey('sec-failed')), findsOneWidget);
+    final run = await runKeyChange<int>(
+      keys,
+      () => throw ChannelUnfit(const [ChannelProblem.autoDelete]),
+    );
+    expect(run.$1, KeyChangeOutcome.channelUnfit);
+    expect(
+      outcomeBanner(l, KeyChangeOutcome.channelUnfit),
+      isA<SeverityBanner>(),
+    );
+  });
+
+  testWidgets('SYNC-13-b (review A of PR 106, 2): the re-encryption stopped '
+      'by an unfit channel says why; the button resumes', (tester) async {
+    final keys = FakeKeys()
+      ..rotated = true
+      ..reencryptThrows = ChannelUnfit(const [ChannelProblem.cannotPost])
+      ..channelProblems = const [ChannelProblem.cannotPost];
+    await open(tester, keys, '/more/settings/rotation');
+    expect(find.text(l.channelRightsBanner), findsOneWidget);
+    expect(find.byKey(const ValueKey('sec-failed')), findsNothing);
+    expect(find.byKey(const ValueKey('sec-resume')), findsOneWidget);
   });
 
   testWidgets('a new key superseded by another device does not name the '

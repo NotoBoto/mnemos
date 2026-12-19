@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mnemos/src/account/channel_notice.dart';
 import 'package:mnemos/src/app.dart';
 import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/profiles.dart';
@@ -317,5 +318,223 @@ void main() {
     await settle(tester);
     expect(find.byKey(const ValueKey('keys-copy-stuck')), findsNothing);
     expect(find.byKey(const ValueKey('keys-notice')), findsOneWidget);
+  });
+
+  testWidgets('SYNC-13-b, SYNC-13-d (owner\'s decisions of 19.12.2026): '
+      'an unfit channel: one red banner without a button, the agreed words '
+      'by priority (public, auto-delete, copy restriction, rights); none '
+      'for the pin right alone; gone once fixed', (tester) async {
+    await open(tester, _FakeUnlock(), KeysNotice.passwordNeeded);
+    container(tester).read(keysNoticesProvider.notifier).clear(record.id);
+    final n = container(tester).read(channelNoticesProvider.notifier);
+    const public =
+        'Канал стал публичным: файл ключей виден всем. Запись остановлена. '
+        'Сделайте канал частным в его настройках в Telegram — запись '
+        'продолжится сама.';
+    const autoDelete =
+        'В канале включено автоудаление: Telegram сотрёт файлы. Запись '
+        'остановлена. Выключите автоудаление в настройках канала в Telegram '
+        '— запись продолжится сама.';
+    const protectedContent =
+        'В канале включён запрет копирования: зеркала и сохранение не '
+        'работают. Запись остановлена. Выключите «Запретить копирование» в '
+        'настройках канала в Telegram — запись продолжится сама.';
+    const rights =
+        'Не хватает прав в канале: нужно публиковать, редактировать и '
+        'удалять сообщения. Запись остановлена. Выдайте эти права в '
+        'настройках канала в Telegram — запись продолжится сама.';
+    for (final (problems, text) in [
+      (
+        [
+          ChannelProblem.autoDelete,
+          ChannelProblem.protectedContent,
+          ChannelProblem.public,
+          ChannelProblem.cannotPost,
+        ],
+        public,
+      ),
+      (
+        [
+          ChannelProblem.autoDelete,
+          ChannelProblem.protectedContent,
+          ChannelProblem.cannotDelete,
+        ],
+        autoDelete,
+      ),
+      (
+        [ChannelProblem.protectedContent, ChannelProblem.cannotEdit],
+        protectedContent,
+      ),
+      ([ChannelProblem.cannotPost], rights),
+      ([ChannelProblem.cannotEdit, ChannelProblem.cannotPin], rights),
+      ([ChannelProblem.cannotDelete], rights),
+    ]) {
+      n.onCheck(record.id, problems);
+      await settle(tester);
+      expect(find.byKey(const ValueKey('channel-notice')), findsOneWidget);
+      final banner = tester.widget<SeverityBanner>(
+        find.byKey(const ValueKey('channel-notice')),
+      );
+      // Red: «ошибка» (requirements 8.1), as agreed.
+      expect(banner.severity, Severity.error);
+      expect(banner.actions, isEmpty);
+      // The words as agreed; no-break spaces only where the typography
+      // rules put them.
+      expect(banner.text.replaceAll('\u00a0', ' '), text, reason: '$problems');
+    }
+    // The approved no-break space of the public text.
+    n.onCheck(record.id, [ChannelProblem.public]);
+    await settle(tester);
+    expect(
+      tester
+          .widget<SeverityBanner>(find.byKey(const ValueKey('channel-notice')))
+          .text,
+      contains('в\u00a0Telegram'),
+    );
+    // Without the right to pin writes go on: no banner; nor once fixed.
+    for (final problems in [
+      [ChannelProblem.cannotPin],
+      <ChannelProblem>[],
+    ]) {
+      n.onCheck(record.id, problems);
+      await settle(tester);
+      expect(find.byKey(const ValueKey('channel-notice')), findsNothing);
+    }
+  });
+
+  testWidgets('SYNC-13-e (review A of PR 106, 1): after the channel was seen '
+      'public, a yellow advice to change the main key, closed with '
+      '«Закрыть»; not while it is public nor before a check answered nor for '
+      'a closed profile; again after a new public; gone once the main key '
+      'changed', (tester) async {
+    await open(tester, _FakeUnlock(), KeysNotice.passwordNeeded);
+    final c = container(tester);
+    c.read(keysNoticesProvider.notifier).clear(record.id);
+    final profiles = c.read(profilesProvider.notifier);
+    Finder advice() => find.byKey(const ValueKey('channel-was-public'));
+    Future<ProfileRecord> rec() async =>
+        (await tester.runAsync(profiles.latest))!.byId(record.id)!;
+
+    expect(advice(), findsNothing);
+    // Seen public with main key 1: while public, only the red banner.
+    c.read(channelNoticesProvider.notifier).onCheck(record.id, [
+      ChannelProblem.public,
+    ]);
+    await tester.runAsync(() => rememberPublicSeen(profiles, record.id, 1));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('channel-notice')), findsOneWidget);
+    expect(advice(), findsNothing);
+    // Seen public before, opened again: until a check answers, nothing
+    // (the channel may still be public).
+    c.read(channelNoticesProvider.notifier).onCheck(record.id, const []);
+    await settle(tester);
+    expect(advice(), findsNothing);
+    // A check says it is not public: the advice, yellow, the agreed words,
+    // «Закрыть» only.
+    c.read(channelCheckedProvider.notifier).add(record.id);
+    await settle(tester);
+    final banner = tester.widget<SeverityBanner>(advice());
+    expect(banner.severity, Severity.risk);
+    expect(
+      banner.text,
+      'Канал был публичным: файл ключей мог скопировать кто угодно. Если '
+      'пароль хранилища мог быть угадан, смените главный ключ: '
+      'Безопасность → «Сменить главный ключ».',
+    );
+    expect(banner.actions, hasLength(1));
+    expect(find.text(l.close), findsOneWidget);
+    // Shown with another channel problem too: it is about the past.
+    c.read(channelNoticesProvider.notifier).onCheck(record.id, [
+      ChannelProblem.autoDelete,
+    ]);
+    await settle(tester);
+    expect(advice(), findsOneWidget);
+    c.read(channelNoticesProvider.notifier).onCheck(record.id, const []);
+    // Closed: remembered for the profile.
+    await tester.tap(find.byKey(const ValueKey('channel-was-public-close')));
+    await settle(tester);
+    expect(advice(), findsNothing);
+    expect((await rec()).publicNoticeClosed, isTrue);
+    // Public again (seen here): shown again once private.
+    await tester.runAsync(() => rememberPublicSeen(profiles, record.id, 1));
+    await settle(tester);
+    expect(advice(), findsOneWidget);
+    expect((await rec()).publicNoticeClosed, isFalse);
+    // The main key changed since (version 2): done with.
+    await tester.runAsync(
+      () => forgetPublicSeen(profiles, record.id, keyVersion: 1),
+    );
+    await settle(tester);
+    expect(advice(), findsOneWidget, reason: 'the same version: kept');
+    await tester.runAsync(
+      () => forgetPublicSeen(profiles, record.id, keyVersion: 2),
+    );
+    await settle(tester);
+    expect(advice(), findsNothing);
+    expect((await rec()).publicSeenKeyVersion, isNull);
+    // A closed profile (no check of its own): never.
+    await tester.runAsync(() => rememberPublicSeen(profiles, record.id, 2));
+    await settle(tester);
+    expect(advice(), findsOneWidget);
+    c.read(channelCheckedProvider.notifier).clear(record.id);
+    await settle(tester);
+    expect(advice(), findsNothing);
+  });
+
+  test('SYNC-13-e: the advice is kept in profiles.json; shown only when '
+      'seen, not closed, not public now and the key not newer', () {
+    final seen = record.copyWith(publicSeenKeyVersion: 3);
+    final back = ProfileRecord.fromJson(
+      jsonDecode(jsonEncode(seen.copyWith(publicNoticeClosed: true).toJson())),
+    )!;
+    expect(back.publicSeenKeyVersion, 3);
+    expect(back.publicNoticeClosed, isTrue);
+    expect(
+      ProfileRecord.fromJson(record.toJson())!.publicSeenKeyVersion,
+      isNull,
+    );
+    expect(record.toJson().containsKey('public_notice_closed'), isFalse);
+    expect(publicAdviceShown(record, checked: true, now: null), isFalse);
+    expect(publicAdviceShown(seen, checked: true, now: null), isTrue);
+    // Review A of PR 106 (second look): not before a check answered.
+    expect(publicAdviceShown(seen, checked: false, now: null), isFalse);
+    expect(
+      publicAdviceShown(seen, checked: true, now: ChannelNotice.rights),
+      isTrue,
+    );
+    expect(
+      publicAdviceShown(seen, checked: true, now: ChannelNotice.public),
+      isFalse,
+    );
+    expect(
+      publicAdviceShown(seen, checked: true, now: null, keyVersion: 3),
+      isTrue,
+    );
+    expect(
+      publicAdviceShown(seen, checked: true, now: null, keyVersion: 4),
+      isFalse,
+    );
+    expect(
+      publicAdviceShown(
+        seen.copyWith(publicNoticeClosed: true),
+        checked: true,
+        now: null,
+      ),
+      isFalse,
+    );
+  });
+
+  test('SYNC-13-b: channelNoticeOf by priority', () {
+    expect(channelNoticeOf(ChannelProblem.values), ChannelNotice.public);
+    expect(channelNoticeOf(const []), isNull);
+    expect(channelNoticeOf(const [ChannelProblem.cannotPin]), isNull);
+    expect(channelNoticeOf(const [ChannelProblem.notChannel]), isNull);
+    expect(
+      channelNoticeOf(const [
+        ChannelProblem.cannotPost,
+        ChannelProblem.protectedContent,
+      ]),
+      ChannelNotice.protectedContent,
+    );
   });
 }
