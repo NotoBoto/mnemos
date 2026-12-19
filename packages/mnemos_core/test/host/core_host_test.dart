@@ -1297,6 +1297,146 @@ void main() {
       oldRk.dispose();
     });
 
+    /// A change whose new copies all read back damaged, for good: the
+    /// copies made during it stay damaged, later ones are sound.
+    Future<
+      (OpenedStorage, Database, Set<int>, Uint8List Function(int, Uint8List))
+    >
+    unverifiedChange() async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final db = sqlite3.openInMemory();
+      dbs.add(db);
+      final a = await open('A', s, reuse: db);
+      await a.flush();
+      final first = keysCopies().toSet();
+      final bad = <int>{};
+      var damaging = true;
+      Uint8List hook(int id, Uint8List b) {
+        final isKeys = channel.messages.any(
+          (m) => m.id == id && m.fileName == keysFileName,
+        );
+        if (isKeys && !first.contains(id) && damaging) bad.add(id);
+        if (bad.contains(id)) b[b.length ~/ 2] ^= 1;
+        return b;
+      }
+
+      channel.onDownload = hook;
+      final r = await a.changePassword(pw(newPw), keysService: fastKeys());
+      damaging = false;
+      expect(r, KeysUpdateResult.verifyFailed);
+      expect(a.keysCopyUnverified, isTrue, reason: 'kept for later');
+      // The MK for the next opening (a password change keeps it).
+      final s2 = await login(oldPw);
+      // The app is closed before any later pass could republish.
+      channel.injectFailure(
+        const NetworkError('down'),
+        op: 'sendDocument',
+        times: 1000,
+      );
+      await host.closeProfile('A');
+      expect(keysCopies(), hasLength(first.length + 3), reason: 'unrepaired');
+      nowMs += Profile.unverifiedRetrySeconds * 1000;
+      return (s2, db, bad, hook);
+    }
+
+    List<int> copiesOn(InMemoryChannelBackend ch) => [
+      for (final m in ch.messages)
+        if (m.fileName == keysFileName) m.id,
+    ];
+
+    test('CRYPTO-4.4-a (review of PR 68, 4): no copy verified, the app '
+        'restarts: the next pass publishes the same bytes again, confirms '
+        'them, and the replaced and damaged copies go', () async {
+      final (s2, db, bad, hook) = await unverifiedChange();
+      expect(bad, hasLength(3));
+      final ch = channel.reopen()..onDownload = hook;
+      final b = await open('A', s2, reuse: db, on: ch, noLogin: true);
+      await b.flush();
+      expect(b.keysCopyUnverified, isFalse);
+      final left = copiesOn(ch);
+      expect(left, hasLength(1), reason: 'old and damaged copies gone');
+      expect(bad, isNot(contains(left.single)));
+      expect(ch.pinned, contains(left.single));
+      expect(
+        hexOf(b.engine.acceptedKeys!.hash),
+        hexOf(b.engine.announcedKeysHash!),
+      );
+      final viaNew = await openStorage(
+        crypto: crypto,
+        channel: ch,
+        password: pw(newPw),
+        keysService: fastKeys(),
+      );
+      expect(hexOf(viaNew.keysHash), hexOf(b.engine.announcedKeysHash!));
+      viaNew.keys.dispose();
+      await expectLater(
+        openStorage(
+          crypto: crypto,
+          channel: ch,
+          password: pw(oldPw),
+          keysService: fastKeys(),
+        ),
+        throwsA(isA<WrongPasswordException>()),
+        reason: 'the old password opens nothing left',
+      );
+      s2.keys.dispose();
+    });
+
+    test('CRYPTO-4.4-a (review of PR 68, 4): the repair cut at each step '
+        '(send, pin, delete, read back) goes on at the next due pass, at '
+        'most once an hour', () async {
+      final (s2, db, bad, hook) = await unverifiedChange();
+      final ch = channel.reopen()..onDownload = hook;
+      // Cut before the opening's own pass gets to it.
+      ch.injectFailure(
+        const NetworkError('cut'),
+        op: 'sendDocument',
+        times: 1000,
+      );
+      final b = await open('A', s2, reuse: db, on: ch, noLogin: true);
+      for (final op in ['sendDocument', 'pin', 'delete', 'download']) {
+        ch.injectFailure(const NetworkError('cut'), op: op, times: 1000);
+        await b.flush().catchError((_) {});
+        ch.clearFailures();
+        expect(b.keysCopyUnverified, isTrue, reason: 'cut at $op');
+        // Not again within the hour.
+        final before = ch.messages.length;
+        await b.flush();
+        expect(b.keysCopyUnverified, isTrue, reason: 'waits, $op');
+        expect(ch.messages.length, before, reason: 'nothing sent, $op');
+        nowMs += Profile.unverifiedRetrySeconds * 1000;
+      }
+      await b.flush();
+      expect(b.keysCopyUnverified, isFalse);
+      final left = copiesOn(ch);
+      expect(left, hasLength(1));
+      expect(bad, isNot(contains(left.single)));
+      expect(ch.pinned, contains(left.single));
+      s2.keys.dispose();
+    });
+
+    test('CRYPTO-4.4-a (review of PR 68, В): a later republished copy of '
+        'the replaced file goes with it', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      await a.flush();
+      final original = keysCopies().single;
+      // A republication of the current file, as the repair makes.
+      final dup = channel.post(
+        null,
+        fileName: keysFileName,
+        bytes: await channel.downloadDocument(original),
+      );
+      await channel.setPinned(dup, pinned: true);
+      final r = await a.changePassword(pw(newPw), keysService: fastKeys());
+      expect(r, KeysUpdateResult.done);
+      expect(keysCopies(), hasLength(1), reason: 'both copies of the old file');
+      expect(keysCopies().single, isNot(anyOf(original, dup)));
+      await expectLater(login(oldPw), throwsA(isA<WrongPasswordException>()));
+    });
+
     test('CRYPTO-4.4-b (review of PR 64, minor 3): a change killed between '
         'sending its keys.bin and the pin leaves a copy nobody announces; '
         'the next change after a restart deletes it — the forgotten '
@@ -1319,6 +1459,7 @@ void main() {
         throwsA(isA<ChannelException>()),
       );
       expect(keysCopies(), hasLength(2), reason: 'the unannounced copy');
+      expect(a.keysCopyUnverified, isTrue, reason: 'kept before the send');
       final config = a.config;
       await host.closeProfile('A');
       final again = channel.reopen();
@@ -1328,6 +1469,9 @@ void main() {
         config.copyWith(backend: again, keys: ring),
       );
       await a2.flush();
+      // Review of PR 68, 4: never announced — forgotten, never republished.
+      expect(a2.keysCopyUnverified, isFalse);
+      expect(keysCopies(), hasLength(2), reason: 'nothing published again');
       final r = await a2.changePassword(pw(newPw), keysService: fastKeys());
       expect(r, KeysUpdateResult.done);
       expect(keysCopies(), hasLength(1));

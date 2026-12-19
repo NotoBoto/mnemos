@@ -735,7 +735,10 @@ final class Profile {
     final probes = engine.rollbackProbe();
     for (var round = 0; round < 100000 && !_closed; round++) {
       final stop = await _pull();
-      if (stop == null && round == 0) await _checkKeys();
+      if (stop == null && round == 0) {
+        await _checkKeys();
+        await _repairKeysCopy();
+      }
       if (stop == null && _resetSends) {
         // Once per opening, after the channel is read (own records that
         // did arrive are confirmed by now).
@@ -1198,6 +1201,25 @@ final class Profile {
     bool Function(Uint8List downloaded) verify, {
     void Function()? beforeSend,
   }) async {
+    _publishing = true;
+    try {
+      return await _publishUpdateOnce(
+        oldMsg,
+        bytes,
+        verify,
+        beforeSend: beforeSend,
+      );
+    } finally {
+      _publishing = false;
+    }
+  }
+
+  Future<KeysUpdateResult> _publishUpdateOnce(
+    int oldMsg,
+    Uint8List bytes,
+    bool Function(Uint8List downloaded) verify, {
+    void Function()? beforeSend,
+  }) async {
     final crypto = host.crypto;
     final hash = keysFileHash(crypto, bytes);
     await _dropUnannouncedOwnCopy();
@@ -1206,6 +1228,10 @@ final class Profile {
     // queued leaves a copy nobody announces; the next change deletes it
     // ([_dropUnannouncedOwnCopy]; review of PR 64, minor 3).
     engine.sql.setLocal(_keysSentKey, hash);
+    // CRYPTO-4.4-a (review of PR 68, 4): the bytes kept until the change's
+    // fate is known, so a copy that does not verify is published again
+    // later ([_repairKeysCopy]), across a restart too.
+    _setUnverified(bytes, oldMsg, const []);
     final sent = await scheduler.request(
       () => backend.sendDocumentMessage(keysFileName, bytes),
     );
@@ -1233,6 +1259,7 @@ final class Profile {
       await scheduler.request(() => backend.setPinned(sent.id, pinned: false));
       await scheduler.request(() => backend.deleteMessages([sent.id]));
       engine.sql.setLocal(_keysSentKey, null);
+      _setUnverified(null, 0, const []);
       return KeysUpdateResult.superseded;
     }
     // `keys.update` is applied: the new file is the one announced, and the
@@ -1254,6 +1281,7 @@ final class Profile {
       }
       if (verify(down)) break;
       failed.add(copy);
+      _setUnverified(bytes, oldMsg, failed);
       if (attempt >= _republishTries) return KeysUpdateResult.verifyFailed;
       try {
         final again = await scheduler.request(
@@ -1290,10 +1318,124 @@ final class Profile {
     engine.sql.setLocal(_keysSentKey, null);
     try {
       await _deleteOlderKeysCopies(oldMsg, hash);
+      _setUnverified(null, 0, const []);
     } on ChannelException {
-      // Verified: the copies left over are removed by the integrity check.
+      // Verified: the old copies are deleted by the next pass
+      // ([_repairKeysCopy]) or the integrity check.
     }
     return KeysUpdateResult.done;
+  }
+
+  // ---- CRYPTO-4.4-a: a new keys.bin not confirmed yet (review of PR 68, 4)
+
+  static const _unvBytes = 'keys_unv_bytes';
+
+  /// [_publishUpdate] runs: its own record is not judged meanwhile.
+  bool _publishing = false;
+  static const _unvReplaced = 'keys_unv_replaced';
+  static const _unvFailed = 'keys_unv_failed';
+  static const _unvTried = 'keys_unv_tried_s';
+
+  /// Republication tries at most this often while the copy stays
+  /// unconfirmed (energy: one send and one download an hour at most).
+  static const unverifiedRetrySeconds = 3600;
+
+  /// Keeps (or with null [bytes] forgets) the new `keys.bin` of this
+  /// device's change, the copy it replaced and its own copies that did not
+  /// verify. In the local database, encrypted like the rest of it.
+  void _setUnverified(Uint8List? bytes, int replaced, List<int> failed) {
+    final sql = engine.sql;
+    sql.setLocal(_unvBytes, bytes);
+    sql.setLocal(_unvReplaced, bytes == null ? null : replaced);
+    sql.setLocal(_unvFailed, bytes == null ? null : failed.join(','));
+    if (bytes == null) sql.setLocal(_unvTried, null);
+  }
+
+  /// Whether a new `keys.bin` of this device waits to be confirmed.
+  bool get keysCopyUnverified => engine.sql.local(_unvBytes) is Uint8List;
+
+  /// CRYPTO-4.4-a (review of PR 68, 4): finishes a change whose copy was
+  /// not confirmed (not read back, did not verify, or the process killed
+  /// on the way). Once the change is announced: a copy with its hash is
+  /// looked for; none — the same bytes are published again and pinned; a
+  /// copy whose downloaded bytes equal the kept ones is confirmed. Then
+  /// the file is accepted and the replaced, older and own failed copies
+  /// go. Superseded or never announced: forgotten (an unannounced copy is
+  /// [_dropUnannouncedOwnCopy]'s). Every step may be cut: the record stays
+  /// and the next pass goes on (a copy found unpinned is pinned).
+  Future<void> _repairKeysCopy() async {
+    final sql = engine.sql;
+    final bytes = sql.local(_unvBytes);
+    if (bytes is! Uint8List || _publishing) return;
+    final crypto = host.crypto;
+    final hash = keysFileHash(crypto, bytes);
+    final latest = engine.announcedKeysHash;
+    if (latest == null || !crypto.constantTimeEquals(latest, hash)) {
+      if (engine.pendingOps().any((o) => _announces(o, hash))) return;
+      _setUnverified(null, 0, const []);
+      return;
+    }
+    if (engine.keysHeld ||
+        engine.needsPassword ||
+        engine.behindEpoch ||
+        engine.writesBlocked ||
+        guard.writesHeld) {
+      return;
+    }
+    final tried = sql.local(_unvTried);
+    if (tried is int && _nowSeconds - tried < unverifiedRetrySeconds) return;
+    sql.setLocal(_unvTried, _nowSeconds);
+    final replaced = sql.local(_unvReplaced);
+    final failed = [
+      for (final f in (sql.local(_unvFailed) as String? ?? '').split(','))
+        if (f.isNotEmpty) int.parse(f),
+    ];
+    try {
+      // The whole history: a copy sent by a cut pass is not pinned yet.
+      sql.setLocal('keys_searched', null);
+      var copy = (await _findKeysFile(hash))?.$1;
+      if (copy == null) {
+        final again = await scheduler.request(
+          () => backend.sendDocumentMessage(keysFileName, bytes),
+        );
+        copy = again.id;
+      }
+      await scheduler.request(() => backend.setPinned(copy!, pinned: true));
+      final down = await scheduler.request(
+        () => backend.downloadDocument(copy!),
+      );
+      if (!crypto.constantTimeEquals(down, bytes)) {
+        // Damaged again: tried at the next due pass.
+        _setUnverified(bytes, replaced is int ? replaced : 0, [
+          ...failed,
+          copy,
+        ]);
+        return;
+      }
+      final file = KeysFile.parse(bytes);
+      _accept(
+        AcceptedKeys(
+          hash: hash,
+          keyVersion: file.currentKeyVersion,
+          flags: file.flags,
+        ),
+      );
+      sql.setLocal(_keysSentKey, null);
+      final own = [
+        for (final f in failed)
+          if (f != copy) f,
+      ];
+      for (final id in own) {
+        await scheduler.request(() => backend.setPinned(id, pinned: false));
+      }
+      if (own.isNotEmpty) {
+        await scheduler.request(() => backend.deleteMessages(own));
+      }
+      if (replaced is int) await _deleteOlderKeysCopies(replaced, hash);
+      _setUnverified(null, 0, const []);
+    } on ChannelException {
+      // Cut on the way: the record stays, the next due pass goes on.
+    }
   }
 
   /// Republications of a `keys.bin` copy that did not open (V12).
@@ -1342,23 +1484,32 @@ final class Profile {
       (o.type == 'keys.update' || o.type == 'keys.rotate') &&
       bytesEqual(o.id('keys_hash'), hash);
 
-  /// CRYPTO-4.4-a: the copy [replaced] (the file this change replaced) and
-  /// older copies are unpinned and deleted, but only while [hash] is still
-  /// the one announced last, and never the copy announced. Copies newer
-  /// than [replaced] stay: they may belong to a change of another device
-  /// whose `keys.update` is not applied yet (the integrity check removes
-  /// those that stay unannounced).
+  /// CRYPTO-4.4-a: the copy [replaced] (the file this change replaced),
+  /// older copies, and later copies of that same file (republished by
+  /// [_repairKeysCopy]: same hash; review of PR 68, В) are unpinned and
+  /// deleted, but only while [hash] is still the one announced last, and
+  /// never the copy announced. Other copies newer than [replaced] stay:
+  /// they may belong to a change of another device whose `keys.update` is
+  /// not applied yet (the integrity check removes those that stay
+  /// unannounced).
   Future<void> _deleteOlderKeysCopies(int replaced, Uint8List hash) async {
     final crypto = host.crypto;
-    final old = <(int, Uint8List)>[];
+    final all = <(int, Uint8List)>[];
+    Uint8List? replacedHash;
     await for (final (msg, bytes) in _keysFiles(history: true)) {
-      if (msg <= replaced) old.add((msg, keysFileHash(crypto, bytes)));
+      final h = keysFileHash(crypto, bytes);
+      if (msg == replaced) replacedHash = h;
+      all.add((msg, h));
     }
     final latest = engine.announcedKeysHash;
     if (latest == null || !crypto.constantTimeEquals(latest, hash)) return;
     final ids = [
-      for (final (msg, h) in old)
-        if (!crypto.constantTimeEquals(h, latest)) msg,
+      for (final (msg, h) in all)
+        if (!crypto.constantTimeEquals(h, latest) &&
+            (msg <= replaced ||
+                (replacedHash != null &&
+                    crypto.constantTimeEquals(h, replacedHash))))
+          msg,
     ];
     for (final m in ids) {
       await scheduler.request(() => backend.setPinned(m, pinned: false));

@@ -69,8 +69,11 @@ final class ProfileKeysUnlock implements KeysUnlock {
 
   /// [Profile.unlock] syncs after the keys are accepted: a failure of that
   /// sync is not a failed try (review of PR 68, 5). The secret was right
-  /// once the profile no longer waits for it.
+  /// only if the profile waited for it before and no longer does (the
+  /// second review: a profile that did not wait gains nothing from an
+  /// error — it is no success and resets no PIN tries).
   Future<void> _unlock(Future<void> Function() unlock) async {
+    final waited = profile.needsPassword || profile.keysHeld;
     try {
       await unlock();
     } on WrongPasswordException {
@@ -78,7 +81,7 @@ final class ProfileKeysUnlock implements KeysUnlock {
     } on WrongRecoveryKeyException {
       rethrow;
     } on Object {
-      if (profile.needsPassword || profile.keysHeld) rethrow;
+      if (!waited || profile.needsPassword || profile.keysHeld) rethrow;
     }
   }
 

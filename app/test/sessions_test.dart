@@ -713,6 +713,22 @@ void main() {
       await offline.cancel();
       again.online = true;
       await settle();
+      // Second review, А: once it waits for nothing, the same failure is
+      // an error again (no success, no PIN tries reset).
+      expect(p.needsPassword || p.keysHeld, isFalse);
+      final offlineAgain = host.events.listen((e) {
+        if (e is KeysChanged) again.online = false;
+      });
+      await expectLater(
+        ProfileKeysUnlock(
+          p,
+          crypto,
+        ).withPassword(pw('the password of device B')),
+        throwsA(isA<ChannelException>()),
+      );
+      await offlineAgain.cancel();
+      again.online = true;
+      await settle();
       expect(keysNotices.last, (r.id, null), reason: 'the banner goes');
       expect(p.needsPassword, isFalse);
       saved = (await keys.loadMasters(r.id))!;
