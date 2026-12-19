@@ -251,6 +251,7 @@ List<BannerEntry> shellBanners(
         r,
         checked: channelChecked.contains(r.id),
         now: channelNotices[r.id],
+        time: ref.watch(clockProvider)(),
         keyVersion: sessions?[r.id]?.profile.engine.keyVersion,
       ))
         BannerEntry(
@@ -262,7 +263,11 @@ List<BannerEntry> shellBanners(
                 .read(profilesProvider.notifier)
                 .updateRecord(
                   r.id,
-                  (r) => r.copyWith(publicNoticeClosed: true),
+                  (r) => r.copyWith(
+                    publicLaterAt:
+                        ref.read(clockProvider)().millisecondsSinceEpoch ~/
+                        1000,
+                  ),
                 ),
             onRotate: () => openRotateKey(context, ref, r.id),
           ),
