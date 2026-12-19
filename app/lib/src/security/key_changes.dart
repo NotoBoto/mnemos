@@ -86,9 +86,9 @@ final class ProfileKeyChanges implements KeyChanges {
   ProfileKeyChanges(this.profile, {this.strict = false});
   final Profile profile;
 
-  /// A strict profile (requirements 8.5): its MK is never stored, so it
-  /// never starts a rotation, whose new MK waits in the profile's database
-  /// (`rot_mk`, CRYPTO_SPEC.md 10, INVARIANTS.md #7).
+  /// A strict profile (requirements 8.5, CRYPTO-4.5-h): its MK is never
+  /// stored, so it never starts a rotation, whose new MK waits in the
+  /// profile's database (`rot_mk`, CRYPTO-10-b, INVARIANTS.md #7).
   final bool strict;
 
   @override

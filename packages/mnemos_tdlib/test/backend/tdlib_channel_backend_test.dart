@@ -469,6 +469,19 @@ void main() {
     );
   });
 
+  test('SYNC-13-a: the closed list of Telegram service messages in the '
+      'spec is exactly TdlibChannelBackend.serviceContents', () {
+    final spec = File('../../docs/INDEX_SYNC_SPEC.md').readAsLinesSync();
+    final rule = spec.singleWhere(
+      (l) => l.startsWith('- **«Пустой» канал** (`SYNC-13-a`'),
+    );
+    final listed = {
+      for (final m in RegExp('`(message[A-Z][A-Za-z]*)`').allMatches(rule))
+        m.group(1)!,
+    };
+    expect(listed, TdlibChannelBackend.serviceContents);
+  });
+
   test('missing messages are ChannelNotFound', () async {
     await expectLater(
       backend.documentSize(42),

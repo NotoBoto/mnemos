@@ -596,9 +596,9 @@ void main() {
     },
   );
 
-  test('SYNC-13-a (stage 3 review, В4): a channel of the user fits a new '
-      'storage only when private and holding Telegram service messages '
-      'alone; its settings are read now (SYNC-13-b)', () async {
+  test('SYNC-13-a, SYNC-13-d (stage 3 review, В4): a channel of the user '
+      'fits a new storage only when private and holding Telegram service '
+      'messages alone; its settings are read now (SYNC-13-b)', () async {
     Map<String, dynamic> msg(String type, int chat) => {
       '@type': 'message',
       'id': nextId += 1 << 20,
@@ -638,6 +638,34 @@ void main() {
       supergroupId: 2205,
       autoDelete: 86400,
     );
+    Map<String, dynamic> names({
+      List<String> active = const [],
+      List<String> disabled = const [],
+      String editable = '',
+      List<String> collectible = const [],
+    }) => {
+      'active_usernames': active,
+      'disabled_usernames': disabled,
+      'editable_username': editable,
+      'collectible_usernames': collectible,
+    };
+    // SYNC-13-d: only an active name makes it public; a collectible one
+    // (Fragment) is listed among the active ones while active.
+    tg.chats[-2206] = FakeChat(
+      title: 'a disabled name only',
+      supergroupId: 2206,
+      usernames: names(disabled: ['oldname']),
+    );
+    tg.chats[-2207] = FakeChat(
+      title: 'a collectible name, active',
+      supergroupId: 2207,
+      usernames: names(active: ['rare'], collectible: ['rare']),
+    );
+    tg.chats[-2208] = FakeChat(
+      title: 'no names at all',
+      supergroupId: 2208,
+      usernames: names(),
+    );
     final f = StorageFinder(client);
     final empty = (await f.checkForNewStorage(-2201))!;
     expect((empty.isEmpty, empty.isPublic, empty.fits), (true, false, true));
@@ -647,6 +675,12 @@ void main() {
     expect((post.isEmpty, post.fits), (false, false));
     final public = (await f.checkForNewStorage(-2204))!;
     expect((public.isPublic, public.fits), (true, false));
+    final disabled = (await f.checkForNewStorage(-2206))!;
+    expect((disabled.isPublic, disabled.fits), (false, true));
+    final collectible = (await f.checkForNewStorage(-2207))!;
+    expect((collectible.isPublic, collectible.fits), (true, false));
+    final none = (await f.checkForNewStorage(-2208))!;
+    expect((none.isPublic, none.fits), (false, true));
     final unfit = (await f.checkForNewStorage(-2205))!;
     expect(
       (unfit.isEmpty, unfit.check.holdsWrites, unfit.fits),

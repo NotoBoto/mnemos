@@ -491,7 +491,9 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
           'status': c.status,
           'is_channel': c.isChannel,
           'is_forum': false,
-          if (c.publicName case final n?)
+          if (c.usernames case final u?)
+            'usernames': {'@type': 'usernames', ...u}
+          else if (c.publicName case final n?)
             'usernames': {
               '@type': 'usernames',
               'active_usernames': [n],
@@ -745,6 +747,7 @@ final class FakeChat {
     this.archived = false,
     this.autoDelete = 0,
     this.publicName,
+    this.usernames,
     Map<String, dynamic>? status,
     this.pinned = const [],
     List<Map<String, dynamic>> unpinned = const [],
@@ -764,6 +767,10 @@ final class FakeChat {
 
   /// An active public name (`supergroup.usernames`): a public channel.
   final String? publicName;
+
+  /// `supergroup.usernames` as given (all its lists); wins over
+  /// [publicName].
+  final Map<String, dynamic>? usernames;
   Map<String, dynamic> status;
 
   /// Pinned messages, newest first (TDLib `message` objects).

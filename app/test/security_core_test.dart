@@ -136,9 +136,9 @@ void main() {
     expect(await opensWith('correct horse battery staple'), isFalse);
   });
 
-  test('stage 3 review, minor 13, INVARIANTS #7 (CRYPTO_SPEC.md 10): a '
-      'strict profile never starts a rotation, so no MK of it is ever kept '
-      'in its database (rot_mk)', () async {
+  test('stage 3 review, minor 13, INVARIANTS #7, CRYPTO-4.5-h, '
+      'CRYPTO-10-b: a strict profile never starts a rotation, so no MK of it '
+      'is ever kept in its database (rot_mk)', () async {
     final keys = ProfileKeyChanges(await open(), strict: true);
     final v = keys.keyVersion;
     await expectLater(

@@ -1836,9 +1836,9 @@ final class Profile {
       );
       crashPoint('keys.rotate.sent');
       if (engine.readOnly) throw StateError('profile is read-only');
-      // One transaction: a record torn between these writes (rot_version
-      // without rot_msg) would block every later key change, and the MK
-      // must be kept whenever `keys.rotate` may go out.
+      // CRYPTO-10-b. One transaction: a record torn between these writes
+      // (rot_version without rot_msg) would block every later key change,
+      // and the MK must be kept whenever `keys.rotate` may go out.
       engine.transaction(() {
         engine.sql.setLocal('rot_mk', mk.extractBytes());
         engine.sql.setLocal('rot_version', v + 1);
@@ -1922,7 +1922,10 @@ final class Profile {
         announced != null &&
         crypto.constantTimeEquals(announced, hash);
     if (!won && kv < v && ownPending) return false;
-    void forget() {
+    // CRYPTO-10-b: the record goes in one transaction, as it came; a kill
+    // between the deletes would leave rot_version without rot_mk, never
+    // decided, and every later key change refused.
+    void forget() => engine.transaction(() {
       for (final k in const ['rot_mk', 'rot_version', 'rot_hash', 'rot_msg']) {
         engine.sql.setLocal(k, null);
       }
@@ -1931,7 +1934,7 @@ final class Profile {
       if (sent is Uint8List && crypto.constantTimeEquals(sent, hash)) {
         engine.sql.setLocal(_keysSentKey, null);
       }
-    }
+    });
 
     if (won) {
       // Said once per change, not on every pass while the pin waits

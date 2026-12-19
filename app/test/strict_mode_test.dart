@@ -452,13 +452,50 @@ void main() {
     await closeAll();
   });
 
-  testWidgets('no key rotation in strict mode: the new MK would stay in '
-      'the database until decided', (tester) async {
+  testWidgets('CRYPTO-4.5-h: no key rotation in strict mode: the new MK '
+      'would stay in the database until decided', (tester) async {
     final (:file, :opener, :vault, :c) = await start(tester, strict: true);
     await enter(tester, 'correct horse battery');
     c.read(routerProvider).go('/more/settings/rotate-key');
     await settle(tester);
     expect(find.byKey(const ValueKey('sec-rotate-strict')), findsOneWidget);
+    await closeAll();
+  });
+
+  testWidgets('CRYPTO-4.5-h: strict mode is not turned on while the '
+      'device\'s own rotation is undecided (its new MK waits in rot_mk, '
+      'CRYPTO-10-b): said, nothing changes, the password is wiped', (
+    tester,
+  ) async {
+    final (:file, :opener, :vault, :c) = await start(tester, strict: false);
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    final keys = ProfileKeyStore(vault, crypto);
+    // An own keys.rotate sent and not decided yet (CBOR 2: version 2).
+    opener.dbs.last.execute(
+      "INSERT INTO sync_state(key, value) VALUES ('rot_version', X'02')",
+    );
+    c.read(routerProvider).go('/more/settings/app-lock');
+    await settle(tester);
+    final tile = find.byKey(const ValueKey('pf-strict'));
+    await tester.scrollUntilVisible(
+      tile,
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('pf-strict-password')),
+      'correct horse battery',
+    );
+    await tester.tap(find.byKey(const ValueKey('pf-strict-ok')));
+    await settle(tester);
+    expect(find.text(l.pfStrictRotating), findsOneWidget);
+    expect((await file.read()).profiles.single.strict, isFalse);
+    final ring = await tester.runAsync(() => keys.loadMasters(record().id));
+    expect(ring, isNotNull, reason: 'the MK stays stored');
+    ring!.dispose();
+    expect(c.read(appLockProvider).value!.failures, 0, reason: 'not tried');
     await closeAll();
   });
 

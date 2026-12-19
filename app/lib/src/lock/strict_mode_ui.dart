@@ -235,8 +235,8 @@ class StrictModeSection extends ConsumerWidget {
       builder: (_) => _StrictConfirmDialog(on: on),
     );
     if (password == null) return;
-    // The rotation keeps its new MK in the database until it is decided
-    // (review of 4d-3): strict mode waits for it.
+    // CRYPTO-4.5-h: the rotation keeps its new MK in the database until it
+    // is decided (CRYPTO-10-b; review of 4d-3): strict mode waits for it.
     if (on && changes.rotationPending) {
       password.fillRange(0, password.length, 0);
       messenger.showSnackBar(SnackBar(content: Text(l.pfStrictRotating)));

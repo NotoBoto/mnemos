@@ -40,7 +40,7 @@ final class NewStorageCheck {
   /// SYNC-13-b now.
   final ChannelCheck check;
 
-  /// An active public name: never a storage (SYNC-13-a).
+  /// An active public name: never a new storage (SYNC-13-d).
   final bool isPublic;
 
   /// Only Telegram service messages (SYNC-13-a); not read for a public one.
