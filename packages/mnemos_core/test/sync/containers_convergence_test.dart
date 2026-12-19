@@ -1,0 +1,249 @@
+// Convergence with containers (plan/STAGE_02.md, containers branch): 2–4
+// devices upload containers (registration in one or two records), delete
+// and bring back files, collect files and containers, repack containers
+// (often at the same time on two devices, or racing an `object.gc`),
+// re-encrypt files into new containers (CRYPTO-4.5-g, SYNC-4.5-c), with a
+// key rotation in some runs and random offline periods. After everyone
+// syncs:
+//   - all state_hash are equal, nobody is read-only (SYNC-6.6-a);
+//   - a container with a file in state 0 or 2 is live (state 0), and no
+//     collected container (state 3) holds one (SYNC-7.1-r, SYNC-7.2-d,
+//     INVARIANTS.md rules 16 and 20);
+//   - a container without such files is not live (SYNC-7.1-r);
+//   - every place of a file fits its container (SYNC-4.5-b, SYNC-7.3-d).
+//
+// MNEMOS_CONTAINERS_RUNS sets the number of seeds (default 200; the stage
+// criterion is 1000), MNEMOS_CONTAINERS_FROM the first seed,
+// MNEMOS_CONTAINERS_SEED runs one seed.
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:test/test.dart';
+
+import '../support/crypto_env.dart';
+import '../support/sync_sim.dart';
+
+int _repacks = 0, _emptyRepacks = 0, _containerGcs = 0;
+
+void main() {
+  setUpAll(initCrypto);
+
+  final env = Platform.environment;
+  final one = int.tryParse(env['MNEMOS_CONTAINERS_SEED'] ?? '');
+  final runs = int.tryParse(env['MNEMOS_CONTAINERS_RUNS'] ?? '') ?? 200;
+  final from = int.tryParse(env['MNEMOS_CONTAINERS_FROM'] ?? '') ?? 1;
+  final seeds = one != null
+      ? [one]
+      : [for (var s = from; s < from + runs; s++) s];
+
+  test(
+    'random histories with containers converge (${seeds.length} seeds)',
+    () async {
+      for (final seed in seeds) {
+        try {
+          await _run(seed);
+        } catch (e) {
+          // ignore: avoid_print
+          print(
+            'containers convergence failed for seed $seed '
+            '(rerun: MNEMOS_CONTAINERS_SEED=$seed)',
+          );
+          rethrow;
+        }
+      }
+      if (seeds.length >= 50) {
+        expect(_repacks, greaterThan(0));
+        expect(_emptyRepacks, greaterThan(0), reason: 'races were reached');
+        expect(_containerGcs, greaterThan(0));
+      }
+    },
+    timeout: Timeout(Duration(seconds: max(300, seeds.length * 3))),
+  );
+}
+
+int _off(int i) => 104 + 200 * i;
+
+Future<void> _run(int seed) async {
+  final net = SimNet(seed: seed);
+  final rnd = Random(seed);
+  final devices = [
+    for (var i = 0; i < 2 + rnd.nextInt(3); i++) SimDevice(net, 'D$i'),
+  ];
+  final online = {for (final d in devices) d: true};
+  try {
+    for (final d in devices) {
+      await d.run([register(d)]);
+    }
+    for (final d in devices) {
+      await d.pull();
+    }
+    final rotateAt = rnd.nextBool() ? 10 + rnd.nextInt(30) : -1;
+    final steps = 40 + rnd.nextInt(40);
+    for (var step = 0; step < steps; step++) {
+      final d = devices[rnd.nextInt(devices.length)];
+      final sql = d.engine.sql;
+      if (step == rotateAt) {
+        for (final x in devices) {
+          await x.settle();
+        }
+        net.masters[2] = net.bytes(32);
+        await d.run([
+          op('keys.rotate', {'new_version': 2, 'keys_hash': net.bytes(32)}),
+        ]);
+        for (final x in devices) {
+          await x.pull();
+          x.enterPassword();
+        }
+        continue;
+      }
+      List<Map<String, Object?>> rows(String where, [List<Object?>? a]) => [
+        for (final r in sql.select(
+          'SELECT * FROM objects WHERE $where',
+          a ?? [],
+        ))
+          Map.of(r),
+      ];
+      switch (rnd.nextInt(10)) {
+        case 0 || 1:
+          // Upload: a container and its files, in one or two records.
+          final n = 2 + rnd.nextInt(3);
+          final box = net.id();
+          final files = [for (var i = 0; i < n; i++) net.id()];
+          final ops = [
+            for (var i = 0; i < n; i++) ...[
+              fileIn(net, files[i], box, off: _off(i)),
+              fileNode(net.id(), null, 'f${hexOf(files[i])}', files[i]),
+            ],
+          ];
+          final split = rnd.nextBool()
+              ? 2 * (1 + rnd.nextInt(n - 1))
+              : ops.length;
+          d.enqueue([
+            containerAdd(net, box, size: _off(n)),
+            ...ops.sublist(0, split),
+          ]);
+          if (split < ops.length) d.enqueue(ops.sublist(split));
+        case 2:
+          // Delete a file for good (or put it in the trash).
+          final nodes = sql.select(
+            'SELECT n.node_id FROM nodes n JOIN objects o ON o.object_id = '
+            'n.object_id WHERE n.purged = 0 AND o.container IS NOT NULL',
+          );
+          if (nodes.isEmpty) break;
+          final node = nodes[rnd.nextInt(nodes.length)]['node_id'];
+          d.enqueue([
+            op(rnd.nextInt(4) == 0 ? 'node.trash' : 'node.purge', {
+              'node_id': node,
+            }),
+          ]);
+        case 3 || 4:
+          // Collect an unreferenced file or container (the sender's 30 days
+          // and device.seen are not apply's business).
+          final dead = rows('state = 2 AND type IN (1, 7)');
+          if (dead.isEmpty) break;
+          d.enqueue([
+            op('object.gc', {
+              'object_id': dead[rnd.nextInt(dead.length)]['object_id'],
+            }),
+          ]);
+        case 5 || 6:
+          // Repack a live container from this device's (maybe stale) view.
+          final live = rows('state = 0 AND type = 7');
+          if (live.isEmpty) break;
+          final old = live[rnd.nextInt(live.length)]['object_id']! as Uint8List;
+          final keep = rows('container = ? AND state IN (0, 2)', [old]);
+          if (keep.isEmpty) break;
+          if (rnd.nextInt(5) == 0 && keep.length > 1) keep.removeLast();
+          final to = net.id();
+          d.enqueue([
+            containerAdd(net, to, size: _off(keep.length)),
+            containerRepack(old, to, [
+              for (var i = 0; i < keep.length; i++)
+                (keep[i]['object_id']! as Uint8List, _off(i), 200),
+            ]),
+          ]);
+          _repacks++;
+        case 7:
+          // Re-encrypt files of a container into a new one (CRYPTO-4.5-g).
+          final files = rows('state = 0 AND container IS NOT NULL');
+          if (files.isEmpty) break;
+          final pick = files
+              .take(1 + rnd.nextInt(min(3, files.length)))
+              .toList();
+          final to = net.id();
+          d.enqueue([
+            containerAdd(net, to, size: _off(pick.length)),
+            for (var i = 0; i < pick.length; i++)
+              op('object.reencrypt', {
+                'old_object_id': pick[i]['object_id'],
+                'new_object_id': net.id(),
+                'fk': net.bytes(32),
+                'parts': <Object?>[],
+                'in': {'o': to, 'off': _off(i), 'len': 200},
+              }),
+          ]);
+        case 8:
+          // A new reference to a file waiting for GC brings it back.
+          final waiting = rows('state = 2 AND type = 1');
+          if (waiting.isEmpty) break;
+          final f =
+              waiting[rnd.nextInt(waiting.length)]['object_id']! as Uint8List;
+          d.enqueue([fileNode(net.id(), null, 'back ${hexOf(f)}', f)]);
+        default:
+          online[d] = !online[d]!;
+      }
+      for (final x in devices) {
+        if (!online[x]!) continue;
+        if (rnd.nextInt(3) == 0) {
+          await x.settle();
+        } else {
+          await x.pull();
+          x.push();
+        }
+      }
+    }
+    for (var round = 0; round < 3; round++) {
+      for (final d in devices) {
+        await d.settle();
+      }
+    }
+    final h = hexOf(devices.first.hash);
+    for (final d in devices) {
+      expect(d.engine.readOnly, isFalse, reason: 'seed $seed: ${d.name}');
+      expect(hexOf(d.hash), h, reason: 'seed $seed: ${d.name} differs');
+    }
+    final sql = devices.first.engine.sql;
+    for (final box in sql.select('SELECT * FROM objects WHERE type = 7')) {
+      final id = box['object_id']! as Uint8List;
+      final held = sql.exists(
+        'SELECT 1 FROM objects WHERE container = ? AND state IN (0, 2)',
+        [id],
+      );
+      final state = box['state']! as int;
+      expect(state == 0, held, reason: 'seed $seed: container ${hexOf(id)}');
+      if (state == 3) _containerGcs++;
+      for (final f in sql.select(
+        'SELECT container_off, container_len FROM objects WHERE container = ?',
+        [id],
+      )) {
+        expect(
+          (f['container_off']! as int) + (f['container_len']! as int),
+          lessThanOrEqualTo(box['size']! as int),
+        );
+      }
+    }
+    // A container no file ever lay in: an empty repack (or re-encryption).
+    _emptyRepacks += sql
+        .select(
+          'SELECT 1 FROM objects b WHERE b.type = 7 AND NOT EXISTS '
+          '(SELECT 1 FROM objects f WHERE f.container = b.object_id)',
+        )
+        .length;
+  } finally {
+    for (final d in devices) {
+      d.dispose();
+    }
+  }
+}
