@@ -1,0 +1,664 @@
+// The writer of small-file containers (INDEX_SYNC_SPEC.md 4.5,
+// CRYPTO_SPEC.md 5.7): what is packed (SYNC-4.5-a, SYNC-4.5-g), batches and
+// closing (SYNC-4.5-f), registration in groups (SYNC-4.5-b), resuming the
+// upload (SYNC-4.5-e) and the registration (SYNC-4.5-h), reading a file by
+// range (SYNC-4.5-d), the own-deletions guard (SYNC-4.3-f) and own GC of a
+// nested file (SYNC-7.2-d).
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_core/testing.dart';
+import 'package:test/test.dart';
+
+import '../support/crypto_env.dart';
+import '../support/sync_sim.dart';
+
+/// A channel whose next part sends arrive but are reported failed.
+final class FlakyNet extends SimNet {
+  FlakyNet({super.seed});
+  int failAfterPost = 0;
+  final List<(String, int)> sentParts = [];
+  int bytesRead = 0;
+
+  @override
+  Future<Uint8List> readRange(int msgId, int offset, int length) {
+    bytesRead += length;
+    return super.readRange(msgId, offset, length);
+  }
+
+  @override
+  Future<SentMessage> sendPart(
+    String fileName,
+    int length,
+    Stream<List<int>> bytes, {
+    required Future<String> Function() caption,
+  }) async {
+    final sent = await super.sendPart(
+      fileName,
+      length,
+      bytes,
+      caption: caption,
+    );
+    sentParts.add((fileName, sent.id));
+    if (failAfterPost > 0) {
+      failAfterPost--;
+      throw const ChannelNotFound('reported failed after it arrived');
+    }
+    return sent;
+  }
+}
+
+void main() {
+  setUpAll(initCrypto);
+
+  late FlakyNet net;
+  late SimDevice a, b;
+  late Map<String, LocalSource> files;
+  late Map<String, MemorySink> sinks;
+  var clockMs = 0;
+
+  setUp(() async {
+    net = FlakyNet(seed: 7);
+    clockMs = net.clock * 1000;
+    a = SimDevice(net, 'A', nowMs: () => clockMs);
+    b = SimDevice(net, 'B', nowMs: () => clockMs);
+    await a.run([register(a)]);
+    await b.run([register(b)]);
+    await a.pull();
+    files = {};
+    sinks = {};
+  });
+
+  tearDown(() {
+    a.dispose();
+    b.dispose();
+  });
+
+  FileTransfers transfers(SimDevice d) => FileTransfers(
+    engine: d.engine,
+    backend: net,
+    scheduler: TransferScheduler(
+      policy: const TransferPolicy(),
+      nowMs: () => clockMs,
+      sleep: (d) async => clockMs += d.inMilliseconds,
+    ),
+    sources: (k) => files[k],
+    sinks: (k, {required resumeAt}) async =>
+        sinks.putIfAbsent(k, MemorySink.new),
+    nowMs: () => clockMs,
+  );
+
+  /// Queues [n] files of [size] bytes in one batch (or none).
+  List<int> queue(
+    FileTransfers t,
+    int n, {
+    int size = 1000,
+    bool batch = true,
+    String prefix = 'f',
+    Uint8List? parent,
+    String Function(int i)? path,
+    int seed = 1,
+  }) {
+    final batchId = batch ? t.newBatch() : null;
+    return [
+      for (var i = 0; i < n; i++)
+        () {
+          final key = '$prefix$i';
+          files[key] = MemorySource(patternBytes(size, seed + i));
+          return t.enqueueUpload(
+            assetKey: key,
+            name: '$prefix$i.bin',
+            parentId: parent,
+            path: path?.call(i),
+            batch: batchId,
+          );
+        }(),
+    ];
+  }
+
+  List<Map<String, Object?>> objects(SimDevice d, {int? type}) => [
+    for (final r in d.engine.sql.select(
+      'SELECT * FROM objects${type == null ? '' : ' WHERE type = $type'} '
+      'ORDER BY object_id',
+    ))
+      Map.of(r),
+  ];
+
+  Map<String, Object?> fileObject(SimDevice d, String name) => Map.of(
+    d.engine.sql.one(
+      'SELECT o.* FROM nodes n JOIN objects o ON o.object_id = n.object_id '
+      'WHERE n.name = ? AND n.kind = 2',
+      [name],
+    )!,
+  );
+
+  /// Server and device clocks move together.
+  void advance(int seconds) {
+    clockMs += seconds * 1000;
+    net.clock += seconds;
+  }
+
+  /// A fresh message just arrived (SYNC-5.7-b).
+  void fresh(SimDevice d) =>
+      d.engine.noteFreshMessage(date: net.clock, nowSeconds: clockMs ~/ 1000);
+
+  Future<void> runAndSettle(SimDevice d, FileTransfers t) async {
+    await t.runAll();
+    await d.settle();
+  }
+
+  group('what is packed (SYNC-4.5-a, SYNC-4.5-f, SYNC-4.5-g)', () {
+    test('small files of a batch share one container; a big file, a path '
+        'over 4096 bytes and files without a batch stay stand-alone; '
+        'another device registers them and reads one file by range '
+        '(SYNC-4.5-a, SYNC-4.5-b, SYNC-4.5-d, CRYPTO_SPEC.md 5.7)', () async {
+      final t = transfers(a);
+      queue(t, 5, size: 900000);
+      final batch = t.newBatch();
+      files['big'] = MemorySource(patternBytes(packThreshold, 99));
+      t.enqueueUpload(assetKey: 'big', name: 'big.bin', batch: batch);
+      files['long'] = MemorySource(patternBytes(500, 98));
+      final longPath = 'a' * 4097;
+      t.enqueueUpload(
+        assetKey: 'long',
+        name: 'long.bin',
+        path: longPath,
+        batch: batch,
+      );
+      queue(t, 2, batch: false, prefix: 'solo');
+      await runAndSettle(a, t);
+      await b.settle();
+
+      final containers = objects(b, type: 7);
+      expect(containers, hasLength(1));
+      final box = containers.single;
+      expect(box['state'], 0);
+      expect(box['padded'], 1);
+      for (var i = 0; i < 5; i++) {
+        final o = fileObject(b, 'f$i.bin');
+        expect(o['container'], box['object_id'], reason: 'f$i');
+        expect(cborDecode(o['part_msg_ids']! as Uint8List), isEmpty);
+        expect(o['state'], 0);
+      }
+      for (final n in ['big.bin', 'long.bin', 'solo0.bin', 'solo1.bin']) {
+        expect(fileObject(b, n)['container'], isNull, reason: n);
+      }
+      // The long path did not go into a directory: the only container
+      // holds the five batch files (CRYPTO_SPEC.md 5.7).
+      final msg = (cborDecode(box['part_msg_ids']! as Uint8List)! as List)
+          .cast<int>()
+          .single;
+      final dir = await readContainerIndex(
+        crypto,
+        source: ChannelPartSource(net, [msg]),
+        containerObjectId: box['object_id']! as Uint8List,
+        containerFk: crypto.secureCopy(box['fk']! as Uint8List),
+        containerSize: box['size']! as int,
+      );
+      expect(dir.directory.entries, hasLength(5));
+      expect(
+        dir.directory.entries.map((e) => e.path),
+        isNot(contains(longPath)),
+      );
+
+      // SYNC-4.5-d: B downloads one file without the whole container.
+      final tb = transfers(b);
+      final node =
+          b.engine.sql.one(
+                "SELECT node_id FROM nodes WHERE name = 'f3.bin'",
+              )!['node_id']!
+              as Uint8List;
+      final before = net.bytesRead;
+      final id = tb.enqueueDownload(nodeId: node, destKey: 'out');
+      expect(await tb.runDownload(id), isTrue);
+      expect(sinks['out']!.bytes, patternBytes(900000, 4));
+      expect(
+        net.bytesRead - before,
+        lessThan(containerPartLength(box['size']! as int)),
+      );
+    });
+
+    test('a single small file of a batch, and a file left alone, go '
+        'stand-alone (SYNC-4.5-f)', () async {
+      final t = transfers(a);
+      queue(t, 1);
+      await runAndSettle(a, t);
+      expect(objects(a, type: 7), isEmpty);
+      expect(fileObject(a, 'f0.bin')['container'], isNull);
+    });
+
+    test('pack_small = false turns packing off; a value that is not a bool '
+        'reads as true (SYNC-4.5-g)', () async {
+      final s = SyncedSettings(a.engine);
+      await a.run([s.setOp('profile', packSmallSetting, false)]);
+      final t = transfers(a);
+      queue(t, 3);
+      await runAndSettle(a, t);
+      expect(objects(a, type: 7), isEmpty);
+
+      await a.run([s.setOp('profile', packSmallSetting, 'no')]);
+      queue(t, 3, prefix: 'g', seed: 50);
+      await runAndSettle(a, t);
+      expect(objects(a, type: 7), hasLength(1));
+    });
+
+    test('files of a hidden folder and the rest never share a container '
+        '(SYNC-4.5-a)', () async {
+      final hidden = a.net.id();
+      await a.run([
+        folder(hidden, null, 'secret'),
+        op('node.set', {'node_id': hidden, 'hidden': true}),
+      ]);
+      final t = transfers(a);
+      final batch = t.newBatch();
+      for (var i = 0; i < 4; i++) {
+        files['m$i'] = MemorySource(patternBytes(800, 40 + i));
+        t.enqueueUpload(
+          assetKey: 'm$i',
+          name: 'm$i.bin',
+          parentId: i.isEven ? hidden : null,
+          batch: batch,
+        );
+      }
+      await runAndSettle(a, t);
+      final boxes = objects(a, type: 7);
+      expect(boxes, hasLength(2));
+      String box(String n) =>
+          hexOf(fileObject(a, n)['container']! as Uint8List);
+      expect(box('m0.bin'), box('m2.bin'));
+      expect(box('m1.bin'), box('m3.bin'));
+      expect(box('m0.bin'), isNot(box('m1.bin')));
+    });
+
+    test('deduplication comes before packing (SYNC-4.3-b)', () async {
+      final t = transfers(a);
+      files['orig'] = MemorySource(patternBytes(1000, 2));
+      await t.runUpload(t.enqueueUpload(assetKey: 'orig', name: 'orig.bin'));
+      await a.settle();
+      final live = fileObject(a, 'orig.bin')['object_id'];
+      queue(t, 3); // f1 has the bytes of orig
+      await runAndSettle(a, t);
+      expect(fileObject(a, 'f1.bin')['object_id'], live);
+      expect(fileObject(a, 'f0.bin')['container'], isNotNull);
+      expect(fileObject(a, 'f2.bin')['container'], isNotNull);
+    });
+
+    test('4096 files with paths of 4000 bytes make two containers, each '
+        'directory within 16 MiB (SYNC-4.5-f, CRYPTO-5.7-b)', () async {
+      final t = transfers(a);
+      queue(
+        t,
+        4096,
+        size: 10,
+        path: (i) => '${'p' * 3990}/${'$i'.padLeft(9, '0')}',
+      );
+      await t.runAll();
+      final groups = a.engine.sql.select(
+        'SELECT container, count(*) AS n FROM pending_groups g JOIN '
+        'pending_ops p ON p.grp = g.grp GROUP BY container',
+      );
+      expect(groups, hasLength(2));
+      await a.settle();
+      final boxes = objects(a, type: 7);
+      expect(boxes, hasLength(2));
+      var total = 0;
+      for (final box in boxes) {
+        final n =
+            a.engine.sql.one(
+                  'SELECT count(*) AS n FROM objects WHERE container = ?',
+                  [box['object_id']],
+                )!['n']!
+                as int;
+        total += n;
+        final dir = await readContainerIndex(
+          crypto,
+          source: ChannelPartSource(net, [
+            ((cborDecode(box['part_msg_ids']! as Uint8List)! as List).single
+                as int),
+          ]),
+          containerObjectId: box['object_id']! as Uint8List,
+          containerFk: crypto.secureCopy(box['fk']! as Uint8List),
+          containerSize: box['size']! as int,
+        );
+        expect(dir.directory.dirLength, lessThanOrEqualTo(16 * 1024 * 1024));
+        expect(dir.directory.entries, hasLength(n));
+      }
+      expect(total, 4096);
+    }, timeout: const Timeout(Duration(minutes: 5)));
+  });
+
+  group('registration (SYNC-4.5-b, SYNC-4.5-h)', () {
+    test('a big container is registered in several records, each a group '
+        'sealed alone: the first begins with the container, every file is '
+        'with its node (SYNC-4.5-b)', () async {
+      final t = transfers(a);
+      queue(t, 1500, size: 20);
+      await t.runAll();
+      // Unrelated operations queued before and after the groups.
+      final f1 = a.net.id(), f2 = a.net.id();
+      a.enqueue([folder(f1, null, 'before')]);
+      a.engine.sql.exec(
+        'UPDATE pending_ops SET local_id = -1 WHERE local_id = '
+        '(SELECT max(local_id) FROM pending_ops)',
+      );
+      a.enqueue([folder(f2, null, 'after')]);
+      final records = <List<KnownOp>>[];
+      while (true) {
+        await a.pull();
+        if (!a.push()) break;
+        final seq =
+            a.engine.sql.one('SELECT max(seq) AS s FROM pending_records')!['s']!
+                as int;
+        records.add([
+          for (final r in a.engine.sql.select(
+            'SELECT op FROM pending_ops WHERE seq = ? ORDER BY local_id',
+            [seq],
+          ))
+            Op.fromCbor(cborDecode(r['op']! as Uint8List)) as KnownOp,
+        ]);
+      }
+      expect(records.length, greaterThanOrEqualTo(4));
+      expect(records.first.single.type, 'node.create'); // 'before'
+      expect(records.last.single.type, 'node.create'); // 'after'
+      final regs = records.sublist(1, records.length - 1);
+      expect(regs.first.first.type, 'object.add');
+      expect(regs.first.first.fields['type'], 7);
+      var nFiles = 0;
+      for (final r in regs) {
+        final start = identical(r, regs.first) ? 1 : 0;
+        expect((r.length - start).isEven, isTrue);
+        for (var i = start; i < r.length; i += 2) {
+          expect(r[i].type, 'object.add');
+          expect(r[i].fields['in'], isNotNull);
+          expect(r[i + 1].type, 'node.create');
+          expect(r[i + 1].fields['object_id'], r[i].fields['object_id']);
+          nFiles++;
+        }
+      }
+      expect(nFiles, 1500);
+      await a.settle();
+      await b.settle();
+      expect(
+        b.engine.sql.one(
+          'SELECT count(*) AS n FROM objects WHERE container IS NOT NULL '
+          'AND state = 0',
+        )!['n'],
+        1500,
+      );
+    });
+
+    test('past 12 hours from the container message, or with an untrusted '
+        'clock, the queued groups are dropped when sealed, without '
+        'deletions; within the limit they are sent (SYNC-4.5-h, '
+        'SYNC-5.7-b)', () async {
+      final t = transfers(a);
+      queue(t, 3);
+      await t.runAll();
+      expect(a.engine.sql.select('SELECT * FROM pending_groups'), hasLength(1));
+      advance(12 * 3600 + 60);
+      fresh(a);
+      await a.settle();
+      expect(objects(a), isEmpty);
+      expect(a.engine.pendingOps(), isEmpty);
+      expect(a.engine.pendingPartDeletions(), isEmpty);
+      expect(t.pendingUploads(), isEmpty);
+      // The container message stays for integrity checks (SYNC-10-e).
+      expect(net.sentParts, hasLength(1));
+      expect(await net.getMessages([net.sentParts.single.$2]), [isNotNull]);
+
+      // An untrusted clock counts as past the limit (SYNC-5.7-b): no fresh
+      // message for two hours.
+      queue(t, 2, prefix: 'u', seed: 20);
+      await t.runAll();
+      clockMs += 2 * 3600 * 1000;
+      await a.settle();
+      expect(objects(a, type: 7), isEmpty);
+
+      // Within the limit and with a trusted clock: registered.
+      net.clock = clockMs ~/ 1000; // the server clock agrees again
+      queue(t, 2, prefix: 'w', seed: 30);
+      await t.runAll();
+      advance(11 * 3600);
+      fresh(a);
+      await a.settle();
+      expect(objects(a, type: 7), hasLength(1));
+    });
+
+    test('a writer back after a crash between the container upload and its '
+        'registration: within 12 hours it registers without uploading '
+        'again; past 12 hours, or with an untrusted clock, the task is '
+        'dropped without deletions (SYNC-4.5-h)', () async {
+      Future<void> crashAfterSend(FileTransfers t) async {
+        setCrashHook((p) {
+          if (p == 'container.sent') throw StateError('killed');
+        });
+        try {
+          await t.runAll();
+          fail('no crash');
+        } on StateError {
+          // killed
+        } finally {
+          setCrashHook(null);
+        }
+      }
+
+      final t = transfers(a);
+      queue(t, 3);
+      await crashAfterSend(t);
+      advance(3600);
+      fresh(a);
+      await transfers(a).runAll();
+      await a.settle();
+      expect(net.sentParts, hasLength(1));
+      expect(objects(a, type: 7), hasLength(1));
+      expect(fileObject(a, 'f0.bin')['state'], 0);
+
+      queue(t, 3, prefix: 'l', seed: 20);
+      await crashAfterSend(t);
+      advance(12 * 3600 + 60);
+      fresh(a);
+      await transfers(a).runAll();
+      await a.settle();
+      expect(net.sentParts, hasLength(2));
+      expect(objects(a, type: 7), hasLength(1));
+      expect(t.pendingUploads(), isEmpty);
+      expect(a.engine.pendingPartDeletions(), isEmpty);
+
+      queue(t, 3, prefix: 'm', seed: 30);
+      await crashAfterSend(t);
+      clockMs += 2 * 3600 * 1000; // clock not trusted any more
+      await transfers(a).runAll();
+      await a.settle();
+      expect(objects(a, type: 7), hasLength(1));
+      expect(t.pendingUploads(), isEmpty);
+    });
+
+    test('files already in objects (adopted) are dropped from a group with '
+        'their node when it is sealed: no second node (SYNC-4.5-h, '
+        'SYNC-10-e)', () async {
+      final t = transfers(a);
+      queue(t, 3);
+      await t.runAll();
+      final ops = a.engine.pendingOps();
+      // B "adopts" the container and the first file with a node of its own
+      // (as an integrity check would, by the directory).
+      final adoptedNode = b.net.id();
+      await b.run([
+        ops[0],
+        ops[1],
+        op('node.create', {
+          ...ops[2].fields,
+          'node_id': adoptedNode,
+          'name': 'adopted.bin',
+        }),
+      ]);
+      await a.settle();
+      await b.settle();
+      final oid = ops[1].fields['object_id']! as Uint8List;
+      expect(
+        b.engine.sql.select('SELECT * FROM nodes WHERE object_id = ?', [oid]),
+        hasLength(1),
+      );
+      expect(
+        b.engine.sql.one(
+          'SELECT count(*) AS n FROM objects WHERE container IS NOT NULL',
+        )!['n'],
+        3,
+      );
+      expect(fileObject(b, 'f1.bin')['state'], 0);
+    });
+
+    test('a restart between records sends the remaining groups, not the '
+        'container again (SYNC-4.5-h)', () async {
+      final t = transfers(a);
+      queue(t, 1200, size: 20);
+      await t.runAll();
+      await a.pull();
+      expect(a.push(), isTrue); // first record only
+      // "Restart": a new FileTransfers over the same database.
+      final t2 = transfers(a);
+      await t2.runAll();
+      await a.settle();
+      expect(net.sentParts, hasLength(1));
+      expect(
+        a.engine.sql.one(
+          'SELECT count(*) AS n FROM objects WHERE container IS NOT NULL',
+        )!['n'],
+        1200,
+      );
+      expect(
+        a.engine.sql.one(
+          'SELECT count(*) AS n FROM nodes WHERE kind = 2',
+        )!['n'],
+        1200,
+      );
+    });
+  });
+
+  group('resuming the upload (SYNC-4.5-e)', () {
+    test('a container whose send was reported failed is sent again with '
+        'the same keys when nothing changed', () async {
+      final t = transfers(a);
+      queue(t, 3);
+      net.failAfterPost = 1;
+      await t.runAll();
+      await t.runAll();
+      await a.settle();
+      expect(net.sentParts, hasLength(2));
+      expect(net.sentParts[0].$1, net.sentParts[1].$1, reason: 'same object');
+      expect(objects(a, type: 7), hasLength(1));
+    });
+
+    test('a changed source or a member removed from the queue builds the '
+        'container with new keys for everything', () async {
+      final t = transfers(a);
+      final ids = queue(t, 3);
+      net.failAfterPost = 1;
+      await t.runAll();
+      final firstOids = {
+        for (final f
+            in (cborDecode(
+                      a.engine.sql.one(
+                            'SELECT item FROM upload_queue WHERE item LIKE ?',
+                            ['%'],
+                          )!['item']!
+                          as Uint8List,
+                    )!
+                    as Map)
+                .keys)
+          f,
+      };
+      expect(firstOids, isNotEmpty);
+      files['f0'] = MemorySource(patternBytes(1000, 77)); // edited
+      await t.runAll();
+      await a.settle();
+      expect(net.sentParts, hasLength(2));
+      expect(net.sentParts[0].$1, isNot(net.sentParts[1].$1));
+      expect(objects(a, type: 7), hasLength(1));
+      expect(
+        await (() async {
+          final o = fileObject(a, 'f0.bin');
+          final tb = transfers(a);
+          final id = tb.enqueueDownload(
+            nodeId:
+                a.engine.sql.one(
+                      "SELECT node_id FROM nodes WHERE name = 'f0.bin'",
+                    )!['node_id']!
+                    as Uint8List,
+            destKey: 'x',
+          );
+          await tb.runDownload(id);
+          return o['container'] != null ? sinks['x']!.bytes : null;
+        })(),
+        patternBytes(1000, 77),
+      );
+
+      // A member removed after a failed send: the rest goes with new keys.
+      final more = queue(t, 3, prefix: 'r', seed: 60);
+      net.failAfterPost = 1;
+      await t.runAll();
+      a.engine.sql.exec('DELETE FROM upload_queue WHERE id = ?', [more[0]]);
+      await t.runAll();
+      await a.settle();
+      expect(objects(a, type: 7), hasLength(2));
+      expect(
+        a.engine.sql.select("SELECT * FROM nodes WHERE name = 'r0.bin'"),
+        isEmpty,
+      );
+      expect(ids, hasLength(3));
+    });
+  });
+
+  group('deletions', () {
+    test('the own-deletions queue never deletes a message of an object in '
+        'objects in state 0, 1, 2 or 4 (SYNC-4.3-f)', () async {
+      final t = transfers(a);
+      files['x'] = MemorySource(patternBytes(5000, 3));
+      await t.runUpload(t.enqueueUpload(assetKey: 'x', name: 'x.bin'));
+      await a.settle();
+      final o = fileObject(a, 'x.bin');
+      final msg =
+          (cborDecode(o['part_msg_ids']! as Uint8List)! as List).single as int;
+      a.engine.queuePartDeletions([msg]);
+      expect(a.engine.pendingPartDeletions(), isEmpty);
+    });
+
+    test('own object.gc of a file in a container queues no deletions; the '
+        'container message stays (SYNC-7.2-d)', () async {
+      final t = transfers(a);
+      queue(t, 3);
+      await runAndSettle(a, t);
+      final f = fileObject(a, 'f0.bin');
+      final node =
+          a.engine.sql.one(
+                "SELECT node_id FROM nodes WHERE name = 'f0.bin'",
+              )!['node_id']!
+              as Uint8List;
+      await a.run([
+        op('node.purge', {'node_id': node}),
+      ]);
+      await a.run([
+        op('object.gc', {'object_id': f['object_id']}),
+      ]);
+      expect(fileObject(a, 'f1.bin')['state'], 0);
+      expect(
+        a.engine.sql.one('SELECT state FROM objects WHERE object_id = ?', [
+          f['object_id'],
+        ])!['state'],
+        3,
+      );
+      expect(a.engine.pendingPartDeletions(), isEmpty);
+    });
+  });
+
+  test('a path over 4096 bytes is checked in UTF-8 bytes, not characters '
+      '(CRYPTO_SPEC.md 5.7)', () async {
+    final t = transfers(a);
+    // 1366 three-byte characters: 4098 bytes, 1366 characters.
+    queue(t, 3, path: (i) => '${'ж' * 2049}$i');
+    await runAndSettle(a, t);
+    expect(utf8.encode('${'ж' * 2049}0').length, greaterThan(4096));
+    expect(objects(a, type: 7), isEmpty);
+  });
+}

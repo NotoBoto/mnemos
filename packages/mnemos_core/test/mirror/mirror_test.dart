@@ -627,6 +627,80 @@ void main() {
       expect(fresh.deleted.where((id) => id <= 0), isEmpty);
     });
 
+    test('channel switch with a container outside the mirror: the container '
+        'and its files get state 4 together (SYNC-12.6-b)', () async {
+      s = await create();
+      final a = await open('A', await join());
+      await upload(
+        a,
+        'p',
+        'Фото/есть.jpg',
+        patternBytes(70000, 1),
+        mime: 'image/jpeg',
+      );
+      final batch = a.newUploadBatch();
+      for (var i = 0; i < 3; i++) {
+        files['s$i'] = MemorySource(patternBytes(900 + i, 10 + i));
+        a.putFile('s$i', 'Мелкие/$i.txt', batch: batch);
+      }
+      await a.runTransfers();
+      await a.flush();
+      final box = a.stat('Мелкие/0.txt')!.objectId!;
+      Uint8List boxOf(Uint8List f) =>
+          a.engine.sql.one(
+                'SELECT container FROM objects WHERE object_id = ?',
+                [f],
+              )!['container']!
+              as Uint8List;
+      // SYNC-12.1-e: a container with one photo passes «photos only».
+      final mixed = a.newUploadBatch();
+      files['m0'] = MemorySource(patternBytes(800, 30));
+      a.putFile('m0', 'Смесь/a.jpg', mime: 'image/jpeg', batch: mixed);
+      files['m1'] = MemorySource(patternBytes(801, 31));
+      a.putFile('m1', 'Смесь/b.txt', batch: mixed);
+      await a.runTransfers();
+      await a.flush();
+      final small = boxOf(box);
+      expect(count(a, 'SELECT 1 FROM objects WHERE container = ?', [small]), 3);
+      final photoBox = boxOf(a.stat('Смесь/a.jpg')!.objectId!);
+      expect(photoBox, isNot(small));
+      final mid = await a.setMirror(
+        kind: MirrorKinds.disk,
+        enabled: true,
+        filter: const MirrorFilter(photosOnly: true),
+      );
+      final fs = MemoryMirrorFileSystem();
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      final (engine, db, dev, view, keysBin) = await restore(
+        DiskMirrorStore(fs),
+      );
+      final fresh = InMemoryChannelBackend(random: null, chatId: -1002);
+      final r = await ChannelSwitch(
+        engine: engine,
+        view: view,
+        sqlite: sqlite3,
+        newChannel: fresh,
+        newChannelRef: 2,
+        keysBin: keysBin,
+        fromMirrorChannel: false,
+        nowMs: () => nowMs,
+      ).run();
+      int state(Uint8List id) =>
+          engine.sql.one('SELECT state FROM objects WHERE object_id = ?', [
+                id,
+              ])!['state']!
+              as int;
+      expect(state(small), 4);
+      expect(state(photoBox), 0);
+      expect(state(a.stat('Смесь/b.txt')!.objectId!), 0, reason: 'with it');
+      for (var i = 0; i < 3; i++) {
+        expect(state(a.stat('Мелкие/$i.txt')!.objectId!), 4, reason: '$i');
+      }
+      expect(state(a.stat('Фото/есть.jpg')!.objectId!), 0);
+      expect(r.outsideMirror, 4, reason: 'the container and its 3 files');
+    });
+
     test('drill: every local file erased, only the recovery key and the '
         'channel; the hashes of all files match', () async {
       await before();

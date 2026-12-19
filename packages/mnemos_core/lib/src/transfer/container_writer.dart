@@ -305,6 +305,7 @@ extension _ContainerWriter on FileTransfers {
         ];
       _save('upload_queue', id, item);
     });
+    crashPoint('container.sent');
     // SYNC-5.7-c: the server date of our own fresh message.
     engine.noteFreshMessage(date: sent.date, nowSeconds: nowMs() ~/ 1000);
     _traffic(upload: true, bytes: built.part.length);

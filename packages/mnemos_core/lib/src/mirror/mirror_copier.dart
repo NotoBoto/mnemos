@@ -351,28 +351,54 @@ final class MirrorCopier {
   }
 
   /// SYNC-12.1-a: the filter acts on files only; an object the index does
-  /// not know (an upload in progress, an orphan) is copied.
+  /// not know (an upload in progress, an orphan) is copied. SYNC-12.1-e: a
+  /// container passes when one of its files in `state` 0 or 2 passes; the
+  /// limit counts the size of the container.
   (bool, int) _decide(Uint8List objectId, MirrorFilter f, int bytesSoFar) {
     final o = _sql.one(
       'SELECT type, size, mime FROM objects WHERE object_id = ?',
       [objectId],
     );
-    if (o == null || o['type'] != 1 || f.isAll) return (true, 0);
-    final size = o['size']! as int;
-    if (f.photosOnly) {
-      final mime = (o['mime'] as String?) ?? '';
-      final media = _sql.exists('SELECT 1 FROM media WHERE object_id = ?', [
-        objectId,
-      ]);
-      if (!media && !mime.startsWith('image/') && !mime.startsWith('video/')) {
+    if (o == null || f.isAll) return (true, 0);
+    final type = o['type'];
+    if (type == 7) {
+      final files = [
+        for (final r in _sql.select(
+          'SELECT object_id, mime FROM objects WHERE container = ? AND '
+          'state IN (0, 2)',
+          [objectId],
+        ))
+          r,
+      ];
+      if (!files.any(
+        (r) => _passes(r['object_id']! as Uint8List, r['mime'] as String?, f),
+      )) {
         return (false, 0);
       }
+    } else if (type != 1) {
+      return (true, 0);
+    } else if (!_passes(objectId, o['mime'] as String?, f)) {
+      return (false, 0);
     }
-    final folders = f.folders;
-    if (folders != null && !_inFolders(objectId, folders)) return (false, 0);
+    final size = o['size']! as int;
     final limit = f.limit;
     if (limit != null && bytesSoFar + size > limit) return (false, 0);
     return (true, size);
+  }
+
+  /// A file passes the `photos` and `folders` parts of the filter.
+  bool _passes(Uint8List objectId, String? mime, MirrorFilter f) {
+    if (f.photosOnly) {
+      final m = mime ?? '';
+      final media = _sql.exists('SELECT 1 FROM media WHERE object_id = ?', [
+        objectId,
+      ]);
+      if (!media && !m.startsWith('image/') && !m.startsWith('video/')) {
+        return false;
+      }
+    }
+    final folders = f.folders;
+    return folders == null || _inFolders(objectId, folders);
   }
 
   bool _inFolders(Uint8List objectId, List<Uint8List> folders) {

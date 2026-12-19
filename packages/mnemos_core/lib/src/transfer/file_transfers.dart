@@ -30,6 +30,7 @@ import '../sync/engine.dart';
 import '../sync/ids.dart';
 import '../sync/maintenance.dart' show SyncedSettings;
 import '../sync/ops.dart';
+import '../testing/crash_point.dart';
 import 'local_io.dart';
 import 'scheduler.dart';
 
@@ -864,6 +865,7 @@ final class FileTransfers {
     }
     final size = o['size']! as int;
     item['size'] = size;
+    if (o['container'] != null) return _downloadNested(id, item, o);
     final msgIds = (cborDecode(o['part_msg_ids']! as Uint8List)! as List)
         .cast<int>();
     final written = item['written']! as int;
@@ -923,6 +925,54 @@ final class FileTransfers {
       reader?.close();
       parts.close();
       fk.dispose();
+      await sink.close();
+    }
+  }
+
+  /// SYNC-4.5-d: a file in a container is read by a range of the
+  /// container's segments (CRYPTO-5.7-f) and checked as a nested object
+  /// (CRYPTO-5.7-d); the rest of the container is not downloaded. Small
+  /// files (SYNC-4.5-a): written at once, no resumption inside.
+  Future<bool> _downloadNested(
+    int id,
+    Map<String, Object?> item,
+    Map<String, Object?> o,
+  ) async {
+    final c = engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
+      o['container'],
+    ]);
+    if (c == null || c['state'] == 3) {
+      throw const ChannelNotFound('container is not available');
+    }
+    final msgIds = (cborDecode(c['part_msg_ids']! as Uint8List)! as List)
+        .cast<int>();
+    final size = o['size']! as int;
+    final cfk = engine.crypto.secureCopy(
+      Uint8List.fromList(c['fk']! as Uint8List),
+    );
+    final sink = await sinks(item['dest']! as String, resumeAt: 0);
+    try {
+      final file = await readContainedFile(
+        engine.crypto,
+        source: _BackendParts(backend, scheduler, msgIds),
+        containerObjectId: c['object_id']! as Uint8List,
+        containerFk: cfk,
+        containerSize: c['size']! as int,
+        off: o['container_off']! as int,
+        len: o['container_len']! as int,
+        objectId: o['object_id']! as Uint8List,
+        fk: o['fk']! as Uint8List,
+        size: size,
+      );
+      _traffic(upload: false, bytes: file.nestedBytes.length);
+      await sink.write(0, file.data);
+      await sink.finish(size);
+      item['written'] = size;
+      engine.sql.exec('DELETE FROM download_queue WHERE id = ?', [id]);
+      onProgress?.call(_info(id, false, item));
+      return true;
+    } finally {
+      cfk.dispose();
       await sink.close();
     }
   }

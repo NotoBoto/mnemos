@@ -970,13 +970,24 @@ final class SyncEngine {
   int? get loadedSnapshotUpto => _sql.local('snapshot_upto') as int?;
 
   /// Part messages to delete (SYNC-7.2-c, 7.4-b, 10-c), ascending.
-  List<int> pendingPartDeletions({int limit = 100}) => [
-    for (final r in _sql.select(
-      'SELECT msg_id FROM part_deletions ORDER BY msg_id LIMIT ?',
-      [limit],
-    ))
-      r['msg_id']! as int,
-  ];
+  /// SYNC-4.3-f: a message of an own upload whose `object_id` is in
+  /// `objects` in `state` 0, 1, 2 or 4 is never deleted from this queue
+  /// (someone registered it, an adopted orphan for example): it leaves the
+  /// queue, and only garbage collection deletes it.
+  List<int> pendingPartDeletions({int limit = 100}) {
+    _sql.exec(
+      'DELETE FROM part_deletions WHERE msg_id IN (SELECT p.msg_id FROM '
+      'own_parts p JOIN objects o ON o.object_id = p.object_id '
+      'WHERE o.state IN (0, 1, 2, 4))',
+    );
+    return [
+      for (final r in _sql.select(
+        'SELECT msg_id FROM part_deletions ORDER BY msg_id LIMIT ?',
+        [limit],
+      ))
+        r['msg_id']! as int,
+    ];
+  }
 
   void queuePartDeletions(Iterable<int> msgIds) => _tx(() {
     for (final id in msgIds) {
