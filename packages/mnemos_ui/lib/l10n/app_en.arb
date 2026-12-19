@@ -233,7 +233,7 @@
   "sAutoLock": "Auto-lock",
   "sLockOnScreenOff": "Lock when the screen locks",
   "sWipeAfterFailures": "Erase local data after failed attempts",
-  "dWipeAfterFailures": "On a PC it does not protect against someone who copied the app folder beforehand. Data in Telegram is not affected",
+  "dWipeAfterFailures": "On a PC it does not protect against someone who copied the app folder beforehand. Data in Telegram is not affected. Changes not yet sent to Telegram are lost.",
   "sWipeAttempts": "Number of attempts",
   "sHideNamesWhenLocked": "Hide file names in notifications while locked",
   "sSecureScreen": "Block screenshots everywhere",
