@@ -464,7 +464,8 @@ void main() {
 
   testWidgets('CRYPTO-4.5-h: strict mode is not turned on while the '
       'device\'s own rotation is undecided (its new MK waits in rot_mk, '
-      'CRYPTO-10-b): said, nothing changes, the password is wiped', (
+      'CRYPTO-10-b): said before the password is asked (review of PR 102, '
+      'minor 9), nothing changes', (
     tester,
   ) async {
     final (:file, :opener, :vault, :c) = await start(tester, strict: false);
@@ -484,12 +485,11 @@ void main() {
     );
     await tester.tap(tile);
     await tester.pumpAndSettle();
-    await tester.enterText(
+    expect(
       find.byKey(const ValueKey('pf-strict-password')),
-      'correct horse battery',
+      findsNothing,
+      reason: 'no password asked',
     );
-    await tester.tap(find.byKey(const ValueKey('pf-strict-ok')));
-    await settle(tester);
     expect(find.text(l.pfStrictRotating), findsOneWidget);
     expect((await file.read()).profiles.single.strict, isFalse);
     final ring = await tester.runAsync(() => keys.loadMasters(record().id));

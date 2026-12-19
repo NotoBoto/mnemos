@@ -17,3 +17,4 @@ CRYPTO-4.5-b PasswordNeeded — the host stops sync after a rotation on another 
 CRYPTO-10-a KeysChanged — the host reports a new key ring; only the app stores it in the system key store
 CRYPTO-4.3-f KeysNotAccepted — the host holds back keys changed outside the app; only the app can warn the user and ask for the current password
 CRYPTO-4.4-a KeysCopyStuck — the host gives up republishing an unconfirmed keys.bin copy; only the app can tell the user that the old password still opens the storage
+CRYPTO-4.5-h enableStrict — strict mode is not turned on while a rotation of this device is undecided (its new MK waits in the database, rot_mk), and a strict profile never rotates (ProfileKeyChanges.rotate); the core rotate knows nothing of strict mode
