@@ -41,7 +41,7 @@ final class ProfileRecord {
   /// advise.
   final int? publicSeenKeyVersion;
 
-  /// SYNC-13-e: «Закрыть» was pressed on the advice after the channel was
+  /// SYNC-13-e: «Позже» was pressed on the advice after the channel was
   /// public; a new time public shows it again.
   final bool publicNoticeClosed;
 

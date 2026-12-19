@@ -111,67 +111,65 @@ class _ProfileUnlockScreenState extends ConsumerState<ProfileUnlockScreen> {
     return Scaffold(
       key: const ValueKey('profile-locked'),
       appBar: AppBar(actions: const [ProfileAvatar()]),
-      body: BannerSlot(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: ListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.all(24),
-              children: [
-                const Icon(Icons.lock_outline, size: 48),
-                const SizedBox(height: 16),
-                Semantics(
-                  header: true,
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.all(24),
+            children: [
+              const Icon(Icons.lock_outline, size: 48),
+              const SizedBox(height: 16),
+              Semantics(
+                header: true,
+                child: Text(
+                  l.pfLockedTitle(widget.profile.name),
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(l.pfLockedText, textAlign: TextAlign.center),
+              const SizedBox(height: 16),
+              // The recovery key typed in is out of captures (8.5).
+              Semantics(
+                liveRegion: true,
+                child: _usesKey ? SecretScreen(child: field) : field,
+              ),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton(
+                  key: const ValueKey('profile-unlock-mode'),
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() {
+                          _usesKey = !_usesKey;
+                          _field.clear();
+                          _error = null;
+                        }),
                   child: Text(
-                    l.pfLockedTitle(widget.profile.name),
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.titleLarge,
+                    _usesKey ? l.secGateUsePassword : l.secGateUseKey,
                   ),
                 ),
-                const SizedBox(height: 8),
-                Text(l.pfLockedText, textAlign: TextAlign.center),
-                const SizedBox(height: 16),
-                // The recovery key typed in is out of captures (8.5).
-                Semantics(
-                  liveRegion: true,
-                  child: _usesKey ? SecretScreen(child: field) : field,
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: FilledButton(
+                  key: const ValueKey('profile-unlock'),
+                  onPressed: _busy ? null : _open,
+                  child: _busy
+                      ? SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            semanticsLabel: l.pfUnlocking,
+                          ),
+                        )
+                      : Text(l.pfUnlock),
                 ),
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: TextButton(
-                    key: const ValueKey('profile-unlock-mode'),
-                    onPressed: _busy
-                        ? null
-                        : () => setState(() {
-                            _usesKey = !_usesKey;
-                            _field.clear();
-                            _error = null;
-                          }),
-                    child: Text(
-                      _usesKey ? l.secGateUsePassword : l.secGateUseKey,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Align(
-                  alignment: AlignmentDirectional.centerEnd,
-                  child: FilledButton(
-                    key: const ValueKey('profile-unlock'),
-                    onPressed: _busy ? null : _open,
-                    child: _busy
-                        ? SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              semanticsLabel: l.pfUnlocking,
-                            ),
-                          )
-                        : Text(l.pfUnlock),
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),

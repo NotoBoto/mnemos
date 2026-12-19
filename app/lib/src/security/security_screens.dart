@@ -282,9 +282,12 @@ class _CurrentSecretGateState extends ConsumerState<CurrentSecretGate> {
         const SizedBox(height: 16),
         // The recovery key typed in is always out of captures (8.5).
         if (_usesKey) SecretScreen(child: field) else field,
-        // No key saved yet: nothing to type in, the link would lead
-        // nowhere (requirements 8.5; the user's check of 19.12.2026).
-        if (_usesKey || !recoveryKeyUnsaved(ref))
+        // No one has seen a recovery key yet (rk_unseen, CRYPTO-4.2-e):
+        // nothing to type in, the link would lead nowhere (requirements
+        // 8.5; the user's check of 19.12.2026). A key shown but not yet
+        // confirmed may have been written down: the link stays (review A
+        // of PR 112, В2).
+        if (_usesKey || !widget.keys.recoveryKeyUnseen)
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: TextButton(
@@ -944,7 +947,7 @@ class _RotateKeyScreenState extends ConsumerState<RotateKeyScreen> {
     final strict = list?.byId(list.defaultId ?? '')?.strict ?? false;
     return _Page(
       title: l.sRotateMainKey,
-      except: const {BannerTopic.publicAdvice},
+      except: const {BannerTopic.publicAdvice, BannerTopic.recoveryKey},
       gated: !strict,
       // A change already started: its progress, without the password.
       above: (context, keys) {

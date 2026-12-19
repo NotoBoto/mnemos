@@ -98,6 +98,8 @@ class AccountBannerArea extends ConsumerWidget {
     final startup = ref.watch(startupProvider);
     // A strict profile: its password first (requirements 8.5).
     if (startup.error case final ProfileLocked locked) {
+      // The first screen that stays (review A of PR 112, В1).
+      SplashRelease.ready();
       return ProfileUnlockScreen(
         key: ValueKey('unlock-${locked.profile.id}'),
         profile: locked.profile,
@@ -112,6 +114,7 @@ class AccountBannerArea extends ConsumerWidget {
     if (record != null) {
       final state = ref.watch(profileLocksProvider);
       if (state.hasError && !state.isLoading) {
+        SplashRelease.ready();
         final l = MnemosL10n.of(context);
         return Scaffold(
           key: const ValueKey('profile-locks-error'),

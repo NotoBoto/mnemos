@@ -1443,6 +1443,9 @@ void main() {
       await tap(tester, 'sec-rotate');
       expect(find.byType(RecoveryWordsGrid), findsOneWidget);
       expect(f.list.byId(record.id)!.recoveryKeyPending, isTrue);
+      // The words are on this screen: no «Сохраните ключ… · Сохранить»
+      // over them (review A of PR 112, М2).
+      expect(find.byKey(const ValueKey('rk-unseen')), findsNothing);
       await tap(tester, 'sec-key-done');
       expect(f.list.byId(record.id)!.recoveryKeyPending, isFalse);
     });
@@ -1884,6 +1887,22 @@ void main() {
       ..recoveryKeyUnseen = false
       ..flagsChanged?.call();
     await settle(tester);
+    expect(find.byKey(const ValueKey('sec-current-mode')), findsOneWidget);
+    // A key shown but not confirmed (the process killed before «Записал»)
+    // may be written down: the link stays (review A of PR 112, В2).
+    await tester.pumpWidget(const SizedBox()); // the app restarts
+    await open(
+      tester,
+      FakeKeys(),
+      '/more/settings/change-password',
+      pass: false,
+      profiles: MemoryProfilesFile(
+        ProfileList([
+          record.copyWith(recoveryKeyPending: true),
+        ], defaultId: record.id),
+      ),
+    );
+    expect(find.byKey(const ValueKey('rk-unseen')), findsOneWidget);
     expect(find.byKey(const ValueKey('sec-current-mode')), findsOneWidget);
   });
 }

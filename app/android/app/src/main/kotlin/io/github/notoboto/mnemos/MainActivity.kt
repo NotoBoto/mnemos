@@ -9,8 +9,6 @@ import android.app.UiModeManager
 import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.PersistableBundle
 import android.view.View
 import android.view.ViewTreeObserver
@@ -43,7 +41,16 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             },
         )
-        Handler(Looper.getMainLooper()).postDelayed({ releaseSplash() }, SPLASH_MAX_MS)
+        // On the view: dropped with it, no reference to a closed activity
+        // (review A of PR 112, М7).
+        content.postDelayed(splashTimeout, SPLASH_MAX_MS)
+    }
+
+    private val splashTimeout = Runnable { releaseSplash() }
+
+    override fun onDestroy() {
+        findViewById<View>(android.R.id.content)?.removeCallbacks(splashTimeout)
+        super.onDestroy()
     }
 
     private fun releaseSplash() {
