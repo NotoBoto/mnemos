@@ -731,6 +731,9 @@ final class _Run {
     final root = Directory(local).absolute;
     final rootName = root.uri.pathSegments.where((s) => s.isNotEmpty).last;
     var n = 0;
+    // SYNC-4.5-f: one folder is one queue batch; its small files may share
+    // a container.
+    final batch = p.newUploadBatch();
     final files =
         root
             .listSync(recursive: true, followLinks: false)
@@ -746,6 +749,7 @@ final class _Run {
         f.path,
         join(join(folder, rootName), rel),
         mtimeMs: f.lastModifiedSync().millisecondsSinceEpoch,
+        batch: batch,
       );
       n++;
     }

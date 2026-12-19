@@ -9,6 +9,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_core/testing.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
@@ -762,6 +763,105 @@ void main() {
         ),
         isEmpty,
       );
+    });
+
+    /// Two small files of one batch: one container (SYNC-4.5-f).
+    List<Uint8List> queueContainer() {
+      final batch = a.newUploadBatch();
+      final data = [patternBytes(3000, 21), patternBytes(4000, 22)];
+      for (var i = 0; i < 2; i++) {
+        files['small$i'] = MemorySource(data[i]);
+        a.putFile('small$i', 'Мелочь/f$i.txt', batch: batch);
+      }
+      return data;
+    }
+
+    Map<Object?, Object?> containerTask() => [
+      for (final r in a.engine.sql.select('SELECT item FROM upload_queue'))
+        cborDecode(r['item']! as Uint8List)! as Map,
+    ].singleWhere((m) => m['kind'] == 'container');
+
+    /// After the move both files are registered in the new channel, in a
+    /// container of a new object, and nothing of [oldCoid] is used.
+    Future<void> containerMovedAgain(
+      List<Uint8List> data,
+      Uint8List oldCoid,
+      InMemoryChannelBackend fresh,
+      Profile rp,
+    ) async {
+      final a2 = await moveA(fresh);
+      expect(await a2.runTransfers(), 2);
+      await a2.flush();
+      await rp.sync();
+      for (var i = 0; i < 2; i++) {
+        expect(await fetch(rp, 'Мелочь/f$i.txt'), data[i]);
+      }
+      final f0 = rp.stat('Мелочь/f0.txt')!.objectId!;
+      final box =
+          rp.engine.sql.one(
+                'SELECT container FROM objects WHERE object_id = ?',
+                [f0],
+              )!['container']
+              as Uint8List;
+      expect(hexOf(box), isNot(hexOf(oldCoid)));
+      final msg =
+          (cborDecode(
+                        rp.engine.sql.one(
+                              'SELECT part_msg_ids FROM objects WHERE object_id = ?',
+                              [box],
+                            )!['part_msg_ids']!
+                            as Uint8List,
+                      )!
+                      as List)
+                  .single
+              as int;
+      expect(fresh.messages.any((m) => m.id == msg), isTrue);
+      expect(
+        fresh.messages.where(
+          (m) => parsePartFileName(m.fileName)?.$1 == hexOf(oldCoid),
+        ),
+        isEmpty,
+      );
+      expect(rp.engine.stateHash(), a2.engine.stateHash());
+    }
+
+    test('a container whose send failed before the move is built again '
+        'under new keys in the new channel (SYNC-4.5-e)', () async {
+      final (_, fs) = await before();
+      final data = queueContainer();
+      channel.injectFailure(
+        const NetworkError('connection lost'),
+        op: 'sendPart',
+        times: 1000,
+      );
+      await a.runTransfers();
+      final task = containerTask();
+      expect(task['kind'], 'container');
+      expect(task['inflight'], isNotNull, reason: 'the send had started');
+      final oldCoid = task['coid']! as Uint8List;
+      final (fresh, rp) = await switchTo(fs);
+      await containerMovedAgain(data, oldCoid, fresh, rp);
+    });
+
+    test('a container sent to the old channel but not registered before '
+        'the move is built again in the new channel (SYNC-4.5-e)', () async {
+      final (_, fs) = await before();
+      final data = queueContainer();
+      setCrashHook((p) {
+        if (p == 'container.sent') throw StateError('killed');
+      });
+      try {
+        await a.runTransfers();
+      } on StateError {
+        // killed
+      } finally {
+        setCrashHook(null);
+      }
+      final task = containerTask();
+      expect(task['msg'], isNotNull, reason: 'the container was sent');
+      final oldCoid = task['coid']! as Uint8List;
+      final (fresh, rp) = await switchTo(fs);
+      await containerMovedAgain(data, oldCoid, fresh, rp);
     });
 
     test(

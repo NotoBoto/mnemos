@@ -58,6 +58,7 @@ final class SimDevice {
     Uint8List? id,
     int keyVersion = 1,
     Database? database,
+    this.nowMs = _zero,
   }) : deviceId = id ?? net.id(),
        db = database ?? sqlite3.openInMemory() {
     ring = net.ringFor(keyVersion);
@@ -73,6 +74,10 @@ final class SimDevice {
 
   final SimNet net;
   final String name;
+
+  /// Device clock for sealing records (ms); 0 unless a test sets it.
+  int Function() nowMs;
+  static int _zero() => 0;
   final Uint8List deviceId;
   final Database db;
   late final KeyRing ring;
@@ -107,7 +112,7 @@ final class SimDevice {
   /// for good before posting; [lostAfterPost]: posted, but reported failed
   /// (a duplicate appears when it is resent). Returns whether it posted.
   bool push({bool lost = false, bool lostAfterPost = false}) {
-    var out = engine.nextOutgoing(caughtUp: caughtUp, nowMs: 0);
+    var out = engine.nextOutgoing(caughtUp: caughtUp, nowMs: nowMs());
     if (out == null) return false;
     if (out.blockPlaintext != null) {
       final ref = JournalBlockRef(
@@ -120,7 +125,7 @@ final class SimDevice {
       net.blocks[hexOf(ref.objectId)] = out.blockPlaintext!;
       engine.attachBlock(out.seq, ref);
       // Only our own block document arrived since: still caught up.
-      out = engine.nextOutgoing(caughtUp: true, nowMs: 0);
+      out = engine.nextOutgoing(caughtUp: true, nowMs: nowMs());
       if (out == null) return false;
     }
     if (lost) {

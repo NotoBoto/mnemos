@@ -130,7 +130,10 @@ final class Reencryptor {
     };
     return [
       for (final r in _sql.select(
+        // A file in a container moves with its container (CRYPTO-4.5-g),
+        // never as a stand-alone object.
         'SELECT object_id FROM objects WHERE type IN (1, 3, 6) AND state = 0 '
+        'AND container IS NULL '
         'AND created_at <= ? AND object_id > ? AND object_id NOT IN '
         '(SELECT object_id FROM integrity_marks) ORDER BY object_id',
         [date, after],
@@ -141,7 +144,9 @@ final class Reencryptor {
   }
 
   /// Objects the re-encryption cannot handle (warning; the rotation does
-  /// not complete with them).
+  /// not complete with them). Files in containers with the old FK are
+  /// among them until rotation by containers (CRYPTO-4.5-g) is written:
+  /// the rotation must not complete while they are left.
   List<Uint8List> skipped() {
     final rot = engine.lastRotation();
     if (rot == null) return const [];
@@ -149,8 +154,9 @@ final class Reencryptor {
     return [
       for (final r in _sql.select(
         'SELECT object_id FROM objects WHERE type IN (1, 3, 6) AND '
-        'created_at <= ? AND (state = 4 OR (state = 0 AND object_id IN '
-        '(SELECT object_id FROM integrity_marks))) ORDER BY object_id',
+        'created_at <= ? AND (state = 4 OR (state = 0 AND (object_id IN '
+        '(SELECT object_id FROM integrity_marks) OR container IS NOT NULL))) '
+        'ORDER BY object_id',
         [date],
       ))
         r['object_id']! as Uint8List,

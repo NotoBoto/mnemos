@@ -26,6 +26,12 @@ final class DiskChannelBackend extends InMemoryChannelBackend {
   static DiskChannelBackend open(Directory dir) {
     final c = DiskChannelBackend._(dir);
     if (c._index.existsSync()) c._load();
+    // The server clock is never behind the wall clock: dates of new
+    // messages are real, as in Telegram (SYNC-5.7-b compares them with the
+    // device clock, for example for the container registration limit,
+    // SYNC-4.5-h).
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (c.clock < now) c.clock = now;
     return c;
   }
 

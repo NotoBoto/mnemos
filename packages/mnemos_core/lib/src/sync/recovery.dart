@@ -290,8 +290,20 @@ final class Recovery {
   bool _known(Uint8List id) =>
       engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id]);
 
+  /// SYNC-10-b: an object this device gave up for new keys
+  /// (`own_uploads.abandoned`, SYNC-4.3-e, SYNC-4.5-e) is never registered.
+  bool _abandoned(Uint8List id) => engine.sql.exists(
+    'SELECT 1 FROM own_uploads WHERE object_id = ? AND abandoned = 1',
+    [id],
+  );
+
+  /// Messages of abandoned objects found by captions: queued for own
+  /// deletion (SYNC-10-b).
+  final List<int> _abandonedMsgs = [];
+
   /// Own uploads in progress: parts recorded but no `object.add` applied,
-  /// or `object.add` still pending (SYNC-10-b, `upload_queue`).
+  /// or `object.add` still pending (SYNC-10-b, `upload_queue`), or a send
+  /// begun (`own_uploads`).
   bool _ownUploading(Uint8List id) {
     if (engine.pendingOps().any(
       (o) => o.type == 'object.add' && bytesEqual(o.id('object_id'), id),
@@ -299,8 +311,11 @@ final class Recovery {
       return true;
     }
     return engine.sql.exists('SELECT 1 FROM own_parts WHERE object_id = ?', [
-      id,
-    ]);
+          id,
+        ]) ||
+        engine.sql.exists('SELECT 1 FROM own_uploads WHERE object_id = ?', [
+          id,
+        ]);
   }
 
   /// Message ids of containers skipped because their directory could not be
@@ -326,10 +341,15 @@ final class Recovery {
 
   Future<int> _adopt({required int? nowSeconds}) async {
     final placer = PathPlacer(engine);
+    _abandonedMsgs.clear();
     var n = 0;
     final taken = <String>{};
     for (final f in await scanFiles(engine, channel)) {
       if (_known(f.objectId)) continue;
+      if (_abandoned(f.objectId)) {
+        _abandonedMsgs.addAll(f.parts.map((p) => p.msgId));
+        continue;
+      }
       if (nowSeconds != null) {
         if (nowSeconds - f.date < orphanMinAgeSeconds) continue;
         if (_ownUploading(f.objectId)) continue;
@@ -343,6 +363,7 @@ final class Recovery {
     // here; this is recovery by captions only.
     if (nowSeconds == null) n += await _containers(placer, taken);
     if (placer.ops.isNotEmpty) engine.enqueue(placer.ops, nowMs: 0);
+    if (_abandonedMsgs.isNotEmpty) engine.queuePartDeletions(_abandonedMsgs);
     return n;
   }
 
@@ -363,6 +384,10 @@ final class Recovery {
         [box.objectId],
       );
       if (row != null && row['state'] == 3) continue;
+      if (row == null && _abandoned(box.objectId)) {
+        _abandonedMsgs.add(c.msgId);
+        continue;
+      }
       final ContainerIndex index;
       final fk = engine.crypto.secureCopy(Uint8List.fromList(box.fk!));
       try {
