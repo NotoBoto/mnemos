@@ -376,12 +376,9 @@ final class FileTransfers {
     if (item['oid'] == null) {
       item['size'] = length;
       // SYNC-4.3-c: a second pass only when deduplication is possible.
-      if (_liveObjectOfSize(length)) {
-        final cid = await contentId(src.open());
-        item['cid'] = cid;
-        final live = _liveObjectByCid(cid);
-        if (live != null) return _finishDedup(id, item, live);
-      }
+      final (live, cid) = await _dedupTarget(item, src, length);
+      if (cid != null) item['cid'] = cid;
+      if (live != null) return _finishDedup(id, item, live);
       _startObject(item);
       _save('upload_queue', id, item);
     }
@@ -392,6 +389,27 @@ final class FileTransfers {
       _save('upload_queue', id, item);
       return _upload(id);
     }
+  }
+
+  /// SYNC-4.3-b, SYNC-4.3-c: the live object with the content of [src]
+  /// ([size] bytes), if any, and the content id when it was computed now.
+  /// A content id computed earlier for this item at the same source size
+  /// (`pcid`, `pcs`) is only a hint: when it names no live object the
+  /// source is not read again; when it does, the id is computed anew (the
+  /// source may have changed at the same size). The caller saves [item].
+  Future<(Uint8List?, Uint8List?)> _dedupTarget(
+    Map<String, Object?> item,
+    LocalSource src,
+    int size,
+  ) async {
+    if (!_liveObjectOfSize(size)) return (null, null);
+    final hint = item['pcs'] == size ? item['pcid'] as Uint8List? : null;
+    if (hint != null && _liveObjectByCid(hint) == null) return (null, null);
+    final cid = await contentId(src.open());
+    item
+      ..['pcid'] = cid
+      ..['pcs'] = size;
+    return (_liveObjectByCid(cid), cid);
   }
 
   Future<Uint8List> contentId(Stream<List<int>> data) =>

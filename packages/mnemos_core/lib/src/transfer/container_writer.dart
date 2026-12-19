@@ -71,17 +71,18 @@ extension _ContainerWriter on FileTransfers {
       final src = sources(item['asset']! as String);
       if (src == null || src.length >= packThreshold) continue;
       final size = src.length;
-      if (_liveObjectOfSize(size)) {
-        // SYNC-4.3-b: deduplication before packing.
-        final cid = await contentId(src.open());
-        final live = _liveObjectByCid(cid);
-        if (live != null) {
-          item['cid'] = cid;
-          _finishDedup(id, item, live);
-          dedup++;
-          continue;
-        }
+      // SYNC-4.3-b: deduplication before packing; the content id is kept
+      // as a hint, so a file left out of a container is not read for it on
+      // every pass.
+      final hinted = item['pcid'];
+      final (live, cid) = await _dedupTarget(item, src, size);
+      if (live != null) {
+        item['cid'] = cid;
+        _finishDedup(id, item, live);
+        dedup++;
+        continue;
       }
+      if (!identical(hinted, item['pcid'])) _save('upload_queue', id, item);
       final dest = hexOf(
         ((item['replace'] == true ? item['node'] : item['parent'])
                 as Uint8List?) ??

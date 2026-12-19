@@ -61,6 +61,18 @@ final class FlakyNet extends SimNet {
   }
 }
 
+/// Counts how many times the source is read.
+final class CountingSource extends MemorySource {
+  CountingSource(super.bytes);
+  int opens = 0;
+
+  @override
+  Stream<List<int>> open([int offset = 0]) {
+    opens++;
+    return super.open(offset);
+  }
+}
+
 void main() {
   setUpAll(initCrypto);
 
@@ -296,6 +308,39 @@ void main() {
       expect(fileObject(a, 'f2.bin')['container'], isNotNull);
     });
 
+    test('the content id computed for deduplication before packing is kept '
+        'as a hint: a file left alone is not read for it again (review A '
+        '#108, minor 6)', () async {
+      final t = transfers(a);
+      files['live'] = MemorySource(patternBytes(1000, 500));
+      await t.runUpload(t.enqueueUpload(assetKey: 'live', name: 'live.bin'));
+      await a.settle();
+      final src = CountingSource(patternBytes(1000, 501));
+      files['alone'] = src;
+      t.enqueueUpload(
+        assetKey: 'alone',
+        name: 'alone.bin',
+        batch: t.newBatch(),
+      );
+      await t.runAll();
+      await a.settle();
+      // One read for the content id before packing, one for the send.
+      expect(src.opens, 2);
+      expect(fileObject(a, 'alone.bin')['cid'], isNotNull);
+      expect(fileObject(a, 'alone.bin')['container'], isNull);
+
+      // The same content as a live object: deduplicated (the hint names it,
+      // so the id is computed again).
+      files['twin'] = MemorySource(patternBytes(1000, 500));
+      t.enqueueUpload(assetKey: 'twin', name: 'twin.bin', batch: t.newBatch());
+      await t.runAll();
+      await a.settle();
+      expect(
+        fileObject(a, 'twin.bin')['object_id'],
+        fileObject(a, 'live.bin')['object_id'],
+      );
+    });
+
     test('4096 files with paths of 4000 bytes make two containers, each '
         'directory within 16 MiB (SYNC-4.5-f, CRYPTO-5.7-b)', () async {
       final t = transfers(a);
@@ -510,6 +555,43 @@ void main() {
       await a.settle();
       expect(objects(a, type: 7), hasLength(2));
       expect(t.pendingUploads(), isEmpty);
+    });
+
+    test('without a fresh message (a restart after container.sent) and '
+        'with the device clock 3 hours off the server, the files are '
+        'registered: the 12 hours are measured from the own send (SYNC-4.5-h, '
+        'SYNC-5.7-b; review A #108, important 1)', () async {
+      clockMs = (net.clock + 3 * 3600) * 1000; // 3 hours ahead
+      final t = transfers(a);
+      // Registered in the same pass as the upload.
+      queue(t, 3);
+      await t.runAll();
+      await a.settle();
+      expect(objects(a, type: 7), hasLength(1));
+      expect(fileObject(a, 'f2.bin')['state'], 0);
+
+      // Killed after container.sent; the restart sees no fresh message.
+      queue(t, 3, prefix: 'r', seed: 20);
+      setCrashHook((p) {
+        if (p == 'container.sent') throw StateError('killed');
+      });
+      try {
+        await expectLater(t.runAll(), throwsStateError);
+      } finally {
+        setCrashHook(null);
+      }
+      a.engine.sql.setLocal('fresh_msg', null);
+      clockMs += 2 * 3600 * 1000; // two hours later, still 3 hours off
+      net.clock += 2 * 3600;
+      expect(a.engine.clockTrusted(clockMs ~/ 1000), isFalse);
+      await transfers(a).runAll();
+      await a.settle();
+      expect(net.sentParts, hasLength(2), reason: 'not sent again');
+      expect(objects(a, type: 7), hasLength(2));
+      for (var i = 0; i < 3; i++) {
+        expect(fileObject(a, 'r$i.bin')['state'], 0, reason: 'r$i');
+      }
+      expect(a.engine.pendingOps(), isEmpty);
     });
 
     test('files already in objects (adopted) are dropped from a group with '
