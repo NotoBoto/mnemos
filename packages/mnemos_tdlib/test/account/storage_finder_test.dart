@@ -596,6 +596,65 @@ void main() {
     },
   );
 
+  test('stage 3 review, Б2, INVARIANTS #38: «Удалить» refuses a channel '
+      'with the notice and a photo, video, voice note or poll of the user '
+      '(no text, file name or caption), while Telegram service messages '
+      'alone do not stop it', () async {
+    Map<String, dynamic> media(String type, int chat) => {
+      '@type': 'message',
+      'id': nextId += 1 << 20,
+      'chat_id': chat,
+      'date': 1,
+      'is_pinned': false,
+      'content': {'@type': type},
+    };
+    final unfinished = (int id) => FoundChannel(
+      chatId: id,
+      title: '',
+      kind: StorageChannelKind.unfinished,
+      isOwner: true,
+      check: ChannelCheck.fine,
+    );
+    var id = -2100;
+    for (final type in [
+      'messagePhoto',
+      'messageVideo',
+      'messageVoiceNote',
+      'messagePoll',
+      'messageAnimation',
+      'messageUnsupported',
+    ]) {
+      id--;
+      tg.chats[id] = FakeChat(
+        title: 'notice and a $type of the user',
+        supergroupId: -id,
+        pinned: [text(storageNotice, id)],
+        unpinned: [media(type, id)],
+      );
+      await expectLater(
+        StorageFinder(client).deleteUnfinished(unfinished(id)),
+        throwsStateError,
+        reason: type,
+      );
+    }
+    expect(tg.deletedChats, isEmpty);
+    tg.chats[-2199] = FakeChat(
+      title: 'notice and service messages only',
+      supergroupId: 2199,
+      pinned: [text(storageNotice, -2199)],
+      unpinned: [
+        media('messageSupergroupChatCreate', -2199),
+        media('messageChatChangeTitle', -2199),
+        media('messagePinMessage', -2199),
+      ],
+    );
+    await StorageFinder(client).deleteUnfinished(unfinished(-2199));
+    expect(tg.deletedChats, [-2199]);
+    // The schema excerpt holds only what Mnemos reads; these contents are
+    // built bare here, only their type matters.
+    tg.schemaErrors.removeWhere((e) => e.contains('unknown constructor'));
+  });
+
   group('account security', () {
     test('TTL and 2FA are read', () async {
       tg.hasPassword = false;
