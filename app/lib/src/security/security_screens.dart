@@ -502,7 +502,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
             SeverityBanner(
               key: const ValueKey('sec-password-rotate-pending'),
               severity: Severity.waiting,
-              text: l.secRotatePending,
+              text: l.pfStrictRotating,
             ),
           ],
           const SizedBox(height: 16),

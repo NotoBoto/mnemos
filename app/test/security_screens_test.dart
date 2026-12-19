@@ -1620,6 +1620,9 @@ void main() {
       find.byKey(const ValueKey('sec-password-rotate-pending')),
       findsOneWidget,
     );
+    // The owner's text for this screen (review of PR 102, finding 4).
+    expect(find.text(l.pfStrictRotating), findsOneWidget);
+    expect(find.text(l.secRotatePending), findsNothing);
     await password(tester, 'correct horse battery staple new');
     final b = tester.widget<FilledButton>(
       find.byKey(const ValueKey('sec-change')),
