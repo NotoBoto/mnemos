@@ -1667,51 +1667,60 @@ void main() {
       await expectLater(login(oldPw), throwsA(isA<WrongPasswordException>()));
     });
 
-    test('CRYPTO-4.4-b (review of PR 64, minor 3): a change killed between '
-        'sending its keys.bin and the pin leaves a copy nobody announces; '
-        'the next change after a restart deletes it — the forgotten '
-        'password opens nothing', () async {
-      final s = await create();
-      s.recoveryKey!.dispose();
-      final a = await open('A', s);
-      await a.flush();
-      // The pin never happens: the process is "killed" there.
-      channel.injectFailure(
-        const ChannelError(400, 'killed'),
-        op: 'pin',
-        times: 1000,
-      );
-      await expectLater(
-        a.changePassword(
-          pw('a forgotten long password'),
-          keysService: fastKeys(),
-        ),
-        throwsA(isA<ChannelException>()),
-      );
-      expect(keysCopies(), hasLength(2), reason: 'the unannounced copy');
-      expect(a.keysCopyUnverified, isTrue, reason: 'kept before the send');
-      final config = a.config;
-      await host.closeProfile('A');
-      final again = channel.reopen();
-      channel = again;
-      final ring = (await login(oldPw)).keys;
-      final a2 = await host.openProfile(
-        config.copyWith(backend: again, keys: ring),
-      );
-      await a2.flush();
-      // Review of PR 68, 4: never announced — forgotten, never republished.
-      expect(a2.keysCopyUnverified, isFalse);
-      expect(keysCopies(), hasLength(2), reason: 'nothing published again');
-      final r = await a2.changePassword(pw(newPw), keysService: fastKeys());
-      expect(r, KeysUpdateResult.done);
-      expect(keysCopies(), hasLength(1));
-      await expectLater(
-        login('a forgotten long password'),
-        throwsA(isA<WrongPasswordException>()),
-      );
-      final c = await login(newPw);
-      c.keys.dispose();
-    });
+    test(
+      'CRYPTO-4.4-b (review of PR 64, minor 3): a change killed between '
+      'sending its keys.bin and the pin leaves a copy nobody announces; '
+      'the first pass after a restart deletes it (crash bench, '
+      'keys_crash_test.dart) — the forgotten password opens nothing',
+      () async {
+        final s = await create();
+        s.recoveryKey!.dispose();
+        final a = await open('A', s);
+        await a.flush();
+        // The pin never happens: the process is "killed" there.
+        channel.injectFailure(
+          const ChannelError(400, 'killed'),
+          op: 'pin',
+          times: 1000,
+        );
+        await expectLater(
+          a.changePassword(
+            pw('a forgotten long password'),
+            keysService: fastKeys(),
+          ),
+          throwsA(isA<ChannelException>()),
+        );
+        expect(keysCopies(), hasLength(2), reason: 'the unannounced copy');
+        expect(a.keysCopyUnverified, isTrue, reason: 'kept before the send');
+        final config = a.config;
+        await host.closeProfile('A');
+        final again = channel.reopen();
+        channel = again;
+        final ring = (await login(oldPw)).keys;
+        final a2 = await host.openProfile(
+          config.copyWith(backend: again, keys: ring),
+        );
+        await a2.flush();
+        // Review of PR 68, 4: never announced — never republished; the copy
+        // goes at once, not at the next change (it would be the newest
+        // pinned copy a new device logs in with, CRYPTO-4.3-f).
+        expect(a2.keysCopyUnverified, isFalse);
+        expect(keysCopies(), hasLength(1), reason: 'the unannounced copy gone');
+        await expectLater(
+          login('a forgotten long password'),
+          throwsA(isA<WrongPasswordException>()),
+        );
+        final r = await a2.changePassword(pw(newPw), keysService: fastKeys());
+        expect(r, KeysUpdateResult.done);
+        expect(keysCopies(), hasLength(1));
+        await expectLater(
+          login('a forgotten long password'),
+          throwsA(isA<WrongPasswordException>()),
+        );
+        final c = await login(newPw);
+        c.keys.dispose();
+      },
+    );
 
     test('CRYPTO-4.4-c: a new recovery key opens the storage, the old one '
         'does not', () async {

@@ -597,6 +597,7 @@ final class FirstRun extends ChangeNotifier {
       channel: backend,
       prepared: draft,
     );
+    crashPoint('first_run.resume.found');
     if (s != null) _published = (s, chat);
   }
 
@@ -955,6 +956,7 @@ final class FirstRun extends ChangeNotifier {
     final route = await _run(() async {
       try {
         await _session!.deleteUnfinished(c);
+        crashPoint('first_run.delete_unfinished.deleted');
         await _forgetCreatedChannels(_session!, {c.chatId});
       } on StateError {
         problem = FirstRunProblem.channelNotEmpty;
@@ -1075,8 +1077,12 @@ final class FirstRun extends ChangeNotifier {
           await session.deleteStorage(
             t,
             keepChannel: startOverKeepsChannel,
-            beforeDelete: () => _askedToDelete(t.chatId),
+            beforeDelete: () async {
+              await _askedToDelete(t.chatId);
+              crashPoint('first_run.start_over.asked');
+            },
           );
+          crashPoint('first_run.start_over.deleted');
         } on StateError {
           problem = FirstRunProblem.notDeleted;
           return _Route.none;
@@ -1188,6 +1194,7 @@ final class FirstRun extends ChangeNotifier {
   /// The old storage of «Начать заново» is gone (or kept): a new one next.
   Future<_Route> _startedOver(FoundChannel t) async {
     await _forgetStartedOver(t.chatId);
+    crashPoint('first_run.start_over.forgotten');
     final session = _session;
     if (session != null) await _forgetCreatedChannels(session, {t.chatId});
     // The channel this run made is gone (or kept): never reused.
