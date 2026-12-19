@@ -173,6 +173,10 @@ final class ProfileSessions extends ChangeNotifier {
       p = await host.openProfile(configure(base));
     } on Object {
       _keysChanged.remove(record.id);
+      // Stage 3 review, В9: nothing owns the config now. Its TDLib client,
+      // database and keys are let go here, or «Повторить» would start a
+      // second client on the same folder (INVARIANTS.md #31).
+      await _release(base);
       rethrow;
     } finally {
       _opening.remove(record.id);
@@ -197,6 +201,23 @@ final class ProfileSessions extends ChangeNotifier {
     }
     notifyListeners();
     return p;
+  }
+
+  /// What [openProfile] was given and no profile took: the backend (and
+  /// its TDLib client), the database and the keys. Each part is let go
+  /// even if another one fails.
+  static Future<void> _release(ProfileConfig c) async {
+    try {
+      await c.backend.close();
+    } on Object catch (e) {
+      debugPrint('release backend: ${e.runtimeType}');
+    }
+    try {
+      c.db.dispose();
+    } on Object catch (e) {
+      debugPrint('release db: ${e.runtimeType}');
+    }
+    c.keys.dispose();
   }
 
   /// Closes a profile (and its TDLib client, rule 31).

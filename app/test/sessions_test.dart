@@ -161,6 +161,21 @@ void main() {
     expect(copyStuck.last, ('p1', null));
   });
 
+  test('stage 3 review, В9: an opening that fails lets go of the TDLib '
+      'client, the database and the keys it was given', () async {
+    final (record, config) = await newProfile('p-release');
+    dbs.remove(config.db);
+    await host.dispose(); // host.openProfile now throws.
+    await expectLater(
+      sessions.openProfile(record, config, isDefault: true),
+      throwsStateError,
+    );
+    expect(sessions[record.id], isNull);
+    expect(() => config.keys.dupKey, throwsA(anything)); // disposed
+    expect(() => config.db.select('SELECT 1'), throwsA(anything));
+    await expectLater(channel.sendText('x'), throwsA(isA<ChannelError>()));
+  });
+
   test('AccountStateChanged reaches the notices; «ok» clears them', () async {
     final (r, c) = await newProfile('p1');
     final p = await sessions.openProfile(r, c, isDefault: true);
