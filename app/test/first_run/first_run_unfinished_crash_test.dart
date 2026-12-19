@@ -238,7 +238,7 @@ void main() {
     await finishInterrupted(again.path, next, keys, crypto, (r) async {
       next = next.put(r);
     });
-    await cleanupOrphans(again.path, next, keys);
+    await cleanupOrphans(again.path, next, keys, telegram: OrphanSessions());
     final tg2 = BenchSession(left.channels)
       ..created = 10
       ..gone.addAll(left.gone)
@@ -452,6 +452,74 @@ void main() {
       },
     );
     expect(points, ['first_run.resume.found']);
+  });
+
+  test('first_run.cleanup (stage 3 review, В8): an orphan killed after its '
+      'logout, before its folder went — the next start removes it; its '
+      'session is logged out exactly once', () async {
+    late Directory dir;
+    late MemoryKeyVault v;
+    late OrphanSessions t;
+    final profile = 'profiles${sep}p-00000001';
+    final points =
+        await checkCrashPoints<(FilesCopy, Map<String, Uint8List>, int)>(
+          operations: ['first_run.cleanup'],
+          sources: appSources(),
+          setUp: () async {
+            dir = temp();
+            v = MemoryKeyVault();
+            t = OrphanSessions();
+            Directory('${dir.path}$sep$profile${sep}tdlib')
+                .createSync(recursive: true);
+            File('${dir.path}$sep$profile$sep${FirstRun.unfinishedMarker}')
+                .writeAsStringSync('');
+            await ProfileKeyStore(
+              v,
+              crypto,
+            ).tdlibKey('p-00000001', create: true);
+          },
+          run: (_) => cleanupOrphans(
+            dir.path,
+            ProfileList.empty,
+            ProfileKeyStore(v, crypto),
+            telegram: t,
+          ),
+          capture: () => (
+            FilesCopy.of(dir),
+            {
+              for (final e in v.values.entries)
+                e.key: Uint8List.fromList(e.value),
+            },
+            t.loggedOut,
+          ),
+          check: (left, point) async {
+            final (files, vault, loggedOut) = left;
+            final again = temp();
+            files.restoreTo(again);
+            final keys = ProfileKeyStore(
+              MemoryKeyVault()..values.addAll(vault),
+              crypto,
+            );
+            // TDLib drops its local session with the logout: a folder logged
+            // out before the kill starts at the number.
+            final t2 = OrphanSessions(
+              step: loggedOut > 0 ? const LoginPhone() : const LoginReady(777),
+            );
+            await cleanupOrphans(
+              again.path,
+              ProfileList.empty,
+              keys,
+              telegram: t2,
+            );
+            expect(
+              Directory('${again.path}$sep$profile').existsSync(),
+              isFalse,
+              reason: 'killed at $point',
+            );
+            expect(loggedOut + t2.loggedOut, 1, reason: 'killed at $point');
+          },
+        );
+    expect(points, ['first_run.cleanup.logged_out']);
   });
 }
 

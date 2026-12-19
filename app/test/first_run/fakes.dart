@@ -260,6 +260,18 @@ class FakeSession implements TelegramSession {
     closed = true;
     loggedOut = logOut;
   }
+
+  /// What [logOut] answers: false as Telegram unreachable.
+  bool logOutWorks = true;
+  int logOuts = 0;
+
+  @override
+  Future<bool> logOut({Duration timeout = const Duration(seconds: 10)}) async {
+    logOuts++;
+    closed = true;
+    loggedOut = logOutWorks;
+    return logOutWorks;
+  }
 }
 
 class FakeSessions implements TelegramSessions {
@@ -297,5 +309,31 @@ class FakeSessions implements TelegramSessions {
     }
     this.dir = dir;
     return session;
+  }
+}
+
+/// Telegram of a new process for [cleanupOrphans] (stage 3 review, В8):
+/// every session it starts is at [step]; its logout answers [logOutWorks].
+class OrphanSessions implements TelegramSessions {
+  OrphanSessions({this.step = const LoginReady(777), this.logOutWorks = true});
+  LoginStep step;
+  bool logOutWorks;
+
+  /// The TDLib folders started, in order.
+  final dirs = <String>[];
+  final sessions = <FakeSession>[];
+
+  /// Sessions logged out of Telegram.
+  int get loggedOut => sessions.where((s) => s.loggedOut).length;
+
+  @override
+  Future<TelegramSession> start(String dir, Uint8List dbKey) async {
+    expect(dbKey, hasLength(32));
+    dirs.add(dir);
+    final s = FakeSession({})
+      ..step = step
+      ..logOutWorks = logOutWorks;
+    sessions.add(s);
+    return s;
   }
 }

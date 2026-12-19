@@ -161,7 +161,12 @@ void main() {
         await finishInterrupted(again.path, list, keys, crypto, (r) async {
           list = list.put(r);
         });
-        await cleanupOrphans(again.path, list, keys);
+        await cleanupOrphans(
+          again.path,
+          list,
+          keys,
+          telegram: OrphanSessions(),
+        );
 
         Set<String> created(String name) {
           final f = File('${again.path}$sep$name');

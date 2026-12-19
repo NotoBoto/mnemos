@@ -3,6 +3,7 @@
 /// wizard is tested without TDLib.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -100,6 +101,12 @@ abstract interface class TelegramSession {
   /// Ends the session: [logOut] when the wizard is abandoned after a
   /// login (the session must not stay on the account).
   Future<void> close({bool logOut = false});
+
+  /// Logs out and ends the session. True once Telegram confirmed it (TDLib
+  /// closed after `logOut` within [timeout]); false when that is not known
+  /// (no network): the session may still be on the account (stage 3
+  /// review, В8).
+  Future<bool> logOut({Duration timeout = const Duration(seconds: 10)});
 }
 
 /// Starts a [TelegramSession] for a new profile.
@@ -231,6 +238,35 @@ final class _TdlibSession implements TelegramSession {
     );
     _channels.add(b);
     return b;
+  }
+
+  @override
+  Future<bool> logOut({Duration timeout = const Duration(seconds: 10)}) async {
+    for (final b in _channels) {
+      await b.close();
+    }
+    _channels.clear();
+    var done = false;
+    if (!client.isClosed) {
+      login.loggingOutHere();
+      // Its answer may be cut by the close that ends the logout, and one
+      // already running (after a restart) may refuse a second: only the
+      // close tells.
+      unawaited(
+        client.send({'@type': 'logOut'}).then<void>((_) {}, onError: (_) {}),
+      );
+      try {
+        // TDLib closes the client once the logout is complete: the end of
+        // its updates.
+        await client.updates.drain<void>().timeout(timeout);
+        done = client.isClosed;
+      } on Object {
+        // Not known: kept for a later try.
+      }
+    }
+    await login.dispose();
+    if (!client.isClosed) await client.close();
+    return done;
   }
 
   @override

@@ -2044,11 +2044,18 @@ final class FirstRun extends ChangeNotifier {
 /// not list. Unmarked folders are never touched, and neither is a folder
 /// whose storage was published ([FirstRun.publishedMarker]): its MK may be
 /// the only copy (CRYPTO_SPEC.md 10); [finishInterrupted] lists it.
+///
+/// Its TDLib session is logged out of Telegram first ([telegram]), or it
+/// stays in the account's devices as a dead «Mnemos» (stage 3 review, В8).
+/// When that is not known (no network), the folder and its keys are kept,
+/// still marked, for the next start; [wait]: for each step of a session.
 Future<void> cleanupOrphans(
   String supportDir,
   ProfileList list,
-  ProfileKeyStore keys,
-) async {
+  ProfileKeyStore keys, {
+  required TelegramSessions telegram,
+  Duration wait = const Duration(seconds: 5),
+}) async {
   final sep = Platform.pathSeparator;
   final root = Directory('$supportDir${sep}profiles');
   if (!root.existsSync()) return;
@@ -2062,8 +2069,71 @@ Future<void> cleanupOrphans(
     if (File('${e.path}$sep${FirstRun.publishedMarker}').existsSync()) {
       continue;
     }
+    if (!await _logOutOrphan(e.path, id, keys, telegram, wait)) continue;
+    crashPoint('first_run.cleanup.logged_out');
     await keys.deleteAll(id);
     await e.delete(recursive: true);
+  }
+}
+
+/// Whether no session of the orphan [id] is left on the account: logged
+/// out now, or it never logged in (stage 3 review, В8).
+Future<bool> _logOutOrphan(
+  String profileDir,
+  String id,
+  ProfileKeyStore keys,
+  TelegramSessions telegram,
+  Duration wait,
+) async {
+  final dir = '$profileDir${Platform.pathSeparator}tdlib';
+  // Killed before TDLib started: no session.
+  if (!Directory(dir).existsSync()) return true;
+  final Uint8List key;
+  try {
+    key = await keys.tdlibKey(id);
+  } on ProfileKeyMissing {
+    // Without its key the session can never be opened, so never logged
+    // out either: kept, the folder would stay forever.
+    return true;
+  } on Object catch (e) {
+    // The key store cannot be read now: the next start tries again.
+    debugPrint('orphan key: ${e.runtimeType}');
+    return false;
+  }
+  TelegramSession? s;
+  var closed = false;
+  try {
+    s = await telegram.start(dir, key);
+    if (s.step is LoginStarting) {
+      await s.steps.firstWhere((x) => x is! LoginStarting).timeout(wait);
+    }
+    switch (s.step) {
+      // Logged in, or an earlier logout of it still running (TDLib goes on
+      // with it after a restart): done once TDLib closes.
+      case LoginReady() || LoginEnded():
+        closed = true;
+        return await s.logOut(timeout: wait);
+      // Never logged in, or the account is one the build never works with
+      // (its session is dropped without a request to it, INVARIANTS.md
+      // #22).
+      case LoginPhone() ||
+          LoginCode() ||
+          LoginPassword() ||
+          LoginQr() ||
+          LoginNeedsRegistration() ||
+          LoginNeedsOfficialApp() ||
+          LoginRefused():
+        return true;
+      // Not known (no network, TDLib not answering).
+      case LoginStarting() || LoginCheckFailed() || LoginClosed():
+        return false;
+    }
+  } on Object catch (e) {
+    debugPrint('orphan logout: ${e.runtimeType}');
+    return false;
+  } finally {
+    key.fillRange(0, key.length, 0);
+    if (s != null && !closed) await s.close();
   }
 }
 
