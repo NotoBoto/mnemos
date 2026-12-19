@@ -230,6 +230,53 @@ void main() {
     });
   });
 
+  group('CRYPTO-5.7-c the writer checks with the reader\'s rules', () {
+    ContainerItem item({
+      String? path,
+      int mtime = 0,
+      int fkLen = 32,
+      int idLen = 16,
+      int size = 0,
+      int len = 112,
+      int? cidLen,
+    }) => ContainerItem(
+      objectId: crypto.randomBytes(idLen),
+      fk: crypto.randomBytes(fkLen),
+      len: len,
+      size: size,
+      mtime: mtime,
+      mime: 'x',
+      path: path,
+      cid: cidLen == null ? null : crypto.randomBytes(cidLen),
+    );
+
+    test('a field the reader refuses is never written', () {
+      for (final (why, bad) in [
+        ('path of 4097 bytes', item(path: 'a' * 4097)),
+        ('path of 2100 Cyrillic letters', item(path: 'п' * 2100)),
+        ('mtime beyond the limit', item(mtime: 8640000000000001)),
+        ('mtime beyond 2^53', item(mtime: 1 << 60)),
+        ('k of 31 bytes', item(fkLen: 31)),
+        ('o of 15 bytes', item(idLen: 15)),
+        ('c of 31 bytes', item(cidLen: 31)),
+        ('s beyond 2^40', item(size: (1 << 40) + 1)),
+        ('len below 112', item(len: 111)),
+      ]) {
+        expect(
+          () => ContainerDirectory.build([item(), bad]),
+          throwsA(isA<CryptoUsageError>()),
+          reason: why,
+        );
+      }
+      // At the limits it is written and read back.
+      final ok = ContainerDirectory.build([
+        item(path: 'a' * 4096, mtime: -8640000000000000, cidLen: 32),
+        item(mtime: 8640000000000000, size: 1 << 40),
+      ]);
+      expect(ok.entries.first.path!.length, 4096);
+    });
+  });
+
   group('CRYPTO-5.7-c directory', () {
     void rejects(
       Map<Object, Object?> Function(Map<Object, Object?> dir) edit, {
@@ -582,13 +629,14 @@ void main() {
       );
     });
 
-    Future<Uint8List> read(
+    Future<ContainedFile> readFile(
       int msg,
       ContainerEntry e, {
       Uint8List? objectId,
       SecureKey? fk,
       int? size,
-    }) => readContainedObject(
+      Uint8List? fileFk,
+    }) => readContainedFile(
       crypto,
       source: ChannelPartSource(backend, [msg]),
       containerObjectId: objectId ?? box.header.objectId,
@@ -596,29 +644,36 @@ void main() {
       containerSize: size ?? box.plain.bytes.length,
       off: e.off,
       len: e.len,
+      objectId: e.objectId,
+      fk: fileFk ?? e.fk,
+      size: e.size,
     );
+    Future<Uint8List> read(
+      int msg,
+      ContainerEntry e, {
+      Uint8List? objectId,
+      SecureKey? fk,
+      int? size,
+    }) async => (await readFile(
+      msg,
+      e,
+      objectId: objectId,
+      fk: fk,
+      size: size,
+    )).nestedBytes;
 
     test('reads only the segments over the file', () async {
       for (var i = 0; i < files.length; i++) {
         final e = box.plain.entries[i];
         final before = backend.bytesReceived;
-        final nested = await read(boxMsg, e);
-        expect(nested, files[i].bytes);
-        expect(
-          await openNestedObject(
-            crypto,
-            bytes: nested,
-            objectId: e.objectId,
-            fk: e.fk,
-            size: e.size,
-          ),
-          files[i].data,
-        );
+        final file = await readFile(boxMsg, e);
+        expect(file.nestedBytes, files[i].bytes);
+        expect(file.data, files[i].data);
         if (i == 0) {
-          // A small file: the header (read twice) and one segment.
+          // A small file: the header (read once) and one segment.
           expect(
             backend.bytesReceived - before,
-            lessThanOrEqualTo(2 * 96 + mib + 16),
+            lessThanOrEqualTo(96 + mib + 16),
           );
           expect(box.part.length, greaterThan(2 * mib));
         }
@@ -720,6 +775,19 @@ void main() {
       );
     });
 
+    test('the nested object is always checked (CRYPTO-5.7-d)', () async {
+      // The FK of another entry: the container segments open, the nested
+      // object does not.
+      expect(
+        () => readFile(
+          boxMsg,
+          box.plain.entries[0],
+          fileFk: box.plain.entries[1].fk,
+        ),
+        throwsA(isA<WrongKeyException>()),
+      );
+    });
+
     test('a range outside the container is rejected', () async {
       final e = box.plain.entries[2];
       for (final (off, len) in [
@@ -729,7 +797,7 @@ void main() {
         (e.off, 111),
       ]) {
         expect(
-          () => readContainedObject(
+          () => readContainedFile(
             crypto,
             source: ChannelPartSource(backend, [boxMsg]),
             containerObjectId: box.header.objectId,
@@ -737,6 +805,9 @@ void main() {
             containerSize: box.plain.bytes.length,
             off: off,
             len: len,
+            objectId: e.objectId,
+            fk: e.fk,
+            size: e.size,
           ),
           throwsA(isA<MalformedDataException>()),
           reason: '$off+$len',
@@ -749,6 +820,50 @@ void main() {
     test('a repack of live files passes the check', () async {
       final fresh = await sealContainer([files[2], files[0]]);
       verifyRepackedCopies(crypto, sources: [box.plain], repacked: fresh.plain);
+    });
+
+    test('a changed s, m, mi, p or c is rejected', () async {
+      final f = files[0];
+      final base = f.item();
+      ContainerItem changed({
+        int? size,
+        int? mtime,
+        String? mime,
+        String? path,
+        Uint8List? cid,
+      }) => ContainerItem(
+        objectId: base.objectId,
+        fk: base.fk,
+        len: base.len,
+        size: size ?? base.size,
+        mtime: mtime ?? base.mtime,
+        mime: mime ?? base.mime,
+        path: path ?? base.path,
+        cid: cid ?? base.cid,
+      );
+      // Unchanged: passes.
+      verifyRepackedCopies(
+        crypto,
+        sources: [box.plain],
+        repacked: ContainerPlaintext.assemble([(changed(), f.bytes)]),
+      );
+      for (final (why, item) in [
+        ('s', changed(size: base.size + 1)),
+        ('m', changed(mtime: base.mtime + 1)),
+        ('mi', changed(mime: 'text/plain')),
+        ('p', changed(path: 'другой/путь.jpg')),
+        ('c', changed(cid: crypto.randomBytes(32))),
+      ]) {
+        expect(
+          () => verifyRepackedCopies(
+            crypto,
+            sources: [box.plain],
+            repacked: ContainerPlaintext.assemble([(item, f.bytes)]),
+          ),
+          throwsA(isA<IntegrityException>()),
+          reason: why,
+        );
+      }
     });
 
     test('changed bytes, another FK or an unknown file are rejected', () async {

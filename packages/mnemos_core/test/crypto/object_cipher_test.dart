@@ -418,18 +418,20 @@ void main() {
 
   group('CRYPTO-5.7-b container objects', () {
     test('type 7 is written padded and read back', () async {
-      final h = ObjectEncryptor(
-        crypto,
-      ).newHeader(fk: fk, type: ObjectType.container, padded: false);
+      final h = ObjectEncryptor(crypto)
+          .newHeader(fk: fk, type: ObjectType.container, padded: false);
       expect(h.padded, isTrue);
-      expect(PartHeader.decode(
-        PartHeader(
-          object: h,
-          partIndex: 0,
-          partCount: 1,
-          firstChunkIndex: 0,
-        ).encode(),
-      ).object.type, ObjectType.container);
+      expect(
+        PartHeader.decode(
+          PartHeader(
+            object: h,
+            partIndex: 0,
+            partCount: 1,
+            firstChunkIndex: 0,
+          ).encode(),
+        ).object.type,
+        ObjectType.container,
+      );
     });
     test('a container over 128 MiB is never written', () {
       final enc = ObjectEncryptor(crypto);

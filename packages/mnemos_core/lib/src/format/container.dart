@@ -163,9 +163,12 @@ final class ContainerDirectory {
   /// re-encoding until the length is stable (CRYPTO-5.7-b): offsets depend
   /// on the length and the length on the offsets; the length only grows
   /// and is bounded, so the loop ends. The directory is never padded with
-  /// zeros (CRYPTO-7-a). Throws [CryptoUsageError] on a writer bug: no
-  /// items or more than 4096, a repeated `object_id` or FK, a field out of
-  /// range, a container over 128 MiB or a directory over 16 MiB.
+  /// zeros (CRYPTO-7-a). The result is decoded back with [decode], so the
+  /// writer never writes what a reader refuses. Throws [CryptoUsageError]
+  /// on a writer bug: no items or more than 4096, a repeated `object_id` or
+  /// FK, a field the reader refuses (a path over 4096 bytes, a date beyond
+  /// ±8.64·10^15 ms, a wrong length...), a container over 128 MiB or a
+  /// directory over 16 MiB.
   static ContainerDirectory build(List<ContainerItem> items) {
     if (items.isEmpty || items.length > ContainerFormat.maxEntries) {
       throw const CryptoUsageError('a container holds 1…4096 files');
@@ -187,15 +190,23 @@ final class ContainerDirectory {
         entries.add(it._entry(off));
         off += it.len;
       }
-      final enc = _encode(entries);
+      final Uint8List enc;
+      try {
+        enc = _encode(entries);
+      } on ArgumentError catch (e) {
+        // An integer beyond 2^53 - 1 (CRYPTO-7-a).
+        throw CryptoUsageError('bad container field: ${e.message}');
+      }
       if (enc.length == dirLen) {
-        final dir = ContainerDirectory._(List.unmodifiable(entries), enc);
+        // The writer checks what it wrote with the reader's own rules
+        // (CRYPTO-5.7-c): a field the reader refuses would make the whole
+        // directory unreadable, with every neighbour of the bad entry.
         try {
-          _check(dir.entries, dirLen, dir.plaintextLength);
-        } on MalformedDataException catch (e) {
+          decode(enc, plaintextLength: off);
+        } on MnemosCryptoException catch (e) {
           throw CryptoUsageError('bad container: ${e.message}');
         }
-        return dir;
+        return ContainerDirectory._(List.unmodifiable(entries), enc);
       }
       if (enc.length < dirLen) {
         // Cannot happen: CBOR lengths do not shrink as offsets grow.
@@ -555,21 +566,35 @@ Future<ContainerPlaintext> openContainer(
   }
 }
 
-/// Reads the nested object at `[off, off + len)` of a container by a range
-/// of its segments (CRYPTO-5.7-f), without the rest of the container.
+/// One file read out of a container by [readContainedFile].
+final class ContainedFile {
+  ContainedFile._(this.nestedBytes, this.data);
+
+  /// The nested object: exactly the stand-alone `.mnm` document of the file
+  /// (to upload it on its own for sharing, CRYPTO-11-c), already checked.
+  final Uint8List nestedBytes;
+
+  /// The file itself.
+  final Uint8List data;
+}
+
+/// Reads one file of a container by a range of the container's segments
+/// (CRYPTO-5.7-f), without the rest of the container, and checks it as a
+/// nested object (CRYPTO-5.7-d). There is no way to get the nested bytes
+/// without that check (review A of PR #103).
 ///
 /// [source] serves the one part of the container (a Telegram document read
-/// by ranges); [containerObjectId], [containerFk] and [containerSize]
-/// (`objects.size`) come from the index. Checks, in this order: the length
-/// of the document equals `96 + T + 16 × segments` (before anything is
-/// downloaded); the part header (CRYPTO-5.3-b), type 7, the `object_id`
-/// from the index and `key_commit` with the container FK (CRYPTO-5.3-a);
-/// then each segment over the range is decrypted with `is_final` computed
-/// from the size, never guessed (CRYPTO-5.1-c). The result is the nested
-/// object, still encrypted with its own FK: check it with
-/// [openNestedObject] (CRYPTO-5.7-d). The whole container is not checked
-/// against its `part_hash` here (range read, CRYPTO-5.3-c).
-Future<Uint8List> readContainedObject(
+/// by ranges). From the index: [containerObjectId], [containerFk],
+/// [containerSize] (`objects.size` of the container), and for the file its
+/// [objectId], [fk], [size], [off] and [len] (`container_off`,
+/// `container_len`). Checks, in this order: the length of the document
+/// equals `96 + T + 16 × segments` (before anything is downloaded); the
+/// part header (CRYPTO-5.3-b), type 7, the container's `object_id` and
+/// `key_commit` with the container FK (CRYPTO-5.3-a); each segment over the
+/// range decrypted with `is_final` computed from the size, never guessed
+/// (CRYPTO-5.1-c); then [openNestedObject]. The whole container is not
+/// checked against its `part_hash` here (range read, CRYPTO-5.3-c).
+Future<ContainedFile> readContainedFile(
   CryptoPrimitives crypto, {
   required PartSource source,
   required Uint8List containerObjectId,
@@ -577,6 +602,9 @@ Future<Uint8List> readContainedObject(
   required int containerSize,
   required int off,
   required int len,
+  required Uint8List objectId,
+  required Uint8List fk,
+  required int size,
 }) async {
   final expectedLength = containerPartLength(containerSize);
   if (off < ContainerFormat.dirLenSize + 1 ||
@@ -596,20 +624,30 @@ Future<Uint8List> readContainedObject(
     expectedObjectId: containerObjectId,
     expectedType: ObjectType.container,
   );
+  final Uint8List nested;
   try {
     final out = BytesBuilder(copy: false);
     await for (final piece in reader.readRange(off, off + len)) {
       out.add(piece);
     }
-    return out.takeBytes();
+    nested = out.takeBytes();
   } finally {
     reader.close();
   }
+  final data = await openNestedObject(
+    crypto,
+    bytes: nested,
+    objectId: objectId,
+    fk: fk,
+    size: size,
+  );
+  return ContainedFile._(nested, data);
 }
 
 /// CRYPTO-5.7-g: a repack copies every nested object byte for byte. Checks
 /// that each entry of [repacked] comes from one of [sources] with the same
-/// `object_id`, the same FK and the same BLAKE2b-256 of its bytes. Throws
+/// `object_id`, the same FK, the same BLAKE2b-256 of its bytes and the same
+/// other fields of its row (all but `off`). Throws
 /// [IntegrityException]: the new container must not be uploaded, since the
 /// same key and nonce would then encrypt other bytes (INVARIANTS.md rule 5).
 void verifyRepackedCopies(
@@ -617,21 +655,34 @@ void verifyRepackedCopies(
   required Iterable<ContainerPlaintext> sources,
   required ContainerPlaintext repacked,
 }) {
-  final old = <String, (Uint8List, Uint8List)>{};
+  final old = <String, (ContainerEntry, Uint8List)>{};
   for (final c in sources) {
     for (final e in c.entries) {
-      old[hexOf(e.objectId)] = (e.fk, crypto.blake2b(c.nestedBytes(e)));
+      old[hexOf(e.objectId)] = (e, crypto.blake2b(c.nestedBytes(e)));
     }
   }
   for (final e in repacked.entries) {
     final was = old[hexOf(e.objectId)];
     if (was == null ||
-        !crypto.constantTimeEquals(was.$1, e.fk) ||
+        !crypto.constantTimeEquals(was.$1.fk, e.fk) ||
         !crypto.constantTimeEquals(
           was.$2,
           crypto.blake2b(repacked.nestedBytes(e)),
-        )) {
+        ) ||
+        !_sameEntryFields(was.$1, e)) {
       throw const IntegrityException('repacked nested object differs');
     }
   }
 }
+
+/// Everything of a directory row but `off` (review A of PR #103): a repack
+/// that changed `s`, `m`, `mi`, `p` or `c` would make recovery by the
+/// directory (SYNC-6.5-b) refuse or mislabel the file.
+bool _sameEntryFields(ContainerEntry a, ContainerEntry b) =>
+    a.len == b.len &&
+    a.size == b.size &&
+    a.mtime == b.mtime &&
+    a.mime == b.mime &&
+    a.path == b.path &&
+    ((a.cid == null && b.cid == null) ||
+        (a.cid != null && b.cid != null && bytesEqual(a.cid!, b.cid!)));

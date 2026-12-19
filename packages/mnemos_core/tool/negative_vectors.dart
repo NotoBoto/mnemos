@@ -813,26 +813,32 @@ void _journal(_Add add, CryptoPrimitives c, KeyRing ring, Uint8List storageId) {
     ),
     'not_understood',
   );
-  // `object.add` of type 7 waits for the index branch of plan/STAGE_02.md,
-  // which adds its own vectors. The record is still sealed, so the random
-  // nonces of the vectors after it stay the same.
-  seal(
-    payload(
-      record([
-        {
-          't': 'object.add',
-          'object_id': _pattern(16, 66),
-          'type': 7,
-          'fk': _pattern(32, 67),
-          'size': 1,
-          'mime': 'x/y',
-          'padded': true,
-          'parts': [
-            {'msg_id': 3, 'part_hash': _pattern(32, 68)},
-          ],
-        },
-      ]),
+  // `object.add` of type 7 is not understood until the index branch of
+  // plan/STAGE_02.md (session 2) adds `in` and container references; that
+  // branch replaces this vector with its own (review A of PR #103).
+  j(
+    'jrn-object-type-7',
+    'SYNC-4.2-u',
+    seal(
+      payload(
+        record([
+          {
+            't': 'object.add',
+            'object_id': _pattern(16, 66),
+            'type': 7,
+            'fk': _pattern(32, 67),
+            'size': 1,
+            'mime': 'x/y',
+            'padded': true,
+            'parts': [
+              {'msg_id': 3, 'part_hash': _pattern(32, 68)},
+            ],
+          },
+        ]),
+      ),
     ),
+    'not_understood',
+    'until the index branch of plan/STAGE_02.md',
   );
   j(
     'jrn-bad-base64',

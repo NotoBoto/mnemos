@@ -494,6 +494,15 @@ final class ObjectReader {
       } else if (layout.totalLength != dataLength) {
         throw const IntegrityException('object length differs from its size');
       }
+      // Part 0 is checked here in full, as [_verifyPart] would, so that its
+      // header is not downloaded a second time (one request less for every
+      // file read from a container; review A of PR #103).
+      if (first.partIndex != 0) {
+        throw const MalformedDataException('part from another object');
+      }
+      if (await source.partLength(0) != layout.partLength(0)) {
+        throw const MalformedDataException('part has a wrong length');
+      }
       final reader = ObjectReader._(
         crypto,
         keys,
@@ -502,7 +511,7 @@ final class ObjectReader {
         h.encode(),
         layout,
         dataLength,
-      );
+      ).._verifiedParts[0] = true;
       return reader;
     } catch (_) {
       keys.dispose();

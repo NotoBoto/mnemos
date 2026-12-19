@@ -231,11 +231,9 @@ void main() async {
     ),
   ]);
   fuzz('container plaintext', [box.bytes], ContainerPlaintext.parse);
-  fuzz(
-    'container directory',
-    [box.directory.bytes],
-    (b) => ContainerDirectory.decode(b, plaintextLength: box.bytes.length),
-  );
+  fuzz('container directory', [
+    box.directory.bytes,
+  ], (b) => ContainerDirectory.decode(b, plaintextLength: box.bytes.length));
 
   test('fuzz object reader (whole part file)', () async {
     final rnd = Random(seed);

@@ -930,6 +930,14 @@
       "expect": "not_understood"
     },
     {
+      "id": "jrn-object-type-7",
+      "rule": "SYNC-4.2-u",
+      "kind": "journal_text",
+      "input": "μj1:AQAAAAF6yDZRvJsSDqqpxhcLi8U4-IhywQECpVpT-C0BWqq6XZYhux3C4g0RP_wRmJoouUR_VAxaZUjfS0xhwOW_QauP9J_sjzGxhh0lG1Jy-l92XnpLSsKXk1OSUepY7zGgQyaXodQvJZiMdQJicCbDYg92RwVGr8KWyopuXMsazg4aSLTgMNxl0VKJnAyjP-H1xdh3__1AmaTHy6AJ52Bpr9ne-EOG5vzInZmjRi5_vsXEvGWjdE1fPLlgGC4vqmW-Bu3EcGui5XBz8hlhBK3Q1Vr8ijFyDzB_Lk-SbjM2oUl0wFZ71WgW_jqRda9MGjP5-Ue8iJKftjffLmXjkPcFOObJ1ELyR16UXLcgETjzsM83v9SAZH1ODkwn-S42s3l3N5G7fYLIp6l_yA",
+      "expect": "not_understood",
+      "note": "until the index branch of plan/STAGE_02.md"
+    },
+    {
       "id": "jrn-bad-base64",
       "rule": "CRYPTO-6-b",
       "kind": "journal_text",
