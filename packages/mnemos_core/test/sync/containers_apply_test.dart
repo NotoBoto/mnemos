@@ -652,6 +652,30 @@ void main() {
       });
     }
 
+    for (final type in [3, 6]) {
+      test('a node first, then object.reencrypt of a pack (type $type) into '
+          'its object_id: not understood (adversary #105, recheck)', () async {
+        final pack = net.id(), x = net.id();
+        await a.run([objectAdd(net, pack, type: type)]);
+        await b.pull();
+        final hash = b.hash;
+        await a.run([
+          fileNode(net.id(), null, 'x', x),
+          op('object.reencrypt', {
+            'old_object_id': pack,
+            'new_object_id': x,
+            'fk': net.bytes(32),
+            'parts': [
+              {'msg_id': 5, 'part_hash': net.bytes(32)},
+            ],
+          }),
+        ]);
+        await b.pull();
+        expect(b.stopped?.reason, StopReason.readOnly);
+        expect(b.hash, hash);
+      });
+    }
+
     for (final (label, type) in [('a container', 7), ('a pack', 3)]) {
       test('a node first, then object.add of $label under its object_id: '
           'not understood (adversary #105, recheck)', () async {

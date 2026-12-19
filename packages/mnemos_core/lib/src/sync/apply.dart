@@ -453,14 +453,7 @@ final class RulesV1 implements Rules {
     );
     // A node or a version may name an object before its `object.add`; then
     // it must still be a file (as `_requireFile` for the other order).
-    if (op.integer('type') != 1 &&
-        _sql.exists(
-          'SELECT 1 FROM nodes WHERE object_id = ? UNION ALL '
-          'SELECT 1 FROM versions WHERE object_id = ?',
-          [id, id],
-        )) {
-      throw const StopApply('a file node names an object of another type');
-    }
+    if (op.integer('type') != 1) _requireUnnamed(id);
     if (_sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id])) {
       return false; // repeated object.add (5.2)
     }
@@ -559,6 +552,18 @@ final class RulesV1 implements Rules {
     return _sql.changes > 0;
   }
 
+  /// An object not a file must not be named by a node or a version that
+  /// came before its registration (`_requireFile` for the other order).
+  void _requireUnnamed(Uint8List id) {
+    if (_sql.exists(
+      'SELECT 1 FROM nodes WHERE object_id = ? UNION ALL '
+      'SELECT 1 FROM versions WHERE object_id = ?',
+      [id, id],
+    )) {
+      throw const StopApply('a file node names an object of another type');
+    }
+  }
+
   /// A registered object a node, a version or a content id points at must be
   /// a file (type 1): a container, a pack or anything else there is only a
   /// broken writer's (SYNC-4.2-u). An object not registered (yet) is left to
@@ -588,6 +593,7 @@ final class RulesV1 implements Rules {
     if (old['type'] == 7) {
       throw const StopApply('object.reencrypt of a container');
     }
+    if (old['type'] != 1) _requireUnnamed(newId);
     final place = _place(
       op.structOrNull('in'),
       old['size']! as int,
