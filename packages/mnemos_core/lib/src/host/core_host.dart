@@ -1928,6 +1928,7 @@ final class Profile {
       engine.keys.switchCurrent(v);
       // A rotation needs a password: its file has no flags (CRYPTO-4.3-g).
       _accept(AcceptedKeys(hash: hash, keyVersion: v));
+      engine.sql.setLocal(_rotWon, v);
       _passwordAsked = false;
       if (changed) host._emit(KeysChanged(id));
       crashPoint('keys.rotate.switched');
@@ -1964,6 +1965,15 @@ final class Profile {
   /// What the rotation looks like now (CRYPTO-4.5-c item 6).
   RotationStatus rotationStatus() =>
       Reencryptor(engine: engine, channel: _Paced(backend, scheduler)).status();
+
+  static const _rotWon = 'rot_won';
+
+  /// The key version of the last rotation this device won (CRYPTO-4.5-d),
+  /// or null. A rotation killed before its `keys.rotate` went out, or lost
+  /// (another rotation to the same version won), never sets it: the app
+  /// shows the new recovery key of a rotation as unsaved only while it is
+  /// being decided or once it won (review A of PR 99, minor 2).
+  int? get wonRotation => engine.sql.local(_rotWon) as int?;
 
   /// SYNC-7.5-a: this device was retired; it sends nothing.
   bool get retired => engine.retired;

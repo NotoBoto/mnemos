@@ -333,7 +333,7 @@ Widget? recoveryKeyBanner(BuildContext context, WidgetRef ref) {
       r == null ||
       !(keys.recoveryKeyUnseen ||
           r.recoveryKeyPendingAt(
-            keyVersion: keys.keyVersion,
+            wonRotation: keys.wonRotation,
             rotationPending: keys.rotationPending,
           ))) {
     return null;

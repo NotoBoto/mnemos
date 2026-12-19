@@ -572,6 +572,7 @@ void main() {
           await a.unlock(password: pw(newPw), keysService: fastKeys());
         }
         expect(a.engine.keys.hasVersion(2), isTrue, reason: '$point');
+        expect(a.wonRotation, 2, reason: 'won here ($point)');
         expect(a.needsPassword, isFalse, reason: '$point');
         final hash = hexOf(a.engine.announcedKeysHash!);
         expect(hexOf(a.engine.acceptedKeys!.hash), hash, reason: '$point');
@@ -658,6 +659,7 @@ void main() {
         expect(await opensWith(ch, newPw), isNull, reason: '$point');
         await a.unlock(password: pw(bPw), keysService: fastKeys());
         expect(a.engine.keyVersion, 2, reason: '$point');
+        expect(a.wonRotation, isNull, reason: 'lost ($point)');
         expect(a.needsPassword, isFalse, reason: '$point');
       },
     );

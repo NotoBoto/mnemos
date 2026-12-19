@@ -52,20 +52,22 @@ final class ProfileRecord {
   /// [recoveryKeyPending] was set by a master-key rotation of this device
   /// (CRYPTO-4.5-a): the key version it would make. Its key is in force
   /// only if that rotation won, so the mark counts only while it is being
-  /// decided or once the storage reached that version — a rotation killed
-  /// before `keys.rotate` went out, or lost, leaves no key to save (review A
-  /// of PR 99, minor 2). Null: the mark of «Сохранить ключ».
+  /// decided or once this device won that version — a rotation killed
+  /// before `keys.rotate` went out, or lost to another rotation to the
+  /// same version, leaves no key to save (review A of PR 99, minor 2).
+  /// Null: the mark of «Сохранить ключ».
   final int? recoveryKeyRotation;
 
-  /// Whether [recoveryKeyPending] is in force for a storage at
-  /// [keyVersion] with a rotation of this device [rotationPending].
+  /// Whether [recoveryKeyPending] is in force while a rotation of this
+  /// device is [rotationPending] and [wonRotation] is the version of the
+  /// last one it won.
   bool recoveryKeyPendingAt({
-    required int keyVersion,
+    required int? wonRotation,
     required bool rotationPending,
   }) {
     if (!recoveryKeyPending) return false;
     final v = recoveryKeyRotation;
-    return v == null || rotationPending || keyVersion >= v;
+    return v == null || rotationPending || wonRotation == v;
   }
 
   /// Whether the storage has no password: true, false, or null when not

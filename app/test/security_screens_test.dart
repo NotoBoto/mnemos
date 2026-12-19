@@ -75,6 +75,8 @@ final class FakeKeys implements KeyChanges {
   bool rotationPending = false;
   @override
   int keyVersion = 1;
+  @override
+  int? wonRotation;
 
   /// No storage password yet (CRYPTO-4.1-f): a password change clears it.
   @override
@@ -152,6 +154,7 @@ final class FakeKeys implements KeyChanges {
     if (r.won) {
       rotated = true;
       keyVersion++;
+      wonRotation = keyVersion;
     }
     if (r.pending) rotationPending = true;
     return r;
@@ -212,6 +215,8 @@ final class _View implements KeyChanges {
   bool get rotationPending => k.rotationPending;
   @override
   int get keyVersion => k.keyVersion;
+  @override
+  int? get wonRotation => k.wonRotation;
   @override
   Future<KeysUpdateResult> changePassword(Uint8List p) => k.changePassword(p);
   @override
@@ -1383,11 +1388,19 @@ void main() {
       keys.rotationPending = true;
       await open(tester, keys, '/photos', profiles: f);
       expect(find.byKey(const ValueKey('rk-unseen')), findsOneWidget);
-      // Decided: lost (or never sent) — version 1 stays.
+      // Decided: lost — another device's rotation to the same version won
+      // (the only way to lose, CRYPTO-4.5-d): version 2, not this device's.
       await tester.pumpWidget(const SizedBox());
-      keys.rotationPending = false;
+      keys
+        ..rotationPending = false
+        ..keyVersion = 2;
       await open(tester, keys, '/photos', profiles: f);
-      expect(keys.keyVersion, 1);
+      expect(keys.wonRotation, isNull);
+      expect(find.byKey(const ValueKey('rk-unseen')), findsNothing);
+      // Never sent (killed before keys.rotate): version 1 — no banner either.
+      await tester.pumpWidget(const SizedBox());
+      keys.keyVersion = 1;
+      await open(tester, keys, '/photos', profiles: f);
       expect(find.byKey(const ValueKey('rk-unseen')), findsNothing);
       await tester.pumpWidget(const SizedBox());
       await open(tester, keys, '/more/settings/new-recovery-key', profiles: f);

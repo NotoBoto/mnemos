@@ -728,7 +728,7 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
         rec != null &&
         now != null &&
         rec.recoveryKeyPendingAt(
-          keyVersion: now.keyVersion,
+          wonRotation: now.wonRotation,
           rotationPending: now.rotationPending,
         );
     // ПР-14 (finding В4): no way back while the key is being made or its
