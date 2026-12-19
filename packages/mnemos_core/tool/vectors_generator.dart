@@ -148,6 +148,7 @@ Map<String, Object?> _keysBin(SodiumSumo sodium) {
         },
         ..._keysBinNoPassword(sodium),
         ..._keysBinNfkc(sodium),
+        ..._keysBinBom(sodium),
       };
     } finally {
       rot.recoveryKey.dispose();
@@ -187,6 +188,41 @@ Map<String, Object?> _keysBinNfkc(SodiumSumo sodium) {
     s.keyRing.dispose();
     s.recoveryKey.dispose();
   }
+}
+
+/// CRYPTO-4.1-a: a password that starts with U+FEFF (BOM), once and twice
+/// (pasted from a file). The BOM is part of the password: both readers keep
+/// it, and the same password without it is wrong (review of #100).
+Map<String, Object?> _keysBinBom(SodiumSumo sodium) {
+  Map<String, Object?> one(int seed, String typed, String withoutBom) {
+    final svc = KeysService(
+      _det(sodium, seed),
+      opsLimit: 2,
+      memLimitKiB: 65536,
+    );
+    final s = svc.create(Uint8List.fromList(utf8.encode(typed)));
+    try {
+      return {
+        'note':
+            'password_utf8 starts with U+FEFF; '
+            'without_bom_utf8 must not open it',
+        'password_utf8': _hex(utf8.encode(typed)),
+        'nfkc_utf8': _hex(passwordBytes(typed)),
+        'without_bom_utf8': _hex(utf8.encode(withoutBom)),
+        'recovery_entropy': _hex(s.recoveryKey.entropy.extractBytes()),
+        'mk': _hex(s.keyRing.master(1).extractBytes()),
+        'keys_bin': _hex(s.keysFile.encode()),
+      };
+    } finally {
+      s.keyRing.dispose();
+      s.recoveryKey.dispose();
+    }
+  }
+
+  return {
+    'v1_bom': one(104, '\ufeffтихий вечер ﬁ', 'тихий вечер ﬁ'),
+    'v1_bom2': one(105, '\ufeff\ufeffquiet evening', '\ufeffquiet evening'),
+  };
 }
 
 /// CRYPTO-4.1-f, CRYPTO-4.2-e, CRYPTO-4.3-g: a storage created without a

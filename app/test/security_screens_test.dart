@@ -889,14 +889,43 @@ void main() {
       );
     });
 
+    testWidgets('review of #100: the two fields are compared after NFKC; '
+        'the same password typed in another Unicode form agrees', (
+      tester,
+    ) async {
+      final keys = FakeKeys()
+        ..passwordUnset = true
+        ..recoveryKeyUnseen = true;
+      await open(tester, keys, '/photos');
+      await tap(tester, 'pw-protect');
+      const composed = 'тихий вечер над рекой';
+      const decomposed = 'тихи\u0438\u0306 вечер над рекой';
+      await tester.enterText(find.byKey(const ValueKey('sec-pw')), composed);
+      await tester.enterText(find.byKey(const ValueKey('sec-pw2')), decomposed);
+      await tester.pump();
+      expect(find.text(l.frPasswordsDiffer), findsNothing);
+      expect(button(tester, 'protect-go').onPressed, isNotNull);
+      await tester.enterText(
+        find.byKey(const ValueKey('sec-pw2')),
+        'тихий вечер над рекою',
+      );
+      await tester.pump();
+      expect(find.text(l.frPasswordsDiffer), findsOneWidget);
+      expect(button(tester, 'protect-go').onPressed, isNull);
+    });
+
     test('Б6: a weak new password never reaches the core, whatever the '
         'screen let through (CRYPTO-4.1-c, CRYPTO-4.1-d)', () {
       Uint8List b(String s) => Uint8List.fromList(utf8.encode(s));
+      final weak = throwsA(isA<WeakPasswordException>());
+      expect(() => requireStrongPassword(b('aaaaaaaaaaaa')), weak);
+      expect(() => requireStrongPassword(b('short')), weak);
       expect(
-        () => requireStrongPassword(b('aaaaaaaaaaaa')),
-        throwsArgumentError,
+        () => requireStrongPassword(Uint8List.fromList([0xff, 0x41])),
+        weak,
       );
-      expect(() => requireStrongPassword(b('short')), throwsArgumentError);
+      // A leading BOM counts, as in the core (CRYPTO-4.1-a): 11 + BOM = 12.
+      expect(checkPassword('\ufeffxk9vbz2mqtr').length, 12);
       requireStrongPassword(b('a brand new long password'));
     });
 

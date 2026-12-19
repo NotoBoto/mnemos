@@ -101,6 +101,14 @@ describe('keys.bin (CRYPTO-4.3)', () => {
     }
     expect(() => openKeysWithPassword(k, Uint8Array.of(0xff, 0xfe, 0x41))).toThrow(/password-not-utf8/);
   });
+  it('a leading U+FEFF is part of the password, as in the core (CRYPTO-4.1-a)', () => {
+    for (const c of [V.keysBin.v1_bom, V.keysBin.v1_bom2]) {
+      const k = parseKeysBin(fromHex(c.keys_bin));
+      expect(toHex(storagePasswordBytes(fromHex(c.password_utf8)))).toBe(c.nfkc_utf8);
+      expect(toHex(openKeysWithPassword(k, fromHex(c.password_utf8)).mk(1))).toBe(c.mk);
+      expect(() => openKeysWithPassword(k, fromHex(c.without_bom_utf8))).toThrow(/wrong-password/);
+    }
+  });
   it('without a password: flags, recovery key opens, a password never does (CRYPTO-4.3-g, CRYPTO-4.1-f)', () => {
     const none = V.keysBin.v1_no_password;
     const k = parseKeysBin(fromHex(none.keys_bin));

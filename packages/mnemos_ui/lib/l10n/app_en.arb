@@ -847,7 +847,7 @@
   "wpResumed": "The wipe after {count} wrong tries is on again",
   "wpDamagedSetup": "The wipe after wrong tries is unavailable: an interrupted storage setup left a damaged record on this device. The key to that storage's files may exist only here, so Mnemos will not wipe it.",
   "pwMoreChars": "{count} more characters",
-  "pwTooSimple": "Too simple — add another word",
+  "pwTooSimple": "Too simple — add another word",
   "photosQuestionTitle": "Save photos from the phone?",
   "photosQuestionText": "Photos and videos of this phone will be saved to the storage — on Wi-Fi and while charging. Folders and network can be changed in the settings.",
   "photosEnable": "Turn on",

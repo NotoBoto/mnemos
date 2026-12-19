@@ -304,7 +304,8 @@ class _PasswordPairState extends ConsumerState<PasswordPair> {
       // score of at least 3; nothing else lets a new password through.
       final check = t.isEmpty ? null : checkPassword(t);
       _check = check;
-      final ok = check != null && check.ok && t == _b.text;
+      // The same password in another Unicode form is the same password.
+      final ok = check != null && check.ok && nfkc(t) == nfkc(_b.text);
       widget.onChanged(ok ? t : null);
       setState(() {});
     }
@@ -378,7 +379,7 @@ class _PasswordPairState extends ConsumerState<PasswordPair> {
               autofillHints: const [AutofillHints.newPassword],
               decoration: InputDecoration(
                 labelText: l.frPasswordAgain,
-                errorText: _b.text.isNotEmpty && _b.text != text
+                errorText: _b.text.isNotEmpty && nfkc(_b.text) != nfkc(text)
                     ? l.frPasswordsDiffer
                     : null,
               ),

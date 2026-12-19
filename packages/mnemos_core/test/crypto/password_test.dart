@@ -211,4 +211,31 @@ void main() {
       expect(checkPassword('зелёный трамвай поёт басом').ok, isTrue);
     });
   });
+
+  group('CRYPTO-4.1-a passwordFromUtf8 (review of #100: leading BOM)', () {
+    test('keeps every leading U+FEFF, unlike utf8.decode', () {
+      expect(utf8.decode([0xef, 0xbb, 0xbf, 0x41]), 'A');
+      expect(passwordFromUtf8([0xef, 0xbb, 0xbf, 0x41]), '\ufeffA');
+      expect(
+        passwordFromUtf8([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf, 0x41]),
+        '\ufeff\ufeffA',
+      );
+      expect(passwordFromUtf8([0xef, 0xbb, 0xbf]), '\ufeff');
+      expect(passwordFromUtf8(utf8.encode('тихий')), 'тихий');
+    });
+
+    test('strict: malformed bytes throw', () {
+      expect(
+        () => passwordFromUtf8([0xef, 0xbb, 0xbf, 0xff]),
+        throwsFormatException,
+      );
+    });
+
+    test('what checkPassword counts is what goes to Argon2id', () {
+      const typed = '\ufeffabcdefghijk'; // 11 + BOM
+      final check = checkPassword(typed);
+      expect(check.length, 12);
+      expect(passwordFromUtf8(passwordBytes(typed)).runes.length, 12);
+    });
+  });
 }

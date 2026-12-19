@@ -119,6 +119,27 @@ void main() {
     }
   });
 
+  test('CRYPTO-4.1-a keys.bin vectors with a leading U+FEFF: kept, as in '
+      'the web reader; without it the password is wrong', () {
+    for (final name in ['v1_bom', 'v1_bom2']) {
+      final c = load('keys_bin')[name]! as Map<String, Object?>;
+      final file = KeysFile.parse(h(c['keys_bin']));
+      expect(
+        passwordBytes(passwordFromUtf8(h(c['password_utf8']))),
+        h(c['nfkc_utf8']),
+        reason: name,
+      );
+      final ring = fastKeys().openWithPassword(file, h(c['password_utf8']));
+      addTearDown(ring.dispose);
+      expect(hexOf(ring.master(1).extractBytes()), c['mk'], reason: name);
+      expect(
+        () => fastKeys().openWithPassword(file, h(c['without_bom_utf8'])),
+        throwsA(isA<WrongPasswordException>()),
+        reason: name,
+      );
+    }
+  });
+
   test('CRYPTO-4.3-g keys.bin vectors without a password and after it', () {
     final v = load('keys_bin');
     final none = v['v1_no_password']! as Map<String, Object?>;

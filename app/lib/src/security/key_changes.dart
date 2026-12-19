@@ -1,6 +1,5 @@
 // The key changes of a profile behind the security screens (requirements
 // 8.5 «Экраны безопасности профиля»; CRYPTO_SPEC.md 4.4, 4.5).
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -52,14 +51,28 @@ abstract interface class KeyChanges {
   Future<bool> checkRecoveryKey(List<String> words);
 }
 
+/// A new storage password that does not pass [checkPassword], or bytes that
+/// are not UTF-8. An [Exception], so [runKeyChange] reports «failed».
+final class WeakPasswordException implements Exception {
+  const WeakPasswordException();
+
+  @override
+  String toString() => 'WeakPasswordException';
+}
+
 /// A new storage password (change, «Защитить», rotation) is refused before
 /// the core sees it unless it passes the same check as the form
-/// ([PasswordPair]): the core takes any bytes. Throws [ArgumentError].
+/// (`PasswordPair`): the core takes any bytes. The text is read as the core
+/// reads it ([passwordFromUtf8]: strict, leading U+FEFF kept).
 void requireStrongPassword(Uint8List password) {
-  // CRYPTO-4.1-c, CRYPTO-4.1-d: 12 code points after NFKC, zxcvbn score ≥ 3.
-  if (!checkPassword(utf8.decode(password, allowMalformed: true)).ok) {
-    throw ArgumentError('the new storage password is too weak');
+  final String typed;
+  try {
+    typed = passwordFromUtf8(password);
+  } on FormatException {
+    throw const WeakPasswordException();
   }
+  // CRYPTO-4.1-c, CRYPTO-4.1-d: 12 code points after NFKC, zxcvbn score ≥ 3.
+  if (!checkPassword(typed).ok) throw const WeakPasswordException();
 }
 
 /// The real profile.

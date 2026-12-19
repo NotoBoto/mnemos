@@ -17,9 +17,26 @@ const passwordMinLength = 12;
 /// Minimum zxcvbn score (CRYPTO-4.1-d): 3 of 4, ≈ 10^8 guesses.
 const passwordMinScore = 3;
 
-/// Password bytes for Argon2id: NFKC, then UTF-8 (CRYPTO-4.1-a).
-Uint8List passwordBytes(String password) =>
-    Uint8List.fromList(utf8.encode(nfkc(password)));
+/// Password bytes for Argon2id: NFKC, then UTF-8 (CRYPTO-4.1-a). The
+/// password is taken as it is, a leading U+FEFF included.
+Uint8List passwordBytes(String password) => utf8.encode(nfkc(password));
+
+/// The password typed, from its UTF-8 bytes: strict (malformed bytes throw
+/// [FormatException]) and keeping leading U+FEFF (BOM) characters, which
+/// Dart's `utf8.decode` would drop one of (CRYPTO-4.1-a: the bytes that
+/// were checked are the bytes that go to Argon2id; the TypeScript reader
+/// keeps them too).
+String passwordFromUtf8(List<int> bytes) {
+  var start = 0;
+  while (start + 2 < bytes.length &&
+      bytes[start] == 0xef &&
+      bytes[start + 1] == 0xbb &&
+      bytes[start + 2] == 0xbf) {
+    start += 3;
+  }
+  final boms = start ~/ 3;
+  return '\ufeff' * boms + utf8.decode(bytes.sublist(start));
+}
 
 enum PasswordProblem { tooShort, weak }
 

@@ -150,7 +150,9 @@ function finishOpen(k: KeysBin, mk: Uint8Array): KeyRing {
   return ring;
 }
 
-// Fatal and keeping a leading U+FEFF, as Dart's utf8.decode in the core.
+// Fatal and keeping leading U+FEFF (BOM) characters: they are part of the password
+// (CRYPTO-4.1-a). The core keeps them too (passwordFromUtf8; Dart's own utf8.decode
+// would drop one).
 const passwordDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /**
