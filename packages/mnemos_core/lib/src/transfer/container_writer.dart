@@ -48,6 +48,7 @@ extension _ContainerWriter on FileTransfers {
   Future<void> _packSmallFiles() async {
     if (!_packSmall) return;
     final groups = <String, List<(int, Map<String, Object?>, int)>>{};
+    final hiddenOf = <String, bool>{}; // by destination folder or node
     for (final id in pendingUploads()) {
       final item = _item('upload_queue', id);
       if (item == null || !_packable(item)) continue;
@@ -66,7 +67,13 @@ extension _ContainerWriter on FileTransfers {
           continue;
         }
       }
-      final key = '${item['batch']}/${item['prio']}/${_destHidden(item)}';
+      final dest = hexOf(
+        ((item['replace'] == true ? item['node'] : item['parent'])
+                as Uint8List?) ??
+            Uint8List(0),
+      );
+      final hidden = hiddenOf[dest] ??= _destHidden(item);
+      final key = '${item['batch']}/${item['prio']}/$hidden';
       (groups[key] ??= []).add((id, item, size));
     }
     for (final files in groups.values) {
@@ -259,8 +266,11 @@ extension _ContainerWriter on FileTransfers {
     final inflight = item['inflight'] as Uint8List?;
     if (inflight != null && !bytesEqual(inflight, hash)) {
       // SYNC-4.5-e: another plaintext under the same keys must never be
-      // sent (INVARIANTS.md rule 5): new keys for everything.
-      _newContainerKeys(item, keep, datas, cids);
+      // sent (INVARIANTS.md rule 5): new keys for everything, from the
+      // sources read again.
+      item
+        ..remove('files')
+        ..remove('inflight');
       _save('upload_queue', id, item);
       return _uploadContainer(id);
     }
@@ -398,11 +408,13 @@ extension _ContainerWriter on FileTransfers {
           ),
           bytes,
         ));
+        datas[i] = Uint8List(0); // memory: the source is not needed now
       } finally {
         fk.dispose();
       }
     }
     final plain = ContainerPlaintext.assemble(crypto, nested);
+    nested.clear(); // memory: the nested objects are in [plain] now
     final cfk = crypto.secureCopy(
       Uint8List.fromList(item['cfk']! as Uint8List),
     );
