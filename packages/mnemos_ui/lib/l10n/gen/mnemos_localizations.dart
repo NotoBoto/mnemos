@@ -4142,8 +4142,14 @@ abstract class MnemosL10n {
   /// No description provided for @secVerifyFailed.
   ///
   /// In ru, this message translates to:
-  /// **'Новый файл ключей не открылся после загрузки. Старые копии остались, попробуйте ещё раз.'**
+  /// **'Пароль уже действует, но копию файла ключей в канале проверить не удалось. Старые копии пока остались в канале: повторите смену позже.'**
   String get secVerifyFailed;
+
+  /// No description provided for @secVerifyFailedKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Новый ключ уже действует, запишите его. Копию файла ключей в канале проверить не удалось, старые копии пока остались: позже создайте ключ ещё раз.'**
+  String get secVerifyFailedKey;
 
   /// No description provided for @secFailed.
   ///

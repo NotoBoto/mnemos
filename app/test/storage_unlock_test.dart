@@ -144,8 +144,9 @@ void main() {
 
   testWidgets('CRYPTO-4.3-f: keys changed outside the app say so; the '
       'recovery key works too, a numbered paste is cleaned', (tester) async {
-    final fake = _FakeUnlock()
-      ..rightWords = List.generate(24, (i) => 'слово$i');
+    final rk = RecoveryKey.generate(crypto);
+    final fake = _FakeUnlock()..rightWords = rk.toWords();
+    rk.dispose();
     await open(tester, fake, KeysNotice.keysNotAccepted);
     expect(find.textContaining(l.keysBannerHeld), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('keys-notice-enter')));
@@ -157,6 +158,37 @@ void main() {
       for (var i = 0; i < 24; i++) '${i + 1}. ${fake.rightWords[i]}',
     ].join('\n');
     await enter(tester, pasted);
+    expect(fake.words.single, fake.rightWords);
+    expect(find.byKey(const ValueKey('keys-unlock-done')), findsOneWidget);
+  });
+
+  testWidgets('words checked before the try (review of PR 68, 2): 23 words '
+      'or a word not in the list is said and not counted; a Cyrillic twin '
+      'is read as its Latin letter', (tester) async {
+    final rk = RecoveryKey.generate(crypto);
+    final fake = _FakeUnlock()..rightWords = rk.toWords();
+    rk.dispose();
+    await open(tester, fake, KeysNotice.passwordNeeded);
+    container(tester)
+        .read(routerProvider)
+        .go('/more/settings/storage-unlock/${record.id}');
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('keys-unlock-mode')));
+    await settle(tester);
+    final lock = await tester.runAsync(
+      () => container(tester).read(appLockProvider.future),
+    );
+    await enter(tester, fake.rightWords.take(23).join(' '));
+    expect(find.text(l.frWordsCount(23)), findsOneWidget);
+    await enter(tester, ['zzzz', ...fake.rightWords.skip(1)].join(' '));
+    expect(find.text(l.frWordUnknown(1, 'zzzz')), findsOneWidget);
+    expect(fake.words, isEmpty, reason: 'nothing was tried');
+    expect(lock!.failures, 0);
+    // One Latin letter typed on the Russian layout: still the key.
+    final i = fake.rightWords.indexWhere((w) => w.contains('a'));
+    final typed = List.of(fake.rightWords);
+    typed[i] = typed[i].replaceFirst('a', 'а');
+    await enter(tester, typed.join(' '));
     expect(fake.words.single, fake.rightWords);
     expect(find.byKey(const ValueKey('keys-unlock-done')), findsOneWidget);
   });
@@ -208,5 +240,47 @@ void main() {
       () => container(tester).read(appLockProvider.future),
     );
     expect(lock!.failures, 0);
+  });
+
+  testWidgets('ПР-14 (review of PR 68, 7): "Back" during the check of a '
+      'wrong password does not skip the count', (tester) async {
+    final fake = _FakeUnlock()..gate = Completer<void>();
+    await open(tester, fake, KeysNotice.passwordNeeded);
+    container(tester)
+        .read(routerProvider)
+        .go('/more/settings/storage-unlock/${record.id}');
+    await settle(tester);
+    await tester.enterText(
+      find.byKey(const ValueKey('keys-unlock-field')),
+      'not the password',
+    );
+    await tester.tap(find.byKey(const ValueKey('keys-unlock-enter')));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump();
+    container(tester).read(routerProvider).go('/files');
+    await settle(tester);
+    fake.gate!.complete();
+    await settle(tester);
+    expect(tester.takeException(), isNull);
+    final lock = await tester.runAsync(
+      () => container(tester).read(appLockProvider.future),
+    );
+    expect(lock!.failures, 1);
+    expect(container(tester).read(keysNoticesProvider), isNotEmpty);
+  });
+
+  testWidgets('two profiles waiting: a banner each (review of PR 68, 8)', (
+    tester,
+  ) async {
+    await open(tester, _FakeUnlock(), KeysNotice.passwordNeeded);
+    container(tester)
+        .read(keysNoticesProvider.notifier)
+        .set('p-0000000b', KeysNotice.keysNotAccepted);
+    await settle(tester);
+    expect(find.byKey(const ValueKey('keys-notice')), findsNWidgets(2));
+    expect(find.textContaining(l.keysBannerNeed), findsOneWidget);
+    expect(find.textContaining(l.keysBannerHeld), findsOneWidget);
   });
 }

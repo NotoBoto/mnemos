@@ -131,4 +131,52 @@ void main() {
       throwsA(isA<StateError>()),
     );
   });
+
+  test('V13 (review of PR 68, 6): the key ring of another storage is '
+      'released; the secret is wiped by wipe()', () async {
+    final other = ProfileRecord(
+      id: record.id,
+      name: record.name,
+      chatId: record.chatId,
+      storageId: crypto.randomBytes(16),
+      deviceId: record.deviceId,
+      strict: true,
+    );
+    OpenedStorage? seen;
+    final secret = StrictSecret.password(pw(password));
+    await expectLater(
+      openStrict(
+        crypto,
+        channel,
+        other,
+        secret,
+        keysService: fastKeys(),
+        open:
+            ({
+              required crypto,
+              required channel,
+              password,
+              recoveryKey,
+              keysService,
+            }) async => seen = await openStorage(
+              crypto: crypto,
+              channel: channel,
+              password: password,
+              recoveryKey: recoveryKey,
+              keysService: keysService,
+            ),
+      ),
+      throwsA(isA<StateError>()),
+    );
+    expect(
+      () => seen!.keys.master(seen!.keys.currentVersion),
+      throwsA(isA<CryptoUsageError>()),
+      reason: 'released',
+    );
+    secret.wipe();
+    expect(secret.password, everyElement(0));
+    final words = StrictSecret.words(['abandon', 'ability']);
+    words.wipe();
+    expect(words.words, everyElement(''));
+  });
 }

@@ -61,9 +61,24 @@ final class ProfileKeysUnlock implements KeysUnlock {
   @override
   Future<void> withPassword(Uint8List password) async {
     try {
-      await profile.unlock(password: password);
+      await _unlock(() => profile.unlock(password: password));
     } finally {
       password.fillRange(0, password.length, 0);
+    }
+  }
+
+  /// [Profile.unlock] syncs after the keys are accepted: a failure of that
+  /// sync is not a failed try (review of PR 68, 5). The secret was right
+  /// once the profile no longer waits for it.
+  Future<void> _unlock(Future<void> Function() unlock) async {
+    try {
+      await unlock();
+    } on WrongPasswordException {
+      rethrow;
+    } on WrongRecoveryKeyException {
+      rethrow;
+    } on Object {
+      if (profile.needsPassword || profile.keysHeld) rethrow;
     }
   }
 
@@ -78,7 +93,7 @@ final class ProfileKeysUnlock implements KeysUnlock {
       words.fillRange(0, words.length, '');
     }
     try {
-      await profile.unlock(recoveryKey: rk);
+      await _unlock(() => profile.unlock(recoveryKey: rk));
     } finally {
       rk.dispose();
     }
@@ -167,12 +182,38 @@ class _StorageUnlockScreenState extends ConsumerState<StorageUnlockScreen> {
     // the words split as the recovery key is entered elsewhere.
     final text = _field.text;
     if (text.trim().isEmpty || _busy) return;
+    final usesKey = _usesKey;
+    // The words are checked before the try (as everywhere a key is typed):
+    // a typo, a word missing or a Cyrillic twin is not a wrong try and
+    // never leads to the wipe (stage 3 review of PR 68, 2). The field is
+    // kept so the word can be fixed.
+    List<String>? words;
+    if (usesKey) {
+      final crypto = await ref.read(cryptoProvider.future);
+      if (!mounted) return;
+      final w = normalizeRecoveryWords(text);
+      final problem = checkRecoveryWords(crypto, w);
+      if (problem != null) {
+        w.fillRange(0, w.length, '');
+        setState(
+          () => _error = switch (problem) {
+            RecoveryWordCount(:final count) => l.frWordsCount(count),
+            RecoveryUnknownWord(:final number, :final word) => l.frWordUnknown(
+              number,
+              word,
+            ),
+            RecoveryChecksum() => l.frWordsChecksum,
+          },
+        );
+        return;
+      }
+      words = w;
+    }
     _field.clear();
     setState(() {
       _busy = true;
       _error = null;
     });
-    final usesKey = _usesKey;
     String? error;
     var done = false;
     try {
@@ -181,8 +222,8 @@ class _StorageUnlockScreenState extends ConsumerState<StorageUnlockScreen> {
       // open app (requirements 8.5): no free guessing.
       final r = await lock.checkStorageSecret(() async {
         try {
-          if (usesKey) {
-            await keys.withWords(_words(text));
+          if (words != null) {
+            await keys.withWords(words);
           } else {
             await keys.withPassword(Uint8List.fromList(utf8.encode(text)));
           }
@@ -216,13 +257,6 @@ class _StorageUnlockScreenState extends ConsumerState<StorageUnlockScreen> {
       _error = error;
     });
   }
-
-  /// The 24 words as typed or pasted: numbers and dots of a numbered list
-  /// dropped.
-  static List<String> _words(String text) => [
-    for (final w in text.toLowerCase().split(RegExp(r'[\s.,;:]+')))
-      if (w.isNotEmpty && !RegExp(r'^[0-9]+$').hasMatch(w)) w,
-  ];
 
   @override
   Widget build(BuildContext context) {

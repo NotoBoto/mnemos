@@ -844,8 +844,9 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('«Защитить» on a PC: no photo question; a refused change '
-        'leaves the password unset and says why', (tester) async {
+    testWidgets('«Защитить» on a PC: no photo question; a copy that did not '
+        'verify says the password is in force (CRYPTO-4.4-a, stage 3 review '
+        'V12), the form is emptied', (tester) async {
       final keys = FakeKeys()
         ..passwordUnset = true
         ..result = KeysUpdateResult.verifyFailed;
@@ -859,9 +860,10 @@ void main() {
       await password(tester, 'a brand new long password');
       await tap(tester, 'protect-go');
       expect(find.byKey(const ValueKey('sec-verify-failed')), findsOneWidget);
-      expect(find.byKey(const ValueKey('protect-done')), findsNothing);
-      expect(keys.passwordUnset, isTrue);
+      expect(find.text(l.secVerifyFailed), findsOneWidget);
+      expect(find.text('a brand new long password'), findsNothing);
       keys.result = KeysUpdateResult.done;
+      await password(tester, 'a brand new long password');
       await tap(tester, 'protect-go');
       expect(find.byKey(const ValueKey('protect-done')), findsOneWidget);
       expect(find.text(l.photosQuestionTitle), findsNothing);
@@ -1103,6 +1105,10 @@ void main() {
       await tap(tester, 'sec-change');
       expect(find.byKey(ValueKey(key)), findsOneWidget, reason: '$r');
     }
+    // CRYPTO-4.4-a (V12): the password of a copy that did not verify is in
+    // force: said so, and the form is emptied like after a change.
+    expect(find.text(l.secVerifyFailed), findsOneWidget);
+    expect(find.text('a brand new long password'), findsNothing);
     // Restricted during the change: «ожидание», nothing changed.
     keys.throwing = const AccountRestricted(RestrictionKind.spam);
     await password(tester, 'a brand new long password');
@@ -1168,10 +1174,9 @@ void main() {
     expect(clip.secret, isEmpty);
   });
 
-  testWidgets('a new key that did not go out is not shown; the old key '
-      'stands, so no «not confirmed» mark is left (finding В4)', (
-    tester,
-  ) async {
+  testWidgets('CRYPTO-4.4-a (stage 3 review, V12): a new key whose copy '
+      'did not verify is in force: shown, and «not confirmed» stays until '
+      '«Записал»', (tester) async {
     final keys = FakeKeys()..result = KeysUpdateResult.verifyFailed;
     final file = MemoryProfilesFile(
       ProfileList([record], defaultId: record.id),
@@ -1179,8 +1184,11 @@ void main() {
     await open(tester, keys, '/more/settings/new-recovery-key', profiles: file);
     await tap(tester, 'sec-new-key');
     await tap(tester, 'sec-new-key-confirm');
-    expect(find.byType(RecoveryWordsGrid), findsNothing);
+    expect(find.byType(RecoveryWordsGrid), findsOneWidget);
     expect(find.byKey(const ValueKey('sec-verify-failed')), findsOneWidget);
+    expect(find.text(l.secVerifyFailedKey), findsOneWidget);
+    expect(file.list.byId(record.id)!.recoveryKeyPending, isTrue);
+    await tap(tester, 'sec-key-done');
     expect(file.list.byId(record.id)!.recoveryKeyPending, isFalse);
   });
 

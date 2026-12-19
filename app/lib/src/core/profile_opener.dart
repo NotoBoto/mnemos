@@ -58,15 +58,27 @@ final class StrictSecret {
   }
 }
 
+/// [openStorage]'s shape: [openStrict] takes another in tests, to see the
+/// key ring it refuses released.
+typedef StorageOpening = Future<OpenedStorage> Function({
+  required CryptoPrimitives crypto,
+  required ChannelBackend channel,
+  Uint8List? password,
+  RecoveryKey? recoveryKey,
+  KeysService? keysService,
+});
+
 /// Opens the channel's `keys.bin` with [secret]; throws
 /// `WrongPasswordException` / `WrongRecoveryKeyException`, or StateError
-/// for another storage in the channel. The caller owns the result.
+/// for another storage in the channel (its key ring released). The caller
+/// owns the result.
 Future<OpenedStorage> openStrict(
   CryptoPrimitives crypto,
   ChannelBackend channel,
   ProfileRecord r,
   StrictSecret secret, {
   KeysService? keysService,
+  StorageOpening open = openStorage,
 }) async {
   RecoveryKey? rk;
   try {
@@ -78,7 +90,7 @@ Future<OpenedStorage> openStrict(
         throw const WrongRecoveryKeyException();
       }
     }
-    final opened = await openStorage(
+    final opened = await open(
       crypto: crypto,
       channel: channel,
       password: secret.password,

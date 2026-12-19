@@ -635,7 +635,7 @@ void main() {
     test('another device won the rotation: stored after its password; a '
         'restart opens without it', () async {
       final (r, c) = await start();
-      final p = await sessions.openProfile(r, c, isDefault: true);
+      var p = await sessions.openProfile(r, c, isDefault: true);
       await p.flush();
       // Device B of the same storage, outside the app's sessions.
       final opened = await openStorage(
@@ -680,15 +680,38 @@ void main() {
       var saved = (await keys.loadMasters(r.id))!;
       expect(saved.hasVersion(2), isFalse, reason: 'not before the password');
       saved.dispose();
+      // Review of PR 68, 3b: the core says it once per run; a profile that
+      // opens already waiting is reported again, straight after the open.
+      await sessions.closeProfile(r.id);
+      keysNotices.clear();
+      final again = channel.reopen();
+      p = await sessions.openProfile(
+        r,
+        c.copyWith(
+          backend: again,
+          keys: (await keys.loadMasters(r.id))!,
+          loginKeys: null,
+        ),
+        isDefault: true,
+      );
+      expect(p.needsPassword, isTrue);
+      expect(keysNotices, [(r.id, KeysNotice.passwordNeeded)]);
       // Through the screen's own path (ProfileKeysUnlock → Profile.unlock).
       await expectLater(
         ProfileKeysUnlock(p, crypto).withPassword(pw('the old password')),
         throwsA(isA<WrongPasswordException>()),
       );
+      // Review of PR 68, 5: the password accepted, the sync after it fails
+      // (the network gone): a success all the same, not «no network».
+      final offline = host.events.listen((e) {
+        if (e is KeysChanged) again.online = false;
+      });
       await ProfileKeysUnlock(
         p,
         crypto,
       ).withPassword(pw('the password of device B'));
+      await offline.cancel();
+      again.online = true;
       await settle();
       expect(keysNotices.last, (r.id, null), reason: 'the banner goes');
       expect(p.needsPassword, isFalse);
@@ -699,6 +722,80 @@ void main() {
       final p2 = await restart(r, c);
       expect(p2.needsPassword, isFalse);
       expect(p2.engine.keyVersion, 2);
+    });
+
+    test('CRYPTO-4.3-f, B4 (review of PR 68, 3a): a login with an old copy '
+        'put back is held; the app is told keysNotAccepted, and the current '
+        'password through the screen path clears it', () async {
+      final (r, c) = await start();
+      var p = await sessions.openProfile(r, c, isDefault: true);
+      await p.flush();
+      final oldMsg = channel.messages.lastWhere(
+        (m) => m.fileName == keysFileName,
+      );
+      final oldBytes = await channel.downloadDocument(oldMsg.id);
+      expect(
+        await p.changePassword(
+          pw('the current password'),
+          keysService: fastKeys(),
+        ),
+        KeysUpdateResult.done,
+      );
+      await p.flush();
+      await sessions.closeProfile(r.id);
+      final ch = channel.reopen();
+      // The attacker puts the old file back (pinned: tried first).
+      final back = ch.post(null, fileName: keysFileName, bytes: oldBytes);
+      await ch.setPinned(back, pinned: true);
+      // This device's data is gone: a new login with the old password.
+      final login = await openStorage(
+        crypto: crypto,
+        channel: ch,
+        password: pw('correct horse battery staple'),
+        keysService: fastKeys(),
+      );
+      final db = sqlite3.openInMemory();
+      dbs.add(db);
+      keysNotices.clear();
+      p = await sessions.openProfile(
+        r,
+        ProfileConfig(
+          id: r.id,
+          db: db,
+          sqlite: sqlite3,
+          backend: ch,
+          keys: login.keys,
+          storageId: c.storageId,
+          deviceId: crypto.randomBytes(16),
+          deviceName: 'test',
+          sources: (_) => null,
+          sinks: (k, {required resumeAt}) async => MemorySink(),
+          batchDelay: Duration.zero,
+          loginKeys: AcceptedKeys(
+            hash: login.keysHash,
+            keyVersion: login.keys.currentVersion,
+          ),
+        ),
+        isDefault: true,
+      );
+      await p.flush();
+      await settle();
+      expect(p.keysHeld, isTrue);
+      expect(keysNotices.last, (r.id, KeysNotice.keysNotAccepted));
+      await expectLater(
+        ProfileKeysUnlock(
+          p,
+          crypto,
+        ).withPassword(pw('correct horse battery staple')),
+        throwsA(isA<WrongPasswordException>()),
+      );
+      await ProfileKeysUnlock(
+        p,
+        crypto,
+      ).withPassword(pw('the current password'));
+      await settle();
+      expect(p.keysHeld, isFalse);
+      expect(keysNotices.last, (r.id, null), reason: 'the banner goes');
     });
 
     test('turned strict while written: the key goes again; a profile '

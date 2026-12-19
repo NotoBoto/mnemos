@@ -183,20 +183,22 @@ class AccountBannerArea extends ConsumerWidget {
         profiles != null && profiles.profiles.length > 1
         ? profiles.byId(id)?.name
         : null;
-    // A profile that waits for its storage password (B4): said first, sync
-    // stands still until then.
-    final keysBanner = keysNotices.isEmpty
-        ? null
-        : KeysNoticeBanner(
-            notice: keysNotices.values.first,
-            profileName: nameOf(keysNotices.keys.first),
-            onEnter: () => openStorageUnlock(context, keysNotices.keys.first),
-          );
+    // Each profile that waits for its storage password (B4; review of PR
+    // 68, 8): said first, its sync stands still until then.
+    final keysBanners = [
+      for (final MapEntry(key: id, value: notice) in keysNotices.entries)
+        KeysNoticeBanner(
+          key: ValueKey('keys-notice-$id'),
+          notice: notice,
+          profileName: nameOf(id),
+          onEnter: () => openStorageUnlock(context, id),
+        ),
+    ];
     if (notices.isEmpty) {
-      if (keysBanner == null && rkArea == null) return child;
+      if (keysBanners.isEmpty && rkArea == null) return child;
       return Column(
         children: [
-          ?keysBanner,
+          ...keysBanners,
           ?rkArea,
           Expanded(child: child),
         ],
@@ -208,7 +210,7 @@ class AccountBannerArea extends ConsumerWidget {
         .inHours;
     return Column(
       children: [
-        ?keysBanner,
+        ...keysBanners,
         AccountBanner(
           kind: n.kind,
           profileName: name,

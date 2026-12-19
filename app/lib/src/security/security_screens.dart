@@ -51,10 +51,12 @@ Widget? outcomeBanner(
     severity: Severity.info,
     text: ofKeys ? l.secSupersededKeys : l.secSuperseded,
   ),
+  // CRYPTO-4.4-a (stage 3 review, V12): the new secret is in force; only
+  // the copy in the channel is unconfirmed and the old copies stay.
   KeyChangeOutcome.verifyFailed => SeverityBanner(
     key: const ValueKey('sec-verify-failed'),
-    severity: Severity.error,
-    text: l.secVerifyFailed,
+    severity: Severity.risk,
+    text: ofKeys ? l.secVerifyFailedKey : l.secVerifyFailed,
   ),
   KeyChangeOutcome.failed => SeverityBanner(
     key: const ValueKey('sec-failed'),
@@ -402,8 +404,10 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
     setState(() {
       _busy = false;
       _outcome = r == null ? o : outcomeOf(r);
+      // verifyFailed: the password is in force all the same (CRYPTO-4.4-a).
       if (_outcome == KeyChangeOutcome.done ||
-          _outcome == KeyChangeOutcome.offline) {
+          _outcome == KeyChangeOutcome.offline ||
+          _outcome == KeyChangeOutcome.verifyFailed) {
         // The fields are emptied: the password is not kept on screen.
         _password = null;
         _form++;
@@ -655,28 +659,30 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
       return;
     }
     // The mark stays until «Записал»: a failure may come after the file
-    // went out, and a file superseded by another device may still carry
-    // this key (a password changed there keeps wrap_rk). Only a file that
-    // did not verify left the old one in force; so did a failure before
-    // the file was sent (the verifier of PR 64: a network error in the
-    // sync before it): the record is as it was.
+    // went out, a file superseded by another device may still carry this
+    // key (a password changed there keeps wrap_rk), and a file that did not
+    // verify is in force all the same (CRYPTO-4.4-a, stage 3 review V12).
+    // Only a failure before the file was sent (the verifier of PR 64: a
+    // network error in the sync before it) left the old key: the record is
+    // as it was.
     var sending = false;
     final (o, r) = await runKeyChange(
       keys,
       () => keys.newRecoveryKey(beforeSend: () => sending = true),
     );
-    if (r != null && r.$1 == KeysUpdateResult.verifyFailed) {
-      await _pending(false);
-    } else if (r == null && !sending && before != null) {
+    if (r == null && !sending && before != null) {
       await _restore(before);
     }
     if (r != null) {
       final (result, key) = r;
       final outcome = outcomeOf(result);
-      // A key that did not go out is not shown: it would not open.
+      // Shown whenever its keys.update went out: also when the copy did not
+      // verify, the new key is the one in force (CRYPTO-4.4-a). A key
+      // superseded by another device's change is not shown.
       final words =
           outcome == KeyChangeOutcome.done ||
-              outcome == KeyChangeOutcome.offline
+              outcome == KeyChangeOutcome.offline ||
+              outcome == KeyChangeOutcome.verifyFailed
           ? key.toWords()
           : null;
       key.dispose();
@@ -1308,8 +1314,11 @@ class _ProtectScreenState extends ConsumerState<ProtectScreen> {
     setState(() {
       _busy = false;
       _outcome = outcome;
+      // verifyFailed: the password is in force all the same (CRYPTO-4.4-a);
+      // the form is emptied and the banner says so.
       if (outcome == KeyChangeOutcome.done ||
-          outcome == KeyChangeOutcome.offline) {
+          outcome == KeyChangeOutcome.offline ||
+          outcome == KeyChangeOutcome.verifyFailed) {
         _password = null;
         _form++;
         _done = outcome == KeyChangeOutcome.done;
