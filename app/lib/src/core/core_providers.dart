@@ -2,6 +2,8 @@
 // one CoreHost per process, the profiles of this device, the open
 // sessions. Overridden in tests with memory files and an in-memory vault.
 
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:sodium/sodium_sumo.dart';
@@ -123,8 +125,20 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
       copyStuck.set(id, null);
       channelNotices.clear(id);
     },
-    // SYNC-13-b, SYNC-13-d: the channel banner.
-    onChannelCheck: channelNotices.onCheck,
+    // SYNC-13-b, SYNC-13-d: the channel banner; SYNC-13-e: a public
+    // channel seen here is remembered for the advice after it.
+    onChannelCheck: (id, problems, keyVersion) {
+      channelNotices.onCheck(id, problems);
+      if (problems.contains(ChannelProblem.public) && keyVersion != null) {
+        unawaited(
+          rememberPublicSeen(
+            ref.read(profilesProvider.notifier),
+            id,
+            keyVersion,
+          ),
+        );
+      }
+    },
     // CRYPTO-4.5-b, CRYPTO-4.3-f: the banner and the password screen.
     onKeysNotice: keysNotices.set,
     // CRYPTO-4.4-a (М2): the copy that cannot be confirmed, in the banner.
@@ -132,12 +146,21 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
     // CRYPTO-10-a: a decided rotation or a newer password: the ring goes
     // to the vault, so a restart opens without the password. Never for a
     // strict profile (INVARIANTS.md #7).
-    onKeysChanged: (o, ring) async => storeChangedKeys(
-      await ref.read(profileKeysProvider.future),
-      ref.read(profilesFileProvider),
-      o,
-      ring: ring,
-    ),
+    onKeysChanged: (o, ring) async {
+      // SYNC-13-e: a newer main key ends the advice after a public channel.
+      final version = ring.currentVersion;
+      await storeChangedKeys(
+        await ref.read(profileKeysProvider.future),
+        ref.read(profilesFileProvider),
+        o,
+        ring: ring,
+      );
+      await forgetPublicSeen(
+        ref.read(profilesProvider.notifier),
+        o.record.id,
+        keyVersion: version,
+      );
+    },
     // CRYPTO-4.3-g: a password set (here or on another device) is kept in
     // the record, so the wipe and the banners know it while the profile
     // is closed (requirements 8.5, 4.1).

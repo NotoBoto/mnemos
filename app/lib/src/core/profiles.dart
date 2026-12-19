@@ -31,7 +31,19 @@ final class ProfileRecord {
     this.recoveryLaterAt,
     this.recoveryKeyPending = false,
     this.recoveryKeyRotation,
+    this.publicSeenKeyVersion,
+    this.publicNoticeClosed = false,
   });
+
+  /// SYNC-13-e: this device saw the storage channel public while the
+  /// storage's main key had this version. Null: never seen, or the main
+  /// key was changed since (a newer version), so there is nothing to
+  /// advise.
+  final int? publicSeenKeyVersion;
+
+  /// SYNC-13-e: «Закрыть» was pressed on the advice after the channel was
+  /// public; a new time public shows it again.
+  final bool publicNoticeClosed;
 
   /// The storage has no password (CRYPTO-4.1-f), as last known on this
   /// device: written when the profile is made, opened, and when the flags
@@ -119,6 +131,9 @@ final class ProfileRecord {
     bool clearRecoveryLater = false,
     bool? recoveryKeyPending,
     int? recoveryKeyRotation,
+    int? publicSeenKeyVersion,
+    bool clearPublicSeen = false,
+    bool? publicNoticeClosed,
   }) => ProfileRecord(
     id: id,
     name: name ?? this.name,
@@ -138,6 +153,10 @@ final class ProfileRecord {
     recoveryKeyRotation:
         recoveryKeyRotation ??
         (recoveryKeyPending != null ? null : this.recoveryKeyRotation),
+    publicSeenKeyVersion: clearPublicSeen
+        ? null
+        : (publicSeenKeyVersion ?? this.publicSeenKeyVersion),
+    publicNoticeClosed: publicNoticeClosed ?? this.publicNoticeClosed,
   );
 
   Map<String, Object?> toJson() => {
@@ -159,6 +178,8 @@ final class ProfileRecord {
     'recovery_later_at': ?recoveryLaterAt,
     if (recoveryKeyPending) 'recovery_key_pending': true,
     'recovery_key_rotation': ?recoveryKeyRotation,
+    'public_seen_key_version': ?publicSeenKeyVersion,
+    if (publicNoticeClosed) 'public_notice_closed': true,
   };
 
   static ProfileRecord? fromJson(Object? j) {
@@ -198,6 +219,11 @@ final class ProfileRecord {
           final int v => v,
           _ => null,
         },
+        publicSeenKeyVersion: switch (j['public_seen_key_version']) {
+          final int v => v,
+          _ => null,
+        },
+        publicNoticeClosed: j['public_notice_closed'] == true,
       );
     } on Object {
       return null;

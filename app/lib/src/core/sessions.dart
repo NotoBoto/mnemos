@@ -102,8 +102,14 @@ final class ProfileSessions extends ChangeNotifier {
   final Future<void> Function(OpenProfile o)? onFlagsChanged;
 
   /// SYNC-13-b: the newest problems of the profile's storage channel
-  /// (empty: fit again).
-  final void Function(String id, List<ChannelProblem> problems)? onChannelCheck;
+  /// (empty: fit again), with the version of its main key now (SYNC-13-e;
+  /// null: not known).
+  final void Function(
+    String id,
+    List<ChannelProblem> problems,
+    int? keyVersion,
+  )?
+  onChannelCheck;
 
   /// Changed while being opened: stored once it is open.
   final Set<String> _keysChanged = {};
@@ -299,7 +305,11 @@ final class ProfileSessions extends ChangeNotifier {
       // SYNC-13-b, SYNC-13-d: the channel became unfit (or fit again).
       case ChannelCheckChanged(:final profile, :final problems)
           when _open.containsKey(profile) || _opening.contains(profile):
-        onChannelCheck?.call(profile, problems);
+        onChannelCheck?.call(
+          profile,
+          problems,
+          host.profile(profile)?.engine.keyVersion,
+        );
       case SyncProgress(:final profile):
         final p = _open[profile]?.profile;
         if (p == null) return;

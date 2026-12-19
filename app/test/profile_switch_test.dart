@@ -228,7 +228,7 @@ void main() {
     expect(sessions.open.map((o) => o.record.id), [a.id]);
   });
 
-  test('SYNC-13-b, SYNC-13-d (review A of PR 106, 4 and 5): the channel '
+  test('SYNC-13-b, SYNC-13-d, SYNC-13-e (review A of PR 106, 1, 4 and 5): the channel '
       'check of an open profile reaches the banner through the app\'s own '
       'wiring; public lifted, the next problem by priority is shown; the '
       'profile closed, its banner goes', () async {
@@ -275,6 +275,16 @@ void main() {
     }
 
     expect(await notices((n) => n.isNotEmpty), {a.id: ChannelNotice.public});
+    // SYNC-13-e: remembered for the profile, with its main key's version.
+    ProfileRecord? rec;
+    for (var i = 0; i < 100; i++) {
+      rec = (await file.read()).byId(a.id);
+      if (rec?.publicSeenKeyVersion != null) break;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(rec!.publicSeenKeyVersion, 1);
+    expect(rec.publicNoticeClosed, isFalse);
+    expect((await file.read()).byId(b.id)!.publicSeenKeyVersion, isNull);
     // Private again, auto-delete still on: the banner of auto-delete, so
     // «запись продолжится сама» is not left standing.
     opener.channels[-11]!.setCheck(const ChannelCheck(autoDeleteSeconds: 3600));

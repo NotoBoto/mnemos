@@ -2439,6 +2439,10 @@ class MnemosL10nEn extends MnemosL10n {
       'Not enough rights in the channel: posting, editing and deleting messages are needed. Writing is stopped. Grant these rights in the channel settings in Telegram — writing will resume by itself.';
 
   @override
+  String get channelWasPublicBanner =>
+      'The channel was public: anyone could have copied the key file. If the storage password could have been guessed, change the main key: Security → “Change the main key”.';
+
+  @override
   String get keysBannerCopyStuck =>
       'The copy of the key file in the channel cannot be checked: the downloaded file differs from the one sent. The new password is in force, but the old copies are not deleted, and the old password also opens the storage. Check the connection; if that does not help, report the error.';
 

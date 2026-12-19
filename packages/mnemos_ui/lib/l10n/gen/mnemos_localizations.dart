@@ -4421,6 +4421,12 @@ abstract class MnemosL10n {
   /// **'Не хватает прав в канале: нужно публиковать, редактировать и удалять сообщения. Запись остановлена. Выдайте эти права в настройках канала в Telegram — запись продолжится сама.'**
   String get channelRightsBanner;
 
+  /// No description provided for @channelWasPublicBanner.
+  ///
+  /// In ru, this message translates to:
+  /// **'Канал был публичным: файл ключей мог скопировать кто угодно. Если пароль хранилища мог быть угадан, смените главный ключ: Безопасность → «Сменить главный ключ».'**
+  String get channelWasPublicBanner;
+
   /// No description provided for @keysBannerCopyStuck.
   ///
   /// In ru, this message translates to:

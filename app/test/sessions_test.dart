@@ -66,7 +66,7 @@ void main() {
       onKeysChanged: (o, ring) async => keysHook?.call(o, ring),
       onKeysNotice: (id, n) => keysNotices.add((id, n)),
       onCopyStuck: (id, k) => copyStuck.add((id, k)),
-      onChannelCheck: (id, p) => channelChecks.add((id, p)),
+      onChannelCheck: (id, p, _) => channelChecks.add((id, p)),
     );
     channelChecks = [];
     keysNotices = [];

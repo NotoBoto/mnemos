@@ -375,7 +375,8 @@ void main() {
       final banner = tester.widget<SeverityBanner>(
         find.byKey(const ValueKey('channel-notice')),
       );
-      expect(banner.severity, Severity.risk);
+      // Red: «ошибка» (requirements 8.1), as agreed.
+      expect(banner.severity, Severity.error);
       expect(banner.actions, isEmpty);
       // The words as agreed; no-break spaces only where the typography
       // rules put them.
@@ -399,6 +400,96 @@ void main() {
       await settle(tester);
       expect(find.byKey(const ValueKey('channel-notice')), findsNothing);
     }
+  });
+
+  testWidgets('SYNC-13-e (review A of PR 106, 1): after the channel was seen '
+      'public, a yellow advice to change the main key, closed with '
+      '«Закрыть»; not while it is public; again after a new public; gone '
+      'once the main key changed', (tester) async {
+    await open(tester, _FakeUnlock(), KeysNotice.passwordNeeded);
+    final c = container(tester);
+    c.read(keysNoticesProvider.notifier).clear(record.id);
+    final profiles = c.read(profilesProvider.notifier);
+    Finder advice() => find.byKey(const ValueKey('channel-was-public'));
+    Future<ProfileRecord> rec() async =>
+        (await tester.runAsync(profiles.latest))!.byId(record.id)!;
+
+    expect(advice(), findsNothing);
+    // Seen public with main key 1: while public, only the red banner.
+    c.read(channelNoticesProvider.notifier).onCheck(record.id, [
+      ChannelProblem.public,
+    ]);
+    await tester.runAsync(() => rememberPublicSeen(profiles, record.id, 1));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('channel-notice')), findsOneWidget);
+    expect(advice(), findsNothing);
+    // Private again: the advice, yellow, the agreed words, «Закрыть» only.
+    c.read(channelNoticesProvider.notifier).onCheck(record.id, const []);
+    await settle(tester);
+    final banner = tester.widget<SeverityBanner>(advice());
+    expect(banner.severity, Severity.risk);
+    expect(
+      banner.text,
+      'Канал был публичным: файл ключей мог скопировать кто угодно. Если '
+      'пароль хранилища мог быть угадан, смените главный ключ: '
+      'Безопасность → «Сменить главный ключ».',
+    );
+    expect(banner.actions, hasLength(1));
+    expect(find.text(l.close), findsOneWidget);
+    // Shown with another channel problem too: it is about the past.
+    c.read(channelNoticesProvider.notifier).onCheck(record.id, [
+      ChannelProblem.autoDelete,
+    ]);
+    await settle(tester);
+    expect(advice(), findsOneWidget);
+    c.read(channelNoticesProvider.notifier).onCheck(record.id, const []);
+    // Closed: remembered for the profile.
+    await tester.tap(find.byKey(const ValueKey('channel-was-public-close')));
+    await settle(tester);
+    expect(advice(), findsNothing);
+    expect((await rec()).publicNoticeClosed, isTrue);
+    // Public again (seen here): shown again once private.
+    await tester.runAsync(() => rememberPublicSeen(profiles, record.id, 1));
+    await settle(tester);
+    expect(advice(), findsOneWidget);
+    expect((await rec()).publicNoticeClosed, isFalse);
+    // The main key changed since (version 2): done with.
+    await tester.runAsync(
+      () => forgetPublicSeen(profiles, record.id, keyVersion: 1),
+    );
+    await settle(tester);
+    expect(advice(), findsOneWidget, reason: 'the same version: kept');
+    await tester.runAsync(
+      () => forgetPublicSeen(profiles, record.id, keyVersion: 2),
+    );
+    await settle(tester);
+    expect(advice(), findsNothing);
+    expect((await rec()).publicSeenKeyVersion, isNull);
+  });
+
+  test('SYNC-13-e: the advice is kept in profiles.json; shown only when '
+      'seen, not closed, not public now and the key not newer', () {
+    final seen = record.copyWith(publicSeenKeyVersion: 3);
+    final back = ProfileRecord.fromJson(
+      jsonDecode(jsonEncode(seen.copyWith(publicNoticeClosed: true).toJson())),
+    )!;
+    expect(back.publicSeenKeyVersion, 3);
+    expect(back.publicNoticeClosed, isTrue);
+    expect(
+      ProfileRecord.fromJson(record.toJson())!.publicSeenKeyVersion,
+      isNull,
+    );
+    expect(record.toJson().containsKey('public_notice_closed'), isFalse);
+    expect(publicAdviceShown(record, now: null), isFalse);
+    expect(publicAdviceShown(seen, now: null), isTrue);
+    expect(publicAdviceShown(seen, now: ChannelNotice.rights), isTrue);
+    expect(publicAdviceShown(seen, now: ChannelNotice.public), isFalse);
+    expect(publicAdviceShown(seen, now: null, keyVersion: 3), isTrue);
+    expect(publicAdviceShown(seen, now: null, keyVersion: 4), isFalse);
+    expect(
+      publicAdviceShown(seen.copyWith(publicNoticeClosed: true), now: null),
+      isFalse,
+    );
   });
 
   test('SYNC-13-b: channelNoticeOf by priority', () {
