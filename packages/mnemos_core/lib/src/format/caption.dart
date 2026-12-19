@@ -62,9 +62,6 @@ final class Caption {
     if (objectId.length != ObjectFormat.objectIdSize) {
       throw const MalformedDataException('caption: bad object_id');
     }
-    if (type == ObjectType.container) {
-      throw const NeedsNewerVersionException('caption of a type 7 object');
-    }
     if (type.hasWrappedKey) {
       if (fk != null ||
           fkWrapped == null ||
@@ -100,6 +97,12 @@ final class Caption {
     }
     if (pathTruncated && path == null) {
       throw const MalformedDataException('caption: truncated without path');
+    }
+    // CRYPTO-7-f: a container (type 7) has one part and no path; the paths
+    // of its files live in its directory (CRYPTO-5.7-b, CRYPTO-5.7-c).
+    if (type == ObjectType.container &&
+        (path != null || pathTruncated || partCount != 1)) {
+      throw const MalformedDataException('caption: bad container caption');
     }
   }
 
@@ -185,10 +188,6 @@ final class Caption {
         throw const MalformedDataException('caption: unknown key');
       }
     }
-    // CRYPTO-7-f: the type right after the key set, so a type-7 caption is
-    // "needs a newer version" whatever else it holds.
-    final t = v['t'];
-    if (t is int) ObjectType.fromCode(t);
     T req<T>(String k) {
       final x = v[k];
       if (x is! T) throw MalformedDataException('caption: bad field $k');

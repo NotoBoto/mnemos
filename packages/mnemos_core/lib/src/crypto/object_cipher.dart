@@ -182,10 +182,6 @@ final class ObjectEncryptor {
     required ObjectType type,
     required bool padded,
   }) {
-    if (type == ObjectType.container) {
-      // CRYPTO-5.7-a: no container objects until the format decision.
-      throw const CryptoUsageError('object type 7 must not be written');
-    }
     // CRYPTO-5.6-e: everything except user files is always padded.
     final pad = type.alwaysPadded || padded;
     final objectId = crypto.randomBytes(ObjectFormat.objectIdSize);
@@ -235,6 +231,11 @@ final class ObjectEncryptor {
     if (header.type.alwaysPadded && !header.padded) {
       // CRYPTO-5.6-e: non-file types are always padded.
       throw const CryptoUsageError('this object type must be padded');
+    }
+    // CRYPTO-5.7-b: a container holds at most 128 MiB of data, one part.
+    if (header.type == ObjectType.container &&
+        dataLength > ObjectFormat.maxContainerSize) {
+      throw const CryptoUsageError('container over 128 MiB');
     }
     var total = totalLengthFor(dataLength, padded: header.padded);
     if (totalLengthOverride != null) {

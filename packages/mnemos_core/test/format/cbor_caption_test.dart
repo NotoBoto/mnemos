@@ -224,10 +224,38 @@ void main() {
         () => Caption.decode(cborEncode({...m, 't': 2})),
         throwsA(isA<MalformedDataException>()),
       );
-      expect(
-        () => Caption.decode(cborEncode({...m, 't': 7})),
-        throwsA(isA<NeedsNewerVersionException>()),
-      );
+    });
+
+    test('CRYPTO-7-f container caption: k, one part, no p, pt or c', () {
+      final container = <Object, Object?>{
+        'o': Uint8List(16),
+        'k': Uint8List(32),
+        't': 7,
+        'pi': 0,
+        'pc': 1,
+        's': 5000,
+        'm': 1,
+        'mi': 'application/octet-stream',
+        'h': Uint8List(32),
+      };
+      final c = Caption.decode(cborEncode(container));
+      expect(c.type, ObjectType.container);
+      expect(c.fk, isNotNull);
+      for (final bad in <Map<Object, Object?>>[
+        {...container, 'p': 'a/b.txt'},
+        {...container, 'p': 'b.txt', 'pt': true},
+        {...container, 'c': Uint8List(32)},
+        {...container, 'pc': 2},
+        {...container, 'pc': 2, 'pi': 1},
+        {...container}..remove('k'),
+        {...container, 'kw': Uint8List(76)}..remove('k'),
+      ]) {
+        expect(
+          () => Caption.decode(cborEncode(bad)),
+          throwsA(isA<MalformedDataException>()),
+          reason: '$bad',
+        );
+      }
     });
 
     test('CRYPTO-7-b long path is cut from the start, pt set, ≤ 696 bytes '

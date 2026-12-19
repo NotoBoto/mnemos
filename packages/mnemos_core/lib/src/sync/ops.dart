@@ -164,7 +164,9 @@ final Map<String, List<Field>> opSchemas = {
   'device.retire': [_id('device_id')],
   'object.add': [
     _id('object_id'),
-    // 7 (container) is reserved and must not be written (CRYPTO-5.7-a).
+    // 7 (container): the format is in (CRYPTO_SPEC.md 5.7), the index rules
+    // (`in`, references, INDEX_SYNC_SPEC.md 4.5) come with the index branch
+    // of plan/STAGE_02.md; until then such a record is not understood.
     _uint('type', min: 1, max: 8),
     _key('fk'),
     _uint('size'),
@@ -453,7 +455,8 @@ final class KnownOp extends Op {
           _ => !hasObj && hasTarget,
         };
       case 'object.add':
-        // Containers are reserved (CRYPTO-5.7-a); a part list is never empty.
+        // Containers wait for the index branch (see the schema above); a
+        // part list is never empty.
         return integer('type') != 7 && (fields['parts']! as List).isNotEmpty;
       case 'object.reencrypt':
         return (fields['parts']! as List).isNotEmpty &&

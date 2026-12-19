@@ -410,34 +410,40 @@ void main() {
     test('CRYPTO-5.6-e every non-file type is always padded', () {
       final enc = ObjectEncryptor(crypto);
       for (final t in ObjectType.values) {
-        if (t == ObjectType.container) continue;
         final h = enc.newHeader(fk: fk, type: t, padded: false);
         expect(h.padded, t != ObjectType.file, reason: t.name);
       }
     });
   });
 
-  group('CRYPTO-5.7-a containers', () {
-    test('type 7 is never written', () {
-      expect(
-        () =>
-            ObjectEncryptor(crypto)
-                .newHeader(fk: fk, type: ObjectType.container, padded: false),
-        throwsA(isA<CryptoUsageError>()),
-      );
+  group('CRYPTO-5.7-b container objects', () {
+    test('type 7 is written padded and read back', () async {
+      final h = ObjectEncryptor(
+        crypto,
+      ).newHeader(fk: fk, type: ObjectType.container, padded: false);
+      expect(h.padded, isTrue);
+      expect(PartHeader.decode(
+        PartHeader(
+          object: h,
+          partIndex: 0,
+          partCount: 1,
+          firstChunkIndex: 0,
+        ).encode(),
+      ).object.type, ObjectType.container);
     });
-    test('type 7 is rejected on read with "newer version"', () async {
-      final (_, parts) = await encryptToParts(fk, patternBytes(10));
-      final p = Uint8List.fromList(parts[0])..[10] = 7;
+    test('a container over 128 MiB is never written', () {
+      final enc = ObjectEncryptor(crypto);
+      final h = enc.newHeader(fk: fk, type: ObjectType.container, padded: true);
       expect(
-        () => PartHeader.decode(p),
-        throwsA(
-          isA<NeedsNewerVersionException>().having(
-            (e) => e.message,
-            'message',
-            contains('newer version'),
-          ),
-        ),
+        () => enc
+            .encrypt(
+              fk: fk,
+              header: h,
+              dataLength: ObjectFormat.maxContainerSize + 1,
+              data: const Stream.empty(),
+            )
+            .drain<void>(),
+        throwsA(isA<CryptoUsageError>()),
       );
     });
   });

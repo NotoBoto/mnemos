@@ -264,7 +264,7 @@ void main() {
       ('missing field', {'t': 'node.rename', 'node_id': Uint8List(16)}),
       ('wrong type', {'t': 'node.trash', 'node_id': 'abc'}),
       (
-        'object type 7 (CRYPTO-5.7-a)',
+        'object type 7 (until the index branch)',
         {...objectAdd(SimNet(), Uint8List(16), type: 2).toCbor(), 'type': 7},
       ),
     ]) {
