@@ -832,6 +832,91 @@ void main() {
       expect(id, isPositive);
     });
 
+    test('recovery by captions never registers an abandoned container: '
+        'no second node with the old content, its message is queued for '
+        'own deletion (SYNC-10-b, SYNC-6.5-b; review A #108, important '
+        '2)', () async {
+      final t = transfers(a);
+      queue(t, 3);
+      net.failAfterPost = 1;
+      await t.runAll();
+      files['f0'] = MemorySource(patternBytes(1000, 77)); // edited
+      await t.runAll();
+      await a.settle();
+      expect(net.sentParts, hasLength(2));
+      final old = net.sentParts[0].$2;
+      // As if the own deletion had not been queued yet.
+      a.engine.sql.exec('DELETE FROM part_deletions');
+      expect(await Recovery(engine: a.engine, channel: net).fromCaptions(), 0);
+      await a.settle();
+      expect(objects(a, type: 7), hasLength(1));
+      expect(
+        a.engine.sql.one(
+          'SELECT count(*) AS n FROM nodes WHERE kind = 2',
+        )!['n'],
+        3,
+      );
+      expect(a.engine.pendingPartDeletions(), [old]);
+      // The integrity check (SYNC-10-b) after 24 hours: the same.
+      advance(25 * 3600);
+      expect(
+        await Recovery(
+          engine: a.engine,
+          channel: net,
+        ).adoptOrphans(clockMs ~/ 1000),
+        0,
+      );
+    });
+
+    test('an abandoned stand-alone part is never adopted or recovered; its '
+        'message is queued for own deletion (SYNC-10-b; review A #108, '
+        'important 2)', () async {
+      final t = transfers(a);
+      files['x'] = MemorySource(patternBytes(5000, 3));
+      t.enqueueUpload(assetKey: 'x', name: 'x.bin');
+      net.failAfterPost = 1;
+      await t.runAll();
+      files['x'] = MemorySource(patternBytes(6000, 4)); // edited
+      await t.runAll();
+      await a.settle();
+      expect(net.sentParts, hasLength(2));
+      final old = net.sentParts[0].$2;
+      a.engine.sql.exec('DELETE FROM part_deletions');
+      a.engine.sql.exec('DELETE FROM own_parts');
+      advance(25 * 3600);
+      final r = Recovery(engine: a.engine, channel: net);
+      expect(await r.adoptOrphans(clockMs ~/ 1000), 0);
+      expect(a.engine.pendingPartDeletions(), [old]);
+      a.engine.sql.exec('DELETE FROM part_deletions');
+      expect(await r.fromCaptions(), 0);
+      await a.settle();
+      expect(
+        a.engine.sql.select('SELECT * FROM nodes WHERE kind = 2'),
+        hasLength(1),
+      );
+      expect(a.engine.pendingPartDeletions(), [old]);
+    });
+
+    test('an own upload begun but not abandoned is not an orphan '
+        '(own_uploads, SYNC-10-b)', () async {
+      final t = transfers(a);
+      files['x'] = MemorySource(patternBytes(5000, 3));
+      t.enqueueUpload(assetKey: 'x', name: 'x.bin');
+      net.failAfterPost = 1;
+      await t.runAll();
+      await a.settle();
+      a.engine.sql.exec('DELETE FROM own_parts'); // not read yet
+      advance(25 * 3600);
+      expect(
+        await Recovery(
+          engine: a.engine,
+          channel: net,
+        ).adoptOrphans(clockMs ~/ 1000),
+        0,
+      );
+      expect(a.engine.pendingPartDeletions(), isEmpty);
+    });
+
     test('own object.gc of a file in a container queues no deletions; the '
         'container message stays (SYNC-7.2-d)', () async {
       final t = transfers(a);
