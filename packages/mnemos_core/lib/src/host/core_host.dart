@@ -2356,14 +2356,22 @@ final class Profile {
     return parent;
   }
 
+  /// SYNC-4.5-f: a new queue batch for [putFile]: the files of one user
+  /// action (a folder, several selected files) or one backup run; their
+  /// small files may share a container.
+  int newUploadBatch() => transfers.newBatch();
+
   /// Queues an upload of local file [assetKey] to [path] (folders are
   /// created). Returns the queue id; [runTransfers] or the scheduler runs it.
+  /// [batch]: from [newUploadBatch] (SYNC-4.5-f); without it the file is
+  /// uploaded on its own.
   int putFile(
     String assetKey,
     String path, {
     int mtimeMs = 0,
     String mime = 'application/octet-stream',
     TransferPriority priority = TransferPriority.interactive,
+    int? batch,
   }) {
     final parts = _split(path);
     if (parts.isEmpty) throw ArgumentError('empty path');
@@ -2381,6 +2389,7 @@ final class Profile {
         mime: mime,
         path: parts.join('/'),
         priority: priority,
+        batch: batch,
       );
     }
     return transfers.enqueueUpload(
@@ -2391,6 +2400,7 @@ final class Profile {
       mime: mime,
       path: parts.join('/'),
       priority: priority,
+      batch: batch,
     );
   }
 

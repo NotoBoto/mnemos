@@ -23,6 +23,7 @@ import '../sync/engine.dart';
 import '../sync/journal_record.dart';
 import '../sync/object_io.dart';
 import '../sync/ops.dart';
+import '../sync/relocation.dart' show resetUploadsForNewChannel;
 import '../sync/snapshots.dart';
 import 'documents_only_channel.dart';
 import 'mirror_map.dart';
@@ -302,8 +303,10 @@ final class ChannelSwitch {
     final out = <String, int>{};
     var uploaded = 0;
     for (final r in _sql.select(
-      'SELECT object_id, part_msg_ids FROM objects WHERE type IN (1, 3, 6) '
-      'AND state IN (0, 1, 2) ORDER BY object_id',
+      // SYNC-12.6-b: containers too (type 7); a file in a container has
+      // no parts of its own (empty `part_msg_ids`).
+      'SELECT object_id, part_msg_ids FROM objects WHERE type IN '
+      '(1, 3, 6, 7) AND state IN (0, 1, 2) ORDER BY object_id',
     )) {
       final hex = hexOf(r['object_id']! as Uint8List);
       final count =
@@ -358,7 +361,7 @@ final class ChannelSwitch {
     var outside = 0;
     for (final r in _sql.select(
       'SELECT object_id, part_msg_ids, state FROM objects WHERE type IN '
-      '(1, 3, 6)',
+      '(1, 3, 6, 7)',
     )) {
       final id = r['object_id']! as Uint8List;
       final hex = hexOf(id);
@@ -384,6 +387,21 @@ final class ChannelSwitch {
         [cborEncode(ids), missing ? 4 : r['state'], id],
       );
     }
+    // SYNC-12.6-b: a file in a container has no parts of its own, so the
+    // rule above leaves it as it was; it gets `state = 4` exactly when its
+    // container did.
+    final nested =
+        _sql.one(
+              'SELECT count(*) AS n FROM objects WHERE state IN (0, 1, 2) AND '
+              'container IN (SELECT object_id FROM objects WHERE type = 7 AND '
+              'state = 4)',
+            )!['n']!
+            as int;
+    outside += nested;
+    _sql.exec(
+      'UPDATE objects SET state = 4 WHERE state IN (0, 1, 2) AND container '
+      'IN (SELECT object_id FROM objects WHERE type = 7 AND state = 4)',
+    );
     for (final r in _sql.select(
       'SELECT object_id, unref_since_msg FROM objects WHERE unref_since_msg '
       'IS NOT NULL',
@@ -423,6 +441,9 @@ final class ChannelSwitch {
 
     // Local facts about the old channel mean nothing in the new one.
     engine.forgetChannelPositions();
+    // SYNC-12.6-e: unfinished uploads start over; a container task keeps
+    // only its files (its message is in the old channel).
+    resetUploadsForNewChannel(_sql);
     _sql.setLocal('last_journal_msg', noticeId);
     _sql.setLocal('ops_since_checkpoint', 0);
     _sql.setLocal('snapshot_upto', noticeId);

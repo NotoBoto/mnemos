@@ -253,7 +253,8 @@ CREATE TABLE pending_ops (
   local_id INTEGER PRIMARY KEY AUTOINCREMENT,
   op BLOB NOT NULL,
   queued_at INTEGER NOT NULL,
-  seq INTEGER
+  seq INTEGER,
+  grp INTEGER
 );
 CREATE INDEX pending_ops_seq ON pending_ops(seq);
 CREATE TABLE pending_records (
@@ -369,6 +370,7 @@ void createSchema(CommonDatabase db) {
   );
   if (existing.isNotEmpty) {
     _addContainerPlace(db);
+    _addPendingGroups(db);
     db.execute(_localDdl2c);
     db.execute(_localDdl2d);
     db.execute(_localDdl2e);
@@ -382,6 +384,7 @@ void createSchema(CommonDatabase db) {
     db.execute(_localDdl2c);
     db.execute(_localDdl2d);
     db.execute(_localDdl2e);
+    _addPendingGroups(db);
     db.execute(
       "INSERT INTO sync_state(key, value) VALUES ('schema_version', ?)",
       [schemaVersion],
@@ -410,6 +413,43 @@ void _addContainerPlace(CommonDatabase db) {
   }
   db.execute(
     'CREATE INDEX IF NOT EXISTS objects_container ON objects(container)',
+  );
+}
+
+/// SYNC-4.5-h: registration records of a container are queued as groups
+/// (`pending_ops.grp`), each sealed alone into one record; `pending_groups`
+/// keeps the container and the date of its message for the 12-hour limit.
+/// Idempotent: a profile made before the writer gets the column and table.
+void _addPendingGroups(CommonDatabase db) {
+  final have = {
+    for (final r in db.select(
+      "SELECT name FROM pragma_table_info('pending_ops')",
+    ))
+      r['name'],
+  };
+  if (!have.contains('grp')) {
+    db.execute('ALTER TABLE pending_ops ADD COLUMN grp INTEGER');
+  }
+  db.execute(
+    'CREATE TABLE IF NOT EXISTS pending_groups ('
+    'grp INTEGER PRIMARY KEY AUTOINCREMENT, container BLOB NOT NULL, '
+    'msg_date INTEGER NOT NULL)',
+  );
+  final groupCols = {
+    for (final r in db.select(
+      "SELECT name FROM pragma_table_info('pending_groups')",
+    ))
+      r['name'],
+  };
+  if (!groupCols.contains('sent_local')) {
+    // SYNC-4.5-h: device time when the container send returned.
+    db.execute('ALTER TABLE pending_groups ADD COLUMN sent_local INTEGER');
+  }
+  // SYNC-4.3-e, SYNC-4.3-f: objects this device began to send, and those
+  // it abandoned (new keys after a send that may have arrived).
+  db.execute(
+    'CREATE TABLE IF NOT EXISTS own_uploads ('
+    'object_id BLOB PRIMARY KEY, abandoned INTEGER NOT NULL DEFAULT 0)',
   );
 }
 

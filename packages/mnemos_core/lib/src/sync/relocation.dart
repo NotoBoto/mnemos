@@ -15,6 +15,7 @@ import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
 import '../db/sql.dart';
 import '../format/cbor.dart';
+import '../transfer/file_transfers.dart' show queueItemMaxItems;
 import 'engine.dart';
 import 'ids.dart';
 import 'names.dart';
@@ -381,25 +382,52 @@ Future<RelocationReport> relocate({
       engine.channelRef = channelRef;
       if (keep.isNotEmpty) engine.enqueue(keep, nowMs: 0);
       // Unfinished uploads sent their parts to the old channel: over.
-      for (final r in sql.select('SELECT id, item FROM upload_queue')) {
-        final m = cborDecode(r['item']! as Uint8List)! as Map;
-        final item = <String, Object?>{
-          for (final e in m.entries) e.key as String: e.value,
-        };
-        for (final k in const ['oid', 'hdr', 'fk', 'cid', 'size']) {
-          item.remove(k);
-        }
-        item['parts'] = <Object?>[];
-        sql.exec('UPDATE upload_queue SET item = ? WHERE id = ?', [
-          cborEncode(item),
-          r['id'],
-        ]);
-      }
+      resetUploadsForNewChannel(sql);
       inTransaction?.call(report);
     });
     return report;
   } finally {
     snap.close();
+  }
+}
+
+/// Unfinished uploads after a move to another channel (SYNC-12.5,
+/// SYNC-12.6): their parts went to the old channel, so a task starts
+/// again. A container task (SYNC-4.5-e) keeps only its members: its keys,
+/// its message in the old channel and its send in progress are dropped,
+/// the container is built and registered anew in the new channel. Groups
+/// of a registration not sent yet are gone with the own queue.
+void resetUploadsForNewChannel(Sql sql) {
+  sql.exec('DELETE FROM own_uploads');
+  sql.exec(
+    'DELETE FROM pending_groups WHERE grp NOT IN '
+    '(SELECT grp FROM pending_ops WHERE grp IS NOT NULL)',
+  );
+  for (final r in sql.select('SELECT id, item FROM upload_queue')) {
+    final m =
+        cborDecode(r['item']! as Uint8List, maxItems: queueItemMaxItems)!
+            as Map;
+    final old = <String, Object?>{
+      for (final e in m.entries) e.key as String: e.value,
+    };
+    final Map<String, Object?> item;
+    if (old['kind'] == 'container') {
+      item = {
+        'kind': old['kind'],
+        'prio': old['prio'],
+        'members': old['members'],
+      };
+    } else {
+      item = old;
+      for (final k in const ['oid', 'hdr', 'fk', 'cid', 'size']) {
+        item.remove(k);
+      }
+      item['parts'] = <Object?>[];
+    }
+    sql.exec('UPDATE upload_queue SET item = ? WHERE id = ?', [
+      cborEncode(item),
+      r['id'],
+    ]);
   }
 }
 

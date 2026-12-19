@@ -42,7 +42,9 @@ final class ApplyContext {
     required this.dev,
     required this.sealedKeyVersion,
     Set<String>? addedInRecord,
-  }) : addedInRecord = addedInRecord ?? {};
+    Set<String>? repeatedInRecord,
+  }) : addedInRecord = addedInRecord ?? {},
+       repeatedInRecord = repeatedInRecord ?? {};
 
   /// `msg_id` of the record (all positions in state use it).
   final int msgId;
@@ -60,6 +62,13 @@ final class ApplyContext {
   /// for `container.repack` (SYNC-7.3-d). One set per record, shared by its
   /// operations and kept across `rules.upgrade` inside the record.
   final Set<String> addedInRecord;
+
+  /// Files whose `object.add` with `in` was empty earlier in this record
+  /// because the object was already registered (hex ids): a `node.create`
+  /// or `node.version` of such a file in the same record is empty too
+  /// (SYNC-4.5-b; the writer and an integrity check registered the same
+  /// container, so its files get one node).
+  final Set<String> repeatedInRecord;
 }
 
 /// Apply must stop here: the operation needs a newer Mnemos (SYNC-4.2-u).
@@ -455,7 +464,10 @@ final class RulesV1 implements Rules {
     // it must still be a file (as `_requireFile` for the other order).
     if (op.integer('type') != 1) _requireUnnamed(id);
     if (_sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id])) {
-      return false; // repeated object.add (5.2)
+      // Repeated object.add (5.2); for a file in a container its node
+      // operation in this record is empty too (SYNC-4.5-b).
+      if (place != null) c.repeatedInRecord.add(hexOf(id));
+      return false;
     }
     final parts = op.structs('parts');
     _sql.exec(
@@ -718,8 +730,14 @@ final class RulesV1 implements Rules {
 
   // ============================================================== nodes
 
+  /// SYNC-4.5-b: the file's `object.add` with `in` was empty earlier in
+  /// this record because the file was already registered.
+  bool _repeatedNested(Uint8List? object, ApplyContext c) =>
+      object != null && c.repeatedInRecord.contains(hexOf(object));
+
   bool _nodeCreate(KnownOp op, ApplyContext c) {
     _requireFile(op.idOrNull('object_id'));
+    if (_repeatedNested(op.idOrNull('object_id'), c)) return false;
     final id = op.id('node_id');
     if (_isLost(id)) return false; // reserved id
     if (_node(id) != null) return false; // repeated create (5.2)
@@ -802,6 +820,7 @@ final class RulesV1 implements Rules {
   bool _nodeVersion(KnownOp op, ApplyContext c) {
     final object = op.id('object_id');
     _requireFile(object);
+    if (_repeatedNested(object, c)) return false;
     final n = _node(op.id('node_id'));
     if (n == null) return false;
     final modifiedAt = op.integer('modified_at');
