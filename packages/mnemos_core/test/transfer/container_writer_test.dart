@@ -18,6 +18,10 @@ import '../support/sync_sim.dart';
 final class FlakyNet extends SimNet {
   FlakyNet({super.seed});
   int failAfterPost = 0;
+
+  /// The process is killed after the next send arrived, before its
+  /// message id is kept.
+  bool killAfterPost = false;
   Future<void> Function()? beforeSend;
   final List<(String, int)> sentParts = [];
   int bytesRead = 0;
@@ -45,6 +49,10 @@ final class FlakyNet extends SimNet {
       caption: caption,
     );
     sentParts.add((fileName, sent.id));
+    if (killAfterPost) {
+      killAfterPost = false;
+      throw StateError('killed after the send arrived');
+    }
     if (failAfterPost > 0) {
       failAfterPost--;
       throw const ChannelNotFound('reported failed after it arrived');
@@ -871,6 +879,44 @@ void main() {
         isEmpty,
         reason: 'a registered object is no longer watched',
       );
+    });
+
+    test('killed before the send (container.sending) or after it arrived '
+        'but before its message id is kept: the restart sends the same '
+        'bytes, and the second document is deleted once registered '
+        '(SYNC-4.3-e, SYNC-4.3-f; review A #108, minor 4)', () async {
+      final t = transfers(a);
+      queue(t, 3);
+      setCrashHook((p) {
+        if (p == 'container.sending') throw StateError('killed');
+      });
+      try {
+        await expectLater(t.runAll(), throwsStateError);
+      } finally {
+        setCrashHook(null);
+      }
+      expect(net.sentParts, isEmpty);
+      await transfers(a).runAll();
+      await a.settle();
+      expect(net.sentParts, hasLength(1));
+      expect(objects(a, type: 7), hasLength(1));
+      expect(a.engine.pendingPartDeletions(), isEmpty);
+
+      queue(t, 3, prefix: 'k', seed: 50);
+      net.killAfterPost = true;
+      await expectLater(t.runAll(), throwsStateError);
+      expect(net.sentParts, hasLength(2));
+      await transfers(a).runAll();
+      await a.settle();
+      expect(net.sentParts, hasLength(3));
+      expect(net.sentParts[1].$1, net.sentParts[2].$1, reason: 'same keys');
+      expect(
+        await net.downloadDocument(net.sentParts[1].$2),
+        await net.downloadDocument(net.sentParts[2].$2),
+        reason: 'the same bytes',
+      );
+      expect(objects(a, type: 7), hasLength(2));
+      expect(a.engine.pendingPartDeletions(), [net.sentParts[1].$2]);
     });
 
     test('a stand-alone part: a send that arrived is deleted when the '

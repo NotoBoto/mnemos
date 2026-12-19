@@ -333,6 +333,10 @@ extension _ContainerWriter on FileTransfers {
     engine.noteOwnUpload(item['coid']! as Uint8List);
     item['inflight'] = hash;
     _save('upload_queue', id, item);
+    // Killed here, or after the send arrived and before its message id is
+    // kept: the same bytes go again (SYNC-4.3-e), and a second document is
+    // deleted once the container is registered (SYNC-4.3-f).
+    crashPoint('container.sending');
 
     final header = ObjectHeader.decode(item['chdr']! as Uint8List);
     final sent = await scheduler.request(
