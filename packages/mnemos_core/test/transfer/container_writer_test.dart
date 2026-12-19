@@ -5,6 +5,7 @@
 // range (SYNC-4.5-d), the own-deletions guard (SYNC-4.3-f) and own GC of a
 // nested file (SYNC-7.2-d).
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
@@ -722,6 +723,62 @@ void main() {
       )!['loc'],
       isNull,
     );
+  });
+
+  test('crash bench of the container upload: killed at any point, the '
+      'restart registers every file once in one container, sends the '
+      'container at most twice and deletes the copy that is not its part '
+      '(SYNC-4.5-e, SYNC-4.5-h, SYNC-4.3-f)', () async {
+    final points = await checkCrashPoints<SimDevice>(
+      operations: ['container'],
+      sources: [
+        for (final f in Directory('lib').listSync(recursive: true))
+          if (f is File && f.path.endsWith('.dart')) f.readAsStringSync(),
+      ],
+      setUp: () async {
+        a.dispose();
+        net = FlakyNet(seed: 7);
+        clockMs = net.clock * 1000;
+        a = SimDevice(net, 'A', nowMs: () => clockMs);
+        await a.run([register(a)]);
+        files = {};
+        queue(transfers(a), 3);
+      },
+      run: (_) async {
+        await transfers(a).runAll();
+        await a.settle();
+      },
+      // In memory: a killed process leaves its database as it is.
+      capture: () => a,
+      check: (d, point) async {
+        final t = transfers(d); // the restarted app
+        await t.runAll();
+        await d.settle();
+        expect(t.pendingUploads(), isEmpty, reason: '$point');
+        expect(d.engine.pendingOps(), isEmpty, reason: '$point');
+        final box = objects(d, type: 7).single;
+        for (var i = 0; i < 3; i++) {
+          final f = fileObject(d, 'f$i.bin');
+          expect(f['state'], 0, reason: '$point f$i');
+          expect(f['container'], box['object_id'], reason: '$point f$i');
+        }
+        expect(
+          d.engine.sql.one(
+            'SELECT count(*) AS n FROM nodes WHERE kind = 2',
+          )!['n'],
+          3,
+          reason: '$point',
+        );
+        expect(net.sentParts.length, lessThanOrEqualTo(2), reason: '$point');
+        final part =
+            (cborDecode(box['part_msg_ids']! as Uint8List)! as List).single;
+        expect(d.engine.pendingPartDeletions(), [
+          for (final (_, id) in net.sentParts)
+            if (id != part) id,
+        ], reason: '$point');
+      },
+    );
+    expect(points, ['container.sending', 'container.sent']);
   });
 
   group('resuming the upload (SYNC-4.5-e)', () {
