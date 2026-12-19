@@ -566,6 +566,74 @@ void main() {
     });
   });
 
+  test('a mirror copier that reaches a container between its records '
+      'copies it: an incomplete container passes the filter (SYNC-12.1-e; '
+      'review A #108, important 3)', () async {
+    final t = transfers(a);
+    final batch = t.newBatch();
+    for (var i = 0; i < 1200; i++) {
+      final key = 'p$i';
+      files[key] = MemorySource(patternBytes(20, i + 1));
+      // Documents first: the first record holds no photo.
+      t.enqueueUpload(
+        assetKey: key,
+        name: '$key.${i < 1100 ? 'txt' : 'jpg'}',
+        mime: i < 1100 ? 'text/plain' : 'image/jpeg',
+        batch: batch,
+      );
+    }
+    await t.runAll();
+    await a.pull();
+    expect(a.push(), isTrue); // first record only
+    final mid = b.net.id();
+    await b.run([
+      MirrorCopier.setOp(
+        mirrorId: mid,
+        kind: MirrorKinds.disk,
+        enabled: true,
+        filter: const MirrorFilter(photosOnly: true),
+      ),
+    ]);
+    await b.pull();
+    final box = objects(b, type: 7).single;
+    final registered = b.engine.sql.one(
+      'SELECT count(*) AS n, max(mime) AS m FROM objects WHERE container = ?',
+      [box['object_id']],
+    )!;
+    expect(registered['n'], lessThan(1200), reason: 'between the records');
+    expect(registered['m'], 'text/plain');
+    final copier = MirrorCopier(
+      engine: b.engine,
+      source: net,
+      store: DiskMirrorStore(MemoryMirrorFileSystem(), source: net),
+      mirrorId: mid,
+    );
+    await copier.run();
+    final boxMsg = net.sentParts.single.$2;
+    expect(
+      b.engine.sql.one(
+        'SELECT loc FROM mirror_entries WHERE mirror_id = ? AND orig_msg = ?',
+        [mid, boxMsg],
+      )!['loc'],
+      isNotNull,
+    );
+
+    // A complete container of documents only is still filtered out.
+    queue(t, 3, prefix: 'd', seed: 90);
+    await t.runAll();
+    await a.settle();
+    await b.pull();
+    await copier.run();
+    expect(net.sentParts, hasLength(2));
+    expect(
+      b.engine.sql.one(
+        'SELECT loc FROM mirror_entries WHERE mirror_id = ? AND orig_msg = ?',
+        [mid, net.sentParts[1].$2],
+      )!['loc'],
+      isNull,
+    );
+  });
+
   group('resuming the upload (SYNC-4.5-e)', () {
     test('a container whose send was reported failed is sent again with '
         'the same keys when nothing changed', () async {
