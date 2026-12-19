@@ -9,7 +9,7 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mnemos/src/account/channel_public.dart';
+import 'package:mnemos/src/account/channel_notice.dart';
 import 'package:mnemos/src/app.dart';
 import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/profiles.dart';
@@ -320,27 +320,98 @@ void main() {
     expect(find.byKey(const ValueKey('keys-notice')), findsOneWidget);
   });
 
-  testWidgets('SYNC-13-b, SYNC-13-d (owner\'s decision of 19.12.2026): a '
-      'public channel: a red banner with the agreed text, no button; gone '
-      'once private', (tester) async {
+  testWidgets('SYNC-13-b, SYNC-13-d (owner\'s decisions of 19.12.2026): '
+      'an unfit channel: one red banner without a button, the agreed words '
+      'by priority (public, auto-delete, copy restriction, rights); none '
+      'for the pin right alone; gone once fixed', (tester) async {
     await open(tester, _FakeUnlock(), KeysNotice.passwordNeeded);
     container(tester).read(keysNoticesProvider.notifier).clear(record.id);
-    final n = container(tester).read(channelPublicProvider.notifier)
-      ..onCheck(record.id, [ChannelProblem.public]);
+    final n = container(tester).read(channelNoticesProvider.notifier);
+    const public =
+        'Канал стал публичным: файл ключей виден всем. Запись остановлена. '
+        'Сделайте канал частным в его настройках в Telegram — запись '
+        'продолжится сама.';
+    const autoDelete =
+        'В канале включено автоудаление: Telegram сотрёт файлы. Запись '
+        'остановлена. Выключите автоудаление в настройках канала в Telegram '
+        '— запись продолжится сама.';
+    const protectedContent =
+        'В канале включён запрет копирования: зеркала и сохранение не '
+        'работают. Запись остановлена. Выключите «Запретить копирование» в '
+        'настройках канала в Telegram — запись продолжится сама.';
+    const rights =
+        'Не хватает прав в канале: нужно публиковать, редактировать и '
+        'удалять сообщения. Запись остановлена. Выдайте эти права в '
+        'настройках канала в Telegram — запись продолжится сама.';
+    for (final (problems, text) in [
+      (
+        [
+          ChannelProblem.autoDelete,
+          ChannelProblem.protectedContent,
+          ChannelProblem.public,
+          ChannelProblem.cannotPost,
+        ],
+        public,
+      ),
+      (
+        [
+          ChannelProblem.autoDelete,
+          ChannelProblem.protectedContent,
+          ChannelProblem.cannotDelete,
+        ],
+        autoDelete,
+      ),
+      (
+        [ChannelProblem.protectedContent, ChannelProblem.cannotEdit],
+        protectedContent,
+      ),
+      ([ChannelProblem.cannotPost], rights),
+      ([ChannelProblem.cannotEdit, ChannelProblem.cannotPin], rights),
+      ([ChannelProblem.cannotDelete], rights),
+    ]) {
+      n.onCheck(record.id, problems);
+      await settle(tester);
+      expect(find.byKey(const ValueKey('channel-notice')), findsOneWidget);
+      final banner = tester.widget<SeverityBanner>(
+        find.byKey(const ValueKey('channel-notice')),
+      );
+      expect(banner.severity, Severity.risk);
+      expect(banner.actions, isEmpty);
+      // The words as agreed; no-break spaces only where the typography
+      // rules put them.
+      expect(banner.text.replaceAll('\u00a0', ' '), text, reason: '$problems');
+    }
+    // The approved no-break space of the public text.
+    n.onCheck(record.id, [ChannelProblem.public]);
     await settle(tester);
-    final banner = tester.widget<SeverityBanner>(
-      find.byKey(const ValueKey('channel-public')),
-    );
-    expect(banner.severity, Severity.risk);
-    expect(banner.actions, isEmpty);
     expect(
-      banner.text,
-      'Канал стал публичным: файл ключей виден всем. Запись остановлена. '
-      'Сделайте канал частным в\u00a0его настройках в\u00a0Telegram\u00a0— запись '
-      'продолжится сама.',
+      tester
+          .widget<SeverityBanner>(find.byKey(const ValueKey('channel-notice')))
+          .text,
+      contains('в\u00a0Telegram'),
     );
-    n.onCheck(record.id, const []);
-    await settle(tester);
-    expect(find.byKey(const ValueKey('channel-public')), findsNothing);
+    // Without the right to pin writes go on: no banner; nor once fixed.
+    for (final problems in [
+      [ChannelProblem.cannotPin],
+      <ChannelProblem>[],
+    ]) {
+      n.onCheck(record.id, problems);
+      await settle(tester);
+      expect(find.byKey(const ValueKey('channel-notice')), findsNothing);
+    }
+  });
+
+  test('SYNC-13-b: channelNoticeOf by priority', () {
+    expect(channelNoticeOf(ChannelProblem.values), ChannelNotice.public);
+    expect(channelNoticeOf(const []), isNull);
+    expect(channelNoticeOf(const [ChannelProblem.cannotPin]), isNull);
+    expect(channelNoticeOf(const [ChannelProblem.notChannel]), isNull);
+    expect(
+      channelNoticeOf(const [
+        ChannelProblem.cannotPost,
+        ChannelProblem.protectedContent,
+      ]),
+      ChannelNotice.protectedContent,
+    );
   });
 }

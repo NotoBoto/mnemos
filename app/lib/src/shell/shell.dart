@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../account/account_state.dart';
-import '../account/channel_public.dart';
+import '../account/channel_notice.dart';
 import '../core/core_providers.dart';
 import '../security/recovery_key_state.dart';
 import '../core/profile_keys.dart' show ProfileKeyMissing;
@@ -202,10 +202,12 @@ class AccountBannerArea extends ConsumerWidget {
           copyStuck: kind,
           profileName: nameOf(id),
         ),
-      // SYNC-13-b, SYNC-13-d: writes stopped until the channel is private.
-      for (final id in ref.watch(channelPublicProvider))
-        ChannelPublicBanner(
-          key: ValueKey('channel-public-$id'),
+      // SYNC-13-b, SYNC-13-d: writes stopped until the channel is fixed.
+      for (final MapEntry(key: id, value: notice)
+          in ref.watch(channelNoticesProvider).entries)
+        ChannelNoticeBanner(
+          key: ValueKey('channel-notice-$id'),
+          notice: notice,
           profileName: nameOf(id),
         ),
     ];

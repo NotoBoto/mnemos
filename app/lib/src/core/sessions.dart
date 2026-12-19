@@ -9,8 +9,7 @@
 //   - KeysChanged → the profile's key ring is stored (CRYPTO-10-a);
 //   - PasswordNeeded, KeysNotAccepted → the keys banner and the storage
 //     password screen (CRYPTO-4.5-b, CRYPTO-4.3-f; stage 3 review, B4);
-//   - ChannelCheckChanged → the public channel banner (SYNC-13-b,
-//     SYNC-13-d).
+//   - ChannelCheckChanged → the channel banner (SYNC-13-b, SYNC-13-d).
 
 import 'dart:async';
 import 'dart:convert';
@@ -297,7 +296,7 @@ final class ProfileSessions extends ChangeNotifier {
       case KeysCopyStuck(:final profile, :final kind)
           when _open.containsKey(profile):
         onCopyStuck?.call(profile, kind);
-      // SYNC-13-b, SYNC-13-d: the channel became public (or private again).
+      // SYNC-13-b, SYNC-13-d: the channel became unfit (or fit again).
       case ChannelCheckChanged(:final profile, :final problems)
           when _open.containsKey(profile) || _opening.contains(profile):
         onChannelCheck?.call(profile, problems);

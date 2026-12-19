@@ -4403,6 +4403,24 @@ abstract class MnemosL10n {
   /// **'Канал стал публичным: файл ключей виден всем. Запись остановлена. Сделайте канал частным в его настройках в Telegram — запись продолжится сама.'**
   String get channelPublicBanner;
 
+  /// No description provided for @channelAutoDeleteBanner.
+  ///
+  /// In ru, this message translates to:
+  /// **'В канале включено автоудаление: Telegram сотрёт файлы. Запись остановлена. Выключите автоудаление в настройках канала в Telegram — запись продолжится сама.'**
+  String get channelAutoDeleteBanner;
+
+  /// No description provided for @channelProtectedBanner.
+  ///
+  /// In ru, this message translates to:
+  /// **'В канале включён запрет копирования: зеркала и сохранение не работают. Запись остановлена. Выключите «Запретить копирование» в настройках канала в Telegram — запись продолжится сама.'**
+  String get channelProtectedBanner;
+
+  /// No description provided for @channelRightsBanner.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не хватает прав в канале: нужно публиковать, редактировать и удалять сообщения. Запись остановлена. Выдайте эти права в настройках канала в Telegram — запись продолжится сама.'**
+  String get channelRightsBanner;
+
   /// No description provided for @keysBannerCopyStuck.
   ///
   /// In ru, this message translates to:

@@ -7,7 +7,7 @@ import 'package:mnemos_core/mnemos_core.dart';
 import 'package:sodium/sodium_sumo.dart';
 
 import '../account/account_state.dart';
-import '../account/channel_public.dart';
+import '../account/channel_notice.dart';
 import '../providers.dart';
 import '../security/storage_unlock_screen.dart'
     show keysCopyStuckProvider, keysNoticesProvider;
@@ -112,7 +112,7 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
   final notices = ref.read(accountNoticesProvider.notifier);
   final keysNotices = ref.read(keysNoticesProvider.notifier);
   final copyStuck = ref.read(keysCopyStuckProvider.notifier);
-  final channelPublic = ref.read(channelPublicProvider.notifier);
+  final channelNotices = ref.read(channelNoticesProvider.notifier);
   final s = ProfileSessions(
     host: host,
     settings: ref.read(settingsStoreProvider),
@@ -121,10 +121,10 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
       notices.clear(id);
       keysNotices.clear(id);
       copyStuck.set(id, null);
-      channelPublic.clear(id);
+      channelNotices.clear(id);
     },
-    // SYNC-13-b, SYNC-13-d: the public channel banner.
-    onChannelCheck: channelPublic.onCheck,
+    // SYNC-13-b, SYNC-13-d: the channel banner.
+    onChannelCheck: channelNotices.onCheck,
     // CRYPTO-4.5-b, CRYPTO-4.3-f: the banner and the password screen.
     onKeysNotice: keysNotices.set,
     // CRYPTO-4.4-a (М2): the copy that cannot be confirmed, in the banner.

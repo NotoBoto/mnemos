@@ -2427,6 +2427,18 @@ class MnemosL10nEn extends MnemosL10n {
       'The channel became public: the key file is visible to everyone. Writing is stopped. Make the channel private in its Telegram settings — writing will resume by itself.';
 
   @override
+  String get channelAutoDeleteBanner =>
+      'Auto-delete is on in the channel: Telegram will erase the files. Writing is stopped. Turn off auto-delete in the channel settings in Telegram — writing will resume by itself.';
+
+  @override
+  String get channelProtectedBanner =>
+      'Copy restriction is on in the channel: mirrors and saving do not work. Writing is stopped. Turn off “Restrict saving content” in the channel settings in Telegram — writing will resume by itself.';
+
+  @override
+  String get channelRightsBanner =>
+      'Not enough rights in the channel: posting, editing and deleting messages are needed. Writing is stopped. Grant these rights in the channel settings in Telegram — writing will resume by itself.';
+
+  @override
   String get keysBannerCopyStuck =>
       'The copy of the key file in the channel cannot be checked: the downloaded file differs from the one sent. The new password is in force, but the old copies are not deleted, and the old password also opens the storage. Check the connection; if that does not help, report the error.';
 
