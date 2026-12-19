@@ -569,6 +569,53 @@ final Map<String, _Open> _screens = {
     await _logIn(t, tg);
     await _waitFor(t, find.byKey(const ValueKey('fr-second-device')));
   },
+  // Review of PR 102, minor 7: the wizard steps В15 had not covered.
+  'wizard: unlock (the password of a found storage)': (t, s) async {
+    final tg = await _wizard(t, s);
+    await _storageIn(t, tg, -401, password: 'password of -401!');
+    tg.found = [_channel(-401, 'Личное')];
+    await _logIn(t, tg);
+    await _waitFor(t, find.byKey(const ValueKey('fr-unlock')));
+  },
+  'wizard: first device gone': (t, s) async {
+    final tg = await _wizard(t, s);
+    await _storageIn(t, tg, -300);
+    tg.found = [_channel(-300, 'Mnemos')];
+    await _logIn(t, tg);
+    await _waitFor(t, find.byKey(const ValueKey('fr-second-device')));
+    await _tap(t, 'fr-first-gone');
+    expect(find.byKey(const ValueKey('fr-first-gone-text')), findsOneWidget);
+  },
+  'wizard: start over, the word typed': (t, s) async {
+    final tg = await _wizard(t, s);
+    await _storageIn(t, tg, -300);
+    tg.found = [_channel(-300, 'Mnemos')];
+    await _logIn(t, tg);
+    await _waitFor(t, find.byKey(const ValueKey('fr-second-device')));
+    await _tap(t, 'fr-first-gone');
+    await _tap(t, 'fr-to-start-over');
+    expect(find.byKey(const ValueKey('fr-start-over-text')), findsOneWidget);
+    final word = find.byKey(const ValueKey('fr-start-over-word'));
+    await t.ensureVisible(word);
+    await t.enterText(word, 'удалить');
+    await t.pumpAndSettle();
+  },
+  'wizard: «cannot create», channels of the user': (t, s) async {
+    final tg = await _wizard(t, s);
+    tg
+      ..restricted = true
+      ..found = [
+        FoundChannel(
+          chatId: -301,
+          title: 'Мой канал',
+          kind: StorageChannelKind.other,
+          isOwner: true,
+          check: const ChannelCheck(),
+        ),
+      ];
+    await _logIn(t, tg);
+    await _waitFor(t, find.byKey(const ValueKey('fr-problem')));
+  },
   'wizard: search failed': (t, s) async {
     final tg = await _wizard(t, s);
     tg.findFails = const NetworkError('offline');
