@@ -548,6 +548,25 @@ void main() {
       expect(keysFiles(ch).single.passwordUnset, isTrue);
     });
 
+    test('review of PR 102, finding 2 (SYNC-13-d): an unfinished channel '
+        'that got a public name is not finished silently — keys.bin never '
+        'goes there, a new private channel is made', () async {
+      final ch = channels[-500] = InMemoryChannelBackend(chatId: -500);
+      final notice = await ch.sendText(storageNotice);
+      await ch.setPinned(notice.id, pinned: true);
+      tg.found = [found(-500, kind: StorageChannelKind.unfinished)];
+      tg.newStorageChecks[-500] = const NewStorageCheck(
+        check: ChannelCheck(),
+        isPublic: true,
+        isEmpty: false,
+      );
+      await signIn();
+      expect(tg.newStorageAsked, contains(-500));
+      expect(keysFiles(ch), isEmpty, reason: 'nothing in the public channel');
+      expect(tg.created, 1);
+      expect(finished.single.$1.chatId, isNot(-500));
+    });
+
     test(
       'SYNC-13-c: Telegram refuses a channel — the user picks one made '
       'by hand; an unfit one and one holding Mnemos data are refused',

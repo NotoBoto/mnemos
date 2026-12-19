@@ -1378,7 +1378,25 @@ final class FirstRun extends ChangeNotifier {
         crypto: crypto,
         keysService: keysService,
       );
-      final t = target;
+      var t = target;
+      // SYNC-13-d, asked again right before the storage is built: a
+      // channel this run did not make (an unfinished one finished
+      // silently, a storage rebuilt in a channel of the user, one the user
+      // chose) may have got a public name since. A public one is never
+      // used: keys.bin there is read by anyone. A new channel is made
+      // instead (review of PR 102, finding 2).
+      if (t != null && t.chatId != _createdChat) {
+        final now = await session.checkForNewStorage(t.chatId);
+        if (now == null || now.isPublic) {
+          final gone = t.chatId;
+          if (_rebuiltChat == gone) _rebuiltChat = null;
+          _channels = [
+            for (final o in _channels)
+              if (o.chatId != gone) o,
+          ];
+          t = target = null;
+        }
+      }
       int chatId;
       if (t == null && _createdChat != null) {
         chatId = _createdChat!;
