@@ -634,6 +634,40 @@ void main() {
     ]);
   });
 
+  test('review of PR 102, finding 3 (CRYPTO-10-b): the rotation record is '
+      'erased in one transaction — a delete failing halfway leaves all four '
+      'values, and the next pass decides the rotation', () async {
+    final (rig, _, _) = await storageWithA(
+      InMemoryChannelBackend(random: null),
+    );
+    final a = rig.profiles['A']!;
+    final db = a.config.db as Database;
+    // The third delete of the record fails (after rot_mk and rot_version).
+    db.execute(
+      "CREATE TRIGGER no_rot_hash BEFORE DELETE ON sync_state "
+      "WHEN OLD.key = 'rot_hash' BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    );
+    try {
+      final r = await a.rotate(pw(newPw), keysService: fastKeys());
+      r.recoveryKey?.dispose();
+    } on Object {
+      // The pass that decides it failed: the record must be whole.
+    }
+    for (final k in const ['rot_mk', 'rot_version', 'rot_hash', 'rot_msg']) {
+      expect(a.engine.sql.local(k), isNotNull, reason: 'kept: $k');
+    }
+    expect(a.rotationPending, isTrue);
+    db.execute('DROP TRIGGER no_rot_hash');
+    await a.flush();
+    await a.flush();
+    expect(a.rotationPending, isFalse, reason: 'decided');
+    for (final k in const ['rot_mk', 'rot_version', 'rot_hash', 'rot_msg']) {
+      expect(a.engine.sql.local(k), isNull, reason: 'erased: $k');
+    }
+    expect(a.engine.keyVersion, 2);
+    expect(a.needsPassword, isFalse);
+  });
+
   test('keys.rotate_lost (CRYPTO-4.5-d, CRYPTO-10-b): a rotation queued '
       'offline loses to '
       'one of another device; killed while it drops its file, the restart '
