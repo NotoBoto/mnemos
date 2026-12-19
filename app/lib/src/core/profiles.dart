@@ -32,7 +32,7 @@ final class ProfileRecord {
     this.recoveryKeyPending = false,
     this.recoveryKeyRotation,
     this.publicSeenKeyVersion,
-    this.publicNoticeClosed = false,
+    this.publicLaterAt,
   });
 
   /// SYNC-13-e: this device saw the storage channel public while the
@@ -41,9 +41,12 @@ final class ProfileRecord {
   /// advise.
   final int? publicSeenKeyVersion;
 
-  /// SYNC-13-e: «Закрыть» was pressed on the advice after the channel was
-  /// public; a new time public shows it again.
-  final bool publicNoticeClosed;
+  /// SYNC-13-e: when «Позже» was pressed on the advice after the channel
+  /// was public (seconds since the epoch): hidden for
+  /// [publicAdviceLaterDays], then back while the main key is not changed
+  /// (the user's decision of 20.12.2026); a new time public shows it at
+  /// once.
+  final int? publicLaterAt;
 
   /// The storage has no password (CRYPTO-4.1-f), as last known on this
   /// device: written when the profile is made, opened, and when the flags
@@ -133,7 +136,8 @@ final class ProfileRecord {
     int? recoveryKeyRotation,
     int? publicSeenKeyVersion,
     bool clearPublicSeen = false,
-    bool? publicNoticeClosed,
+    int? publicLaterAt,
+    bool clearPublicLater = false,
   }) => ProfileRecord(
     id: id,
     name: name ?? this.name,
@@ -156,7 +160,9 @@ final class ProfileRecord {
     publicSeenKeyVersion: clearPublicSeen
         ? null
         : (publicSeenKeyVersion ?? this.publicSeenKeyVersion),
-    publicNoticeClosed: publicNoticeClosed ?? this.publicNoticeClosed,
+    publicLaterAt: clearPublicLater
+        ? null
+        : (publicLaterAt ?? this.publicLaterAt),
   );
 
   Map<String, Object?> toJson() => {
@@ -179,7 +185,7 @@ final class ProfileRecord {
     if (recoveryKeyPending) 'recovery_key_pending': true,
     'recovery_key_rotation': ?recoveryKeyRotation,
     'public_seen_key_version': ?publicSeenKeyVersion,
-    if (publicNoticeClosed) 'public_notice_closed': true,
+    'public_later_at': ?publicLaterAt,
   };
 
   static ProfileRecord? fromJson(Object? j) {
@@ -223,7 +229,12 @@ final class ProfileRecord {
           final int v => v,
           _ => null,
         },
-        publicNoticeClosed: j['public_notice_closed'] == true,
+        // The old «Закрыть» mark (`public_notice_closed`) is not read: the
+        // advice comes back once, as after «Позже» long ago.
+        publicLaterAt: switch (j['public_later_at']) {
+          final int t => t,
+          _ => null,
+        },
       );
     } on Object {
       return null;

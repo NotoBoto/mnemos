@@ -9,6 +9,7 @@ import 'lock/lock_screen.dart';
 import 'navigation_history.dart';
 import 'providers.dart';
 import 'router.dart';
+import 'system_ui.dart';
 
 /// The router, built once (start section from the settings at launch).
 final routerProvider = Provider<GoRouter>((ref) {
@@ -71,6 +72,7 @@ class MnemosApp extends ConsumerWidget {
       animations: animations,
     );
     final language = store.value('language');
+    NightMode.sync(store.value('theme_mode') as String?);
     // Text editing shortcuts sit above the app, so Flutter's own text
     // shortcuts (inside WidgetsApp) come first: with a Latin layout
     // (QWERTY, QWERTZ, AZERTY…) they act on the labelled letter; with
@@ -113,18 +115,20 @@ class MnemosApp extends ConsumerWidget {
             ),
             // The lock sits above the shortcuts and the mouse buttons:
             // while locked they do not reach the hidden app.
-            child: LockGate(
-              child: MouseBackForward(
-                history: ref.read(navigationHistoryProvider),
-                enabled:
-                    platform.isDesktop &&
-                    store.value('mouse_back_forward') == true,
-                child: _AppActions(
-                  router: router,
-                  child: PhysicalShortcuts(
-                    platform: platform,
-                    bindings: appBindings,
-                    child: child!,
+            child: SystemBars(
+              child: LockGate(
+                child: MouseBackForward(
+                  history: ref.read(navigationHistoryProvider),
+                  enabled:
+                      platform.isDesktop &&
+                      store.value('mouse_back_forward') == true,
+                  child: _AppActions(
+                    router: router,
+                    child: PhysicalShortcuts(
+                      platform: platform,
+                      bindings: appBindings,
+                      child: child!,
+                    ),
                   ),
                 ),
               ),

@@ -315,28 +315,31 @@ class _StorageUnlockScreenState extends ConsumerState<StorageUnlockScreen> {
     final notice = ref.watch(keysNoticesProvider)[widget.profile];
     return Scaffold(
       appBar: AppBar(title: Text(l.keysUnlockTitle)),
-      body: keys == null
-          ? Center(child: Text(l.secNoProfile))
-          : ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                if (_done)
-                  SeverityBanner(
-                    key: const ValueKey('keys-unlock-done'),
-                    severity: Severity.info,
-                    text: l.keysUnlockDone,
-                  )
-                else ...[
-                  Text(
-                    notice == KeysNotice.keysNotAccepted
-                        ? l.keysUnlockHeldText
-                        : l.keysUnlockNeedText,
-                  ),
-                  const SizedBox(height: 16),
-                  _input(l, keys),
+      body: BannerSlot(
+        except: const {BannerTopic.keys},
+        child: keys == null
+            ? Center(child: Text(l.secNoProfile))
+            : ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  if (_done)
+                    SeverityBanner(
+                      key: const ValueKey('keys-unlock-done'),
+                      severity: Severity.info,
+                      text: l.keysUnlockDone,
+                    )
+                  else ...[
+                    Text(
+                      notice == KeysNotice.keysNotAccepted
+                          ? l.keysUnlockHeldText
+                          : l.keysUnlockNeedText,
+                    ),
+                    const SizedBox(height: 16),
+                    _input(l, keys),
+                  ],
                 ],
-              ],
-            ),
+              ),
+      ),
     );
   }
 

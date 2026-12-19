@@ -17,6 +17,7 @@ import 'sections/sections.dart';
 import 'settings/settings_actions.dart';
 import 'shell/destinations.dart';
 import 'shell/shell.dart';
+import 'security/recovery_key_state.dart';
 
 /// Search fields of open screens, for Ctrl+F (last registered wins).
 final class SearchFocusRegistry {
@@ -169,6 +170,7 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
                           s,
                           ProtectFirst(
                             title: MnemosL10n.of(c).sRotateMainKey,
+                            except: const {BannerTopic.publicAdvice},
                             child: const RotateKeyScreen(),
                           ),
                         ),
@@ -270,9 +272,11 @@ class _SettingsHomeState extends ConsumerState<_SettingsHome> {
   @override
   Widget build(BuildContext context) {
     final store = ref.watch(settingsStoreProvider);
+    final dot = recoveryKeyDotLabel(context, ref);
     return SettingsHomeScreen(
       key: _key,
       store: store,
+      marked: {SettingCategory.security: ?dot},
       onOpenCategory: (ctx, c) => ctx.go('/more/settings/${c.id}'),
       onEditor: (ctx, d) => openSettingEditor(ctx, d, store),
       actions: [

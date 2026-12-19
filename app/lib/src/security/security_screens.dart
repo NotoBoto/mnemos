@@ -42,9 +42,20 @@ Widget? outcomeBanner(
   bool ofKeys = false,
   bool first = false,
   bool copyStuck = false,
+  bool password = false,
   ChannelNotice? channel,
 }) => switch (o) {
   null || KeyChangeOutcome.done => null,
+  // The password change in a public channel says why, in its own words
+  // (decision of 19.12.2026); the other cases keep the banner's words
+  // until their texts are agreed.
+  KeyChangeOutcome.channelUnfit
+      when password && channel == ChannelNotice.public =>
+    SeverityBanner(
+      key: const ValueKey('sec-channel-public-password'),
+      severity: Severity.error,
+      text: l.secPasswordChannelPublic,
+    ),
   // SYNC-13-b (review A of PR 106, 2): the channel banner's own words.
   // Fixed meanwhile, or unfit without an agreed text (a group): «failed»
   // below — trying again is right then.
@@ -96,8 +107,12 @@ class _Page extends ConsumerStatefulWidget {
     this.gated = true,
     this.above,
     this.replace,
+    this.except = const {},
   });
   final String title;
+
+  /// Banners this screen is the target of (requirements 8.1).
+  final Set<BannerTopic> except;
   final List<Widget> Function(BuildContext, KeyChanges) builder;
   final bool gated;
 
@@ -125,27 +140,38 @@ class _PageState extends ConsumerState<_Page> {
       if (widget.replace?.call(keys) case final other?) return other;
     }
     return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
-      body: keys == null
-          ? Center(child: Text(l.secNoProfile))
-          : ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                // The restriction is said before anything is tried.
-                if (keys.accountStatus != AccountStatus.ok) ...[
-                  outcomeBanner(l, KeyChangeOutcome.restricted)!,
-                  const SizedBox(height: 16),
+      // Long titles shrink to one line, not cut (the user's check of
+      // 19.12.2026: «Сменить пароль хранили…» at a large font).
+      appBar: AppBar(
+        title: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: AlignmentDirectional.centerStart,
+          child: Text(widget.title),
+        ),
+      ),
+      body: BannerSlot(
+        except: widget.except,
+        child: keys == null
+            ? Center(child: Text(l.secNoProfile))
+            : ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  // The restriction is said before anything is tried.
+                  if (keys.accountStatus != AccountStatus.ok) ...[
+                    outcomeBanner(l, KeyChangeOutcome.restricted)!,
+                    const SizedBox(height: 16),
+                  ],
+                  ...?widget.above?.call(context, keys),
+                  if (widget.gated && !_passed)
+                    CurrentSecretGate(
+                      keys: keys,
+                      onPassed: () => setState(() => _passed = true),
+                    )
+                  else
+                    ...widget.builder(context, keys),
                 ],
-                ...?widget.above?.call(context, keys),
-                if (widget.gated && !_passed)
-                  CurrentSecretGate(
-                    keys: keys,
-                    onPassed: () => setState(() => _passed = true),
-                  )
-                else
-                  ...widget.builder(context, keys),
-              ],
-            ),
+              ),
+      ),
     );
   }
 }
@@ -256,20 +282,26 @@ class _CurrentSecretGateState extends ConsumerState<CurrentSecretGate> {
         const SizedBox(height: 16),
         // The recovery key typed in is always out of captures (8.5).
         if (_usesKey) SecretScreen(child: field) else field,
-        Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: TextButton(
-            key: const ValueKey('sec-current-mode'),
-            onPressed: _busy
-                ? null
-                : () => setState(() {
-                    _usesKey = !_usesKey;
-                    _field.clear();
-                    _error = null;
-                  }),
-            child: Text(_usesKey ? l.secGateUsePassword : l.secGateUseKey),
+        // No one has seen a recovery key yet (rk_unseen, CRYPTO-4.2-e):
+        // nothing to type in, the link would lead nowhere (requirements
+        // 8.5; the user's check of 19.12.2026). A key shown but not yet
+        // confirmed may have been written down: the link stays (review A
+        // of PR 112, В2).
+        if (_usesKey || !widget.keys.recoveryKeyUnseen)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              key: const ValueKey('sec-current-mode'),
+              onPressed: _busy
+                  ? null
+                  : () => setState(() {
+                      _usesKey = !_usesKey;
+                      _field.clear();
+                      _error = null;
+                    }),
+              child: Text(_usesKey ? l.secGateUsePassword : l.secGateUseKey),
+            ),
           ),
-        ),
         const SizedBox(height: 8),
         Align(
           alignment: AlignmentDirectional.centerEnd,
@@ -286,7 +318,7 @@ class _CurrentSecretGateState extends ConsumerState<CurrentSecretGate> {
 
 /// A new password twice, hidden: at least [minPasswordLength] code points
 /// after NFKC («Ещё N символов»), the strength, a weak one refused («Слишком
-/// простой — добавьте ещё слово»), «Пароли не совпадают» (requirements 4;
+/// простой — сделайте пароль длиннее»), «Пароли не совпадают» (requirements 4;
 /// review of stage 3, Б6). No suggested phrase (owner's decision
 /// 17.12.2026, CRYPTO-4.1-e).
 class PasswordPair extends ConsumerStatefulWidget {
@@ -472,6 +504,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
           l,
           _outcome,
           copyStuck: keys.keysCopyStuck,
+          password: true,
           channel: channelNoticeOf(keys.channelProblems),
         );
         return [
@@ -588,7 +621,7 @@ class _KeyShown extends ConsumerWidget {
                   await ref
                       .read(keyClipboardProvider)
                       .copy(text, (b) => crypto.blake2b(Uint8List.fromList(b)));
-                  messenger.showSnackBar(
+                  messenger.replaceSnackBar(
                     SnackBar(content: Text(l.frKeyCopied)),
                   );
                 },
@@ -778,6 +811,7 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
   Widget _page(MnemosL10n l, bool pending) {
     return _Page(
       title: l.sNewRecoveryKey,
+      except: const {BannerTopic.recoveryKey},
       // No password yet: a recovery key needs one first (CRYPTO-4.2-e).
       replace: (keys) =>
           keys.passwordUnset != false ? const ProtectScreen() : null,
@@ -913,6 +947,7 @@ class _RotateKeyScreenState extends ConsumerState<RotateKeyScreen> {
     final strict = list?.byId(list.defaultId ?? '')?.strict ?? false;
     return _Page(
       title: l.sRotateMainKey,
+      except: const {BannerTopic.publicAdvice, BannerTopic.recoveryKey},
       gated: !strict,
       // A change already started: its progress, without the password.
       above: (context, keys) {
@@ -1145,6 +1180,7 @@ class _RotationProgressState extends State<RotationProgressScreen> {
     final l = MnemosL10n.of(context);
     return _Page(
       title: l.sRotateMainKey,
+      except: const {BannerTopic.publicAdvice},
       gated: false,
       builder: (context, keys) {
         _keys = keys;
@@ -1501,6 +1537,7 @@ class _ProtectScreenState extends ConsumerState<ProtectScreen> {
     final lock = ref.watch(appLockProvider).value;
     return _Page(
       title: l.protectTitle,
+      except: const {BannerTopic.protect},
       gated: false,
       builder: (context, keys) {
         if (_done) {
@@ -1631,9 +1668,18 @@ class _ProtectScreenState extends ConsumerState<ProtectScreen> {
 /// wipe, strict mode, a new main key); the feature itself once there is
 /// one.
 class ProtectFirst extends ConsumerWidget {
-  const ProtectFirst({super.key, required this.title, required this.child});
+  const ProtectFirst({
+    super.key,
+    required this.title,
+    required this.child,
+    this.except = const {},
+  });
   final String title;
   final Widget child;
+
+  /// Banners that lead to [child] (requirements 8.1): not shown here
+  /// either.
+  final Set<BannerTopic> except;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1641,25 +1687,28 @@ class ProtectFirst extends ConsumerWidget {
     final l = MnemosL10n.of(context);
     return Scaffold(
       appBar: AppBar(title: Text(title)),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          SeverityBanner(
-            key: const ValueKey('protect-first'),
-            severity: Severity.error,
-            text: l.protectFirstText,
-            actions: [
-              FilledButton(
-                key: const ValueKey('protect-first-go'),
-                // Pushed: «Защитить» ends with a pop back here, where the
-                // feature now opens (requirements 4.1: «после пароля
-                // действие продолжается»).
-                onPressed: () => context.push('/more/settings/protect'),
-                child: Text(l.protectAction),
-              ),
-            ],
-          ),
-        ],
+      body: BannerSlot(
+        except: {BannerTopic.protect, ...except},
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            SeverityBanner(
+              key: const ValueKey('protect-first'),
+              severity: Severity.error,
+              text: l.protectFirstText,
+              actions: [
+                FilledButton(
+                  key: const ValueKey('protect-first-go'),
+                  // Pushed: «Защитить» ends with a pop back here, where the
+                  // feature now opens (requirements 4.1: «после пароля
+                  // действие продолжается»).
+                  onPressed: () => context.push('/more/settings/protect'),
+                  child: Text(l.protectAction),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

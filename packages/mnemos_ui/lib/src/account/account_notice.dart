@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/banners.dart';
+
 import '../../l10n/gen/mnemos_localizations.dart';
 
 /// What happened to the Telegram account (MNEMOS_REQUIREMENTS.md 3.9;
@@ -135,9 +137,9 @@ class AccountNotice extends StatelessWidget {
                     if (opened) return;
                     await Clipboard.setData(ClipboardData(text: link));
                     if (!context.mounted) return;
-                    ScaffoldMessenger.maybeOf(
-                      context,
-                    )?.showSnackBar(SnackBar(content: Text(l.accOpenFailed)));
+                    ScaffoldMessenger.maybeOf(context)?.replaceSnackBar(
+                      SnackBar(content: Text(l.accOpenFailed)),
+                    );
                   },
                 ),
               OutlinedButton.icon(
@@ -148,7 +150,7 @@ class AccountNotice extends StatelessWidget {
                   await Clipboard.setData(ClipboardData(text: link));
                   if (!context.mounted) return;
                   ScaffoldMessenger.maybeOf(context)
-                      ?.showSnackBar(SnackBar(content: Text(l.accCopied)));
+                      ?.replaceSnackBar(SnackBar(content: Text(l.accCopied)));
                 },
               ),
             ],
@@ -182,34 +184,34 @@ class AccountBanner extends StatelessWidget {
     // Announced when it appears (screen readers, 8.7).
     return Semantics(
       liveRegion: true,
+      // Rounded and inset like the other banners, under the screen title
+      // (requirements 8.1, the user's check of 19.12.2026).
       child: Material(
         color: s.errorContainer,
-        child: SafeArea(
-          bottom: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-            child: Row(
-              children: [
-                Icon(Icons.report_outlined, color: s.onErrorContainer),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    profileName == null
-                        ? t.title
-                        : l.accBannerOfProfile(profileName!, t.title),
-                    style: TextStyle(color: s.onErrorContainer),
-                  ),
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+          child: Row(
+            children: [
+              Icon(Icons.report_outlined, color: s.onErrorContainer),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  profileName == null
+                      ? t.title
+                      : l.accBannerOfProfile(profileName!, t.title),
+                  style: TextStyle(color: s.onErrorContainer),
                 ),
-                TextButton(
-                  key: const ValueKey('account-details'),
-                  style: TextButton.styleFrom(
-                    foregroundColor: s.onErrorContainer,
-                  ),
-                  onPressed: onDetails,
-                  child: Text(l.accDetails),
+              ),
+              TextButton(
+                key: const ValueKey('account-details'),
+                style: TextButton.styleFrom(
+                  foregroundColor: s.onErrorContainer,
                 ),
-              ],
-            ),
+                onPressed: onDetails,
+                child: Text(l.accDetails),
+              ),
+            ],
           ),
         ),
       ),

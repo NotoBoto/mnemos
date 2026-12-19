@@ -234,7 +234,7 @@ class StrictModeSection extends ConsumerWidget {
     // is decided (CRYPTO-10-b; review of 4d-3): strict mode waits for it.
     // Refused before the password is asked (review of PR 102, minor 9).
     if (on && changes.rotationPending) {
-      messenger.showSnackBar(SnackBar(content: Text(l.pfStrictRotating)));
+      messenger.replaceSnackBar(SnackBar(content: Text(l.pfStrictRotating)));
       return;
     }
     final password = await showDialog<Uint8List>(
@@ -273,7 +273,7 @@ class StrictModeSection extends ConsumerWidget {
       password.fillRange(0, password.length, 0);
     }
     if (error != null) {
-      messenger.showSnackBar(SnackBar(content: Text(error)));
+      messenger.replaceSnackBar(SnackBar(content: Text(error)));
     }
   }
 }

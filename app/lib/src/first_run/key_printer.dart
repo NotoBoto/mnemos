@@ -185,8 +185,7 @@ Future<void> printRecoveryKey(
     if (!ok && context.mounted) {
       // Said at once, over a «copied» still shown.
       ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(l.frKeyPrintFailed)));
+          .replaceSnackBar(SnackBar(content: Text(l.frKeyPrintFailed)));
     }
   } finally {
     _keyPrinting = false;

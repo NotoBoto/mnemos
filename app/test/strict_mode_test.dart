@@ -18,6 +18,7 @@ import 'package:mnemos/src/first_run/telegram_session.dart';
 import 'package:mnemos/src/lock/app_lock.dart';
 import 'package:mnemos/src/lock/lock_providers.dart';
 import 'package:mnemos/src/lock/profile_lock.dart';
+import 'package:mnemos/src/system_ui.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:sodium/sodium_sumo.dart';
@@ -260,10 +261,13 @@ void main() {
   }
 
   testWidgets('a strict profile opens only with its storage password; a '
-      'wrong one counts like a wrong PIN', (tester) async {
+      'wrong one counts like a wrong PIN; its screen lets the splash go '
+      '(review A of PR 112, В1)', (tester) async {
+    SplashRelease.reset();
     final (:file, :opener, :vault, :c) = await start(tester, strict: true);
     final l = await MnemosL10n.delegate.load(const Locale('ru'));
     expect(find.byKey(const ValueKey('profile-locked')), findsOneWidget);
+    expect(SplashRelease.done, isTrue);
     expect(find.text(l.pfLockedTitle('Работа')), findsOneWidget);
     expect(opener.opened, isEmpty, reason: 'nothing opens without it');
     await enter(tester, 'wrong password!!');

@@ -1,3 +1,4 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
@@ -5,6 +6,7 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 import '../core/profile_switcher.dart';
 
 import '../shell/destinations.dart';
+import '../security/recovery_key_state.dart';
 
 /// Empty state of a section: icon and one line.
 class EmptyState extends StatelessWidget {
@@ -77,12 +79,17 @@ class PhotosScreen extends StatelessWidget {
             tabs: [for (final t in tabs) Tab(text: t)],
           ),
         ),
-        body: TabBarView(
-          children: [
-            EmptyState(icon: Icons.photo_library_outlined, text: l.emptyPhotos),
-            for (var i = 1; i < tabs.length; i++)
-              EmptyState(icon: Icons.photo_outlined, text: l.emptyScreen),
-          ],
+        body: BannerSlot(
+          child: TabBarView(
+            children: [
+              EmptyState(
+                icon: Icons.photo_library_outlined,
+                text: l.emptyPhotos,
+              ),
+              for (var i = 1; i < tabs.length; i++)
+                EmptyState(icon: Icons.photo_outlined, text: l.emptyScreen),
+            ],
+          ),
         ),
       ),
     );
@@ -98,7 +105,9 @@ class FilesScreen extends StatelessWidget {
     final l = MnemosL10n.of(context);
     return Scaffold(
       appBar: AppBar(title: Text(l.navFiles), actions: const [ProfileAvatar()]),
-      body: EmptyState(icon: Icons.folder_outlined, text: l.emptyFiles),
+      body: BannerSlot(
+        child: EmptyState(icon: Icons.folder_outlined, text: l.emptyFiles),
+      ),
     );
   }
 }
@@ -115,7 +124,9 @@ class TransfersScreen extends StatelessWidget {
         title: Text(l.navTransfers),
         actions: const [ProfileAvatar()],
       ),
-      body: EmptyState(icon: Icons.swap_vert, text: l.emptyTransfers),
+      body: BannerSlot(
+        child: EmptyState(icon: Icons.swap_vert, text: l.emptyTransfers),
+      ),
     );
   }
 }
@@ -140,11 +151,13 @@ class SharedScreen extends StatelessWidget {
             ],
           ),
         ),
-        body: TabBarView(
-          children: [
-            EmptyState(icon: Icons.share_outlined, text: l.emptyShared),
-            EmptyState(icon: Icons.people_outline, text: l.emptyShared),
-          ],
+        body: BannerSlot(
+          child: TabBarView(
+            children: [
+              EmptyState(icon: Icons.share_outlined, text: l.emptyShared),
+              EmptyState(icon: Icons.people_outline, text: l.emptyShared),
+            ],
+          ),
         ),
       ),
     );
@@ -152,35 +165,42 @@ class SharedScreen extends StatelessWidget {
 }
 
 /// «Ещё» (requirements 8.2).
-class MoreScreen extends StatelessWidget {
+class MoreScreen extends ConsumerWidget {
   const MoreScreen({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l = MnemosL10n.of(context);
+    final dot = recoveryKeyDotLabel(context, ref);
     Widget tile(IconData icon, String label, String path) => ListTile(
       key: ValueKey('more-$path'),
-      leading: Icon(icon),
+      leading: MarkDot(
+        label: path == '/more/settings' ? dot : null,
+        child: Icon(icon),
+      ),
       title: Text(label),
       trailing: const Icon(Icons.chevron_right),
       onTap: () => context.go(path),
     );
     return Scaffold(
       appBar: AppBar(title: Text(l.navMore), actions: const [ProfileAvatar()]),
-      body: ListView(
-        children: [
-          for (final e in [
-            Extra.deviceBackup,
-            Extra.freeSpace,
-            Extra.hidden,
-            Extra.trash,
-            Extra.export,
-          ])
-            tile(e.icon, e.label(l), e.path),
-          const Divider(),
-          tile(Icons.settings_outlined, l.navSettings, '/more/settings'),
-          tile(Icons.info_outline, l.navAbout, '/more/about'),
-        ],
+      body: BannerSlot(
+        child: ListView(
+          padding: const EdgeInsets.only(bottom: toastClearance),
+          children: [
+            for (final e in [
+              Extra.deviceBackup,
+              Extra.freeSpace,
+              Extra.hidden,
+              Extra.trash,
+              Extra.export,
+            ])
+              tile(e.icon, e.label(l), e.path),
+            const Divider(),
+            tile(Icons.settings_outlined, l.navSettings, '/more/settings'),
+            tile(Icons.info_outline, l.navAbout, '/more/about'),
+          ],
+        ),
       ),
     );
   }
@@ -200,7 +220,9 @@ class ExtraScreen extends StatelessWidget {
         title: Text(extra.label(l)),
         actions: const [ProfileAvatar()],
       ),
-      body: EmptyState(icon: extra.icon, text: l.emptyScreen),
+      body: BannerSlot(
+        child: EmptyState(icon: extra.icon, text: l.emptyScreen),
+      ),
     );
   }
 }

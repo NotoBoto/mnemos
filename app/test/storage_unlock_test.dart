@@ -403,8 +403,8 @@ void main() {
   });
 
   testWidgets('SYNC-13-e (review A of PR 106, 1): after the channel was seen '
-      'public, a yellow advice to change the main key, closed with '
-      '«Закрыть»; not while it is public nor before a check answered nor for '
+      'public, a yellow advice to change the main key with «Позже» and '
+      '«Сменить главный ключ» (decision of 19.12.2026); not while it is public nor before a check answered nor for '
       'a closed profile; again after a new public; gone once the main key '
       'changed', (tester) async {
     await open(tester, _FakeUnlock(), KeysNotice.passwordNeeded);
@@ -430,7 +430,7 @@ void main() {
     await settle(tester);
     expect(advice(), findsNothing);
     // A check says it is not public: the advice, yellow, the agreed words,
-    // «Закрыть» only.
+    // «Позже» and «Сменить главный ключ».
     c.read(channelCheckedProvider.notifier).add(record.id);
     await settle(tester);
     final banner = tester.widget<SeverityBanner>(advice());
@@ -441,8 +441,24 @@ void main() {
       'пароль хранилища мог быть угадан, смените главный ключ: '
       'Безопасность → «Сменить главный ключ».',
     );
-    expect(banner.actions, hasLength(1));
-    expect(find.text(l.close), findsOneWidget);
+    expect(banner.actions, hasLength(2));
+    expect(find.text(l.frLater), findsOneWidget);
+    expect(
+      find.descendant(of: advice(), matching: find.text(l.sRotateMainKey)),
+      findsOneWidget,
+    );
+    // «Сменить главный ключ» opens that screen; the advice is not shown
+    // there, where its button leads (requirements 8.1).
+    await tester.tap(find.byKey(const ValueKey('channel-was-public-rotate')));
+    await settle(tester);
+    expect(
+      c.read(routerProvider).routerDelegate.currentConfiguration.uri.path,
+      '/more/settings/rotate-key',
+    );
+    expect(advice(), findsNothing);
+    c.read(routerProvider).go('/photos');
+    await settle(tester);
+    expect(advice(), findsOneWidget);
     // Shown with another channel problem too: it is about the past.
     c.read(channelNoticesProvider.notifier).onCheck(record.id, [
       ChannelProblem.autoDelete,
@@ -450,16 +466,16 @@ void main() {
     await settle(tester);
     expect(advice(), findsOneWidget);
     c.read(channelNoticesProvider.notifier).onCheck(record.id, const []);
-    // Closed: remembered for the profile.
-    await tester.tap(find.byKey(const ValueKey('channel-was-public-close')));
+    // «Позже»: remembered for the profile.
+    await tester.tap(find.byKey(const ValueKey('channel-was-public-later')));
     await settle(tester);
     expect(advice(), findsNothing);
-    expect((await rec()).publicNoticeClosed, isTrue);
+    expect((await rec()).publicLaterAt, isNotNull);
     // Public again (seen here): shown again once private.
     await tester.runAsync(() => rememberPublicSeen(profiles, record.id, 1));
     await settle(tester);
     expect(advice(), findsOneWidget);
-    expect((await rec()).publicNoticeClosed, isFalse);
+    expect((await rec()).publicLaterAt, isNull);
     // The main key changed since (version 2): done with.
     await tester.runAsync(
       () => forgetPublicSeen(profiles, record.id, keyVersion: 1),
@@ -482,46 +498,93 @@ void main() {
   });
 
   test('SYNC-13-e: the advice is kept in profiles.json; shown only when '
-      'seen, not closed, not public now and the key not newer', () {
+      'seen, not put off, not public now and the key not newer; «Позже» '
+      'puts it off for 3 days (decision of 20.12.2026)', () {
+    final t0 = DateTime(2027, 1, 10);
     final seen = record.copyWith(publicSeenKeyVersion: 3);
     final back = ProfileRecord.fromJson(
-      jsonDecode(jsonEncode(seen.copyWith(publicNoticeClosed: true).toJson())),
+      jsonDecode(jsonEncode(seen.copyWith(publicLaterAt: 1000).toJson())),
     )!;
     expect(back.publicSeenKeyVersion, 3);
-    expect(back.publicNoticeClosed, isTrue);
+    expect(back.publicLaterAt, 1000);
     expect(
       ProfileRecord.fromJson(record.toJson())!.publicSeenKeyVersion,
       isNull,
     );
-    expect(record.toJson().containsKey('public_notice_closed'), isFalse);
-    expect(publicAdviceShown(record, checked: true, now: null), isFalse);
-    expect(publicAdviceShown(seen, checked: true, now: null), isTrue);
-    // Review A of PR 106 (second look): not before a check answered.
-    expect(publicAdviceShown(seen, checked: false, now: null), isFalse);
+    expect(record.toJson().containsKey('public_later_at'), isFalse);
     expect(
-      publicAdviceShown(seen, checked: true, now: ChannelNotice.rights),
-      isTrue,
-    );
-    expect(
-      publicAdviceShown(seen, checked: true, now: ChannelNotice.public),
+      publicAdviceShown(record, checked: true, now: null, time: t0),
       isFalse,
     );
+    expect(publicAdviceShown(seen, checked: true, now: null, time: t0), isTrue);
+    // Review A of PR 106 (second look): not before a check answered.
     expect(
-      publicAdviceShown(seen, checked: true, now: null, keyVersion: 3),
-      isTrue,
-    );
-    expect(
-      publicAdviceShown(seen, checked: true, now: null, keyVersion: 4),
+      publicAdviceShown(seen, checked: false, now: null, time: t0),
       isFalse,
     );
     expect(
       publicAdviceShown(
-        seen.copyWith(publicNoticeClosed: true),
+        seen,
         checked: true,
-        now: null,
+        now: ChannelNotice.rights,
+        time: t0,
+      ),
+      isTrue,
+    );
+    expect(
+      publicAdviceShown(
+        seen,
+        checked: true,
+        now: ChannelNotice.public,
+        time: t0,
       ),
       isFalse,
     );
+    expect(
+      publicAdviceShown(
+        seen,
+        checked: true,
+        now: null,
+        time: t0,
+        keyVersion: 3,
+      ),
+      isTrue,
+    );
+    expect(
+      publicAdviceShown(
+        seen,
+        checked: true,
+        now: null,
+        time: t0,
+        keyVersion: 4,
+      ),
+      isFalse,
+    );
+    final later = seen.copyWith(
+      publicLaterAt: t0.millisecondsSinceEpoch ~/ 1000,
+    );
+    bool at(DateTime t) =>
+        publicAdviceShown(later, checked: true, now: null, time: t);
+    // «Позже»: hidden for 3 days, then back while the key is not changed.
+    expect(at(t0), isFalse);
+    expect(at(t0.add(const Duration(days: 2, hours: 23))), isFalse);
+    expect(at(t0.add(const Duration(days: 3))), isTrue);
+    expect(
+      publicAdviceShown(
+        later,
+        checked: true,
+        now: null,
+        time: t0.add(const Duration(days: 4)),
+        keyVersion: 4,
+      ),
+      isFalse,
+    );
+    // The old «Закрыть» mark is not read: the advice comes back.
+    final old = ProfileRecord.fromJson({
+      ...seen.toJson(),
+      'public_notice_closed': true,
+    })!;
+    expect(old.publicLaterAt, isNull);
   });
 
   test('SYNC-13-b: channelNoticeOf by priority', () {

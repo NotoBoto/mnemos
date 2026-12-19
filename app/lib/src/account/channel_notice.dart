@@ -132,11 +132,10 @@ Future<void> rememberPublicSeen(
 ) async {
   final r = (await profiles.latest()).byId(id);
   if (r == null) return;
-  if (r.publicSeenKeyVersion == keyVersion && !r.publicNoticeClosed) return;
+  if (r.publicSeenKeyVersion == keyVersion && r.publicLaterAt == null) return;
   await profiles.updateRecord(
     id,
-    (r) =>
-        r.copyWith(publicSeenKeyVersion: keyVersion, publicNoticeClosed: false),
+    (r) => r.copyWith(publicSeenKeyVersion: keyVersion, clearPublicLater: true),
   );
 }
 
@@ -151,7 +150,7 @@ Future<void> forgetPublicSeen(
   if (seen == null || keyVersion <= seen) return;
   await profiles.updateRecord(
     id,
-    (r) => r.copyWith(clearPublicSeen: true, publicNoticeClosed: false),
+    (r) => r.copyWith(clearPublicSeen: true, clearPublicLater: true),
   );
 }
 
@@ -165,24 +164,38 @@ bool publicAdviceShown(
   ProfileRecord r, {
   required bool checked,
   required ChannelNotice? now,
+  required DateTime time,
   int? keyVersion,
 }) {
   final seen = r.publicSeenKeyVersion;
-  if (seen == null || r.publicNoticeClosed) return false;
+  if (seen == null) return false;
+  // «Позже»: back after [publicAdviceLaterDays] (decision of 20.12.2026).
+  if (r.publicLaterAt case final at?) {
+    final until = DateTime.fromMillisecondsSinceEpoch(at * 1000)
+        .add(const Duration(days: publicAdviceLaterDays));
+    if (time.isBefore(until)) return false;
+  }
   if (!checked || now == ChannelNotice.public) return false;
   return keyVersion == null || keyVersion <= seen;
 }
 
-/// SYNC-13-e: the yellow advice after the channel was public, closed with
-/// «Закрыть»; no link to the screen (the owner's choice).
+/// How long «Позже» hides the SYNC-13-e advice (the user's decision of
+/// 20.12.2026: «Давай возвращать через 3 дня»).
+const int publicAdviceLaterDays = 3;
+
+/// SYNC-13-e: the yellow advice after the channel was public: «Позже»
+/// puts it off for [publicAdviceLaterDays], «Сменить главный ключ» opens that screen, as on
+/// the recovery key banner (decision of 19.12.2026).
 class PublicAdviceBanner extends StatelessWidget {
   const PublicAdviceBanner({
     super.key,
-    required this.onClose,
+    required this.onLater,
+    required this.onRotate,
     this.profileName,
   });
 
-  final VoidCallback onClose;
+  final VoidCallback onLater;
+  final VoidCallback onRotate;
 
   /// Said when the device has several profiles.
   final String? profileName;
@@ -197,9 +210,14 @@ class PublicAdviceBanner extends StatelessWidget {
       text: profileName == null ? text : '$profileName: $text',
       actions: [
         TextButton(
-          key: const ValueKey('channel-was-public-close'),
-          onPressed: onClose,
-          child: Text(l.close),
+          key: const ValueKey('channel-was-public-later'),
+          onPressed: onLater,
+          child: Text(l.frLater),
+        ),
+        FilledButton(
+          key: const ValueKey('channel-was-public-rotate'),
+          onPressed: onRotate,
+          child: Text(l.sRotateMainKey),
         ),
       ],
     );

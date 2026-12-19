@@ -22,6 +22,7 @@ import 'biometric.dart';
 import 'lock_providers.dart';
 import 'outside_app.dart';
 import 'secret_screen.dart';
+import '../system_ui.dart';
 
 /// Android: the screen went off (MainActivity's receiver); Windows: the
 /// session was locked (Win+L, the runner's WTS notification).
@@ -198,7 +199,7 @@ class _LockGateState extends ConsumerState<LockGate> {
     if (lock == null || n == null || lock.locked || !mounted) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
-    messenger.showSnackBar(
+    messenger.replaceSnackBar(
       SnackBar(
         key: const ValueKey('wipe-resumed'),
         content: Text(MnemosL10n.of(context).wpResumed(n)),
@@ -297,6 +298,8 @@ class _LockGateState extends ConsumerState<LockGate> {
 
   Widget _gate(SettingsStore store, AppLock lock) {
     _lock = lock;
+    // The lock screen is the first screen (the splash goes).
+    if (lock.locked) SplashRelease.ready();
     LockBackGuard.instance.lock = lock;
     _checkWipe(store, lock);
     return ListenableBuilder(

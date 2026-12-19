@@ -285,7 +285,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
     expect(rec!.publicSeenKeyVersion, 1);
-    expect(rec.publicNoticeClosed, isFalse);
+    expect(rec.publicLaterAt, isNull);
     expect((await file.read()).byId(b.id)!.publicSeenKeyVersion, isNull);
     // Private again, auto-delete still on: the banner of auto-delete, so
     // «запись продолжится сама» is not left standing.
