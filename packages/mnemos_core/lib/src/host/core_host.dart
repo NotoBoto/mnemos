@@ -402,7 +402,7 @@ final class CoreHost {
     return p;
   }
 
-  /// How long a close waits for a running key change by default (a
+  /// How long a close waits for a running key change or sync by default (a
   /// switch, the app lock, the app's exit): the order of the other waits
   /// on the network (the logout's 20 s). Offline a change never ends (TDLib
   /// holds the send until the network is back), so the wait is bounded;
@@ -410,9 +410,10 @@ final class CoreHost {
   /// 3 review of PR 102, finding 1).
   static const keysCloseWait = Duration(seconds: 20);
 
-  /// Closes profile [id]. A running key change is waited for at most
-  /// [keysWait] ([Duration.zero]: not at all — the local data wipe); then
-  /// the profile closes anyway and its keys are wiped.
+  /// Closes profile [id]. A running key change and a running sync are
+  /// waited for at most [keysWait] in all ([Duration.zero]: not at all —
+  /// the local data wipe); then the profile closes anyway and its keys are
+  /// wiped.
   Future<void> closeProfile(
     String id, {
     Duration keysWait = keysCloseWait,
@@ -2825,8 +2826,23 @@ final class Profile {
     }
     _closed = true;
     _flushTimer?.cancel();
-    // A cut change may hang in a sync on the same send: not waited for.
-    if (!cut) await _syncing;
+    // A running sync ends within the same bound (review of PR 102, the
+    // ordinary sync): offline its push never ends either, and the lock and
+    // the wipe must still wipe the keys. A cut change may hang in a sync on
+    // the same send: not waited for. A sync cut here fails later on the
+    // closed backend or the disposed database and keys; its error is caught
+    // like any (it never completes `_syncing` with an error).
+    final syncing = _syncing;
+    if (!cut && syncing != null) {
+      final left = keysWait - waited.elapsed;
+      if (left > Duration.zero) {
+        try {
+          await syncing.timeout(left);
+        } on TimeoutException {
+          // Closing anyway.
+        }
+      }
+    }
     await _live?.cancel();
     // The profile owns its backend (INVARIANTS.md #31: closing the profile
     // closes the TDLib client).
