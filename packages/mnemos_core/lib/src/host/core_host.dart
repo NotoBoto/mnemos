@@ -83,6 +83,14 @@ final class IntegrityWarning extends HostEvent {
   final int count;
 }
 
+/// CRYPTO-4.4-a (review of PR 68, second check, М2): the new `keys.bin` of
+/// this device's change still reads back damaged after
+/// [Profile.unverifiedMaxChecks] later checks: no new copies go out; the
+/// last one is checked again once a day ([Profile.keysCopyStuck]).
+final class KeysCopyStuck extends HostEvent {
+  const KeysCopyStuck(super.profile);
+}
+
 /// The profile moved to the channel of a new epoch (INDEX_SYNC_SPEC.md
 /// 12.6): [notMoved] files stayed in the old channel without a local
 /// source («не перенесено в новый канал»).
@@ -1235,10 +1243,8 @@ final class Profile {
     // CRYPTO-4.4-a (review of PR 68, 4): the bytes kept until the change's
     // fate is known, so a copy that does not verify is published again
     // later ([_repairKeysCopy]), across a restart too.
-    _setUnverified(bytes, oldMsg, const []);
-    final sent = await scheduler.request(
-      () => backend.sendDocumentMessage(keysFileName, bytes),
-    );
+    _beginUnverified(bytes, oldMsg);
+    final sent = await _sendKeysCopy(bytes);
     await scheduler.request(() => backend.setPinned(sent.id, pinned: true));
     _queue([
       KnownOp('keys.update', {
@@ -1288,9 +1294,7 @@ final class Profile {
       _setUnverified(bytes, oldMsg, failed);
       if (attempt >= _republishTries) return KeysUpdateResult.verifyFailed;
       try {
-        final again = await scheduler.request(
-          () => backend.sendDocumentMessage(keysFileName, bytes),
-        );
+        final again = await _sendKeysCopy(bytes);
         await scheduler.request(
           () => backend.setPinned(again.id, pinned: true),
         );
@@ -1338,9 +1342,30 @@ final class Profile {
   static const _unvFailed = 'keys_unv_failed';
   static const _unvTried = 'keys_unv_tried_s';
 
+  /// Messages known to hold these bytes: the copies this device sent, and
+  /// one found by a search (review of PR 68, second check, М1).
+  static const _unvCopies = 'keys_unv_copies';
+
+  /// Set before a copy is sent, cleared once its message is recorded: a
+  /// copy cut on the way may be in the channel unrecorded (М1).
+  static const _unvSending = 'keys_unv_sending';
+
+  /// Later checks in a row whose download differed from the bytes (М2).
+  static const _unvBad = 'keys_unv_bad';
+
   /// Republication tries at most this often while the copy stays
   /// unconfirmed (energy: one send and one download an hour at most).
   static const unverifiedRetrySeconds = 3600;
+
+  /// CRYPTO-4.4-a (М2): after this many failed later checks in a row no new
+  /// copy is published (the three checks of the change itself are not
+  /// counted): a fault that outlives 8 copies over hours is not a chance
+  /// one, and more copies only litter the channel.
+  static const unverifiedMaxChecks = 5;
+
+  /// Once [unverifiedMaxChecks] is reached, the last copy is only read back
+  /// and compared, this often.
+  static const unverifiedStuckRetrySeconds = 24 * 3600;
 
   /// Keeps (or with null [bytes] forgets) the new `keys.bin` of this
   /// device's change, the copy it replaced and its own copies that did not
@@ -1350,21 +1375,68 @@ final class Profile {
     sql.setLocal(_unvBytes, bytes);
     sql.setLocal(_unvReplaced, bytes == null ? null : replaced);
     sql.setLocal(_unvFailed, bytes == null ? null : failed.join(','));
-    if (bytes == null) sql.setLocal(_unvTried, null);
+    if (bytes == null) {
+      for (final k in [_unvTried, _unvCopies, _unvSending, _unvBad]) {
+        sql.setLocal(k, null);
+      }
+    }
+  }
+
+  /// A new record: nothing known of an earlier change's copies.
+  void _beginUnverified(Uint8List bytes, int replaced) {
+    _setUnverified(null, 0, const []);
+    _setUnverified(bytes, replaced, const []);
+  }
+
+  List<int> _idsOf(String key) => [
+    for (final f in (engine.sql.local(key) as String? ?? '').split(','))
+      if (f.isNotEmpty) int.parse(f),
+  ];
+
+  void _setIds(String key, Iterable<int> ids) =>
+      engine.sql.setLocal(key, ids.isEmpty ? null : ids.join(','));
+
+  /// Sends a copy of [bytes] and records its message (М1). [own]: whether
+  /// the record is still this caller's (a repair yields to a new change).
+  Future<SentMessage> _sendKeysCopy(
+    Uint8List bytes, {
+    bool Function()? own,
+  }) async {
+    final mine = own ?? () => true;
+    if (mine()) engine.sql.setLocal(_unvSending, 1);
+    final sent = await scheduler.request(
+      () => backend.sendDocumentMessage(keysFileName, bytes),
+    );
+    if (mine()) {
+      _setIds(_unvCopies, {..._idsOf(_unvCopies), sent.id});
+      engine.sql.setLocal(_unvSending, null);
+    }
+    return sent;
   }
 
   /// Whether a new `keys.bin` of this device waits to be confirmed.
   bool get keysCopyUnverified => engine.sql.local(_unvBytes) is Uint8List;
 
+  /// CRYPTO-4.4-a (М2): that copy still reads back damaged after
+  /// [unverifiedMaxChecks] later checks; no new copies go out.
+  bool get keysCopyStuck =>
+      keysCopyUnverified &&
+      (engine.sql.local(_unvBad) as int? ?? 0) >= unverifiedMaxChecks;
+
   /// CRYPTO-4.4-a (review of PR 68, 4): finishes a change whose copy was
   /// not confirmed (not read back, did not verify, or the process killed
   /// on the way). Once the change is announced: a copy with its hash is
-  /// looked for; none — the same bytes are published again and pinned; a
-  /// copy whose downloaded bytes equal the kept ones is confirmed. Then
-  /// the file is accepted and the replaced, older and own failed copies
-  /// go. Superseded or never announced: forgotten (an unannounced copy is
-  /// [_dropUnannouncedOwnCopy]'s). Every step may be cut: the record stays
-  /// and the next pass goes on (a copy found unpinned is pinned).
+  /// looked for among the recorded messages (the whole history only when
+  /// none is recorded, none is left, or a send was cut; М1); none — the
+  /// same bytes are published again and pinned (not after
+  /// [unverifiedMaxChecks] failed checks: then only the last copy is read
+  /// back, once a day; М2); a copy whose downloaded bytes equal the kept
+  /// ones is confirmed. Then the file is accepted and the replaced, older
+  /// and own other copies go; a failed check deletes the own failed copies
+  /// but the last. Superseded or never announced: forgotten (an
+  /// unannounced copy is [_dropUnannouncedOwnCopy]'s). Every step may be
+  /// cut: the record stays and the next pass goes on (a copy found
+  /// unpinned is pinned).
   Future<void> _repairKeysCopy() async {
     final sql = engine.sql;
     final bytes = sql.local(_unvBytes);
@@ -1393,40 +1465,94 @@ final class Profile {
         guard.writesHeld) {
       return;
     }
+    final bad = sql.local(_unvBad) as int? ?? 0;
+    final stuck = bad >= unverifiedMaxChecks;
+    final every = stuck ? unverifiedStuckRetrySeconds : unverifiedRetrySeconds;
     final tried = sql.local(_unvTried);
     // A mark in the future (the clock set back) counts as expired.
-    if (tried is int &&
-        tried <= _nowSeconds &&
-        _nowSeconds - tried < unverifiedRetrySeconds) {
+    if (tried is int && tried <= _nowSeconds && _nowSeconds - tried < every) {
       return;
     }
     sql.setLocal(_unvTried, _nowSeconds);
     final replaced = sql.local(_unvReplaced);
-    final failed = [
-      for (final f in (sql.local(_unvFailed) as String? ?? '').split(','))
-        if (f.isNotEmpty) int.parse(f),
-    ];
+    final failed = _idsOf(_unvFailed);
     try {
-      // The whole history: a copy sent by a cut pass is not pinned yet.
-      sql.setLocal('keys_searched', null);
-      var copy = (await _findKeysFile(hash))?.$1;
-      if (copy == null) {
-        final again = await scheduler.request(
-          () => backend.sendDocumentMessage(keysFileName, bytes),
+      // М1: the recorded messages first; the whole history only when none
+      // is recorded, none is left, or a send was cut (it may be there
+      // unrecorded, not pinned yet).
+      final recorded = _idsOf(_unvCopies);
+      final present = <int>[];
+      for (var i = 0; i < recorded.length; i += StorageChannel.batch) {
+        final ids = recorded.sublist(
+          i,
+          i + StorageChannel.batch < recorded.length
+              ? i + StorageChannel.batch
+              : recorded.length,
         );
-        copy = again.id;
+        for (final e in await scheduler.request(
+          () => backend.getMessages(ids),
+        )) {
+          if (e != null && e.fileName == keysFileName) present.add(e.id);
+        }
       }
-      await scheduler.request(() => backend.setPinned(copy!, pinned: true));
+      present.sort();
+      int? copy;
+      for (final id in present.reversed) {
+        if (!failed.contains(id)) {
+          copy = id;
+          break;
+        }
+      }
+      if (present.isEmpty || sql.local(_unvSending) != null) {
+        sql.setLocal('keys_searched', null);
+        final found = (await _findKeysFile(hash))?.$1;
+        if (found != null && !present.contains(found)) {
+          present
+            ..add(found)
+            ..sort();
+        }
+        if (still()) {
+          _setIds(_unvCopies, present);
+          sql.setLocal(_unvSending, null);
+        }
+        copy = found ?? copy;
+      } else if (still() && present.length != recorded.length) {
+        _setIds(_unvCopies, present); // the deleted ones forgotten
+      }
+      // М2: past the limit no new copy; the last failed one is checked.
+      final last = present.isEmpty ? null : present.last;
+      copy ??= stuck ? last : null;
+      copy ??= (await _sendKeysCopy(bytes, own: still)).id;
+      final target = copy;
+      await scheduler.request(() => backend.setPinned(target, pinned: true));
       final down = await scheduler.request(
-        () => backend.downloadDocument(copy!),
+        () => backend.downloadDocument(target),
       );
       if (!crypto.constantTimeEquals(down, bytes)) {
-        // Damaged again: tried at the next due pass.
+        // Damaged again: tried at the next due pass. The own failed copies
+        // but this last one go: one pinned copy with the hash announced
+        // stays (it may open on the other devices).
         if (!still()) return;
-        _setUnverified(bytes, replaced is int ? replaced : 0, [
-          ...failed,
-          copy,
-        ]);
+        final older = [
+          for (final f in {...failed, ...present})
+            if (f != target) f,
+        ];
+        _setUnverified(bytes, replaced is int ? replaced : 0, [target]);
+        _setIds(_unvCopies, [target]);
+        sql.setLocal(_unvBad, bad + 1);
+        if (bad + 1 == unverifiedMaxChecks) host._emit(KeysCopyStuck(id));
+        for (final m in older) {
+          await scheduler.request(() => backend.setPinned(m, pinned: false));
+        }
+        for (var i = 0; i < older.length; i += StorageChannel.batch) {
+          final part = older.sublist(
+            i,
+            i + StorageChannel.batch < older.length
+                ? i + StorageChannel.batch
+                : older.length,
+          );
+          await scheduler.request(() => backend.deleteMessages(part));
+        }
         return;
       }
       final file = KeysFile.parse(bytes);
@@ -1444,11 +1570,11 @@ final class Profile {
         sql.setLocal(_keysSentKey, null);
       }
       final own = [
-        for (final f in failed)
-          if (f != copy) f,
+        for (final f in {...failed, ...present})
+          if (f != target) f,
       ];
-      for (final id in own) {
-        await scheduler.request(() => backend.setPinned(id, pinned: false));
+      for (final m in own) {
+        await scheduler.request(() => backend.setPinned(m, pinned: false));
       }
       if (own.isNotEmpty) {
         await scheduler.request(() => backend.deleteMessages(own));

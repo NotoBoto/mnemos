@@ -1478,6 +1478,135 @@ void main() {
       s2.keys.dispose();
     });
 
+    List<int> newCopies(InMemoryChannelBackend ch, Set<int> old) => [
+      for (final id in copiesOn(ch))
+        if (!old.contains(id)) id,
+    ];
+
+    /// [unverifiedChange], reopened with every copy of the new file
+    /// damaged for good when read back (the old copies read fine). The
+    /// first later check is made here.
+    Future<(Profile, InMemoryChannelBackend, Set<int>, OpenedStorage)>
+    stablyDamaged() async {
+      final (s2, db, bad, _) = await unverifiedChange();
+      final old = copiesOn(channel).toSet().difference(bad);
+      final ch = channel.reopen();
+      ch.onDownload = (id, b) {
+        if (!old.contains(id) && copiesOn(ch).contains(id)) {
+          b[b.length ~/ 2] ^= 1;
+        }
+        return b;
+      };
+      final b = await open('A', s2, reuse: db, on: ch, noLogin: true);
+      // The first later check: a full search (the closing pass cut a
+      // send), then a new copy that reads back damaged too.
+      await b.flush();
+      expect(b.keysCopyUnverified, isTrue);
+      expect(newCopies(ch, old), hasLength(1));
+      return (b, ch, old, s2);
+    }
+
+    test('CRYPTO-4.4-a (review of PR 68, second check, М1, М2): a repair '
+        'attempt reads only the recorded messages, never the whole history; '
+        'one damaged pinned copy at a time; after 5 failed later checks no '
+        'new copy goes out, the last one is checked once a day', () async {
+      final (b, ch, old, s2) = await stablyDamaged();
+      var checks = 1; // made by stablyDamaged
+      while (!b.keysCopyStuck) {
+        expect(checks, lessThan(Profile.unverifiedMaxChecks));
+        nowMs += Profile.unverifiedRetrySeconds * 1000;
+        final reads = ch.fullReads;
+        final sends = ch.calls['sendDocument'] ?? 0;
+        await b.flush();
+        checks++;
+        expect(ch.fullReads, reads, reason: 'no whole-history read, $checks');
+        expect(ch.calls['sendDocument'], sends + 1, reason: 'one new copy');
+        final mine = newCopies(ch, old);
+        expect(mine, hasLength(1), reason: 'the older damaged copies go');
+        expect(ch.pinned, contains(mine.single));
+      }
+      expect(checks, Profile.unverifiedMaxChecks);
+      expect(events.whereType<KeysCopyStuck>(), hasLength(1));
+      final last = newCopies(ch, old).single;
+      // Past the limit: an hour later nothing; a day later only a check.
+      final sends = ch.calls['sendDocument'];
+      nowMs += Profile.unverifiedRetrySeconds * 1000;
+      // The pass reads the pinned copies anyway (_checkKeys): that many
+      // downloads are the baseline of a pass without a repair.
+      var downloads = ch.calls['download'] ?? 0;
+      await b.flush();
+      final baseline = (ch.calls['download'] ?? 0) - downloads;
+      expect(ch.calls['sendDocument'], sends, reason: 'not due');
+      nowMs += Profile.unverifiedStuckRetrySeconds * 1000;
+      final reads = ch.fullReads;
+      downloads = ch.calls['download'] ?? 0;
+      await b.flush();
+      expect(
+        ch.calls['download'],
+        downloads + baseline + 1,
+        reason: 'the last copy read back',
+      );
+      expect(ch.calls['sendDocument'], sends, reason: 'no new copy');
+      expect(ch.fullReads, reads);
+      expect(newCopies(ch, old), [last]);
+      expect(ch.pinned, contains(last));
+      expect(b.keysCopyStuck, isTrue);
+      expect(events.whereType<KeysCopyStuck>(), hasLength(1));
+      // The fault goes away: the next daily check confirms that copy.
+      ch.onDownload = null;
+      nowMs += Profile.unverifiedStuckRetrySeconds * 1000;
+      await b.flush();
+      expect(b.keysCopyUnverified, isFalse);
+      expect(b.keysCopyStuck, isFalse);
+      expect(ch.calls['sendDocument'], sends);
+      expect(copiesOn(ch), [last], reason: 'old copies gone');
+      expect(
+        hexOf(b.engine.acceptedKeys!.hash),
+        hexOf(b.engine.announcedKeysHash!),
+      );
+      s2.keys.dispose();
+    });
+
+    test('CRYPTO-4.4-a (review of PR 68, second check, М1): the recorded '
+        'copies deleted from the channel — the whole history is searched, '
+        'then a new copy is published', () async {
+      final (b, ch, old, s2) = await stablyDamaged();
+      for (final id in newCopies(ch, old)) {
+        ch.deleteExternally(id);
+      }
+      ch.onDownload = null;
+      nowMs += Profile.unverifiedRetrySeconds * 1000;
+      final reads = ch.fullReads;
+      final sends = ch.calls['sendDocument'] ?? 0;
+      await b.flush();
+      expect(ch.fullReads, greaterThan(reads), reason: 'a full search');
+      expect(ch.calls['sendDocument'], sends + 1);
+      expect(b.keysCopyUnverified, isFalse);
+      expect(copiesOn(ch), hasLength(1));
+      s2.keys.dispose();
+    });
+
+    test('CRYPTO-4.4-a (review of PR 68, second check, М1): killed after a '
+        'send, before its message is recorded — the next attempt searches '
+        'the whole history, finds and pins that copy, sends nothing', () async {
+      final (b, ch, old, s2) = await stablyDamaged();
+      final bytes = b.engine.sql.local('keys_unv_bytes')! as Uint8List;
+      // What a kill leaves: the mark set, the copy sent, not recorded.
+      b.engine.sql.setLocal('keys_unv_sending', 1);
+      final lost = ch.post(null, fileName: keysFileName, bytes: bytes);
+      old.add(lost); // reads back sound
+      nowMs += Profile.unverifiedRetrySeconds * 1000;
+      final reads = ch.fullReads;
+      final sends = ch.calls['sendDocument'] ?? 0;
+      await b.flush();
+      expect(ch.fullReads, greaterThan(reads), reason: 'a full search');
+      expect(ch.calls['sendDocument'] ?? 0, sends, reason: 'nothing sent');
+      expect(b.keysCopyUnverified, isFalse);
+      expect(copiesOn(ch), [lost]);
+      expect(ch.pinned, contains(lost));
+      s2.keys.dispose();
+    });
+
     test('CRYPTO-4.4-a (review of PR 68, В): a later republished copy of '
         'the replaced file goes with it', () async {
       final s = await create();
