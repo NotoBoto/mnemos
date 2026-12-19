@@ -644,7 +644,7 @@ void main() {
     final db = a.config.db as Database;
     // The third delete of the record fails (after rot_mk and rot_version).
     db.execute(
-      "CREATE TRIGGER no_rot_hash BEFORE DELETE ON sync_state "
+      'CREATE TRIGGER no_rot_hash BEFORE DELETE ON sync_state '
       "WHEN OLD.key = 'rot_hash' BEGIN SELECT RAISE(ABORT, 'injected'); END",
     );
     try {
