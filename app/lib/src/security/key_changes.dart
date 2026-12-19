@@ -35,6 +35,9 @@ abstract interface class KeyChanges {
 
   Future<RotationResult> rotate(Uint8List password);
 
+  /// The current key version of the storage (CRYPTO-4.5).
+  int get keyVersion;
+
   /// A rotation of this device not decided yet.
   bool get rotationPending;
 
@@ -82,6 +85,9 @@ final class ProfileKeyChanges implements KeyChanges {
 
   @override
   bool get rotationPending => profile.rotationPending;
+
+  @override
+  int get keyVersion => profile.engine.keyVersion;
 
   @override
   Future<int> reencrypt({int limit = 1 << 30}) =>

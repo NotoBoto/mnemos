@@ -551,6 +551,10 @@ void main() {
           // goes (no record left to block it).
           expect(a.engine.keyVersion, 1, reason: '$point');
           expect(a.needsPassword, isFalse, reason: '$point');
+          // Its copy (v2, the new password) is gone: a new device would
+          // log in with it (review A of PR 99, minor 1).
+          expect(keysCopies(ch), hasLength(1), reason: '$point');
+          expect(await opensWith(ch, newPw), isNull, reason: '$point');
           final r = await a.rotate(pw(newPw), keysService: fastKeys());
           expect(r.won, isTrue, reason: '$point');
           r.recoveryKey!.dispose();
@@ -659,4 +663,82 @@ void main() {
     );
     expect(points, ['keys.rotate_lost.deleted']);
   });
+
+  test('review A of PR 99, important 1 (CRYPTO-4.5-a): the profile goes '
+      'read-only while the rotation sends its keys.bin — refused, no '
+      'rotation record is left half written (rot_version without '
+      'keys.rotate would refuse every later key change), and the copy sent '
+      'goes at the next pass; once writable, a rotation wins', () async {
+    final ch = _HookedChannel();
+    final (rig, _, _) = await storageWithA(ch);
+    final a = rig.profiles['A']!;
+    ch.beforeKeys = () {
+      ch.beforeKeys = null;
+      a.engine.stopReadOnly('test: read-only during the send');
+    };
+    await expectLater(
+      a.rotate(pw(newPw), keysService: fastKeys()),
+      throwsStateError,
+    );
+    expect(a.rotationPending, isFalse);
+    expect(a.engine.sql.local('rot_version'), isNull);
+    expect(
+      a.engine.pendingOps().where((o) => o.type == 'keys.rotate'),
+      isEmpty,
+    );
+    expect(keysCopies(ch), hasLength(2), reason: 'the copy went out');
+    a.engine.sql.setLocal('read_only', null);
+    rig.nowMs += Profile.unverifiedRetrySeconds * 1000;
+    await a.flush();
+    expect(keysCopies(ch), hasLength(1), reason: 'the orphan copy dropped');
+    expect(await opensWith(ch, newPw), isNull);
+    final r = await a.rotate(pw(newPw), keysService: fastKeys());
+    expect(r.won, isTrue);
+    r.recoveryKey!.dispose();
+    expect(a.engine.keyVersion, 2);
+  });
+
+  test('review A of PR 99, minor 3 (CRYPTO-4.4-a; rules 31–33): the drop of '
+      'an orphan copy reads the history, so a cut one is tried again at '
+      'most hourly', () async {
+    final ch = InMemoryChannelBackend(random: null);
+    final (rig, _, _) = await storageWithA(ch);
+    final a = rig.profiles['A']!;
+    // Killed before keys.update is queued: the pin never happens.
+    ch.injectFailure(const ChannelError(400, 'killed'), op: 'pin', times: 1);
+    await expectLater(
+      a.changePassword(pw(newPw), keysService: fastKeys()),
+      throwsA(isA<ChannelException>()),
+    );
+    expect(keysCopies(ch), hasLength(2));
+    // The first pass after it reaches the delete and is cut.
+    ch.injectFailure(const NetworkError('cut'), op: 'delete', times: 1000);
+    rig.nowMs += 1000;
+    await a.flush();
+    expect(keysCopies(ch), hasLength(2));
+    final reads = ch.fullReads;
+    await a.flush();
+    expect(ch.fullReads, reads, reason: 'not again within the hour');
+    ch.clearFailures();
+    rig.nowMs += Profile.unverifiedRetrySeconds * 1000;
+    await a.flush();
+    expect(keysCopies(ch), hasLength(1));
+    expect(await opensWith(ch, newPw), isNull);
+  });
+}
+
+/// A channel that calls [beforeKeys] right before a `keys.bin` is sent.
+final class _HookedChannel extends InMemoryChannelBackend {
+  _HookedChannel() : super(random: null);
+  void Function()? beforeKeys;
+
+  @override
+  Future<SentMessage> sendDocumentMessage(
+    String fileName,
+    Uint8List bytes, {
+    String? caption,
+  }) {
+    if (fileName == keysFileName) beforeKeys?.call();
+    return super.sendDocumentMessage(fileName, bytes, caption: caption);
+  }
 }

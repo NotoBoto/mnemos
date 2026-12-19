@@ -722,9 +722,15 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
   @override
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
+    final rec = ref.watch(profilesProvider).value?.defaultProfile;
+    final now = ref.watch(keyChangesProvider);
     final pending =
-        ref.watch(profilesProvider).value?.defaultProfile?.recoveryKeyPending ??
-        false;
+        rec != null &&
+        now != null &&
+        rec.recoveryKeyPendingAt(
+          keyVersion: now.keyVersion,
+          rotationPending: now.rotationPending,
+        );
     // ПР-14 (finding В4): no way back while the key is being made or its
     // words are on screen; «Записал» ends it.
     return PopScope(canPop: !_busy && _words == null, child: _page(l, pending));
@@ -820,7 +826,12 @@ class _RotateKeyScreenState extends ConsumerState<RotateKeyScreen> {
     // the restart and its words were never shown: the yellow banner offers
     // a new key (crash bench, keys.rotate). «Записал» clears the mark.
     final before = ref.read(profilesProvider).value?.defaultProfile;
-    if (!await _markRecoveryKeyPending(ref, before?.id, on: true)) {
+    if (!await _markRecoveryKeyPending(
+      ref,
+      before?.id,
+      on: true,
+      rotation: keys.keyVersion + 1,
+    )) {
       if (!mounted) return;
       setState(() {
         _busy = false;
@@ -985,6 +996,7 @@ Future<bool> _markRecoveryKeyPending(
   WidgetRef ref,
   String? id, {
   required bool on,
+  int? rotation,
 }) async {
   if (id == null) return true;
   try {
@@ -994,6 +1006,7 @@ Future<bool> _markRecoveryKeyPending(
           id,
           (r) => r.copyWith(
             recoveryKeyPending: on,
+            recoveryKeyRotation: on ? rotation : null,
             // The banner must come back even if «Позже» hid it.
             clearRecoveryLater: on,
           ),
@@ -1017,6 +1030,7 @@ Future<void> _restoreRecoveryKeyMark(
           before.id,
           (r) => r.copyWith(
             recoveryKeyPending: before.recoveryKeyPending,
+            recoveryKeyRotation: before.recoveryKeyRotation,
             recoveryLaterAt: before.recoveryLaterAt,
           ),
         );

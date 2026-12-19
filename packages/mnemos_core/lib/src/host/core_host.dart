@@ -767,6 +767,7 @@ final class Profile {
       if (stop == null && round == 0) {
         await _checkKeys();
         await _repairKeysCopy();
+        await _dropOrphanCopy();
       }
       if (stop == null && _resetSends) {
         // Once per opening, after the channel is read (own records that
@@ -1518,18 +1519,9 @@ final class Profile {
     final latest = engine.announcedKeysHash;
     if (latest == null || !crypto.constantTimeEquals(latest, hash)) {
       if (engine.pendingOps().any((o) => _announces(o, hash))) return;
-      // A change killed before its `keys.update` was queued (crash bench,
-      // `keys.update.sent`/`pinned`): its copy is pinned and announced by
-      // nothing. Left until the next change (which may never come), it is
-      // the newest pinned copy: a new device logs in with it (CRYPTO-4.3-f)
-      // and is told the keys were changed outside the app. It goes now.
-      if (engine.writesBlocked || guard.writesHeld) return;
-      try {
-        await _dropUnannouncedOwnCopy();
-      } on ChannelException {
-        return; // the next pass
-      }
-      if (still()) _setUnverified(null, 0, const []);
+      // Never announced, or superseded: forgotten. Its own copy, if it
+      // went out, is [_dropOrphanCopy]'s (right after, in this pass).
+      _setUnverified(null, 0, const []);
       return;
     }
     if (engine.keysHeld ||
@@ -1678,6 +1670,44 @@ final class Profile {
     }
   }
 
+  /// When [_dropOrphanCopy] last tried (seconds).
+  static const _orphanTried = 'keys_orphan_tried_s';
+
+  /// CRYPTO-4.4-a (crash bench, `keys.update.sent`/`pinned`,
+  /// `keys.rotate.sent`): a change killed after its `keys.bin` copy was
+  /// sent and before its `keys.update`/`keys.rotate` was queued (or
+  /// refused then: the profile went read-only) left a copy announced by
+  /// nothing. Left until the next change (which may never come), a new
+  /// device logs in with it (CRYPTO-4.3-f; the pinned one first, then the
+  /// history) and is told the keys were changed outside the app. It goes
+  /// at the next pass ([_dropUnannouncedOwnCopy]: only the copy whose hash
+  /// this device recorded before the send), not while a change of this
+  /// device is still being decided, at most hourly (it reads the history).
+  Future<void> _dropOrphanCopy() async {
+    final sql = engine.sql;
+    if (sql.local(_keysSentKey) is! Uint8List ||
+        _keysChanging > 0 ||
+        sql.local(_unvBytes) is Uint8List ||
+        sql.local('rot_version') != null) {
+      return;
+    }
+    if (engine.writesBlocked || guard.writesHeld) return;
+    final tried = sql.local(_orphanTried);
+    // A mark in the future (the clock set back) counts as expired.
+    if (tried is int &&
+        tried <= _nowSeconds &&
+        _nowSeconds - tried < unverifiedRetrySeconds) {
+      return;
+    }
+    sql.setLocal(_orphanTried, _nowSeconds);
+    try {
+      await _dropUnannouncedOwnCopy();
+      sql.setLocal(_orphanTried, null);
+    } on ChannelException {
+      // The next due pass.
+    }
+  }
+
   /// Republications of a `keys.bin` copy that did not open (V12).
   static const _republishTries = 2;
 
@@ -1780,6 +1810,11 @@ final class Profile {
     final bytes = change.keysFile.encode();
     final hash = keysFileHash(crypto, bytes);
     try {
+      // Recorded before the send: a copy whose `keys.rotate` never went out
+      // is dropped by a later pass ([_dropOrphanCopy]); an earlier one
+      // still recorded goes first, as in [_publishUpdateOnce].
+      await _dropUnannouncedOwnCopy();
+      engine.sql.setLocal(_keysSentKey, hash);
       final sent = await scheduler.request(
         () => backend.sendDocumentMessage(keysFileName, bytes),
       );
@@ -1874,6 +1909,11 @@ final class Profile {
     void forget() {
       for (final k in const ['rot_mk', 'rot_version', 'rot_hash', 'rot_msg']) {
         engine.sql.setLocal(k, null);
+      }
+      // Decided: its copy is pinned (won) or deleted (lost).
+      final sent = engine.sql.local(_keysSentKey);
+      if (sent is Uint8List && crypto.constantTimeEquals(sent, hash)) {
+        engine.sql.setLocal(_keysSentKey, null);
       }
     }
 

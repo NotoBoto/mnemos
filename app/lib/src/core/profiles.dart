@@ -28,6 +28,7 @@ final class ProfileRecord {
     this.passwordUnset,
     this.recoveryLaterAt,
     this.recoveryKeyPending = false,
+    this.recoveryKeyRotation,
   });
 
   /// The storage has no password (CRYPTO-4.1-f), as last known on this
@@ -47,6 +48,25 @@ final class ProfileRecord {
   /// during the operation). The yellow banner stays and offers a new key
   /// until one is confirmed (requirements 4.1, ПР-10, ПР-14).
   final bool recoveryKeyPending;
+
+  /// [recoveryKeyPending] was set by a master-key rotation of this device
+  /// (CRYPTO-4.5-a): the key version it would make. Its key is in force
+  /// only if that rotation won, so the mark counts only while it is being
+  /// decided or once the storage reached that version — a rotation killed
+  /// before `keys.rotate` went out, or lost, leaves no key to save (review A
+  /// of PR 99, minor 2). Null: the mark of «Сохранить ключ».
+  final int? recoveryKeyRotation;
+
+  /// Whether [recoveryKeyPending] is in force for a storage at
+  /// [keyVersion] with a rotation of this device [rotationPending].
+  bool recoveryKeyPendingAt({
+    required int keyVersion,
+    required bool rotationPending,
+  }) {
+    if (!recoveryKeyPending) return false;
+    final v = recoveryKeyRotation;
+    return v == null || rotationPending || keyVersion >= v;
+  }
 
   /// Whether the storage has no password: true, false, or null when not
   /// known. A strict profile always has one (requirements 8.5).
@@ -94,6 +114,7 @@ final class ProfileRecord {
     int? recoveryLaterAt,
     bool clearRecoveryLater = false,
     bool? recoveryKeyPending,
+    int? recoveryKeyRotation,
   }) => ProfileRecord(
     id: id,
     name: name ?? this.name,
@@ -109,6 +130,10 @@ final class ProfileRecord {
         ? null
         : (recoveryLaterAt ?? this.recoveryLaterAt),
     recoveryKeyPending: recoveryKeyPending ?? this.recoveryKeyPending,
+    // A new mark is «Сохранить ключ»'s unless a rotation says otherwise.
+    recoveryKeyRotation:
+        recoveryKeyRotation ??
+        (recoveryKeyPending != null ? null : this.recoveryKeyRotation),
   );
 
   Map<String, Object?> toJson() => {
@@ -129,6 +154,7 @@ final class ProfileRecord {
     'password_unset': ?passwordUnset,
     'recovery_later_at': ?recoveryLaterAt,
     if (recoveryKeyPending) 'recovery_key_pending': true,
+    'recovery_key_rotation': ?recoveryKeyRotation,
   };
 
   static ProfileRecord? fromJson(Object? j) {
@@ -164,6 +190,10 @@ final class ProfileRecord {
           _ => null,
         },
         recoveryKeyPending: j['recovery_key_pending'] == true,
+        recoveryKeyRotation: switch (j['recovery_key_rotation']) {
+          final int v => v,
+          _ => null,
+        },
       );
     } on Object {
       return null;
