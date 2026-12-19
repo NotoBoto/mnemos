@@ -494,6 +494,17 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
             const SizedBox(height: 8),
             banner,
           ],
+          // A rotation not decided yet: the password waits for it, with the
+          // reason instead of a general error (stage 3 review, minor of
+          // «Мастер и профили»).
+          if (keys.rotationPending) ...[
+            const SizedBox(height: 8),
+            SeverityBanner(
+              key: const ValueKey('sec-password-rotate-pending'),
+              severity: Severity.waiting,
+              text: l.secRotatePending,
+            ),
+          ],
           const SizedBox(height: 16),
           Align(
             alignment: AlignmentDirectional.centerEnd,
@@ -502,6 +513,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
               onPressed:
                   _busy ||
                       _password == null ||
+                      keys.rotationPending ||
                       keys.accountStatus != AccountStatus.ok
                   ? null
                   : () => _go(keys),

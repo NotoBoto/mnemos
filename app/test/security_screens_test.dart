@@ -1611,6 +1611,22 @@ void main() {
     expect(find.text(l.secNewKeyText), findsOneWidget);
   });
 
+  testWidgets('stage 3 review, minor of «Мастер и профили»: a new password '
+      'while a rotation is being decided waits for it and says why, not a '
+      'general error', (tester) async {
+    final keys = FakeKeys()..rotationPending = true;
+    await open(tester, keys, '/more/settings/change-password');
+    expect(
+      find.byKey(const ValueKey('sec-password-rotate-pending')),
+      findsOneWidget,
+    );
+    await password(tester, 'correct horse battery staple new');
+    final b = tester.widget<FilledButton>(
+      find.byKey(const ValueKey('sec-change')),
+    );
+    expect(b.onPressed, isNull);
+  });
+
   testWidgets('a rotation being decided: no new change, the progress says '
       'it waits and never «complete»', (tester) async {
     final keys = FakeKeys()
