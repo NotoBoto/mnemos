@@ -80,8 +80,10 @@ jobs:
       - name: Test mnemos_cli (channel kept on disk, no network)
         working-directory: tools/mnemos_cli
         run: dart test
-      - name: Spec trace (every CRYPTO, SYNC and SHARE rule ID has a test or is deferred)
-        run: dart run tools/spec_trace.dart --require CRYPTO,SYNC,SHARE
+      - name: Test tools (spec_trace)
+        run: dart test tools/test
+      - name: Spec trace (every CRYPTO, SYNC and SHARE rule ID has a test or is deferred; app rules are called from app/lib)
+        run: dart run tools/spec_trace.dart --require CRYPTO,SYNC,SHARE --require-app
       - name: TDLib release matches tools/tdlib.version and the build scripts
         # A branch that changes TDLib or its build scripts needs a new pre-release first
         # (plan/README.md, section 6); otherwise CI would test the old TDLib.

@@ -8,7 +8,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:mnemos_core/mnemos_core.dart'
-    show AcceptedKeys, hexDecode, hexOf;
+    show AcceptedKeys, crashPoint, hexDecode, hexOf;
 import 'package:flutter/foundation.dart';
 
 /// One profile: a Telegram account, its storage channel and this device's
@@ -279,7 +279,9 @@ final class MemoryProfilesFile implements ProfilesFile {
 }
 
 /// `profiles.json`, written to a temporary file and renamed: a crash never
-/// leaves half a list (a lost list would hide a whole storage).
+/// leaves half a list (a lost list would hide a whole storage). Crash
+/// points `profiles.write.*`; invariant (app/test/crash_points_test.dart):
+/// after a kill the file reads, as the old list or the new one.
 final class JsonProfilesFile implements ProfilesFile {
   JsonProfilesFile(this.path);
   final String path;
@@ -308,6 +310,8 @@ final class JsonProfilesFile implements ProfilesFile {
       const JsonEncoder.withIndent('  ').convert(list.toJson()),
       flush: true,
     );
+    crashPoint('profiles.write.tmp_written');
     await tmp.rename(path);
+    crashPoint('profiles.write.renamed');
   }
 }
