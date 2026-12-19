@@ -651,6 +651,23 @@ void main() {
         expect(b.hash, hash);
       });
     }
+
+    for (final (label, type) in [('a container', 7), ('a pack', 3)]) {
+      test('a node first, then object.add of $label under its object_id: '
+          'not understood (adversary #105, recheck)', () async {
+        final x = net.id();
+        final hash = b.hash;
+        await a.run([
+          fileNode(net.id(), null, 'x', x),
+          type == 7
+              ? containerAdd(net, x, size: size)
+              : objectAdd(net, x, type: 3),
+        ]);
+        await b.pull();
+        expect(b.stopped?.reason, StopReason.readOnly);
+        expect(b.hash, hash);
+      });
+    }
   });
 
   group('object.reencrypt with in (SYNC-4.5-c, CRYPTO-4.5-g)', () {

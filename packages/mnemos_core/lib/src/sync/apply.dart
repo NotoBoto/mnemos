@@ -451,6 +451,16 @@ final class RulesV1 implements Rules {
       op.integer('size'),
       op.flag('padded'),
     );
+    // A node or a version may name an object before its `object.add`; then
+    // it must still be a file (as `_requireFile` for the other order).
+    if (op.integer('type') != 1 &&
+        _sql.exists(
+          'SELECT 1 FROM nodes WHERE object_id = ? UNION ALL '
+          'SELECT 1 FROM versions WHERE object_id = ?',
+          [id, id],
+        )) {
+      throw const StopApply('a file node names an object of another type');
+    }
     if (_sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id])) {
       return false; // repeated object.add (5.2)
     }
