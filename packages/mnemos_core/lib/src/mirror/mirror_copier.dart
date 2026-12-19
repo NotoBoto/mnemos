@@ -354,7 +354,8 @@ final class MirrorCopier {
   /// not know (an upload in progress, an orphan) is copied. SYNC-12.1-e: a
   /// container passes when one of its files in `state` 0 or 2 passes; the
   /// limit counts the size of the container; a container whose files are
-  /// not all registered yet (SYNC-4.5-b, several records) passes too.
+  /// not all registered yet (SYNC-4.5-b, several records) passes `photos`
+  /// and `folders`, not the limit.
   (bool, int) _decide(Uint8List objectId, MirrorFilter f, int bytesSoFar) {
     final o = _sql.one(
       'SELECT type, size, mime FROM objects WHERE object_id = ?',
@@ -362,22 +363,23 @@ final class MirrorCopier {
     );
     if (o == null || f.isAll) return (true, 0);
     final type = o['type'];
-    if (type == 7 && !_complete(objectId, o['size']! as int)) {
-      return (true, o['size']! as int);
-    }
     if (type == 7) {
-      final files = [
-        for (final r in _sql.select(
-          'SELECT object_id, mime FROM objects WHERE container = ? AND '
-          'state IN (0, 2)',
-          [objectId],
-        ))
-          r,
-      ];
-      if (!files.any(
-        (r) => _passes(r['object_id']! as Uint8List, r['mime'] as String?, f),
-      )) {
-        return (false, 0);
+      // Incomplete: `photos` and `folders` cannot judge it yet; the limit
+      // still holds.
+      if (_complete(objectId, o['size']! as int)) {
+        final files = [
+          for (final r in _sql.select(
+            'SELECT object_id, mime FROM objects WHERE container = ? AND '
+            'state IN (0, 2)',
+            [objectId],
+          ))
+            r,
+        ];
+        if (!files.any(
+          (r) => _passes(r['object_id']! as Uint8List, r['mime'] as String?, f),
+        )) {
+          return (false, 0);
+        }
       }
     } else if (type != 1) {
       return (true, 0);

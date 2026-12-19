@@ -709,6 +709,39 @@ void main() {
       isNotNull,
     );
 
+    // The limit still holds for an incomplete container (adversary #108
+    // recheck, N3).
+    final small = b.net.id();
+    await b.run([
+      MirrorCopier.setOp(
+        mirrorId: small,
+        kind: MirrorKinds.disk,
+        enabled: true,
+        filter: const MirrorFilter(photosOnly: true, limit: 1000),
+      ),
+    ]);
+    await b.pull();
+    expect(
+      b.engine.sql.one(
+        'SELECT count(*) AS n FROM objects WHERE container = ?',
+        [box['object_id']],
+      )!['n'],
+      lessThan(1200),
+    );
+    await MirrorCopier(
+      engine: b.engine,
+      source: net,
+      store: DiskMirrorStore(MemoryMirrorFileSystem(), source: net),
+      mirrorId: small,
+    ).run();
+    expect(
+      b.engine.sql.one(
+        'SELECT loc FROM mirror_entries WHERE mirror_id = ? AND orig_msg = ?',
+        [small, boxMsg],
+      )!['loc'],
+      isNull,
+    );
+
     // A complete container of documents only is still filtered out.
     queue(t, 3, prefix: 'd', seed: 90);
     await t.runAll();
