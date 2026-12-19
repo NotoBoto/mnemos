@@ -193,9 +193,35 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
     });
   }
 
-  /// The owner gives the channel public names or takes them away
-  /// (SYNC-13-d): TDLib sends the whole supergroup again.
-  void setUsernames(Map<String, dynamic>? names) {
+  /// The storage chat is open (`openChat` without `closeChat`).
+  var chatOpen = false;
+
+  /// The supergroup's full info is in TDLib's memory: asked for with
+  /// `getSupergroupFullInfo` since this client started.
+  var fullInfoLoaded = false;
+
+  /// The owner gives the channel public names or takes them away in
+  /// another app (SYNC-13-d), as TDLib 1.8.71 takes it: the server sends
+  /// `updateChannel`, on which TDLib only invalidates the full info
+  /// (`ChatManager::invalidate_channel_full`). It reloads the full info,
+  /// and with it the supergroup (`updateSupergroup`), only if the full info
+  /// is in memory and the chat is open
+  /// (`DialogManager::on_dialog_info_full_invalidated`); otherwise
+  /// `getSupergroup` keeps the old names (user check 19.12.2026) until the
+  /// full info is asked for: then TDLib answers the expired one and
+  /// reloads it in the background (`ChatManager::load_channel_full`).
+  void setUsernamesElsewhere(Map<String, dynamic>? names) {
+    if (!(fullInfoLoaded && chatOpen)) {
+      _namesNotLoaded = (names,);
+      return;
+    }
+    _reloadNames(names);
+  }
+
+  /// Names changed on the server that TDLib has not loaded yet.
+  (Map<String, dynamic>?,)? _namesNotLoaded;
+
+  void _reloadNames(Map<String, dynamic>? names) {
     usernames = names;
     push({'@type': 'updateSupergroup', 'supergroup': _supergroup()});
   }
@@ -640,6 +666,7 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
           'invite_link': 'https://t.me/+fakeinvite',
         };
       case 'openChat' || 'closeChat':
+        if (r['chat_id'] == chatId) chatOpen = r['@type'] == 'openChat';
         return {'@type': 'ok'};
       case 'getActiveSessions':
         return {
@@ -725,6 +752,17 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
           throw _Err(400, 'Supergroup not found');
         }
         return _supergroup();
+      case 'getSupergroupFullInfo':
+        if (r['supergroup_id'] != supergroupId) {
+          throw _Err(400, 'Supergroup not found');
+        }
+        fullInfoLoaded = true;
+        if (_namesNotLoaded case (final names,)) {
+          _namesNotLoaded = null;
+          // The background reload, after the (old) answer.
+          Future(() => _reloadNames(names));
+        }
+        return {'@type': 'supergroupFullInfo', 'can_get_members': false};
     }
     throw _Err(400, 'unknown request ${r['@type']}');
   }

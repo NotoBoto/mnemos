@@ -428,7 +428,7 @@ void main() {
       );
       await settle();
       expect(seen.last.problems, isEmpty);
-      tg.setUsernames({
+      tg.setUsernamesElsewhere({
         'active_usernames': ['open'],
         'disabled_usernames': <String>[],
         'editable_username': 'open',
@@ -436,7 +436,7 @@ void main() {
       });
       await settle();
       expect(seen.last.problems, [ChannelProblem.public]);
-      tg.setUsernames({
+      tg.setUsernamesElsewhere({
         'active_usernames': <String>[],
         'disabled_usernames': ['open'],
         'editable_username': '',
@@ -457,6 +457,76 @@ void main() {
       await settle();
       expect(seen, hasLength(n));
       await sub.cancel();
+    });
+
+    group('SYNC-13-b, SYNC-13-d: public names changed in another app '
+        '(user check 19.12.2026)', () {
+      Map<String, dynamic> names(List<String> active) => {
+        'active_usernames': active,
+        'disabled_usernames': <String>[],
+        'editable_username': active.isEmpty ? '' : active.first,
+        'collectible_usernames': <String>[],
+      };
+      Future<void> settle() async {
+        for (var i = 0; i < 10; i++) {
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+
+      test(
+        'a check keeps the full info in TDLib\'s memory, without which '
+        'TDLib tells nothing; a change made before it comes after it',
+        () async {
+          final seen = <ChannelCheck>[];
+          final sub = backend.channelChecks.listen(seen.add);
+          // How TDLib 1.8.71 behaves (the fake follows it): without the full
+          // info in memory the change is not loaded, and no update comes.
+          tg.setUsernamesElsewhere(names(['open']));
+          await settle();
+          expect(tg.usernames, isNull);
+          expect(seen, isEmpty);
+          // The check still sees the cached names; asking for the full info
+          // reloads it, and the change follows as an update.
+          expect((await backend.checkChannel()).problems, isEmpty);
+          expect(
+            tg.requests.where((r) => r['@type'] == 'getSupergroupFullInfo'),
+            hasLength(1),
+          );
+          expect(tg.fullInfoLoaded && tg.chatOpen, isTrue);
+          await settle();
+          expect(seen.single.problems, [ChannelProblem.public]);
+          await sub.cancel();
+          tg.setUsernamesElsewhere(names([]));
+          // A full info that cannot be had does not fail the check.
+          tg.faults['getSupergroupFullInfo'] = [
+            {'code': 500, 'message': 'Internal'},
+          ];
+          expect((await backend.checkChannel()).problems, isEmpty);
+        },
+      );
+
+      test('the open profile stops writes at once and lifts them when '
+          'private again', () async {
+        // The host's own guard (CoreHost wraps every backend in it): it is
+        // what turns a check into ChannelCheckChanged, and an empty list
+        // after a public one into the advice of SYNC-13-e in the app.
+        final guard = AccountGuard(backend, nowMs: () => 0);
+        final changed = <List<ChannelProblem>>[];
+        guard.onChannelChanged = () => changed.add(guard.channelProblems);
+        await guard.checkChannel(); // the opening
+        expect(guard.channelHeld, isFalse);
+        tg.setUsernamesElsewhere(names(['open']));
+        await settle();
+        expect(changed, [
+          [ChannelProblem.public],
+        ]);
+        expect(guard.channelHeld, isTrue);
+        tg.setUsernamesElsewhere(names([]));
+        await settle();
+        expect(changed.last, isEmpty);
+        expect(changed, hasLength(2));
+        expect(guard.channelHeld, isFalse);
+      });
     });
 
     test('a check that fails is an error of the call; an update whose '
