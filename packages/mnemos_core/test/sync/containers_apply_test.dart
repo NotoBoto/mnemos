@@ -397,6 +397,70 @@ void main() {
     });
   });
 
+  group('the same container registered twice (SYNC-4.5-b)', () {
+    int nodesOf(Uint8List f) =>
+        a.engine.sql.one(
+              'SELECT COUNT(*) AS c FROM nodes WHERE object_id = ?',
+              [f],
+            )!['c']!
+            as int;
+
+    test('the writer\'s late group after an integrity check: one node per '
+        'file, the repeated object.add empties node.create and node.version '
+        'of the same record', () async {
+      final box = net.id();
+      final f = [net.id(), net.id()];
+      final n = [net.id(), net.id()];
+      // The integrity check of B adopts the container first (SYNC-10-e).
+      await b.run([
+        containerAdd(net, box, size: size),
+        for (var i = 0; i < 2; i++) ...[
+          fileIn(net, f[i], box, off: o1 + 200 * i),
+          fileNode(net.id(), null, 'adopted $i.txt', f[i]),
+        ],
+      ]);
+      // The writer's group, sealed in time, arrives later: f0 with its
+      // node.create, f1 with a node.version of an existing node.
+      final g = net.id();
+      await a.run([objectAdd(net, g), fileNode(n[1], null, 'f1.txt', g)]);
+      await a.run([
+        containerAdd(net, box, size: size),
+        fileIn(net, f[0], box, off: o1),
+        fileNode(n[0], null, 'f0.txt', f[0]),
+        fileIn(net, f[1], box, off: o1 + 200),
+        op('node.version', {
+          'node_id': n[1],
+          'object_id': f[1],
+          'base_object_id': g,
+          'modified_at': 0,
+        }),
+      ]);
+      await both();
+      expect(nodesOf(f[0]), 1);
+      expect(nodesOf(f[1]), 1);
+      expect(nodeRow(a.engine.sql, n[0]), isNull);
+      expect(nodeRow(a.engine.sql, n[1])!['object_id'], g);
+    });
+
+    test(
+      'a node in a later record and a file without in are not touched',
+      () async {
+        final box = net.id(), f0 = net.id(), plain = net.id();
+        await upload(box, [f0], [net.id()]);
+        await a.run([objectAdd(net, plain)]);
+        await a.run([fileIn(net, f0, box, off: o1), objectAdd(net, plain)]);
+        await a.run([fileNode(net.id(), null, 'again.txt', f0)]);
+        await a.run([
+          objectAdd(net, plain),
+          fileNode(net.id(), null, 'plain.txt', plain),
+        ]);
+        await both();
+        expect(nodesOf(f0), 2);
+        expect(nodesOf(plain), 1);
+      },
+    );
+  });
+
   group('container.repack (SYNC-7.3-d)', () {
     late Uint8List box, f1, f2, f3, n2;
     setUp(() async {

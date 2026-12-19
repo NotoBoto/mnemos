@@ -885,7 +885,8 @@ Future<SimNet> _channelSwitchScenario() async {
 }
 
 /// Containers of small files (INDEX_SYNC_SPEC.md 4.5, 5.8; SYNC-5.8-c):
-/// registration in two records, `object.gc` of a nested file, two
+/// registration in two records, the same container registered again (its
+/// node operations empty, SYNC-4.5-b), `object.gc` of a nested file, two
 /// concurrent repacks (the second empty), a repack listing an already
 /// collected file (empty), GC of dead containers, a repack during a key
 /// rotation, `object.reencrypt` with `in` in two records (the old container
@@ -916,6 +917,22 @@ Future<SimNet> _containersScenario() async {
       for (final i in [2, 3]) ...[fileIn(net, f[i], x, off: off(i)), node(i)],
     ]);
     await b.pull();
+    // SYNC-4.5-b: the same container registered again (an integrity check
+    // adopting it while the writer's record was on its way): the repeated
+    // object.add of a file empties its node operations in that record.
+    await b.run([
+      containerAdd(net, x, size: off(4)),
+      fileIn(net, f[2], x, off: off(2)),
+      fileNode(net.id(), null, 'заметка 2.txt', f[2]),
+      fileIn(net, f[3], x, off: off(3)),
+      op('node.version', {
+        'node_id': n[3],
+        'object_id': f[3],
+        'base_object_id': f[3],
+        'modified_at': 0,
+      }),
+    ]);
+    await a.pull();
     // SYNC-7.2-d: GC of a nested file deletes nothing.
     await b.run([
       op('node.purge', {'node_id': n[1]}),

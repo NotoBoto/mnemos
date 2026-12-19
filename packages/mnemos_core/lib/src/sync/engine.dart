@@ -1723,7 +1723,7 @@ final class SyncEngine {
       final rules = rulesFor(rulesVersion, _sql, _crypto);
       // Own pending operations are shown as if in one record (a pending
       // `container.repack` follows the `object.add` of its new container).
-      final added = <String>{};
+      final added = <String>{}, repeated = <String>{};
       for (final op in pendingOps()) {
         try {
           rules.apply(
@@ -1734,6 +1734,7 @@ final class SyncEngine {
               dev: _deviceId,
               sealedKeyVersion: keyVersion,
               addedInRecord: added,
+              repeatedInRecord: repeated,
             ),
           );
         } on StopApply {
