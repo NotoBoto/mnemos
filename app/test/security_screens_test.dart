@@ -11,6 +11,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mnemos/src/system_ui.dart';
 import 'package:mnemos/src/account/account_state.dart';
 import 'package:mnemos/src/app.dart';
 import 'package:mnemos/src/core/core_providers.dart';
@@ -1699,8 +1700,21 @@ void main() {
     await open(tester, keys, '/more/settings/change-password');
     await password(tester, 'a brand new long password');
     await tap(tester, 'sec-change');
-    expect(find.byKey(const ValueKey('channel-notice')), findsOneWidget);
-    expect(find.text(l.channelPublicBanner), findsOneWidget);
+    // The password in a public channel: why, in its own words (decision of
+    // 19.12.2026), not the banner's.
+    expect(
+      find.byKey(const ValueKey('sec-channel-public-password')),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'Пароль не сменить, пока канал публичный: новый файл ключей '
+        'увидели бы все. Сделайте канал частным в\u00a0его настройках '
+        'в\u00a0Telegram.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(l.channelPublicBanner), findsNothing);
     expect(find.byKey(const ValueKey('sec-failed')), findsNothing);
     expect(keys.passwords, isEmpty);
     // A new recovery key: the same, by priority.
@@ -1794,5 +1808,83 @@ void main() {
     );
     expect(oldCopiesUntil(st(remaining: 0), now), isNull);
     expect(oldCopiesUntil(const RotationStatus.none(), now), isNull);
+  });
+
+  testWidgets('requirements 8.1 (user check 19.12.2026): banners sit under '
+      'the screen title, not over it; the screen their button leads to does '
+      'not show them; the splash is let go once the first screen stays', (
+    tester,
+  ) async {
+    final keys = FakeKeys()..recoveryKeyUnseen = true;
+    await open(tester, keys, '/photos');
+    expect(SplashRelease.done, isTrue);
+    final banner = find.byKey(const ValueKey('rk-unseen'));
+    final bar = find.byType(AppBar);
+    expect(banner, findsOneWidget);
+    expect(
+      tester.getTopLeft(banner).dy,
+      greaterThanOrEqualTo(tester.getBottomLeft(bar).dy),
+    );
+    // Inset like every banner.
+    expect(tester.getTopLeft(banner).dx, 12);
+    go(tester, '/more/settings/new-recovery-key');
+    await settle(tester);
+    expect(find.byKey(const ValueKey('rk-unseen')), findsNothing);
+    go(tester, '/more/settings/change-password');
+    await settle(tester);
+    expect(find.byKey(const ValueKey('rk-unseen')), findsOneWidget);
+  });
+
+  testWidgets('requirements 4.1 (decision of 19.12.2026): after «Позже» a dot '
+      'at «Ещё», at «Настройки» and at «Безопасность» while the key is not '
+      'saved; none before, none once saved', (tester) async {
+    final keys = FakeKeys()..recoveryKeyUnseen = true;
+    await open(tester, keys, '/photos');
+    final dot = find.byKey(const ValueKey('mark-dot'));
+    expect(dot, findsNothing);
+    await tap(tester, 'rk-later');
+    expect(
+      find.descendant(of: find.byType(NavigationBar), matching: dot),
+      findsOneWidget,
+    );
+    expect(find.bySemanticsLabel(l.rkUnseenBanner), findsWidgets);
+    go(tester, '/more');
+    await settle(tester);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('more-/more/settings')),
+        matching: dot,
+      ),
+      findsOneWidget,
+    );
+    go(tester, '/more/settings');
+    await settle(tester);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('category-security')),
+        matching: dot,
+      ),
+      findsOneWidget,
+    );
+    keys
+      ..recoveryKeyUnseen = false
+      ..flagsChanged?.call();
+    await settle(tester);
+    expect(dot, findsNothing);
+  });
+
+  testWidgets('requirements 8.5 (user check 19.12.2026): no «Забыли пароль? '
+      'Ввести ключ восстановления» while the recovery key is not saved', (
+    tester,
+  ) async {
+    final keys = FakeKeys()..recoveryKeyUnseen = true;
+    await open(tester, keys, '/more/settings/change-password', pass: false);
+    expect(find.byKey(const ValueKey('sec-current')), findsOneWidget);
+    expect(find.byKey(const ValueKey('sec-current-mode')), findsNothing);
+    keys
+      ..recoveryKeyUnseen = false
+      ..flagsChanged?.call();
+    await settle(tester);
+    expect(find.byKey(const ValueKey('sec-current-mode')), findsOneWidget);
   });
 }

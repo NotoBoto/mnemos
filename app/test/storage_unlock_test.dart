@@ -403,8 +403,8 @@ void main() {
   });
 
   testWidgets('SYNC-13-e (review A of PR 106, 1): after the channel was seen '
-      'public, a yellow advice to change the main key, closed with '
-      '«Закрыть»; not while it is public nor before a check answered nor for '
+      'public, a yellow advice to change the main key with «Позже» and '
+      '«Сменить главный ключ» (decision of 19.12.2026); not while it is public nor before a check answered nor for '
       'a closed profile; again after a new public; gone once the main key '
       'changed', (tester) async {
     await open(tester, _FakeUnlock(), KeysNotice.passwordNeeded);
@@ -430,7 +430,7 @@ void main() {
     await settle(tester);
     expect(advice(), findsNothing);
     // A check says it is not public: the advice, yellow, the agreed words,
-    // «Закрыть» only.
+    // «Позже» and «Сменить главный ключ».
     c.read(channelCheckedProvider.notifier).add(record.id);
     await settle(tester);
     final banner = tester.widget<SeverityBanner>(advice());
@@ -441,8 +441,24 @@ void main() {
       'пароль хранилища мог быть угадан, смените главный ключ: '
       'Безопасность → «Сменить главный ключ».',
     );
-    expect(banner.actions, hasLength(1));
-    expect(find.text(l.close), findsOneWidget);
+    expect(banner.actions, hasLength(2));
+    expect(find.text(l.frLater), findsOneWidget);
+    expect(
+      find.descendant(of: advice(), matching: find.text(l.sRotateMainKey)),
+      findsOneWidget,
+    );
+    // «Сменить главный ключ» opens that screen; the advice is not shown
+    // there, where its button leads (requirements 8.1).
+    await tester.tap(find.byKey(const ValueKey('channel-was-public-rotate')));
+    await settle(tester);
+    expect(
+      c.read(routerProvider).routerDelegate.currentConfiguration.uri.path,
+      '/more/settings/rotate-key',
+    );
+    expect(advice(), findsNothing);
+    c.read(routerProvider).go('/photos');
+    await settle(tester);
+    expect(advice(), findsOneWidget);
     // Shown with another channel problem too: it is about the past.
     c.read(channelNoticesProvider.notifier).onCheck(record.id, [
       ChannelProblem.autoDelete,
@@ -450,8 +466,8 @@ void main() {
     await settle(tester);
     expect(advice(), findsOneWidget);
     c.read(channelNoticesProvider.notifier).onCheck(record.id, const []);
-    // Closed: remembered for the profile.
-    await tester.tap(find.byKey(const ValueKey('channel-was-public-close')));
+    // «Позже»: remembered for the profile.
+    await tester.tap(find.byKey(const ValueKey('channel-was-public-later')));
     await settle(tester);
     expect(advice(), findsNothing);
     expect((await rec()).publicNoticeClosed, isTrue);
