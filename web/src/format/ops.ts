@@ -56,6 +56,13 @@ const mapOf =
     v instanceof CborMap && checkShape(v, s, false) === null;
 
 const part = mapOf({ req: { msg_id: uint(1), part_hash: key } });
+/** Place of a nested object in a container; `len ≥ 112` = header + one tag (CRYPTO-5.7-c). */
+const place = { off: uint(), len: uint(112) };
+/** Largest plaintext of a container without padding, 128 MiB (CRYPTO-5.7-b). */
+const MAX_CONTAINER_PLAINTEXT = 128 * 1024 * 1024;
+
+/** `in` of `object.add` and `object.reencrypt`: the file lies in container `o` (SYNC-4.5-b). */
+const inside = mapOf({ req: { o: id, ...place } });
 const media = mapOf({
   req: {},
   opt: {
@@ -79,15 +86,30 @@ export const OP_SHAPES: Record<string, Shape> = {
   'device.seen': { req: { upto_msg: uint() } },
   'device.retire': { req: { device_id: id } },
   'object.add': {
-    // `type: uint 1…8`; 7 (container) waits for the index branch of plan/STAGE_02.md
-    // (`in`, references, INDEX_SYNC_SPEC.md 4.5), as in the core.
-    req: { object_id: id, type: (v) => uint(1, 8)(v) && v !== 7, fk: key, size: uint(), mime: text, padded: bool, parts: arrayOf(part, true) },
-    opt: { cid: key, media },
+    req: { object_id: id, type: uint(1, 8), fk: key, size: uint(), mime: text, padded: bool, parts: arrayOf(part) },
+    opt: { in: inside, cid: key, media },
+    // `parts` is not empty exactly when there is no `in`; `in` only for a file (type 1);
+    // a container (7) has one part, padding, no `cid` and `media`, at most 128 MiB (4.5, CRYPTO-5.7-b).
+    rule: (m) => {
+      const parts = (m.get('parts') as CborValue[]).length;
+      const hasIn = m.has('in');
+      if (parts > 0 === hasIn) return false;
+      const t = m.get('type');
+      if (t === 1) return true;
+      if (t === 7) {
+        const size = m.get('size') as number;
+        return !hasIn && parts === 1 && size <= MAX_CONTAINER_PLAINTEXT && m.get('padded') === true && !m.has('cid') && !m.has('media');
+      }
+      return !hasIn;
+    },
   },
   'object.set_cid': { req: { object_id: id, cid: key } },
   'object.reencrypt': {
-    req: { old_object_id: id, new_object_id: id, fk: key, parts: arrayOf(part, true) },
-    rule: (m) => !bytesEqual(m.get('old_object_id') as Uint8Array, m.get('new_object_id') as Uint8Array),
+    req: { old_object_id: id, new_object_id: id, fk: key, parts: arrayOf(part) },
+    opt: { in: inside },
+    rule: (m) =>
+      (m.get('parts') as CborValue[]).length > 0 !== m.has('in') &&
+      !bytesEqual(m.get('old_object_id') as Uint8Array, m.get('new_object_id') as Uint8Array),
   },
   'node.create': {
     req: { node_id: id, parent_id: nullable(id), kind: uint(1, 3), name: text, modified_at: date },
@@ -127,6 +149,27 @@ export const OP_SHAPES: Record<string, Shape> = {
       old_pack_ids: arrayOf(id),
       new_pack_id: id,
       entries: arrayOf(mapOf({ req: { object_id: id, idx: uint() }, opt: { size_class: uint(1, 2) } })),
+    },
+  },
+  // Container repacked without collected files (SYNC-7.3-d): entries not empty, distinct, not overlapping.
+  'container.repack': {
+    req: { old_object_id: id, new_object_id: id, entries: arrayOf(mapOf({ req: { object_id: id, ...place } }), true) },
+    rule: (m) => {
+      if (bytesEqual(m.get('old_object_id') as Uint8Array, m.get('new_object_id') as Uint8Array)) return false;
+      const seen = new Set<string>();
+      for (const e of m.get('entries') as CborMap[]) {
+        const k = Array.from(e.get('object_id') as Uint8Array).join(',');
+        if (seen.has(k)) return false;
+        seen.add(k);
+      }
+      const places = (m.get('entries') as CborMap[])
+        .map((e) => [e.get('off') as number, e.get('len') as number] as const)
+        .sort((a, b) => a[0] - b[0]);
+      for (let i = 1; i < places.length; i++) {
+        const [prevOff, prevLen] = places[i - 1]!;
+        if (prevOff + prevLen > places[i]![0]) return false;
+      }
+      return true;
     },
   },
   'album.create': { req: { album_id: id, name: text }, opt: { cover: id, sort: uint() } },

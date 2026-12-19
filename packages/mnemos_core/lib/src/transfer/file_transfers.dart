@@ -325,7 +325,8 @@ final class FileTransfers {
 
   Uint8List? _liveObjectByCid(Uint8List cid) =>
       engine.sql.one(
-            'SELECT object_id FROM objects WHERE state = 0 AND cid = ? '
+            'SELECT object_id FROM objects WHERE state = 0 AND type = 1 '
+            'AND cid = ? '
             'ORDER BY object_id LIMIT 1',
             [cid],
           )?['object_id']

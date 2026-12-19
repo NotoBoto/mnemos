@@ -11,9 +11,11 @@ library;
 import 'dart:typed_data';
 
 import '../crypto/bytes.dart';
+import '../crypto/object_cipher.dart' show ObjectEncryptor, ObjectLayout;
 import '../crypto/primitives.dart';
 import '../db/sql.dart';
 import '../format/cbor.dart';
+import '../format/part_header.dart' show ObjectFormat;
 import 'ids.dart';
 import 'names.dart';
 import 'ops.dart';
@@ -34,12 +36,13 @@ const String lostFolderName = 'Потерянные';
 
 /// Where and by whom an operation arrived.
 final class ApplyContext {
-  const ApplyContext({
+  ApplyContext({
     required this.msgId,
     required this.date,
     required this.dev,
     required this.sealedKeyVersion,
-  });
+    Set<String>? addedInRecord,
+  }) : addedInRecord = addedInRecord ?? {};
 
   /// `msg_id` of the record (all positions in state use it).
   final int msgId;
@@ -52,6 +55,11 @@ final class ApplyContext {
 
   /// Authenticated `key_version` of the record envelope (CRYPTO-4.5-d).
   final int sealedKeyVersion;
+
+  /// Objects `object.add` has registered earlier in this record (hex ids),
+  /// for `container.repack` (SYNC-7.3-d). One set per record, shared by its
+  /// operations and kept across `rules.upgrade` inside the record.
+  final Set<String> addedInRecord;
 }
 
 /// Apply must stop here: the operation needs a newer Mnemos (SYNC-4.2-u).
@@ -112,9 +120,14 @@ final class RulesV1 implements Rules {
   /// Objects whose reference count may have changed in this operation.
   final Set<String> _touched = {};
 
+  /// Containers whose last holder may have gone by `object.gc` of a file in
+  /// this operation (SYNC-7.1-r: `unref_since_msg` from their files).
+  final Set<String> _collectedIn = {};
+
   @override
   bool apply(KnownOp op, ApplyContext ctx) {
     _touched.clear();
+    _collectedIn.clear();
     final applied = _dispatch(op, ctx);
     _recount(ctx);
     return applied;
@@ -141,6 +154,7 @@ final class RulesV1 implements Rules {
     'thumbs.add' => _thumbsAdd(op),
     'texts.add' => _textsAdd(op),
     'packs.repack' => _packsRepack(op),
+    'container.repack' => _containerRepack(op, c),
     'album.create' => _albumCreate(op, c),
     'album.update' => _albumUpdate(op),
     'album.delete' => _albumDelete(op),
@@ -432,14 +446,23 @@ final class RulesV1 implements Rules {
 
   bool _objectAdd(KnownOp op, ApplyContext c) {
     final id = op.id('object_id');
+    final place = _place(
+      op.structOrNull('in'),
+      op.integer('size'),
+      op.flag('padded'),
+    );
+    // A node or a version may name an object before its `object.add`; then
+    // it must still be a file (as `_requireFile` for the other order).
+    if (op.integer('type') != 1) _requireUnnamed(id);
     if (_sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id])) {
       return false; // repeated object.add (5.2)
     }
     final parts = op.structs('parts');
     _sql.exec(
       'INSERT INTO objects(object_id, type, fk, size, cid, mime, padded, '
-      'part_msg_ids, part_hashes, created_at, created_by, state) '
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)',
+      'part_msg_ids, part_hashes, container, container_off, container_len, '
+      'created_at, created_by, state) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         id,
         op.integer('type'),
@@ -450,10 +473,16 @@ final class RulesV1 implements Rules {
         op.flag('padded') ? 1 : 0,
         cborEncode([for (final p in parts) p['msg_id']]),
         cborEncode([for (final p in parts) p['part_hash']]),
+        place?.container,
+        place?.off,
+        place?.len,
         c.date,
         c.dev,
+        place?.initialState ?? 0,
       ],
     );
+    c.addedInRecord.add(hexOf(id));
+    if (place != null) _touch(place.container);
     if (op.has('media')) {
       final m = (op['media']! as Map).cast<String, Object?>();
       _sql.exec(
@@ -481,12 +510,72 @@ final class RulesV1 implements Rules {
     return true;
   }
 
+  /// `in` of `object.add` and `object.reencrypt` (SYNC-4.5-b, SYNC-4.5-c):
+  /// container `o` is registered with `type = 7`, `off + len` fits its size
+  /// and `len` is the length of a one-part object of the file's [size] and
+  /// [padded] (CRYPTO-5.6-a, CRYPTO-5.7-d), otherwise the operation is not
+  /// understood (SYNC-4.2-u). A file in a collected container is registered
+  /// collected (`state = 3`, SYNC-7.3-b), in a container outside the mirror
+  /// outside it (`state = 4`).
+  _Place? _place(
+    Map<String, Object?>? inside,
+    int size,
+    bool padded, {
+    bool checkLength = true,
+  }) {
+    if (inside == null) return null;
+    final o = inside['o']! as Uint8List;
+    final off = inside['off']! as int;
+    final len = inside['len']! as int;
+    if (checkLength && len != nestedObjectLength(size, padded: padded)) {
+      throw const StopApply('nested object of a wrong length');
+    }
+    final box = _sql.one(
+      'SELECT type, size, state FROM objects WHERE object_id = ?',
+      [o],
+    );
+    if (box == null || box['type'] != 7 || off + len > (box['size']! as int)) {
+      throw const StopApply('file outside a registered container');
+    }
+    final state = box['state']! as int;
+    return _Place(o, off, len, state == 3 || state == 4 ? state : 0);
+  }
+
+  /// A content id is a file's (SYNC-4.3-b): on an object of another type
+  /// the operation is not understood (SYNC-4.2-u).
   bool _objectSetCid(KnownOp op) {
+    _requireFile(op.id('object_id'));
     _sql.exec('UPDATE objects SET cid = ? WHERE object_id = ?', [
       op.id('cid'),
       op.id('object_id'),
     ]);
     return _sql.changes > 0;
+  }
+
+  /// An object not a file must not be named by a node or a version that
+  /// came before its registration (`_requireFile` for the other order).
+  void _requireUnnamed(Uint8List id) {
+    if (_sql.exists(
+      'SELECT 1 FROM nodes WHERE object_id = ? UNION ALL '
+      'SELECT 1 FROM versions WHERE object_id = ?',
+      [id, id],
+    )) {
+      throw const StopApply('a file node names an object of another type');
+    }
+  }
+
+  /// A registered object a node, a version or a content id points at must be
+  /// a file (type 1): a container, a pack or anything else there is only a
+  /// broken writer's (SYNC-4.2-u). An object not registered (yet) is left to
+  /// the operation's own rules.
+  void _requireFile(Uint8List? objectId) {
+    if (objectId == null) return;
+    final row = _sql.one('SELECT type FROM objects WHERE object_id = ?', [
+      objectId,
+    ]);
+    if (row != null && row['type'] != 1) {
+      throw const StopApply('a file operation on an object of another type');
+    }
   }
 
   /// `object.reencrypt` (CRYPTO_SPEC.md 4.5): every reference moves to the
@@ -495,9 +584,27 @@ final class RulesV1 implements Rules {
     final oldId = op.id('old_object_id');
     final newId = op.id('new_object_id');
     final old = _sql.one('SELECT * FROM objects WHERE object_id = ?', [oldId]);
-    if (old == null) return false;
+    if (old == null) {
+      _place(op.structOrNull('in'), 0, false, checkLength: false);
+      return false;
+    }
+    // A container moves to a new one by `container.repack` and its files by
+    // `object.reencrypt` with `in`, never itself (CRYPTO-4.5-g, SYNC-4.5-c).
+    if (old['type'] == 7) {
+      throw const StopApply('object.reencrypt of a container');
+    }
+    if (old['type'] != 1) _requireUnnamed(newId);
+    final place = _place(
+      op.structOrNull('in'),
+      old['size']! as int,
+      old['padded'] == 1,
+    );
     if (_sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [newId])) {
       return false;
+    }
+    // `in` is a file's (SYNC-4.5-c, as `object.add` with `in`).
+    if (place != null && old['type'] != 1) {
+      throw const StopApply('object.reencrypt of a non-file into a container');
     }
     final parts = op.structs('parts');
     // The earliest the old copies can go is 30 days after the last one
@@ -507,8 +614,9 @@ final class RulesV1 implements Rules {
     if (c.date > last) _sql.setLocal('last_reencrypt_date', c.date);
     _sql.exec(
       'INSERT INTO objects(object_id, type, fk, size, cid, mime, padded, '
-      'part_msg_ids, part_hashes, container, created_at, created_by, state) '
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)',
+      'part_msg_ids, part_hashes, container, container_off, container_len, '
+      'created_at, created_by, state) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         newId,
         old['type'],
@@ -519,11 +627,16 @@ final class RulesV1 implements Rules {
         old['padded'],
         cborEncode([for (final p in parts) p['msg_id']]),
         cborEncode([for (final p in parts) p['part_hash']]),
-        old['container'],
+        // The new object lies where `in` says, or on its own (its parts).
+        place?.container,
+        place?.off,
+        place?.len,
         c.date,
         c.dev,
+        place?.initialState ?? 0,
       ],
     );
+    if (place != null) _touch(place.container);
     _sql.exec(
       'INSERT INTO media SELECT ?, taken_at, taken_at_orig, width, height, '
       'duration_ms, orientation, lat_e7, lon_e7, lat_orig_e7, lon_orig_e7, '
@@ -574,6 +687,8 @@ final class RulesV1 implements Rules {
   }
 
   /// SYNC-7.2-b: only an object still without references becomes deleted.
+  /// A file in a container has no messages: its bytes stay in the container
+  /// until a repack or the container's own GC (SYNC-7.2-d).
   bool _objectGc(KnownOp op) {
     final id = op.id('object_id');
     _sql.exec(
@@ -581,6 +696,15 @@ final class RulesV1 implements Rules {
       [id],
     );
     if (_sql.changes == 0) return false;
+    final box =
+        _sql.one('SELECT container FROM objects WHERE object_id = ?', [
+              id,
+            ])!['container']
+            as Uint8List?;
+    if (box != null) {
+      _touch(box);
+      _collectedIn.add(hexOf(box));
+    }
     // Packs holding its previews or text may lose their last live entry.
     for (final r in _sql.select(
       'SELECT pack_id FROM thumbs WHERE object_id = ? UNION '
@@ -595,6 +719,7 @@ final class RulesV1 implements Rules {
   // ============================================================== nodes
 
   bool _nodeCreate(KnownOp op, ApplyContext c) {
+    _requireFile(op.idOrNull('object_id'));
     final id = op.id('node_id');
     if (_isLost(id)) return false; // reserved id
     if (_node(id) != null) return false; // repeated create (5.2)
@@ -675,9 +800,10 @@ final class RulesV1 implements Rules {
   }
 
   bool _nodeVersion(KnownOp op, ApplyContext c) {
+    final object = op.id('object_id');
+    _requireFile(object);
     final n = _node(op.id('node_id'));
     if (n == null) return false;
-    final object = op.id('object_id');
     final modifiedAt = op.integer('modified_at');
     if (n.purged) return _lostCopy(n, object, modifiedAt, c); // SYNC-5.2-t
     if (!n.isFile) return false;
@@ -720,9 +846,10 @@ final class RulesV1 implements Rules {
   }
 
   bool _nodeRevert(KnownOp op, ApplyContext c) {
+    final object = op.id('object_id');
+    _requireFile(object);
     final n = _node(op.id('node_id'));
     if (n == null) return false;
-    final object = op.id('object_id');
     if (n.purged) return _lostCopy(n, object, n.modifiedAt, c);
     if (!n.isFile) return false;
     if (!_sql.exists(
@@ -943,6 +1070,73 @@ final class RulesV1 implements Rules {
       }
     }
     _touch(pack);
+    return true;
+  }
+
+  /// SYNC-7.3-d: files of container `old` move to container `new` with the
+  /// same bytes. `new` is registered with `type = 7` earlier in this record
+  /// and every entry fits it, otherwise not understood (SYNC-4.2-u). Empty
+  /// when `old` is not live or the entries are not exactly its files in
+  /// `state` 0 or 2 (a concurrent repack or a file collected since): `new`
+  /// then stays without holders and goes to GC.
+  bool _containerRepack(KnownOp op, ApplyContext c) {
+    final oldId = op.id('old_object_id');
+    final newId = op.id('new_object_id');
+    final entries = op.structs('entries');
+    final box = _sql.one('SELECT type, size FROM objects WHERE object_id = ?', [
+      newId,
+    ]);
+    if (box == null ||
+        box['type'] != 7 ||
+        !c.addedInRecord.contains(hexOf(newId))) {
+      throw const StopApply('container.repack into an unregistered container');
+    }
+    // `new` holds nothing yet (`state = 2`): a second repack or a file `in`
+    // it would mix two sets of offsets in one container.
+    if (_sql.exists('SELECT 1 FROM objects WHERE container = ?', [newId])) {
+      throw const StopApply('container.repack into a held container');
+    }
+    final size = box['size']! as int;
+    for (final e in entries) {
+      if ((e['off']! as int) + (e['len']! as int) > size) {
+        throw const StopApply('container.repack entry outside the container');
+      }
+      // Nested objects move with the same bytes (SYNC-7.3-d, item 2).
+      final row = _sql.one(
+        'SELECT container_len FROM objects WHERE object_id = ?',
+        [e['object_id']],
+      );
+      final had = row?['container_len'] as int?;
+      if (had != null && had != e['len']) {
+        throw const StopApply('container.repack changes a nested length');
+      }
+    }
+    final old = _sql.one('SELECT state FROM objects WHERE object_id = ?', [
+      oldId,
+    ]);
+    if (old == null || old['state'] != 0) return false;
+    final live = {
+      for (final r in _sql.select(
+        'SELECT object_id FROM objects WHERE container = ? AND state IN (0, 2)',
+        [oldId],
+      ))
+        hexOf(r['object_id']! as Uint8List),
+    };
+    final moving = {
+      for (final e in entries) hexOf(e['object_id']! as Uint8List),
+    };
+    if (live.length != moving.length || !live.containsAll(moving)) {
+      return false;
+    }
+    for (final e in entries) {
+      _sql.exec(
+        'UPDATE objects SET container = ?, container_off = ?, '
+        'container_len = ? WHERE object_id = ?',
+        [newId, e['off'], e['len'], e['object_id']],
+      );
+    }
+    _touch(oldId);
+    _touch(newId);
     return true;
   }
 
@@ -1338,9 +1532,13 @@ final class RulesV1 implements Rules {
       );
       if (o == null) continue;
       final type = o['type']! as int;
-      if (type != 1 && type != 3 && type != 6) continue;
+      if (type != 1 && type != 3 && type != 6 && type != 7) continue;
       final before = o['state']! as int;
-      final referenced = type == 1 ? _fileReferenced(id) : _packReferenced(id);
+      final referenced = switch (type) {
+        1 => _fileReferenced(id),
+        7 => _containerHeld(id),
+        _ => _packReferenced(id),
+      };
       if (referenced && before == 2) {
         _sql.exec(
           'UPDATE objects SET state = 0, unref_since_msg = NULL WHERE '
@@ -1354,7 +1552,7 @@ final class RulesV1 implements Rules {
         _sql.exec(
           'UPDATE objects SET state = 2, unref_since_msg = ? WHERE '
           'object_id = ?',
-          [c.msgId, id],
+          [_collectedIn.contains(hex) ? _diedWithFiles(id, c) : c.msgId, id],
         );
       }
     }
@@ -1373,10 +1571,48 @@ final class RulesV1 implements Rules {
         id,
       ]);
 
+  /// SYNC-7.1-r: a container is held by its files in `state` 0 or 2.
+  bool _containerHeld(Uint8List box) => _sql.exists(
+    'SELECT 1 FROM objects WHERE container = ? AND state IN (0, 2)',
+    [box],
+  );
+
+  /// SYNC-7.1-r, SYNC-7.2-d: a container whose last file was collected is
+  /// unreferenced since the latest `unref_since_msg` of its files (they
+  /// waited 30 days and every `device.seen` already), or since this
+  /// `object.gc` when none has one.
+  int _diedWithFiles(Uint8List box, ApplyContext c) =>
+      (_sql.one(
+            'SELECT max(unref_since_msg) AS m FROM objects WHERE container = ?',
+            [box],
+          )!['m']
+          as int?) ??
+      c.msgId;
+
   bool _packReferenced(Uint8List pack) => _sql.exists(
     'SELECT 1 FROM (SELECT object_id FROM thumbs WHERE pack_id = ? UNION ALL '
     'SELECT object_id FROM texts WHERE pack_id = ?) e LEFT JOIN objects o ON '
     'o.object_id = e.object_id WHERE o.state IS NULL OR o.state != 3',
     [pack, pack],
   );
+}
+
+/// Where a file lies in a container and the state it is registered with.
+final class _Place {
+  const _Place(this.container, this.off, this.len, this.initialState);
+  final Uint8List container;
+  final int off;
+  final int len;
+  final int initialState;
+}
+
+/// Length of the one-part object holding [size] bytes of a file, [padded] or
+/// not (CRYPTO-5.6-a, CRYPTO-5.7-d): what `len` of a nested file must be.
+/// `-1` when such a file does not fit one part (it cannot be nested).
+int nestedObjectLength(int size, {required bool padded}) {
+  if (size < 0 || size > ObjectFormat.maxContainerSize) return -1;
+  final layout = ObjectLayout(
+    ObjectEncryptor.totalLengthFor(size, padded: padded),
+  );
+  return layout.partCount == 1 ? layout.partLength(0) : -1;
 }

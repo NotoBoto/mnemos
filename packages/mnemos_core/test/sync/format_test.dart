@@ -45,9 +45,45 @@ void main() {
     );
   });
 
+  test('a profile made before containers gets container_off/len on open; '
+      'its state hash and snapshot match a fresh profile', () {
+    final fresh = sqlite3.openInMemory();
+    final old = sqlite3.openInMemory();
+    addTearDown(fresh.close);
+    addTearDown(old.close);
+    createSchema(fresh);
+    createSchema(old);
+    old.execute('DROP INDEX objects_container');
+    old.execute('ALTER TABLE objects DROP COLUMN container_off');
+    old.execute('ALTER TABLE objects DROP COLUMN container_len');
+    createSchema(old); // the next open of the same file
+    createSchema(old); // idempotent
+    final row = [
+      id(1), 7, Uint8List(32), 300, null, 'application/octet-stream', 1, //
+      cborEncode([1]), cborEncode([Uint8List(32)]), null, null, null, 1, //
+      Uint8List(16), 0,
+    ];
+    for (final db in [fresh, old]) {
+      db.execute(
+        'INSERT INTO objects(object_id, type, fk, size, cid, mime, padded, '
+        'part_msg_ids, part_hashes, container, container_off, container_len, '
+        'created_at, created_by, state) VALUES '
+        '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        row,
+      );
+    }
+    expect(stateHash(Sql(old), crypto), stateHash(Sql(fresh), crypto));
+    expect(
+      old.select(
+        "SELECT 1 FROM sqlite_master WHERE name = 'objects_container'",
+      ),
+      hasLength(1),
+    );
+  });
+
   group('operations (SYNC-4.4-a)', () {
     test('every v1 type has a schema and round-trips through CBOR', () {
-      expect(opSchemas.keys, hasLength(45));
+      expect(opSchemas.keys, hasLength(46)); // + container.repack (4.5)
       final samples = <KnownOp>[
         KnownOp('node.create', {
           'node_id': id(),
@@ -67,6 +103,13 @@ void main() {
             {'msg_id': 7, 'part_hash': key(3)},
           ],
           'media': {'taken_at': 1, 'lat_e7': -339000000, 'lon_e7': 1512000000},
+        }),
+        KnownOp('container.repack', {
+          'old_object_id': id(),
+          'new_object_id': key().sublist(0, 16)..[0] ^= 0xff,
+          'entries': [
+            {'object_id': id(), 'off': 104, 'len': 112},
+          ],
         }),
         KnownOp('setting.set', {
           'scope': 'profile',
@@ -237,7 +280,7 @@ void main() {
           'parts': [
             {'msg_id': 1, 'part_hash': key()},
           ],
-        }, // containers wait for the index branch (plan/STAGE_02.md)
+        }, // a container is padded (CRYPTO-5.7-b, INDEX_SYNC_SPEC.md 4.4)
       ];
       for (final b in bad) {
         expect(Op.fromCbor(b), isA<UnknownOp>(), reason: '$b');
