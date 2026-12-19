@@ -86,6 +86,9 @@ const excerptNames = [
   'updateChatMessageAutoDeleteTime',
   'updateChatHasProtectedContent',
   'updateSupergroup',
+  // SYNC-13-d: asked for only to keep it in TDLib's memory (live check of
+  // a public channel, user check 19.12.2026).
+  'supergroupFullInfo',
   // Functions.
   'setTdlibParameters',
   'setAuthenticationPhoneNumber',
@@ -120,6 +123,7 @@ const excerptNames = [
   'getOption',
   'setLogVerbosityLevel',
   'getSupergroup',
+  'getSupergroupFullInfo',
   'requestQrCodeAuthentication',
   'resendAuthenticationCode',
   'getChats',

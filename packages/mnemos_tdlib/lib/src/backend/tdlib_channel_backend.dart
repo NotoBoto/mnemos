@@ -149,8 +149,33 @@ final class TdlibChannelBackend
     }
     final id = type['supergroup_id'] as int;
     _supergroupId = id;
+    await _keepFullInfo(id);
     final sg = await _call({'@type': 'getSupergroup', 'supergroup_id': id});
     return channelCheckOf(chat, sg);
+  }
+
+  /// SYNC-13-b, SYNC-13-d: keeps the supergroup's full info in TDLib's
+  /// memory, so a change of its public names made elsewhere reaches us.
+  ///
+  /// Such a change comes from the server as `updateChannel`, on which
+  /// TDLib 1.8.71 only invalidates the full info
+  /// (`ChatManager::invalidate_channel_full`); it reloads it, and with it
+  /// the supergroup (`updateSupergroup`), only if that full info is in
+  /// memory and the chat is open
+  /// (`DialogManager::on_dialog_info_full_invalidated`). Without this call
+  /// nothing came and `getSupergroup` kept the old names until a restart
+  /// (user check 19.12.2026). An expired full info is reloaded in the
+  /// background, so a change made while closed is seen too. Errors do not
+  /// fail the check: it is about later changes only.
+  Future<void> _keepFullInfo(int supergroupId) async {
+    try {
+      await _call({
+        '@type': 'getSupergroupFullInfo',
+        'supergroup_id': supergroupId,
+      });
+    } on ChannelException {
+      // Not reachable now: the next check asks again.
+    }
   }
 
   /// What the chat and its supergroup say, as a [ChannelCheck]. In a

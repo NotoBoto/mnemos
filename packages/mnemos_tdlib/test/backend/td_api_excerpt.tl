@@ -266,6 +266,54 @@ chatInviteLink invite_link:string name:string creator_user_id:int53 date:int32 e
 //@active_story_state State of active stories of the supergroup or channel; may be null if there are no active stories
 supergroup id:int53 usernames:usernames date:int32 status:ChatMemberStatus member_count:int32 boost_level:int32 has_automatic_translation:Bool has_linked_chat:Bool has_location:Bool sign_messages:Bool show_message_sender:Bool join_to_send_messages:Bool join_by_request:Bool is_slow_mode_enabled:Bool is_channel:Bool is_broadcast_group:Bool is_forum:Bool is_direct_messages_group:Bool is_administered_direct_messages_group:Bool verification_status:verificationStatus has_direct_messages_group:Bool has_forum_tabs:Bool has_forum_sidebar:Bool restriction_info:restrictionInfo paid_message_star_count:int53 active_story_state:ActiveStoryState = Supergroup;
 
+//@description Contains full information about a supergroup or channel
+//@photo Chat photo; may be null if empty or unknown. If non-null, then it is the same photo as in chat.photo
+//@community_id Identifier of the community to which the corresponding chat was added
+//@param_description Supergroup or channel description
+//@member_count Number of members in the supergroup or channel; 0 if unknown
+//@administrator_count Number of privileged users in the supergroup or channel; 0 if unknown
+//@restricted_count Number of restricted users in the supergroup; 0 if unknown
+//@banned_count Number of users banned from the chat; 0 if unknown
+//@linked_chat_id Chat identifier of a discussion group for the channel, or a channel, for which the supergroup is the designated discussion group; 0 if none or unknown
+//@direct_messages_chat_id Chat identifier of a direct messages group for the channel, or a channel, for which the supergroup is the designated direct messages group; 0 if none
+//@slow_mode_delay Delay between consecutive sent messages for non-administrator supergroup members, in seconds
+//@slow_mode_delay_expires_in Time left before the next message can be sent in the supergroup, in seconds.
+//-An updateSupergroupFullInfo update is not triggered when the value of this field changes, but both new and old values are non-zero
+//@can_enable_paid_messages True, if paid messages can be enabled in the supergroup chat; for supergroups only
+//@can_enable_paid_reaction True, if the paid reaction can be enabled in the channel chat; for channels only
+//@can_get_members True, if members of the chat can be retrieved via getSupergroupMembers or searchChatMembers
+//@has_hidden_members True, if non-administrators can receive only administrators and bots using getSupergroupMembers or searchChatMembers
+//@can_hide_members True, if non-administrators and non-bots can be hidden in responses to getSupergroupMembers and searchChatMembers for non-administrators
+//@can_set_sticker_set True, if the supergroup sticker set can be changed
+//@can_set_location True, if the supergroup location can be changed
+//@can_get_statistics True, if the supergroup or channel statistics are available
+//@can_get_revenue_statistics True, if the supergroup or channel revenue statistics are available
+//@can_get_star_revenue_statistics True, if the supergroup or channel Telegram Star revenue statistics are available
+//@can_send_gift True, if the user can send a gift to the supergroup or channel using sendGift or transferGift
+//@can_toggle_aggressive_anti_spam True, if aggressive anti-spam checks can be enabled or disabled in the supergroup
+//@is_all_history_available True, if new chat members will have access to old messages. In public, discussion, or forum groups and all channels, old messages are always available,
+//-so this option affects only private non-forum supergroups without a linked chat. The value of this field is only available to chat administrators
+//@can_have_sponsored_messages True, if the chat can have sponsored messages. The value of this field is only available to the owner of the chat
+//@has_aggressive_anti_spam_enabled True, if aggressive anti-spam checks are enabled in the supergroup. The value of this field is only available to chat administrators
+//@has_paid_media_allowed True, if paid media can be sent and forwarded to the channel chat; for channels only
+//@has_pinned_stories True, if the supergroup or channel has pinned stories
+//@gift_count Number of gifts saved to the profile for channels without can_post_messages administrator right; otherwise, the total number of received gifts
+//@my_boost_count Number of times the current user boosted the supergroup or channel
+//@unrestrict_boost_count Number of times the supergroup must be boosted by a user to ignore slow mode and chat permission restrictions; 0 if unspecified
+//@outgoing_paid_message_star_count Number of Telegram Stars that must be paid by the current user for each sent message to the supergroup
+//@sticker_set_id Identifier of the supergroup sticker set that must be shown before user sticker sets; 0 if none
+//@custom_emoji_sticker_set_id Identifier of the custom emoji sticker set that can be used in the supergroup without a Telegram Premium subscription; 0 if none
+//@location Location to which the supergroup is connected; may be null if none
+//@invite_link Primary invite link for the chat; may be null. For chat administrators with can_invite_users right only
+//@guard_bot_user_id User identifier of the guard bot in the group; for chat administrators only
+//@bot_commands List of commands of bots in the group
+//@bot_verification Information about the verification status of the supergroup or the channel provided by a bot; may be null if none or unknown
+//@main_profile_tab The main tab chosen by the administrators of the channel; may be null if not chosen manually
+//@share_theme Theme of the screen for sharing a link to the supergroup or the channel; may be null if the default theme is used
+//@upgraded_from_basic_group_id Identifier of the basic group from which the supergroup was upgraded; 0 if none
+//@upgraded_from_max_message_id Identifier of the last message in the basic group from which the supergroup was upgraded; 0 if none
+supergroupFullInfo photo:chatPhoto community_id:int53 description:string member_count:int32 administrator_count:int32 restricted_count:int32 banned_count:int32 linked_chat_id:int53 direct_messages_chat_id:int53 slow_mode_delay:int32 slow_mode_delay_expires_in:double can_enable_paid_messages:Bool can_enable_paid_reaction:Bool can_get_members:Bool has_hidden_members:Bool can_hide_members:Bool can_set_sticker_set:Bool can_set_location:Bool can_get_statistics:Bool can_get_revenue_statistics:Bool can_get_star_revenue_statistics:Bool can_send_gift:Bool can_toggle_aggressive_anti_spam:Bool is_all_history_available:Bool can_have_sponsored_messages:Bool has_aggressive_anti_spam_enabled:Bool has_paid_media_allowed:Bool has_pinned_stories:Bool gift_count:int32 my_boost_count:int32 unrestrict_boost_count:int32 outgoing_paid_message_star_count:int53 sticker_set_id:int64 custom_emoji_sticker_set_id:int64 location:chatLocation invite_link:chatInviteLink guard_bot_user_id:int53 bot_commands:vector<botCommands> bot_verification:botVerification main_profile_tab:ProfileTab share_theme:ProfileShareTheme upgraded_from_basic_group_id:int53 upgraded_from_max_message_id:int53 = SupergroupFullInfo;
+
 //@description The message was sent by a known user @user_id Identifier of the user who sent the message
 messageSenderUser user_id:int53 = MessageSender;
 
@@ -563,6 +611,9 @@ getMe = User;
 //@description Returns information about a supergroup or a channel by its identifier. This is an offline method if the current user is not a bot
 //@supergroup_id Supergroup or channel identifier
 getSupergroup supergroup_id:int53 = Supergroup;
+
+//@description Returns full information about a supergroup or a channel by its identifier, cached for up to 1 minute @supergroup_id Supergroup or channel identifier
+getSupergroupFullInfo supergroup_id:int53 = SupergroupFullInfo;
 
 //@description Returns information about a chat by its identifier. This is an offline method if the current user is not a bot @chat_id Chat identifier
 getChat chat_id:int53 = Chat;
