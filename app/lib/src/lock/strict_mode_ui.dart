@@ -317,7 +317,9 @@ class _StrictConfirmDialogState extends State<_StrictConfirmDialog> {
   @override
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
+    // Scrolls at a large font (stage 3 review, В15: 200% overflowed).
     return AlertDialog(
+      scrollable: true,
       title: Text(widget.on ? l.pfStrictOnTitle : l.pfStrictOffTitle),
       content: Column(
         mainAxisSize: MainAxisSize.min,
