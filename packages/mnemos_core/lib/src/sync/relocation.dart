@@ -15,6 +15,7 @@ import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
 import '../db/sql.dart';
 import '../format/cbor.dart';
+import '../transfer/file_transfers.dart' show queueItemMaxItems;
 import 'engine.dart';
 import 'ids.dart';
 import 'names.dart';
@@ -403,7 +404,9 @@ void resetUploadsForNewChannel(Sql sql) {
     '(SELECT grp FROM pending_ops WHERE grp IS NOT NULL)',
   );
   for (final r in sql.select('SELECT id, item FROM upload_queue')) {
-    final m = cborDecode(r['item']! as Uint8List)! as Map;
+    final m =
+        cborDecode(r['item']! as Uint8List, maxItems: queueItemMaxItems)!
+            as Map;
     final old = <String, Object?>{
       for (final e in m.entries) e.key as String: e.value,
     };

@@ -89,6 +89,11 @@ final class SourceUnavailable implements Exception {
   String toString() => 'SourceUnavailable: $reason';
 }
 
+/// CBOR element limit of a queue item: local data this device wrote; a
+/// container task keeps a snapshot of each of its thousands of files
+/// (SYNC-4.5-e), well past the limit for data read from the channel.
+const int queueItemMaxItems = 1 << 24;
+
 final class FileTransfers {
   FileTransfers({
     required this.engine,
@@ -100,6 +105,8 @@ final class FileTransfers {
     this.onProgress,
   });
 
+  /// Container tasks a pass is uploading now (SYNC-4.5-e).
+  final Set<int> _busyContainers = {};
   final SyncEngine engine;
   final ChannelBackend backend;
   final TransferScheduler scheduler;
@@ -145,6 +152,9 @@ final class FileTransfers {
       'mtime': clampUserDateMs(mtimeMs), // SYNC-4.4-t, CRYPTO-7-e
       'mime': mime,
       'path': path ?? name,
+      // The full path was given (a container directory needs it,
+      // CRYPTO_SPEC.md 5.7); otherwise the writer finds it.
+      if (path != null) 'xp': true,
       'prio': priority.index,
       'parts': <Object?>[],
       // SYNC-12.6-g: queued with the node operation, in the same record.
@@ -194,7 +204,9 @@ final class FileTransfers {
   Map<String, Object?>? _item(String table, int id) {
     final r = engine.sql.one('SELECT item FROM $table WHERE id = ?', [id]);
     if (r == null) return null;
-    return (cborDecode(r['item']! as Uint8List)! as Map).cast();
+    return (cborDecode(r['item']! as Uint8List, maxItems: queueItemMaxItems)!
+            as Map)
+        .cast();
   }
 
   void _save(String table, int id, Map<String, Object?> item) => engine.sql
@@ -212,7 +224,9 @@ final class FileTransfers {
         _info(
           r['id']! as int,
           upload,
-          (cborDecode(r['item']! as Uint8List)! as Map).cast(),
+          (cborDecode(r['item']! as Uint8List, maxItems: queueItemMaxItems)!
+                  as Map)
+              .cast(),
         ),
   ];
 

@@ -435,6 +435,16 @@ void _addPendingGroups(CommonDatabase db) {
     'grp INTEGER PRIMARY KEY AUTOINCREMENT, container BLOB NOT NULL, '
     'msg_date INTEGER NOT NULL)',
   );
+  final groupCols = {
+    for (final r in db.select(
+      "SELECT name FROM pragma_table_info('pending_groups')",
+    ))
+      r['name'],
+  };
+  if (!groupCols.contains('sent_local')) {
+    // SYNC-4.5-h: device time when the container send returned.
+    db.execute('ALTER TABLE pending_groups ADD COLUMN sent_local INTEGER');
+  }
   // SYNC-4.3-e, SYNC-4.3-f: objects this device began to send, and those
   // it abandoned (new keys after a send that may have arrived).
   db.execute(

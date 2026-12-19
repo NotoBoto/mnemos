@@ -1255,6 +1255,23 @@ final class SyncEngine {
   /// SYNC-4.5-h) trust the clock only when a message was received within
   /// the last hour (device clock) and the clock agrees with its date within
   /// one hour.
+  /// SYNC-4.5-h: whether the 12 hours from the container message are
+  /// over. With a trusted clock (SYNC-5.7-b) they count from the message
+  /// date; otherwise from [sentLocal], the device time when the send
+  /// returned (an offset clock still measures elapsed time), and a clock
+  /// set back before it counts as expired.
+  bool registrationExpired({
+    required int nowSeconds,
+    required int msgDate,
+    required int? sentLocal,
+  }) {
+    if (clockTrusted(nowSeconds)) {
+      return nowSeconds - msgDate >= containerRegistrationLimitSeconds;
+    }
+    if (sentLocal == null || nowSeconds < sentLocal) return true;
+    return nowSeconds - sentLocal >= containerRegistrationLimitSeconds;
+  }
+
   bool clockTrusted(int nowSeconds) {
     final f = _sql.local('fresh_msg') as List?;
     if (f == null) return false;
@@ -1320,7 +1337,7 @@ final class SyncEngine {
   /// left, or null when the group was dropped or is left empty.
   List<Map<String, Object?>>? _prepareGroup(int grp, int nowMs) {
     final g = _sql.one(
-      'SELECT container, msg_date FROM pending_groups WHERE grp = ?',
+      'SELECT container, msg_date, sent_local FROM pending_groups WHERE grp = ?',
       [grp],
     );
     void dropGroups(String where, List<Object?> args) {
@@ -1342,9 +1359,11 @@ final class SyncEngine {
       });
       return null;
     }
-    final msgDate = g['msg_date']! as int;
-    if (!clockTrusted(now) ||
-        now - msgDate >= containerRegistrationLimitSeconds) {
+    if (registrationExpired(
+      nowSeconds: now,
+      msgDate: g['msg_date']! as int,
+      sentLocal: g['sent_local'] as int?,
+    )) {
       _tx(() => dropGroups('container = ?', [g['container']]));
       return null;
     }
@@ -1400,6 +1419,7 @@ final class SyncEngine {
     required int msgDate,
     required List<List<KnownOp>> records,
     required int nowMs,
+    int? sentLocal,
   }) {
     for (final r in records) {
       if (r.isEmpty || !fitsOneRecord(r)) {
@@ -1409,8 +1429,9 @@ final class SyncEngine {
     _tx(() {
       for (final r in records) {
         _sql.exec(
-          'INSERT INTO pending_groups(container, msg_date) VALUES (?, ?)',
-          [containerId, msgDate],
+          'INSERT INTO pending_groups(container, msg_date, sent_local) '
+          'VALUES (?, ?, ?)',
+          [containerId, msgDate, sentLocal],
         );
         final grp = _db.lastInsertRowId;
         for (final op in r) {

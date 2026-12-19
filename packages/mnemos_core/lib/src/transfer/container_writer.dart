@@ -53,6 +53,19 @@ extension _ContainerWriter on FileTransfers {
     for (final id in pendingUploads()) {
       final item = _item('upload_queue', id);
       if (item == null || !_packable(item)) continue;
+      if (item['xp'] != true) {
+        // The directory keeps the full path (CRYPTO_SPEC.md 5.7).
+        final full = _fullPath(item);
+        if (full == null) continue;
+        item
+          ..['path'] = full
+          ..['xp'] = true;
+        _save('upload_queue', id, item);
+      }
+      if (utf8.encode(item['path']! as String).length >
+          ContainerFormat.maxPathBytes) {
+        continue;
+      }
       final prio = TransferPriority.values[item['prio']! as int];
       if (!scheduler.allowed(prio)) continue;
       final src = sources(item['asset']! as String);
@@ -113,8 +126,8 @@ extension _ContainerWriter on FileTransfers {
 
   /// A queued file that may go into a container: from a batch, not started,
   /// not in a container yet, without operations to send after it (a channel
-  /// switch re-upload, SYNC-12.6-g), and with a path a directory takes
-  /// whole (at most 4096 bytes, CRYPTO_SPEC.md 5.7).
+  /// switch re-upload, SYNC-12.6-g). Its full path must fit a directory
+  /// whole (at most 4096 bytes, CRYPTO_SPEC.md 5.7): checked by the caller.
   bool _packable(Map<String, Object?> item) =>
       item['kind'] == null &&
       item['batch'] != null &&
@@ -123,9 +136,35 @@ extension _ContainerWriter on FileTransfers {
       item['inflight'] == null &&
       (item['parts']! as List).isEmpty &&
       item['then'] == null &&
-      item['nopack'] != true &&
-      utf8.encode(item['path']! as String).length <=
-          ContainerFormat.maxPathBytes;
+      item['nopack'] != true;
+
+  /// The full path of the file's destination in the optimistic state (its
+  /// folders may still be queued), or null when a folder is not known.
+  String? _fullPath(Map<String, Object?> item) => engine.optimistic((sql) {
+    final names = <String>[];
+    Uint8List? id;
+    if (item['replace'] == true) {
+      final n = sql.one('SELECT name, parent_id FROM nodes WHERE node_id = ?', [
+        item['node'],
+      ]);
+      if (n == null) return null;
+      names.add(n['name']! as String);
+      id = n['parent_id'] as Uint8List?;
+    } else {
+      names.add(item['name']! as String);
+      id = item['parent'] as Uint8List?;
+    }
+    for (var depth = 0; id != null; depth++) {
+      if (depth >= 10000) return null;
+      final n = sql.one('SELECT name, parent_id FROM nodes WHERE node_id = ?', [
+        id,
+      ]);
+      if (n == null) return null;
+      names.add(n['name']! as String);
+      id = n['parent_id'] as Uint8List?;
+    }
+    return names.reversed.join('/');
+  }, nowSeconds: nowMs() ~/ 1000);
 
   /// Whether the file goes into a hidden folder (or replaces a hidden
   /// file), in the optimistic state: its folders may still be queued.
@@ -198,6 +237,17 @@ extension _ContainerWriter on FileTransfers {
   /// Uploads container task [id] and queues its registration. Returns how
   /// many files were queued for registration (0 when nothing was).
   Future<int> _uploadContainer(int id) async {
+    // One pass at a time per task: two passes over a changed source would
+    // send two containers under different keys.
+    if (!_busyContainers.add(id)) return 0;
+    try {
+      return await _uploadContainerOnce(id);
+    } finally {
+      _busyContainers.remove(id);
+    }
+  }
+
+  Future<int> _uploadContainerOnce(int id) async {
     final item = _item('upload_queue', id);
     if (item == null) return 0;
     final coid = item['coid'] as Uint8List?;
@@ -278,7 +328,7 @@ extension _ContainerWriter on FileTransfers {
         ..remove('files')
         ..remove('inflight');
       _save('upload_queue', id, item);
-      return _uploadContainer(id);
+      return _uploadContainerOnce(id);
     }
     engine.noteOwnUpload(item['coid']! as Uint8List);
     item['inflight'] = hash;
@@ -314,6 +364,7 @@ extension _ContainerWriter on FileTransfers {
       item
         ..['msg'] = sent.id
         ..['date'] = sent.date
+        ..['sl'] = nowMs() ~/ 1000
         ..['h'] = hash
         ..['k'] = kv
         ..['size'] = built.size
@@ -395,7 +446,9 @@ extension _ContainerWriter on FileTransfers {
     final nested = <(ContainerItem, Uint8List)>[];
     for (var i = 0; i < keep.length; i++) {
       final f = files[i];
-      final mi = keep[i].$2;
+      // The directory is built from the snapshot the registration uses
+      // too (SYNC-6.5-b reads the directory without the journal).
+      final mi = (f['m']! as Map).cast<String, Object?>();
       final fk = crypto.secureCopy(Uint8List.fromList(f['fk']! as Uint8List));
       try {
         final bytes = await _collect(
@@ -454,14 +507,17 @@ extension _ContainerWriter on FileTransfers {
 
   /// SYNC-4.5-b, SYNC-4.5-h: queues the registration records of the
   /// uploaded container and removes the task with its members, in one
-  /// transaction. Past the 12-hour limit (or with a clock the device does
-  /// not trust, SYNC-5.7-b) the task is removed without registering and
-  /// without deletions: integrity checks register the files (SYNC-10-e).
+  /// transaction. Past the 12-hour limit ([SyncEngine.registrationExpired])
+  /// the task is removed without registering and without deletions:
+  /// integrity checks register the files (SYNC-10-e).
   int _register(int id, Map<String, Object?> item) {
     final now = nowMs() ~/ 1000;
     final date = item['date']! as int;
-    if (!engine.clockTrusted(now) ||
-        now - date >= containerRegistrationLimitSeconds) {
+    if (engine.registrationExpired(
+      nowSeconds: now,
+      msgDate: date,
+      sentLocal: item['sl'] as int?,
+    )) {
       _dropContainerTask(id, item, unlink: false);
       return 0;
     }
@@ -523,12 +579,25 @@ extension _ContainerWriter on FileTransfers {
       _dropContainerTask(id, item, unlink: false);
       return 0;
     }
+    var queued = false;
     engine.transaction(() {
+      // The task is still this one: another pass may have dropped it or
+      // given it new keys meanwhile.
+      final now = _item('upload_queue', id);
+      if (now == null ||
+          !bytesEqual((now['coid'] as Uint8List?) ?? Uint8List(0), coid) ||
+          now['msg'] != item['msg']) {
+        // Ours is sent but never registered: deleted, not an orphan.
+        engine.abandonOwnUpload(coid);
+        return;
+      }
+      queued = true;
       engine.enqueueRegistration(
         containerId: coid,
         msgDate: date,
         records: records,
         nowMs: nowMs(),
+        sentLocal: item['sl'] as int?,
       );
       for (final a in assets) {
         engine.sql.exec(
@@ -539,7 +608,7 @@ extension _ContainerWriter on FileTransfers {
       }
       _dropContainerTask(id, item, unlink: false);
     });
-    return files.length;
+    return queued ? files.length : 0;
   }
 }
 

@@ -18,6 +18,7 @@ import '../support/sync_sim.dart';
 final class FlakyNet extends SimNet {
   FlakyNet({super.seed});
   int failAfterPost = 0;
+  Future<void> Function()? beforeSend;
   final List<(String, int)> sentParts = [];
   int bytesRead = 0;
 
@@ -34,6 +35,9 @@ final class FlakyNet extends SimNet {
     Stream<List<int>> bytes, {
     required Future<String> Function() caption,
   }) async {
+    final hook = beforeSend;
+    beforeSend = null;
+    await hook?.call();
     final sent = await super.sendPart(
       fileName,
       length,
@@ -388,10 +392,10 @@ void main() {
       );
     });
 
-    test('past 12 hours from the container message, or with an untrusted '
-        'clock, the queued groups are dropped when sealed, without '
-        'deletions; within the limit they are sent (SYNC-4.5-h, '
-        'SYNC-5.7-b)', () async {
+    test('past 12 hours from the container message (by the device clock '
+        'since the own send when the clock is not trusted), the queued '
+        'groups are dropped when sealed, without deletions; within the '
+        'limit they are sent (SYNC-4.5-h, SYNC-5.7-b)', () async {
       final t = transfers(a);
       queue(t, 3);
       await t.runAll();
@@ -407,13 +411,27 @@ void main() {
       expect(net.sentParts, hasLength(1));
       expect(await net.getMessages([net.sentParts.single.$2]), [isNotNull]);
 
-      // An untrusted clock counts as past the limit (SYNC-5.7-b): no fresh
-      // message for two hours.
+      // An untrusted clock (SYNC-5.7-b: no fresh message for two hours)
+      // still measures the time since the own send: within 12 hours the
+      // groups are sent.
       queue(t, 2, prefix: 'u', seed: 20);
       await t.runAll();
       clockMs += 2 * 3600 * 1000;
+      expect(a.engine.clockTrusted(clockMs ~/ 1000), isFalse);
       await a.settle();
-      expect(objects(a, type: 7), isEmpty);
+      expect(objects(a, type: 7), hasLength(1));
+
+      // Untrusted, and 12 hours since the own send by the device clock, or
+      // the clock set back before the send: dropped.
+      for (final shift in [12 * 3600 + 60, -60]) {
+        queue(t, 2, prefix: 's$shift', seed: 40);
+        await t.runAll();
+        clockMs += shift * 1000;
+        a.engine.sql.setLocal('fresh_msg', null);
+        await a.settle();
+        expect(objects(a, type: 7), hasLength(1), reason: 'shift $shift');
+        clockMs -= shift * 1000;
+      }
 
       // Within the limit and with a trusted clock: registered.
       net.clock = clockMs ~/ 1000; // the server clock agrees again
@@ -422,13 +440,13 @@ void main() {
       advance(11 * 3600);
       fresh(a);
       await a.settle();
-      expect(objects(a, type: 7), hasLength(1));
+      expect(objects(a, type: 7), hasLength(2));
     });
 
     test('a writer back after a crash between the container upload and its '
         'registration: within 12 hours it registers without uploading '
-        'again; past 12 hours, or with an untrusted clock, the task is '
-        'dropped without deletions (SYNC-4.5-h)', () async {
+        'again; past 12 hours (by the device clock when it is not trusted) '
+        'the task is dropped without deletions (SYNC-4.5-h)', () async {
       Future<void> crashAfterSend(FileTransfers t) async {
         setCrashHook((p) {
           if (p == 'container.sent') throw StateError('killed');
@@ -465,12 +483,24 @@ void main() {
       expect(t.pendingUploads(), isEmpty);
       expect(a.engine.pendingPartDeletions(), isEmpty);
 
+      // A clock not trusted any more measures the time since the own send
+      // (SYNC-4.5-h): two hours, registered; past 12 hours, dropped.
       queue(t, 3, prefix: 'm', seed: 30);
       await crashAfterSend(t);
-      clockMs += 2 * 3600 * 1000; // clock not trusted any more
+      clockMs += 2 * 3600 * 1000;
+      expect(a.engine.clockTrusted(clockMs ~/ 1000), isFalse);
       await transfers(a).runAll();
       await a.settle();
-      expect(objects(a, type: 7), hasLength(1));
+      expect(objects(a, type: 7), hasLength(2));
+      expect(t.pendingUploads(), isEmpty);
+
+      queue(t, 3, prefix: 'n', seed: 40);
+      await crashAfterSend(t);
+      clockMs += (12 * 3600 + 60) * 1000;
+      a.engine.sql.setLocal('fresh_msg', null);
+      await transfers(a).runAll();
+      await a.settle();
+      expect(objects(a, type: 7), hasLength(2));
       expect(t.pendingUploads(), isEmpty);
     });
 
@@ -639,6 +669,55 @@ void main() {
     expect(r.status().complete, isFalse);
   });
 
+  group('two passes at once (adversary #108, minor 7)', () {
+    Future<void> twoPasses(FileTransfers first, FileTransfers second) async {
+      queue(first, 3);
+      Future<void>? other;
+      net.beforeSend = () async {
+        files['f0'] = MemorySource(patternBytes(1000, 77)); // edited
+        other = second.runAll();
+        await other;
+      };
+      await first.runAll();
+      await other;
+      await a.settle();
+      await first.runAll();
+      await a.settle();
+      expect(objects(a, type: 7), hasLength(1));
+      for (var i = 0; i < 3; i++) {
+        expect(
+          a.engine.sql.select('SELECT 1 FROM nodes WHERE name = ?', [
+            'f$i.bin',
+          ]),
+          hasLength(1),
+        );
+        expect(fileObject(a, 'f$i.bin')['container'], isNotNull);
+      }
+      expect(first.pendingUploads(), isEmpty);
+      // Every container sent but not registered is deleted.
+      final box = hexOf(objects(a, type: 7).single['object_id']! as Uint8List);
+      final pending = a.engine.pendingPartDeletions();
+      for (final (name, msg) in net.sentParts) {
+        if (parsePartFileName(name)!.$1 != box) {
+          expect(pending, contains(msg), reason: name);
+        }
+      }
+    }
+
+    test('in one FileTransfers the second pass skips a container task in '
+        'work: one container, one node per file', () async {
+      final t = transfers(a);
+      await twoPasses(t, t);
+      expect(net.sentParts, hasLength(1));
+    });
+
+    test('in two FileTransfers over one profile the registration checks the '
+        'task is still its own: one container registered, the other '
+        'deleted', () async {
+      await twoPasses(transfers(a), transfers(a));
+    });
+  });
+
   group('orphan containers (SYNC-10-e, session 3b)', () {
     // Placeholders: the integrity check that adopts orphan containers is
     // written in session 3b (tools/spec_trace_deferred.txt).
@@ -779,6 +858,42 @@ void main() {
       );
       expect(a.engine.pendingPartDeletions(), isEmpty);
     });
+  });
+
+  test('without a given path the directory keeps the full path from the '
+      'folders, and the 4096-byte limit applies to it (CRYPTO_SPEC.md 5.7, '
+      'adversary #108, minor 6)', () async {
+    final t = transfers(a);
+    final docs = net.id(), sub = net.id();
+    // 18 folders of 240 bytes: a path over 4096 bytes.
+    final chain = [for (var i = 0; i < 18; i++) net.id()];
+    await a.run([
+      folder(docs, null, 'Документы'),
+      folder(sub, docs, 'Отчёты'),
+      for (var i = 0; i < 18; i++)
+        folder(chain[i], i == 0 ? null : chain[i - 1], '$i'.padLeft(240, 'x')),
+    ]);
+    queue(t, 2, parent: sub);
+    queue(t, 2, parent: chain.last, prefix: 'g', seed: 50);
+    await runAndSettle(a, t);
+    final box = objects(a, type: 7).single;
+    final dir = await readContainerIndex(
+      crypto,
+      source: ChannelPartSource(net, [
+        ((cborDecode(box['part_msg_ids']! as Uint8List)! as List).single
+            as int),
+      ]),
+      containerObjectId: box['object_id']! as Uint8List,
+      containerFk: crypto.secureCopy(box['fk']! as Uint8List),
+      containerSize: box['size']! as int,
+    );
+    expect(dir.directory.entries.map((e) => e.path).toSet(), {
+      'Документы/Отчёты/f0.bin',
+      'Документы/Отчёты/f1.bin',
+    });
+    // 18 × 241 + 6 bytes: over 4096, uploaded on their own.
+    expect(fileObject(a, 'g0.bin')['container'], isNull);
+    expect(fileObject(a, 'g1.bin')['container'], isNull);
   });
 
   test('a path over 4096 bytes is checked in UTF-8 bytes, not characters '
