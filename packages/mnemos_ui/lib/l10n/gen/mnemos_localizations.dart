@@ -4397,6 +4397,12 @@ abstract class MnemosL10n {
   /// **'Ввести пароль'**
   String get keysBannerAction;
 
+  /// No description provided for @channelPublicBanner.
+  ///
+  /// In ru, this message translates to:
+  /// **'Канал стал публичным: файл ключей виден всем. Запись остановлена. Сделайте канал частным в его настройках в Telegram — запись продолжится сама.'**
+  String get channelPublicBanner;
+
   /// No description provided for @keysBannerCopyStuck.
   ///
   /// In ru, this message translates to:

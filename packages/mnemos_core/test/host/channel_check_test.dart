@@ -127,6 +127,7 @@ void main() {
         isChannel: false,
         autoDeleteSeconds: 86400,
         protectedContent: true,
+        isPublic: true,
         canPost: false,
         canEdit: false,
         canDelete: false,
@@ -138,6 +139,11 @@ void main() {
       }
       expect(const ChannelCheck(canPin: false).holdsWrites, isFalse);
       expect(const ChannelCheck(autoDeleteSeconds: 1).holdsWrites, isTrue);
+      // SYNC-13-d: a public channel holds writes too.
+      expect(const ChannelCheck(isPublic: true).problems, [
+        ChannelProblem.public,
+      ]);
+      expect(const ChannelCheck(isPublic: true).holdsWrites, isTrue);
       // Not owning the channel is a warning, not a problem.
       expect(const ChannelCheck(isOwner: false).problems, isEmpty);
     });
@@ -194,6 +200,54 @@ void main() {
     expect(b.transfers.list(), isEmpty);
     expect(events.whereType<HostError>(), isEmpty);
   });
+
+  test(
+    'SYNC-13-b, SYNC-13-d: a storage whose channel became public (or '
+    'is connected public) holds its writes, reading and downloads go '
+    'on; made private again, the held records go out by themselves',
+    () async {
+      final s = await create();
+      final a = await open('A', s);
+      final before = patternBytes(100 * 1024, 3);
+      files['old'] = MemorySource(before);
+      a.putFile('old', 'Docs/old.bin');
+      expect(await a.runTransfers(), 1);
+      await a.flush();
+      await host.closeProfile('A');
+
+      // Connected while public (a public name given while it was closed).
+      channel = channel.reopen()
+        ..setCheck(const ChannelCheck(isPublic: true), signal: false);
+      final b = await open('A2', await join());
+      await settle();
+      expect(checks().single.problems, [ChannelProblem.public]);
+      await b.sync();
+      final w = writes(channel);
+      b.mkdirs('New');
+      await expectLater(b.flush(), throwsA(isA<ChannelUnfit>()));
+      b.download('Docs/old.bin', 'out');
+      expect(await b.runTransfers(), 1);
+      expect(Uint8List.fromList(sinks['out']!.bytes), before);
+      expect(writes(channel), w);
+      expect(b.hasPendingWork, isFalse);
+
+      // Private again: Telegram tells the client; the records go out.
+      channel.setCheck(ChannelCheck.fine);
+      await settle();
+      expect(checks().last.problems, isEmpty);
+      await b.flush();
+      expect(b.engine.pendingOps(), isEmpty);
+      expect(writes(channel), greaterThan(w));
+
+      // Public again while open: held at once, without asking.
+      channel.setCheck(const ChannelCheck(isPublic: true));
+      await settle();
+      expect(checks().last.problems, [ChannelProblem.public]);
+      b.mkdirs('Later');
+      await expectLater(b.flush(), throwsA(isA<ChannelUnfit>()));
+      expect(events.whereType<HostError>(), isEmpty);
+    },
+  );
 
   test(
     'SYNC-13-b: a change while the profile is open (rights taken, '

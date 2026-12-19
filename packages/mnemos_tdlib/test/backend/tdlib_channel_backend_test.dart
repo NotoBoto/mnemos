@@ -332,6 +332,44 @@ void main() {
       ]);
     });
 
+    test('SYNC-13-b, SYNC-13-d: an active public name holds writes; a '
+        'disabled one or none does not', () async {
+      Map<String, dynamic> names({
+        List<String> active = const [],
+        List<String> disabled = const [],
+        List<String> collectible = const [],
+      }) => {
+        'active_usernames': active,
+        'disabled_usernames': disabled,
+        'editable_username': active.isEmpty ? '' : active.first,
+        'collectible_usernames': collectible,
+      };
+      tg.usernames = names(active: ['open']);
+      final c = await backend.checkChannel();
+      expect(c.problems, [ChannelProblem.public]);
+      expect(c.holdsWrites, isTrue);
+      // A collectible name (Fragment) counts while it is active.
+      tg.usernames = names(active: ['rare'], collectible: ['rare']);
+      expect((await backend.checkChannel()).problems, [ChannelProblem.public]);
+      // Disabled names: nobody finds the channel by them.
+      tg.usernames = names(disabled: ['old']);
+      expect((await backend.checkChannel()).problems, isEmpty);
+      tg.usernames = names();
+      expect((await backend.checkChannel()).problems, isEmpty);
+      tg.usernames = null;
+      expect((await backend.checkChannel()).problems, isEmpty);
+      // Together with other problems, in the fixed order.
+      tg
+        ..usernames = names(active: ['open'])
+        ..autoDelete = 60;
+      expect((await backend.checkChannel()).problems, [
+        ChannelProblem.autoDelete,
+        ChannelProblem.public,
+      ]);
+      // td_api_excerpt.tl does not hold `usernames`: built bare here.
+      tg.schemaErrors.removeWhere((e) => e.contains('unknown constructor'));
+    });
+
     test('an administrator: every missing right; in a channel editing '
         'also pins', () async {
       tg.myStatus = FakeTelegram.adminWith({
@@ -381,6 +419,34 @@ void main() {
       tg.setMyStatus(FakeTelegram.adminWith({'can_post_messages'}));
       await settle();
       expect(seen.last.problems, contains(ChannelProblem.cannotDelete));
+      // SYNC-13-b, SYNC-13-d: a public name comes with updateSupergroup;
+      // made private again, the next check has no problem left.
+      tg.setMyStatus(
+        FakeTelegram.adminWith({
+          'can_post_messages',
+          'can_edit_messages',
+          'can_delete_messages',
+        }),
+      );
+      await settle();
+      expect(seen.last.problems, isEmpty);
+      tg.setUsernames({
+        'active_usernames': ['open'],
+        'disabled_usernames': <String>[],
+        'editable_username': 'open',
+        'collectible_usernames': <String>[],
+      });
+      await settle();
+      expect(seen.last.problems, [ChannelProblem.public]);
+      tg.setUsernames({
+        'active_usernames': <String>[],
+        'disabled_usernames': ['open'],
+        'editable_username': '',
+        'collectible_usernames': <String>[],
+      });
+      await settle();
+      expect(seen.last.problems, isEmpty);
+      tg.schemaErrors.removeWhere((e) => e.contains('unknown constructor'));
       final n = seen.length;
       tg.push({
         '@type': 'updateChatMessageAutoDeleteTime',

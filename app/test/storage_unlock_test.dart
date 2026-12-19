@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mnemos/src/account/channel_public.dart';
 import 'package:mnemos/src/app.dart';
 import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/profiles.dart';
@@ -317,5 +318,29 @@ void main() {
     await settle(tester);
     expect(find.byKey(const ValueKey('keys-copy-stuck')), findsNothing);
     expect(find.byKey(const ValueKey('keys-notice')), findsOneWidget);
+  });
+
+  testWidgets('SYNC-13-b, SYNC-13-d (owner\'s decision of 19.12.2026): a '
+      'public channel: a red banner with the agreed text, no button; gone '
+      'once private', (tester) async {
+    await open(tester, _FakeUnlock(), KeysNotice.passwordNeeded);
+    container(tester).read(keysNoticesProvider.notifier).clear(record.id);
+    final n = container(tester).read(channelPublicProvider.notifier)
+      ..onCheck(record.id, [ChannelProblem.public]);
+    await settle(tester);
+    final banner = tester.widget<SeverityBanner>(
+      find.byKey(const ValueKey('channel-public')),
+    );
+    expect(banner.severity, Severity.risk);
+    expect(banner.actions, isEmpty);
+    expect(
+      banner.text,
+      'Канал стал публичным: файл ключей виден всем. Запись остановлена. '
+      'Сделайте канал частным в\u00a0его настройках в\u00a0Telegram\u00a0— запись '
+      'продолжится сама.',
+    );
+    n.onCheck(record.id, const []);
+    await settle(tester);
+    expect(find.byKey(const ValueKey('channel-public')), findsNothing);
   });
 }

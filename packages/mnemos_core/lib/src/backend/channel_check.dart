@@ -1,6 +1,7 @@
 /// Checks of the storage channel (INDEX_SYNC_SPEC.md 13, SYNC-13-b;
 /// docs/ARCHITECTURE.md, section 2): a channel with auto-delete, protected
-/// content or without the rights Mnemos needs must not receive writes.
+/// content, an active public name or without the rights Mnemos needs must
+/// not receive writes.
 library;
 
 /// What is wrong with the channel.
@@ -13,6 +14,11 @@ enum ChannelProblem {
 
   /// `has_protected_content`: no copies (mirror) and no saving.
   protectedContent,
+
+  /// An active public name (SYNC-13-d): `keys.bin` is open to anyone, and
+  /// the password to offline guessing by all. Fixed by making the channel
+  /// private again.
+  public,
 
   /// No right to post messages.
   cannotPost,
@@ -38,6 +44,7 @@ final class ChannelCheck {
     this.isChannel = true,
     this.autoDeleteSeconds = 0,
     this.protectedContent = false,
+    this.isPublic = false,
     this.canPost = true,
     this.canEdit = true,
     this.canDelete = true,
@@ -51,6 +58,9 @@ final class ChannelCheck {
   final bool isChannel;
   final int autoDeleteSeconds;
   final bool protectedContent;
+
+  /// At least one active public name (`usernames.active_usernames`).
+  final bool isPublic;
   final bool canPost;
   final bool canEdit;
   final bool canDelete;
@@ -66,6 +76,7 @@ final class ChannelCheck {
     if (!isChannel) ChannelProblem.notChannel,
     if (autoDeleteSeconds != 0) ChannelProblem.autoDelete,
     if (protectedContent) ChannelProblem.protectedContent,
+    if (isPublic) ChannelProblem.public,
     if (!canPost) ChannelProblem.cannotPost,
     if (!canEdit) ChannelProblem.cannotEdit,
     if (!canDelete) ChannelProblem.cannotDelete,

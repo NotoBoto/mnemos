@@ -156,6 +156,9 @@ final class TdlibChannelBackend
   /// What the chat and its supergroup say, as a [ChannelCheck]. In a
   /// channel `can_edit_messages` also pins (td_api.tl).
   static ChannelCheck channelCheckOf(TdObject chat, TdObject? supergroup) {
+    // SYNC-13-d: public while it has an active public name (the editable
+    // one or a collectible one); disabled names and invite links do not
+    // count. No `usernames` field: no names.
     final isChannel =
         supergroup != null &&
         (supergroup['is_channel'] ?? false) as bool &&
@@ -170,12 +173,19 @@ final class TdlibChannelBackend
       isChannel: isChannel,
       autoDeleteSeconds: (chat['message_auto_delete_time'] ?? 0) as int,
       protectedContent: (chat['has_protected_content'] ?? false) as bool,
+      isPublic: isPublicSupergroup(supergroup),
       canPost: right('can_post_messages'),
       canEdit: right('can_edit_messages'),
       canDelete: right('can_delete_messages'),
       canPin: right('can_edit_messages'),
       isOwner: owner,
     );
+  }
+
+  /// SYNC-13-d: [supergroup] has at least one active public name.
+  static bool isPublicSupergroup(TdObject? supergroup) {
+    final names = supergroup?['usernames'] as TdObject?;
+    return ((names?['active_usernames'] as List?) ?? const []).isNotEmpty;
   }
 
   /// A change of the chat's settings or of the account's rights: checked

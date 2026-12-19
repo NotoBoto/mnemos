@@ -14,6 +14,7 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mnemos/src/account/account_state.dart';
+import 'package:mnemos/src/account/channel_public.dart';
 import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/key_vault.dart';
 import 'package:mnemos/src/core/profile_keys.dart';
@@ -50,6 +51,7 @@ void main() {
   Future<void> Function(OpenProfile o, KeyRing ring)? keysHook;
   late List<(String, KeysNotice?)> keysNotices;
   late List<(String, KeysCopyKind?)> copyStuck;
+  late List<(String, List<ChannelProblem>)> channelChecks;
 
   setUp(() async {
     channel = InMemoryChannelBackend();
@@ -64,7 +66,9 @@ void main() {
       onKeysChanged: (o, ring) async => keysHook?.call(o, ring),
       onKeysNotice: (id, n) => keysNotices.add((id, n)),
       onCopyStuck: (id, k) => copyStuck.add((id, k)),
+      onChannelCheck: (id, p) => channelChecks.add((id, p)),
     );
+    channelChecks = [];
     keysNotices = [];
     copyStuck = [];
     keysHook = null;
@@ -224,6 +228,33 @@ void main() {
     await settle();
     await p.flush();
     expect((channel.calls['sendText'] ?? 0) > before, isTrue);
+  });
+
+  test('SYNC-13-b, SYNC-13-d: a public channel reaches the public channel '
+      'banner; private again, the banner goes', () async {
+    channel.setCheck(const ChannelCheck(isPublic: true), signal: false);
+    final (r, c) = await newProfile('p1');
+    await sessions.openProfile(r, c, isDefault: true);
+    await settle();
+    expect(channelChecks.last.$1, 'p1');
+    expect(channelChecks.last.$2, [ChannelProblem.public]);
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final n = container.read(channelPublicProvider.notifier)
+      ..onCheck('p1', channelChecks.last.$2);
+    expect(container.read(channelPublicProvider), {'p1'});
+    // Other problems do not show this banner.
+    n.onCheck('p2', [ChannelProblem.autoDelete]);
+    expect(container.read(channelPublicProvider), {'p1'});
+    channel.setCheck(ChannelCheck.fine);
+    await settle();
+    expect(channelChecks.last.$2, isEmpty);
+    n.onCheck('p1', channelChecks.last.$2);
+    expect(container.read(channelPublicProvider), isEmpty);
+    n
+      ..onCheck('p1', [ChannelProblem.public])
+      ..clear('p1');
+    expect(container.read(channelPublicProvider), isEmpty);
   });
 
   test('events of a closed profile are dropped; closing clears its '

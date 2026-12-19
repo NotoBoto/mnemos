@@ -2423,6 +2423,10 @@ class MnemosL10nEn extends MnemosL10n {
   String get keysBannerAction => 'Enter password';
 
   @override
+  String get channelPublicBanner =>
+      'The channel became public: the key file is visible to everyone. Writing is stopped. Make the channel private in its Telegram settings — writing will resume by itself.';
+
+  @override
   String get keysBannerCopyStuck =>
       'The copy of the key file in the channel cannot be checked: the downloaded file differs from the one sent. The new password is in force, but the old copies are not deleted, and the old password also opens the storage. Check the connection; if that does not help, report the error.';
 
