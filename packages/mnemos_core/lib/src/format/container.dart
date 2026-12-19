@@ -534,18 +534,25 @@ Future<Uint8List> openNestedObject(
   }
 }
 
-/// [openNestedObject] for an entry of a parsed container.
-Future<Uint8List> openContainerEntry(
+/// [openNestedObject] for an entry of a parsed container. Returns the
+/// checked nested object together with the file, so a stand-alone upload
+/// for sharing (SHARE-3-e) takes its bytes only from here or from
+/// [readContainedFile], after the CRYPTO-5.7-d check.
+Future<ContainedFile> openContainerEntry(
   CryptoPrimitives crypto,
   ContainerPlaintext container,
   ContainerEntry entry,
-) => openNestedObject(
-  crypto,
-  bytes: container.nestedBytes(entry),
-  objectId: entry.objectId,
-  fk: entry.fk,
-  size: entry.size,
-);
+) async {
+  final nested = container.nestedBytes(entry);
+  final data = await openNestedObject(
+    crypto,
+    bytes: nested,
+    objectId: entry.objectId,
+    fk: entry.fk,
+    size: entry.size,
+  );
+  return ContainedFile._(nested, data);
+}
 
 /// Expected byte length of the one part of a container whose plaintext
 /// without padding is [containerSize] bytes: `96 + T + 16 × segments`, with

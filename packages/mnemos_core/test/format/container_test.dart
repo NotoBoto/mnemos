@@ -163,7 +163,7 @@ void main() {
       );
       for (var i = 0; i < files.length; i++) {
         expect(
-          await openContainerEntry(crypto, c, c.entries[i]),
+          (await openContainerEntry(crypto, c, c.entries[i])).data,
           files[i].data,
         );
       }
@@ -449,8 +449,11 @@ void main() {
         final e = box.plain.entries[i];
         expect(e.objectId, files[i].header.objectId);
         expect(e.path, files[i].path);
-        expect(await openContainerEntry(crypto, box.plain, e), files[i].data);
-        // Cut out, it is exactly the stand-alone document (CRYPTO-11-c).
+        final got = await openContainerEntry(crypto, box.plain, e);
+        expect(got.data, files[i].data);
+        // Cut out, it is exactly the stand-alone document (CRYPTO-11-c),
+        // and it comes only with the checked file (SHARE-3-e).
+        expect(got.nestedBytes, files[i].bytes);
         expect(box.plain.nestedBytes(e), files[i].bytes);
       }
     });
@@ -460,7 +463,7 @@ void main() {
         final f = await seal(Uint8List(0), padded: padded);
         final c = await sealContainer([f, files[0]]);
         expect(
-          await openContainerEntry(crypto, c.plain, c.plain.entries[0]),
+          (await openContainerEntry(crypto, c.plain, c.plain.entries[0])).data,
           isEmpty,
         );
       }

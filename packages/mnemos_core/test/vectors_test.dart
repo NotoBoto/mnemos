@@ -322,7 +322,9 @@ void main() {
       expect(e.off, entries[i]['off']);
       expect(e.len, entries[i]['len']);
       expect(c.nestedBytes(e), nested[i]);
-      expect(await openContainerEntry(crypto, c, e), data[i]);
+      final opened = await openContainerEntry(crypto, c, e);
+      expect(opened.data, data[i]);
+      expect(opened.nestedBytes, nested[i]);
       final ranged = await readContainedFile(
         crypto,
         source: MemoryPartSource([part]),
