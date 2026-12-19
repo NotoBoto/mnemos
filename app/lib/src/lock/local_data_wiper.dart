@@ -16,6 +16,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:mnemos_core/mnemos_core.dart' show crashPoint;
+
 import '../core/profile_keys.dart';
 import '../core/profiles.dart';
 import '../first_run/first_run.dart' show FirstRun;
@@ -109,6 +111,7 @@ final class LocalDataWiper {
     // The keys first, but TDLib's: what is left cannot be read, and a
     // profile opening meanwhile fails for want of its key.
     await _deleteKeys(ids, tdlib: false);
+    crashPoint('lock.wipe.keys_gone');
     try {
       await closeAll();
     } on Object {
@@ -123,7 +126,9 @@ final class LocalDataWiper {
         // Offline or refused: the data are wiped anyway.
       }
     }
+    crashPoint('lock.wipe.logged_out');
     await _deleteKeys(ids, tdlib: true);
+    crashPoint('lock.wipe.tdlib_keys_gone');
     // Each profile on its own: one failure does not stop the others.
     for (final id in ids) {
       try {
@@ -134,11 +139,13 @@ final class LocalDataWiper {
         _markUnfinished(id);
       }
     }
+    crashPoint('lock.wipe.folders_gone');
     try {
       await profiles.write(ProfileList.empty);
     } on Object catch (e) {
       throw WipeIncomplete('profiles.json: ${e.runtimeType}');
     }
+    crashPoint('lock.wipe.list_emptied');
     // «Стёрто» only when it is so (V2).
     final List<String> left;
     try {

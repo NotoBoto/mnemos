@@ -1393,6 +1393,7 @@ class _WordSuggestions extends StatelessWidget {
       if (typed.length < 3 || (last && text.endsWith(' '))) {
         return const SizedBox.shrink();
       }
+      // CRYPTO-4.2-a: the word completed from its first letters.
       final found = completeRecoveryWord(typed);
       if (found.isEmpty || (found.length == 1 && found.single == typed)) {
         return const SizedBox.shrink();

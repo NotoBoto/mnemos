@@ -1,0 +1,14 @@
+# Rules the app itself must carry out (tools/spec_trace.dart --require-app;
+# plan/STAGE_03.md, «Инструменты проверки»). The core has the function or
+# sends the event, but nothing enforces the rule unless the app calls or
+# handles it. Format: <ID> <call> — <why>. <call> is a core function the app
+# calls (`name(`, not a method `x.name(`) or a host event it matches
+# (`case Name(`); some file of app/lib must have it with the ID on the same
+# line or in the comment right above. Defer with `<ID> app — <why>` in
+# tools/spec_trace_deferred.txt. A rule may have several lines.
+CRYPTO-4.1-a passwordBytes — every password the user types goes to Argon2id as NFKC, then UTF-8; the core takes the bytes it is given
+CRYPTO-4.1-c checkPassword — at least 12 code points after NFKC; the core creates a storage or changes the password with any bytes
+CRYPTO-4.1-d checkPassword — weak passwords (zxcvbn score below 3) are refused; the core does not score what it is given
+CRYPTO-4.2-a completeRecoveryWord — recovery words are completed from their first 4 letters in the entry field, which is the app's
+CRYPTO-4.5-b PasswordNeeded — the host stops sync after a rotation on another device; only the app can ask the user for the password
+CRYPTO-10-a KeysChanged — the host reports a new key ring; only the app stores it in the system key store
