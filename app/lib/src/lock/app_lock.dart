@@ -648,6 +648,10 @@ final class AppLock extends ChangeNotifier {
   Future<UnlockResult> _wrong() async {
     final limit = _wipeLimit;
     if (limit != null && _failures >= limit && wipe != null) {
+      // The try is counted and stored (_countTry), the mark not written: a
+      // process killed here comes back with the count at the limit, so the
+      // next wrong try wipes; this one was never answered.
+      crashPoint('lock.wipe.counted');
       return _finishWipe();
     }
     // Stored before the check (_countTry); started now.

@@ -3,7 +3,10 @@
 // «Инструменты проверки»). Invariant: the app started again on the files
 // and the key store of that moment finishes the wipe in AppLock.load,
 // before the lock takes a single try — no profile key, folder or listed
-// profile is left, and nothing opens the lock.
+// profile is left, and nothing opens the lock. Killed after the wrong try
+// was counted but before the wipe's mark (`lock.wipe.counted`): nothing is
+// wiped yet and the try was never answered; the count stays at the limit,
+// so the next wrong try wipes.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -124,7 +127,21 @@ void main() {
         left.files.restoreTo(again);
         final vault = MemoryKeyVault()..values.addAll(left.vault);
         final lock = lockOf(again, vault);
-        if (point != null) {
+        if (point == 'lock.wipe.counted') {
+          expect(vault.values.keys, isNot(contains(AppLock.wipingName)));
+          await lock.load();
+          expect(lock.wipePending, isFalse, reason: why);
+          expect(lock.wiped, isFalse, reason: '$why: nothing wiped yet');
+          for (final id in ids) {
+            expect(
+              await ProfileKeyStore(vault, crypto).databaseKey(id),
+              isNotNull,
+              reason: '$why: no data lost',
+            );
+          }
+          // One more wrong try (the count is at the limit) wipes.
+          expect(await lock.unlock(_b('000000')), isA<DataWiped>());
+        } else if (point != null) {
           expect(
             vault.values.keys,
             contains(AppLock.wipingName),
@@ -157,6 +174,7 @@ void main() {
       },
     );
     expect(points, [
+      'lock.wipe.counted',
       'lock.wipe.data_wiped',
       'lock.wipe.folders_gone',
       'lock.wipe.keys_gone',
