@@ -10,6 +10,7 @@ import {
   openKeysWithPassword,
   openKeysWithRecovery,
   parseKeysBin,
+  storagePasswordBytes,
   wordsToEntropy,
 } from '../../src/format/keys';
 import { unwrapFk } from '../../src/format/envelope';
@@ -88,6 +89,17 @@ describe('keys.bin (CRYPTO-4.3)', () => {
     expect(toHex(ring.mk(1))).toBe(v2.old_keys['1']);
     const ring2 = openKeysWithRecovery(k, fromHex(v2.recovery_entropy));
     expect(toHex(ring2.mk(1))).toBe(v2.old_keys['1']);
+  });
+  it('a password typed in another Unicode form opens the same file (CRYPTO-4.1-a)', () => {
+    const c = V.keysBin.v1_nfkc;
+    const k = parseKeysBin(fromHex(c.keys_bin));
+    expect(c.password_utf8).not.toBe(c.nfkc_utf8);
+    expect(toHex(storagePasswordBytes(fromHex(c.password_utf8)))).toBe(c.nfkc_utf8);
+    expect(toHex(storagePasswordBytes(fromHex(c.password_other_form_utf8)))).toBe(c.nfkc_utf8);
+    for (const pw of [c.password_utf8, c.password_other_form_utf8, c.nfkc_utf8]) {
+      expect(toHex(openKeysWithPassword(k, fromHex(pw)).mk(1))).toBe(c.mk);
+    }
+    expect(() => openKeysWithPassword(k, Uint8Array.of(0xff, 0xfe, 0x41))).toThrow(/password-not-utf8/);
   });
   it('without a password: flags, recovery key opens, a password never does (CRYPTO-4.3-g, CRYPTO-4.1-f)', () => {
     const none = V.keysBin.v1_no_password;

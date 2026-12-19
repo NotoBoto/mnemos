@@ -101,6 +101,24 @@ void main() {
     }
   });
 
+  test('CRYPTO-4.1-a keys.bin vector from a password that is not NFKC opens '
+      'with every form of it', () {
+    final c = load('keys_bin')['v1_nfkc']! as Map<String, Object?>;
+    final file = KeysFile.parse(h(c['keys_bin']));
+    final typed = h(c['password_utf8']);
+    final nfkcForm = h(c['nfkc_utf8']);
+    expect(nfkcForm, isNot(typed), reason: 'the vector must need NFKC');
+    for (final key in [
+      'password_utf8',
+      'password_other_form_utf8',
+      'nfkc_utf8',
+    ]) {
+      final ring = fastKeys().openWithPassword(file, h(c[key]));
+      addTearDown(ring.dispose);
+      expect(hexOf(ring.master(1).extractBytes()), c['mk'], reason: key);
+    }
+  });
+
   test('CRYPTO-4.3-g keys.bin vectors without a password and after it', () {
     final v = load('keys_bin');
     final none = v['v1_no_password']! as Map<String, Object?>;

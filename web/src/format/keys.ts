@@ -1,5 +1,6 @@
 // Key hierarchy (CRYPTO_SPEC.md 3) and keys.bin (4.3).
 import { bytesEqual, concat, fail, fromHex, readU16, readU32, u16, u32, utf8 } from './bytes';
+import { nfkc } from './nfkc';
 import { aeadOpen, argon2id, ctEqual, blake2b256, kdf, sha256 } from './primitives';
 
 export const CTX = {
@@ -127,7 +128,7 @@ function unwrap72(kek: Uint8Array, w: Uint8Array, ad: Uint8Array): Uint8Array | 
   return aeadOpen(kek, w.subarray(0, 24), w.subarray(24), ad);
 }
 
-export type KeysOpenError = 'wrong-password' | 'wrong-recovery-key' | 'keys-mac' | 'keys-old-key';
+export type KeysOpenError = 'wrong-password' | 'wrong-recovery-key' | 'keys-mac' | 'keys-old-key' | 'password-not-utf8';
 
 /**
  * Opens keys.bin with the current MK found by a KEK: checks keys_mac (CRYPTO-4.3-e)
@@ -149,14 +150,32 @@ function finishOpen(k: KeysBin, mk: Uint8Array): KeyRing {
   return ring;
 }
 
-/** Password is NFKC-normalised UTF-8 (CRYPTO-4.1-a); the caller normalises. */
+// Fatal and keeping a leading U+FEFF, as Dart's utf8.decode in the core.
+const passwordDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/**
+ * Argon2id input for a storage password (CRYPTO-4.1-a): the UTF-8 bytes as typed,
+ * normalised here to NFKC (pinned Unicode 15.1 tables), then UTF-8 again. Same as
+ * KeysService._kekPw in the core; bytes already in NFKC stay the same.
+ */
+export function storagePasswordBytes(passwordUtf8: Uint8Array): Uint8Array {
+  let typed: string;
+  try {
+    typed = passwordDecoder.decode(passwordUtf8);
+  } catch {
+    fail('password-not-utf8');
+  }
+  return utf8(nfkc(typed));
+}
+
+/** Password: the UTF-8 bytes as typed; normalised here (CRYPTO-4.1-a). */
 export function openKeysWithPassword(k: KeysBin, passwordUtf8: Uint8Array): KeyRing {
   // Parameters again right before Argon2id (CRYPTO-4.3-b, INVARIANTS rule 2).
   parseKeysBin(k.raw);
   // No password exists (CRYPTO-4.1-f, CRYPTO-4.3-g): never run Argon2id.
   if ((k.flags & KEYS_FLAG_PW_UNSET) !== 0) fail('wrong-password');
   if (k.kdfAlg !== 1 || k.memlimitKib < 65536 || k.memlimitKib > 1048576 || k.opslimit < 2 || k.opslimit > 10) fail('keys-params');
-  const kek = argon2id(passwordUtf8, k.salt, k.opslimit, k.memlimitKib);
+  const kek = argon2id(storagePasswordBytes(passwordUtf8), k.salt, k.opslimit, k.memlimitKib);
   const ad = concat(
     adPrefix(k),
     Uint8Array.of(k.kdfAlg),

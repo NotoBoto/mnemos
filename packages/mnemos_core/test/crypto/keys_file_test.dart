@@ -434,4 +434,57 @@ void main() {
       );
     });
   });
+
+  group('CRYPTO-4.1-a every path normalises the password (review Б7)', () {
+    // «й» decomposed (и + U+0306) and composed: another keyboard, another
+    // form; full-width «Ｍ» becomes «M» only under NFKC.
+    final decomposed = pw('Ｍｎｅｍｏｓ тихи\u0438\u0306 вечер');
+    final composed = pw('Ｍｎｅｍｏｓ тихий вечер');
+    final nfkcForm = passwordBytes('Mnemos тихий вечер');
+
+    test('create with one form, open with the others', () {
+      final s = fastKeys().create(decomposed);
+      addTearDown(s.keyRing.dispose);
+      addTearDown(s.recoveryKey.dispose);
+      for (final p in [composed, nfkcForm, decomposed]) {
+        fastKeys().openWithPassword(s.keysFile, p).dispose();
+      }
+    });
+
+    test('change password, rotate and verifyPublished normalise too', () {
+      final svc = fastKeys();
+      final s = svc.create(password);
+      addTearDown(s.keyRing.dispose);
+      addTearDown(s.recoveryKey.dispose);
+      final changed = svc.changePassword(s.keysFile, s.keyRing, decomposed);
+      svc.openWithPassword(changed, composed).dispose();
+      final bytes = changed.encode();
+      expect(svc.verifyPublished(bytes, bytes, nfkcForm), isTrue);
+      final rot = svc.rotate(changed, s.keyRing, composed);
+      addTearDown(rot.recoveryKey.dispose);
+      addTearDown(() => rot.newMasterKey?.dispose());
+      svc.openWithPassword(rot.keysFile, decomposed).dispose();
+    });
+
+    test(
+      'a different password is still wrong; non-UTF-8 bytes are refused',
+      () {
+        final s = fastKeys().create(composed);
+        addTearDown(s.keyRing.dispose);
+        addTearDown(s.recoveryKey.dispose);
+        expect(
+          () =>
+              fastKeys().openWithPassword(s.keysFile, pw('Mnemos тихии вечер')),
+          throwsA(isA<WrongPasswordException>()),
+        );
+        expect(
+          () => fastKeys().openWithPassword(
+            s.keysFile,
+            Uint8List.fromList([0xff, 0xfe, 0x41]),
+          ),
+          throwsA(isA<CryptoUsageError>()),
+        );
+      },
+    );
+  });
 }

@@ -130,7 +130,9 @@ Map<String, Object?> _keysBin(SodiumSumo sodium) {
       return {
         'description':
             'keys.bin (CRYPTO-4.3-a). Argon2id 64 MiB / 2 to keep tests fast; '
-            'password is NFKC + UTF-8 (already normalised here).',
+            'password_utf8 is the password as typed; the reader normalises it '
+            '(NFKC, then UTF-8) before Argon2id (CRYPTO-4.1-a). The passwords '
+            'of v1 and v2_rotated are already NFKC; v1_nfkc is not.',
         'v1': {
           'password_utf8': _hex(pwBytes),
           'recovery_entropy': entropy1,
@@ -145,11 +147,42 @@ Map<String, Object?> _keysBin(SodiumSumo sodium) {
           'keys_bin': _hex(rot.keysFile.encode()),
         },
         ..._keysBinNoPassword(sodium),
+        ..._keysBinNfkc(sodium),
       };
     } finally {
       rot.recoveryKey.dispose();
       rot.newMasterKey!.dispose();
     }
+  } finally {
+    s.keyRing.dispose();
+    s.recoveryKey.dispose();
+  }
+}
+
+/// CRYPTO-4.1-a: a storage created from a password typed in a form that is
+/// not NFKC (decomposed «й» and «ё», full-width Latin, the «ﬁ» ligature, «½»).
+/// The same password in another form (NFC, as another keyboard gives it) and
+/// its NFKC form open it too; the readers must normalise before Argon2id.
+Map<String, Object?> _keysBinNfkc(SodiumSumo sodium) {
+  final c = _det(sodium, 103);
+  final svc = KeysService(c, opsLimit: 2, memLimitKiB: 65536);
+  const typed = 'Ｍｎｅｍｏｓ тихи\u0438\u0306 е\u0308ж ﬁ ½';
+  const otherForm = 'Ｍｎｅｍｏｓ тихий ёж ﬁ ½';
+  final s = svc.create(Uint8List.fromList(utf8.encode(typed)));
+  try {
+    return {
+      'v1_nfkc': {
+        'note':
+            'created from password_utf8 (not NFKC); '
+            'password_other_form_utf8 (NFC) and nfkc_utf8 (its NFKC form) open it',
+        'password_utf8': _hex(utf8.encode(typed)),
+        'password_other_form_utf8': _hex(utf8.encode(otherForm)),
+        'nfkc_utf8': _hex(passwordBytes(typed)),
+        'recovery_entropy': _hex(s.recoveryKey.entropy.extractBytes()),
+        'mk': _hex(s.keyRing.master(1).extractBytes()),
+        'keys_bin': _hex(s.keysFile.encode()),
+      },
+    };
   } finally {
     s.keyRing.dispose();
     s.recoveryKey.dispose();

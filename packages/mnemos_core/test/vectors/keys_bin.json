@@ -1,5 +1,5 @@
 {
-  "description": "keys.bin (CRYPTO-4.3-a). Argon2id 64 MiB / 2 to keep tests fast; password is NFKC + UTF-8 (already normalised here).",
+  "description": "keys.bin (CRYPTO-4.3-a). Argon2id 64 MiB / 2 to keep tests fast; password_utf8 is the password as typed; the reader normalises it (NFKC, then UTF-8) before Argon2id (CRYPTO-4.1-a). The passwords of v1 and v2_rotated are already NFKC; v1_nfkc is not.",
   "v1": {
     "password_utf8": "d182d0b8d185d0b8d0b920d0bad0bed18220d0bbd183d0bdd0b020d0b1d0b5d180d0b5d0b320d0bed181d0b5d0bdd18c",
     "recovery_entropy": "97c7fc66d406bf53c0a665af8df45fecab4d2d7679c33691f200990b724bbd2a",
@@ -48,5 +48,14 @@
       "keys_bin": "4d4e454d4f53004b0001ed2f98ab298171a0cd03ebd3220ee43e0000000101000000020001000042b07eb9d169926a905c07e85cd5ba9e2e2a157f3e93fc8adc58bc30e31f5da33fe9da3dadbba02c4b9d70ced69a9a9bb735a410adb3b7fb4b92f7ee32a4298a679042c6668f1aacc48bebbb6be8d13a3f3a536a942860126c878d80b81d4590f43eab35c48ac0528f13f810a401cb288b15c7209013150988950d27036180d631617004e4a65a12c9ae8eaf13be4a1807cdadf558d426c87fdbd6d42e6c6ebb00000246e7cd5e89cc768ed0ae84f0eaab2b9c6432ad3825fff54a252c1613b1f31af0",
       "expect": "keys_mac"
     }
-  ]
+  ],
+  "v1_nfkc": {
+    "note": "created from password_utf8 (not NFKC); password_other_form_utf8 (NFC) and nfkc_utf8 (its NFKC form) open it",
+    "password_utf8": "efbcadefbd8eefbd85efbd8defbd8fefbd9320d182d0b8d185d0b8d0b8cc8620d0b5cc88d0b620efac8120c2bd",
+    "password_other_form_utf8": "efbcadefbd8eefbd85efbd8defbd8fefbd9320d182d0b8d185d0b8d0b920d191d0b620efac8120c2bd",
+    "nfkc_utf8": "4d6e656d6f7320d182d0b8d185d0b8d0b920d191d0b62066692031e2818432",
+    "recovery_entropy": "73774e012f0bd8fec4c44aaa5b15c09f2c18a08be928631c2955148b920a1a32",
+    "mk": "1da40cfa50d42acc9308e5c8bfc4600c19f9ad694d710fee6f6837fb71533c39",
+    "keys_bin": "4d4e454d4f53004b000179fdf1648c0fb5e45375c6c5a27ba3af000000010100000002000100000d5e38fd83a2515632b6c71b6c9423b30c3653c6c1a7ca6483e5fa87e4ecce912c67b842b7e7082902df05e339ceb9a8df001b0fd9189541810586abf1e671438ea041ce20c3c6a99a1cf5bb952771c093a22e9f820e922b5f69e93db993121d44c85df6bc167c06d028979655b369c2d186239cdda72c31f8bc2f8208065ae007c9ead61e069106538ca452001e9876d92def6dfd3d4a9fa119357b93b0bbed000000bada74eb3f8a17bffd836a9c3ebbd0dbaf50aeaaa9f72e85c14d8d54f7d9bc43"
+  }
 }
