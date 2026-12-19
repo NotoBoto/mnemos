@@ -313,12 +313,13 @@ KnownOp fileIn(
   Uint8List box, {
   required int off,
   int len = 200,
+  int? size,
   Uint8List? cid,
 }) => KnownOp('object.add', {
   'object_id': obj,
   'type': 1,
   'fk': net.bytes(32),
-  'size': len - 112,
+  'size': size ?? len - 112,
   'cid': ?cid,
   'mime': 'text/plain',
   'padded': false,

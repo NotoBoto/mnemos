@@ -155,6 +155,9 @@ final _partFields = <Field>[_uint('msg_id', min: 1), _key('part_hash')];
 /// (CRYPTO-5.7-c, `len ≥ 112`).
 const minNestedObjectLength = 112;
 
+/// Largest plaintext of a container without padding, 128 MiB (CRYPTO-5.7-b).
+const maxContainerPlaintext = 128 * 1024 * 1024;
+
 /// Place of a nested object in a container: `o`, `off`, `len`
 /// (INDEX_SYNC_SPEC.md 4.5, SYNC-4.5-b, SYNC-4.5-c, SYNC-7.3-d).
 final _placeFields = <Field>[
@@ -488,7 +491,8 @@ final class KnownOp extends Op {
       case 'object.add':
         // `parts` is not empty exactly when there is no `in`; `in` only for
         // a file; a container has one part, padding, no `cid` and `media`
-        // (INDEX_SYNC_SPEC.md 4.4 and 4.5, CRYPTO-5.7-b).
+        // and at most 128 MiB of plaintext (INDEX_SYNC_SPEC.md 4.4 and 4.5,
+        // CRYPTO-5.7-b).
         final parts = (fields['parts']! as List).length;
         final inside = has('in');
         if ((parts > 0) == inside) return false;
@@ -497,6 +501,7 @@ final class KnownOp extends Op {
           7 =>
             !inside &&
                 parts == 1 &&
+                integer('size') <= maxContainerPlaintext &&
                 flag('padded') &&
                 !has('cid') &&
                 !has('media'),
@@ -514,6 +519,13 @@ final class KnownOp extends Op {
         final seen = <String>{};
         for (final e in entries) {
           if (!seen.add(hexOf(e['object_id']! as Uint8List))) return false;
+        }
+        // Places in the new container do not overlap (SYNC-7.3-d).
+        final places = [
+          for (final e in entries) (e['off']! as int, e['len']! as int),
+        ]..sort((a, b) => a.$1.compareTo(b.$1));
+        for (var i = 1; i < places.length; i++) {
+          if (places[i - 1].$1 + places[i - 1].$2 > places[i].$1) return false;
         }
         return true;
       case 'conflict.resolve':

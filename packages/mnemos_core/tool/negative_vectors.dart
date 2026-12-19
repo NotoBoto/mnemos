@@ -978,6 +978,10 @@ void _ops(_Add add) {
     ],
   });
   op('op-container-cid', {...box, 'cid': key});
+  op('op-container-too-large', {
+    ...box,
+    'size': 128 * 1024 * 1024 + 1,
+  }, 'more than 128 MiB of plaintext (CRYPTO-5.7-b)');
   op('op-container-media', {
     ...box,
     'media': {'width': 1},
@@ -1015,16 +1019,16 @@ void _ops(_Add add) {
   );
   op('op-reencrypt-in-and-parts', {...reenc, 'parts': add0['parts']});
   op('op-reencrypt-neither', {...reenc}..remove('in'));
-  Map<String, Object?> entry(int b) => {
+  Map<String, Object?> entry(int b, [int off = 104]) => {
     'object_id': _pattern(16, b),
-    'off': 104,
+    'off': off,
     'len': 112,
   };
   final repack = {
     't': 'container.repack',
     'old_object_id': id,
     'new_object_id': _pattern(16, 73),
-    'entries': [entry(74), entry(75)],
+    'entries': [entry(74), entry(75, 216)],
   };
   add(
     'ok-op-container-repack',
@@ -1040,6 +1044,10 @@ void _ops(_Add add) {
     'entries': [entry(74), entry(74)],
   });
   op('op-repack-same-container', {...repack, 'new_object_id': id});
+  op('op-repack-overlap', {
+    ...repack,
+    'entries': [entry(74), entry(75, 215)],
+  }, 'places in the new container overlap');
   op('op-object-add-lat-beyond', {
     ...add0,
     'media': {'lat_e7': 900000001},

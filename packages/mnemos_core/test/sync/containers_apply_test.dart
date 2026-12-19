@@ -75,7 +75,12 @@ void main() {
     test('container: one part, padded, no cid, media, in (CRYPTO-5.7-b, '
         'SYNC-4.5-b)', () {
       expect(Op.fromCbor(box()), isA<KnownOp>());
+      expect(
+        Op.fromCbor({...box(), 'size': maxContainerPlaintext}),
+        isA<KnownOp>(),
+      );
       for (final bad in [
+        {...box(), 'size': maxContainerPlaintext + 1},
         {...box(), 'padded': false},
         {
           ...box(),
@@ -154,7 +159,7 @@ void main() {
         '(SYNC-7.3-d)', () {
       Map<String, Object?> e(int b) => {
         'object_id': Uint8List(16)..[0] = b,
-        'off': 4,
+        'off': 4 + 112 * (b - 5),
         'len': 112,
       };
       final r = {
@@ -164,6 +169,14 @@ void main() {
         'entries': [e(5), e(6)],
       };
       expect(Op.fromCbor(r), isA<KnownOp>());
+      // Adjacent places do not overlap.
+      expect(
+        Op.fromCbor({
+          ...r,
+          'entries': [e(6), e(5)],
+        }),
+        isA<KnownOp>(),
+      );
       for (final bad in [
         {...r, 'entries': <Object?>[]},
         {
@@ -175,6 +188,14 @@ void main() {
           ...r,
           'entries': [
             {...e(5), 'len': 100},
+          ],
+        },
+        // Overlapping places in the new container.
+        {
+          ...r,
+          'entries': [
+            e(5),
+            {...e(6), 'off': 115},
           ],
         },
       ]) {
@@ -235,6 +256,27 @@ void main() {
         (n) {
           final other = n.id();
           return [objectAdd(n, other), fileIn(n, n.id(), other, off: 0)];
+        },
+      ),
+      (
+        'a len not of the file size (CRYPTO-5.7-d)',
+        (n) {
+          final box = n.id();
+          return [
+            containerAdd(n, box, size: size),
+            fileIn(n, n.id(), box, off: o1, size: 50),
+          ];
+        },
+      ),
+      (
+        'a len of the other padding (CRYPTO-5.6-a)',
+        (n) {
+          final box = n.id();
+          final add = fileIn(n, n.id(), box, off: o1);
+          return [
+            containerAdd(n, box, size: size),
+            KnownOp('object.add', {...add.fields, 'padded': true}),
+          ];
         },
       ),
       (
@@ -452,6 +494,41 @@ void main() {
         },
       ),
       (
+        'a second repack into the same new container (adversary #105)',
+        () {
+          final other = net.id(), g = net.id(), to = net.id();
+          return [
+            containerAdd(net, other, size: size),
+            fileIn(net, g, other, off: o1),
+            fileNode(net.id(), null, 'g.txt', g),
+            containerAdd(net, to, size: size),
+            containerRepack(box, to, [(f1, 104, 200), (f3, 304, 200)]),
+            containerRepack(other, to, [(g, 504, 200)]),
+          ];
+        },
+      ),
+      (
+        'a file in the new container before the repack',
+        () {
+          final g = net.id(), to = net.id();
+          return [
+            containerAdd(net, to, size: size),
+            fileIn(net, g, to, off: 504),
+            containerRepack(box, to, [(f1, 104, 200), (f3, 304, 200)]),
+          ];
+        },
+      ),
+      (
+        'an entry with another nested length',
+        () {
+          final to = net.id();
+          return [
+            containerAdd(net, to, size: size),
+            containerRepack(box, to, [(f1, 104, 201), (f3, 305, 200)]),
+          ];
+        },
+      ),
+      (
         'an entry beyond the new container',
         () {
           final to = net.id();
@@ -490,6 +567,90 @@ void main() {
       expect(state(to), 0);
       expect(state(f1), 0);
     });
+  });
+
+  test('the new container is known across rules of one record: one '
+      'context per record, not per rules instance (rules.upgrade)', () async {
+    final box = net.id(), f = net.id(), to = net.id();
+    await upload(box, [f], [net.id()]);
+    ApplyContext ctx({Set<String>? added}) => ApplyContext(
+      msgId: net.top + 1,
+      date: net.clock,
+      dev: a.deviceId,
+      sealedKeyVersion: 1,
+      addedInRecord: added,
+    );
+    final record = ctx();
+    rulesFor(
+      1,
+      a.engine.sql,
+      crypto,
+    ).apply(containerAdd(net, to, size: 304), record);
+    final repack = containerRepack(box, to, [(f, 104, 200)]);
+    expect(
+      () => rulesFor(1, a.engine.sql, crypto).apply(repack, ctx()),
+      throwsA(isA<StopApply>()),
+      reason: 'another record',
+    );
+    expect(rulesFor(1, a.engine.sql, crypto).apply(repack, record), isTrue);
+    expect(row(f)['container'], to);
+  });
+
+  group('file operations on an object that is not a file (SYNC-4.2-u)', () {
+    late Uint8List box, f;
+    setUp(() async {
+      box = net.id();
+      f = net.id();
+      await upload(box, [f], [net.id()]);
+      await b.pull();
+    });
+
+    for (final (label, make)
+        in <(String, KnownOp Function(Uint8List, Uint8List))>[
+          (
+            'node.create of a container',
+            (box, f) => fileNode(net.id(), null, 'c', box),
+          ),
+          (
+            'node.version to a container',
+            (box, f) => op('node.version', {
+              'node_id': net.id(),
+              'object_id': box,
+              'base_object_id': f,
+              'modified_at': 1,
+            }),
+          ),
+          (
+            'node.revert to a container',
+            (box, f) =>
+                op('node.revert', {'node_id': net.id(), 'object_id': box}),
+          ),
+          (
+            'object.set_cid of a container',
+            (box, f) =>
+                op('object.set_cid', {'object_id': box, 'cid': net.bytes(32)}),
+          ),
+          (
+            'object.reencrypt of a container (CRYPTO-4.5-g)',
+            (box, f) => op('object.reencrypt', {
+              'old_object_id': box,
+              'new_object_id': net.id(),
+              'fk': net.bytes(32),
+              'parts': [
+                {'msg_id': 5, 'part_hash': net.bytes(32)},
+                {'msg_id': 6, 'part_hash': net.bytes(32)},
+              ],
+            }),
+          ),
+        ]) {
+      test('$label: not understood', () async {
+        final hash = b.hash;
+        await a.run([make(box, f)]);
+        await b.pull();
+        expect(b.stopped?.reason, StopReason.readOnly);
+        expect(b.hash, hash);
+      });
+    }
   });
 
   group('object.reencrypt with in (SYNC-4.5-c, CRYPTO-4.5-g)', () {

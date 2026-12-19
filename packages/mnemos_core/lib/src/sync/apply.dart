@@ -11,9 +11,11 @@ library;
 import 'dart:typed_data';
 
 import '../crypto/bytes.dart';
+import '../crypto/object_cipher.dart' show ObjectEncryptor, ObjectLayout;
 import '../crypto/primitives.dart';
 import '../db/sql.dart';
 import '../format/cbor.dart';
+import '../format/part_header.dart' show ObjectFormat;
 import 'ids.dart';
 import 'names.dart';
 import 'ops.dart';
@@ -34,12 +36,13 @@ const String lostFolderName = 'Потерянные';
 
 /// Where and by whom an operation arrived.
 final class ApplyContext {
-  const ApplyContext({
+  ApplyContext({
     required this.msgId,
     required this.date,
     required this.dev,
     required this.sealedKeyVersion,
-  });
+    Set<String>? addedInRecord,
+  }) : addedInRecord = addedInRecord ?? {};
 
   /// `msg_id` of the record (all positions in state use it).
   final int msgId;
@@ -52,6 +55,11 @@ final class ApplyContext {
 
   /// Authenticated `key_version` of the record envelope (CRYPTO-4.5-d).
   final int sealedKeyVersion;
+
+  /// Objects `object.add` has registered earlier in this record (hex ids),
+  /// for `container.repack` (SYNC-7.3-d). One set per record, shared by its
+  /// operations and kept across `rules.upgrade` inside the record.
+  final Set<String> addedInRecord;
 }
 
 /// Apply must stop here: the operation needs a newer Mnemos (SYNC-4.2-u).
@@ -116,20 +124,10 @@ final class RulesV1 implements Rules {
   /// this operation (SYNC-7.1-r: `unref_since_msg` from their files).
   final Set<String> _collectedIn = {};
 
-  /// Message of the record being applied and the objects `object.add` has
-  /// registered in it (SYNC-7.3-d: the new container of `container.repack`
-  /// is registered earlier in the same record).
-  int? _recordMsg;
-  final Set<String> _addedInRecord = {};
-
   @override
   bool apply(KnownOp op, ApplyContext ctx) {
     _touched.clear();
     _collectedIn.clear();
-    if (_recordMsg != ctx.msgId) {
-      _recordMsg = ctx.msgId;
-      _addedInRecord.clear();
-    }
     final applied = _dispatch(op, ctx);
     _recount(ctx);
     return applied;
@@ -448,7 +446,11 @@ final class RulesV1 implements Rules {
 
   bool _objectAdd(KnownOp op, ApplyContext c) {
     final id = op.id('object_id');
-    final place = _place(op.structOrNull('in'));
+    final place = _place(
+      op.structOrNull('in'),
+      op.integer('size'),
+      op.flag('padded'),
+    );
     if (_sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id])) {
       return false; // repeated object.add (5.2)
     }
@@ -476,7 +478,7 @@ final class RulesV1 implements Rules {
         place?.initialState ?? 0,
       ],
     );
-    _addedInRecord.add(hexOf(id));
+    c.addedInRecord.add(hexOf(id));
     if (place != null) _touch(place.container);
     if (op.has('media')) {
       final m = (op['media']! as Map).cast<String, Object?>();
@@ -506,15 +508,25 @@ final class RulesV1 implements Rules {
   }
 
   /// `in` of `object.add` and `object.reencrypt` (SYNC-4.5-b, SYNC-4.5-c):
-  /// container `o` is registered with `type = 7` and `off + len` fits its
-  /// size, otherwise the operation is not understood (SYNC-4.2-u). A file in
-  /// a collected container is registered collected (`state = 3`, SYNC-7.3-b),
-  /// in a container outside the mirror outside it (`state = 4`).
-  _Place? _place(Map<String, Object?>? inside) {
+  /// container `o` is registered with `type = 7`, `off + len` fits its size
+  /// and `len` is the length of a one-part object of the file's [size] and
+  /// [padded] (CRYPTO-5.6-a, CRYPTO-5.7-d), otherwise the operation is not
+  /// understood (SYNC-4.2-u). A file in a collected container is registered
+  /// collected (`state = 3`, SYNC-7.3-b), in a container outside the mirror
+  /// outside it (`state = 4`).
+  _Place? _place(
+    Map<String, Object?>? inside,
+    int size,
+    bool padded, {
+    bool checkLength = true,
+  }) {
     if (inside == null) return null;
     final o = inside['o']! as Uint8List;
     final off = inside['off']! as int;
     final len = inside['len']! as int;
+    if (checkLength && len != nestedObjectLength(size, padded: padded)) {
+      throw const StopApply('nested object of a wrong length');
+    }
     final box = _sql.one(
       'SELECT type, size, state FROM objects WHERE object_id = ?',
       [o],
@@ -526,7 +538,10 @@ final class RulesV1 implements Rules {
     return _Place(o, off, len, state == 3 || state == 4 ? state : 0);
   }
 
+  /// A content id is a file's (SYNC-4.3-b): on an object of another type
+  /// the operation is not understood (SYNC-4.2-u).
   bool _objectSetCid(KnownOp op) {
+    _requireFile(op.id('object_id'));
     _sql.exec('UPDATE objects SET cid = ? WHERE object_id = ?', [
       op.id('cid'),
       op.id('object_id'),
@@ -534,14 +549,40 @@ final class RulesV1 implements Rules {
     return _sql.changes > 0;
   }
 
+  /// A registered object a node, a version or a content id points at must be
+  /// a file (type 1): a container, a pack or anything else there is only a
+  /// broken writer's (SYNC-4.2-u). An object not registered (yet) is left to
+  /// the operation's own rules.
+  void _requireFile(Uint8List? objectId) {
+    if (objectId == null) return;
+    final row = _sql.one('SELECT type FROM objects WHERE object_id = ?', [
+      objectId,
+    ]);
+    if (row != null && row['type'] != 1) {
+      throw const StopApply('a file operation on an object of another type');
+    }
+  }
+
   /// `object.reencrypt` (CRYPTO_SPEC.md 4.5): every reference moves to the
   /// new object; the old one loses its references and goes to GC.
   bool _objectReencrypt(KnownOp op, ApplyContext c) {
     final oldId = op.id('old_object_id');
     final newId = op.id('new_object_id');
-    final place = _place(op.structOrNull('in'));
     final old = _sql.one('SELECT * FROM objects WHERE object_id = ?', [oldId]);
-    if (old == null) return false;
+    if (old == null) {
+      _place(op.structOrNull('in'), 0, false, checkLength: false);
+      return false;
+    }
+    // A container moves to a new one by `container.repack` and its files by
+    // `object.reencrypt` with `in`, never itself (CRYPTO-4.5-g, SYNC-4.5-c).
+    if (old['type'] == 7) {
+      throw const StopApply('object.reencrypt of a container');
+    }
+    final place = _place(
+      op.structOrNull('in'),
+      old['size']! as int,
+      old['padded'] == 1,
+    );
     if (_sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [newId])) {
       return false;
     }
@@ -579,7 +620,6 @@ final class RulesV1 implements Rules {
         place?.initialState ?? 0,
       ],
     );
-    _addedInRecord.add(hexOf(newId));
     if (place != null) _touch(place.container);
     _sql.exec(
       'INSERT INTO media SELECT ?, taken_at, taken_at_orig, width, height, '
@@ -663,6 +703,7 @@ final class RulesV1 implements Rules {
   // ============================================================== nodes
 
   bool _nodeCreate(KnownOp op, ApplyContext c) {
+    _requireFile(op.idOrNull('object_id'));
     final id = op.id('node_id');
     if (_isLost(id)) return false; // reserved id
     if (_node(id) != null) return false; // repeated create (5.2)
@@ -743,9 +784,10 @@ final class RulesV1 implements Rules {
   }
 
   bool _nodeVersion(KnownOp op, ApplyContext c) {
+    final object = op.id('object_id');
+    _requireFile(object);
     final n = _node(op.id('node_id'));
     if (n == null) return false;
-    final object = op.id('object_id');
     final modifiedAt = op.integer('modified_at');
     if (n.purged) return _lostCopy(n, object, modifiedAt, c); // SYNC-5.2-t
     if (!n.isFile) return false;
@@ -788,9 +830,10 @@ final class RulesV1 implements Rules {
   }
 
   bool _nodeRevert(KnownOp op, ApplyContext c) {
+    final object = op.id('object_id');
+    _requireFile(object);
     final n = _node(op.id('node_id'));
     if (n == null) return false;
-    final object = op.id('object_id');
     if (n.purged) return _lostCopy(n, object, n.modifiedAt, c);
     if (!n.isFile) return false;
     if (!_sql.exists(
@@ -1029,13 +1072,27 @@ final class RulesV1 implements Rules {
     ]);
     if (box == null ||
         box['type'] != 7 ||
-        !_addedInRecord.contains(hexOf(newId))) {
+        !c.addedInRecord.contains(hexOf(newId))) {
       throw const StopApply('container.repack into an unregistered container');
+    }
+    // `new` holds nothing yet (`state = 2`): a second repack or a file `in`
+    // it would mix two sets of offsets in one container.
+    if (_sql.exists('SELECT 1 FROM objects WHERE container = ?', [newId])) {
+      throw const StopApply('container.repack into a held container');
     }
     final size = box['size']! as int;
     for (final e in entries) {
       if ((e['off']! as int) + (e['len']! as int) > size) {
         throw const StopApply('container.repack entry outside the container');
+      }
+      // Nested objects move with the same bytes (SYNC-7.3-d, item 2).
+      final row = _sql.one(
+        'SELECT container_len FROM objects WHERE object_id = ?',
+        [e['object_id']],
+      );
+      final had = row?['container_len'] as int?;
+      if (had != null && had != e['len']) {
+        throw const StopApply('container.repack changes a nested length');
       }
     }
     final old = _sql.one('SELECT state FROM objects WHERE object_id = ?', [
@@ -1531,4 +1588,15 @@ final class _Place {
   final int off;
   final int len;
   final int initialState;
+}
+
+/// Length of the one-part object holding [size] bytes of a file, [padded] or
+/// not (CRYPTO-5.6-a, CRYPTO-5.7-d): what `len` of a nested file must be.
+/// `-1` when such a file does not fit one part (it cannot be nested).
+int nestedObjectLength(int size, {required bool padded}) {
+  if (size < 0 || size > ObjectFormat.maxContainerSize) return -1;
+  final layout = ObjectLayout(
+    ObjectEncryptor.totalLengthFor(size, padded: padded),
+  );
+  return layout.partCount == 1 ? layout.partLength(0) : -1;
 }

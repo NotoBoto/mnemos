@@ -7,6 +7,7 @@ library;
 import 'dart:typed_data';
 
 import '../backend/channel_backend.dart';
+import '../backend/channel_errors.dart';
 import '../backend/channel_part_source.dart';
 import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
@@ -219,25 +220,30 @@ final class PathPlacer {
   /// SYNC-6.5-b: `object.add` of container [c] (as written at upload,
   /// SYNC-4.5-b) and, for each of its [entries], `object.add` with `in` and
   /// `node.create` by the path `p` of the directory (`modified_at` = `m`).
+  /// A container the index already knows ([registered]) gets no second
+  /// `object.add`: only its missing files are added.
   void addContainer(
     FoundCaption c,
     ContainerIndex index,
-    List<ContainerEntry> entries,
-  ) {
+    List<ContainerEntry> entries, {
+    bool registered = false,
+  }) {
     final box = c.caption;
-    ops.add(
-      KnownOp('object.add', {
-        'object_id': box.objectId,
-        'type': ObjectType.container.code,
-        'fk': box.fk!,
-        'size': box.size,
-        'mime': box.mime,
-        'padded': true,
-        'parts': [
-          {'msg_id': c.msgId, 'part_hash': box.partHash},
-        ],
-      }),
-    );
+    if (!registered) {
+      ops.add(
+        KnownOp('object.add', {
+          'object_id': box.objectId,
+          'type': ObjectType.container.code,
+          'fk': box.fk!,
+          'size': box.size,
+          'mime': box.mime,
+          'padded': true,
+          'parts': [
+            {'msg_id': c.msgId, 'part_hash': box.partHash},
+          ],
+        }),
+      );
+    }
     for (final e in entries) {
       final (folder, name) = place(e.path, false, e.objectId);
       ops
@@ -301,6 +307,14 @@ final class Recovery {
   /// read (SYNC-6.5-b: skipped with an integrity warning).
   final List<int> damagedContainers = [];
 
+  /// Message ids of containers whose directory needs a newer Mnemos
+  /// (CRYPTO-13: «обновите приложение», not an integrity warning).
+  final List<int> newerContainers = [];
+
+  /// Message ids of containers the channel did not give (a network or
+  /// server error): worth another recovery later; the rest goes on.
+  final List<int> unreadContainers = [];
+
   /// SYNC-6.5-b: registers every complete file found by captions that the
   /// index does not know, and the files of containers by their directories
   /// read by ranges. Queues the operations; returns how many files.
@@ -341,7 +355,14 @@ final class Recovery {
     var n = 0;
     for (final c in await scanContainers(engine, channel)) {
       final box = c.caption;
-      if (_known(box.objectId)) continue;
+      // A known container is read too: files of a registration record that
+      // was lost come back from its directory. Its parts are gone in
+      // `state = 3`, so it is not read then.
+      final row = engine.sql.one(
+        'SELECT state FROM objects WHERE object_id = ?',
+        [box.objectId],
+      );
+      if (row != null && row['state'] == 3) continue;
       final ContainerIndex index;
       final fk = engine.crypto.secureCopy(Uint8List.fromList(box.fk!));
       try {
@@ -352,8 +373,14 @@ final class Recovery {
           containerFk: fk,
           containerSize: box.size,
         );
+      } on NeedsNewerVersionException {
+        newerContainers.add(c.msgId);
+        continue;
       } on MnemosCryptoException {
         damagedContainers.add(c.msgId);
+        continue;
+      } on ChannelException {
+        unreadContainers.add(c.msgId);
         continue;
       } finally {
         fk.dispose();
@@ -363,7 +390,7 @@ final class Recovery {
           if (!_known(e.objectId) && taken.add(hexOf(e.objectId))) e,
       ];
       if (entries.isEmpty) continue;
-      placer.addContainer(c, index, entries);
+      placer.addContainer(c, index, entries, registered: row != null);
       n += entries.length;
     }
     return n;

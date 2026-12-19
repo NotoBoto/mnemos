@@ -161,6 +161,8 @@ describe('operation schema (SYNC-4.4-a, 4.4-t)', () => {
       expect(validateOp(op({ ...box, cid: k }))).toMatch(/rule/);
       expect(validateOp(op({ ...box, media: CborMap.of({ width: 1 }) }))).toMatch(/rule/);
       expect(validateOp(op({ ...box, parts: [], in: inside }))).toMatch(/rule/);
+      expect(validateOp(op({ ...box, size: 128 * 1024 * 1024 }))).toBeNull();
+      expect(validateOp(op({ ...box, size: 128 * 1024 * 1024 + 1 }))).toMatch(/rule/);
     });
     it('object.add with in: no parts, type 1 only, len ≥ 112 (SYNC-4.5-b)', () => {
       expect(validateOp(op(file))).toBeNull();
@@ -180,10 +182,13 @@ describe('operation schema (SYNC-4.4-a, 4.4-t)', () => {
       const { in: _b, ...noIn } = r;
       expect(validateOp(op(noIn))).toMatch(/rule/);
     });
-    it('container.repack: entries not empty and distinct, old ≠ new (SYNC-7.3-d)', () => {
-      const e = (b: number) => CborMap.of({ object_id: new Uint8Array(16).fill(b), off: 20, len: 112 });
+    it('container.repack: entries not empty, distinct, not overlapping, old ≠ new (SYNC-7.3-d)', () => {
+      const e = (b: number, off = 20 + 112 * (b - 5)) =>
+        CborMap.of({ object_id: new Uint8Array(16).fill(b), off, len: 112 });
       const r = { t: 'container.repack', old_object_id: id, new_object_id: o2, entries: [e(5), e(6)] };
       expect(validateOp(op(r))).toBeNull();
+      expect(validateOp(op({ ...r, entries: [e(6), e(5)] }))).toBeNull();
+      expect(validateOp(op({ ...r, entries: [e(5), e(6, 131)] }))).toMatch(/rule/);
       expect(validateOp(op({ ...r, entries: [] }))).toMatch(/bad-field:entries/);
       expect(validateOp(op({ ...r, entries: [e(5), e(5)] }))).toMatch(/rule/);
       expect(validateOp(op({ ...r, new_object_id: id }))).toMatch(/rule/);

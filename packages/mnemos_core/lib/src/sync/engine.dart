@@ -442,13 +442,15 @@ final class SyncEngine {
         var index = 0;
         var rulesNow = rulesVersion;
         var r = rules;
+        // One context per record: `addedInRecord` spans its operations,
+        // `rules.upgrade` included (SYNC-7.3-d).
+        final ctx = ApplyContext(
+          msgId: m.id,
+          date: m.date,
+          dev: record.dev,
+          sealedKeyVersion: kv,
+        );
         for (final op in ops.cast<KnownOp>()) {
-          final ctx = ApplyContext(
-            msgId: m.id,
-            date: m.date,
-            dev: record.dev,
-            sealedKeyVersion: kv,
-          );
           r.apply(op, ctx);
           _logAction(m, index++, op, record.dev);
           if (rulesVersion != rulesNow) {
@@ -1528,6 +1530,9 @@ final class SyncEngine {
     try {
       var msg = appliedUpto;
       final rules = rulesFor(rulesVersion, _sql, _crypto);
+      // Own pending operations are shown as if in one record (a pending
+      // `container.repack` follows the `object.add` of its new container).
+      final added = <String>{};
       for (final op in pendingOps()) {
         try {
           rules.apply(
@@ -1537,6 +1542,7 @@ final class SyncEngine {
               date: nowSeconds,
               dev: _deviceId,
               sealedKeyVersion: keyVersion,
+              addedInRecord: added,
             ),
           );
         } on StopApply {

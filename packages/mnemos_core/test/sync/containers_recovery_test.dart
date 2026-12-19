@@ -83,6 +83,55 @@ final class CountingSource implements PartSource {
   }
 }
 
+bool _same(Uint8List a, Uint8List b) => hexOf(a) == hexOf(b);
+
+bool _known(Sql sql, Uint8List id) =>
+    sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id]);
+
+/// A channel whose document [failing] does not download: the network or
+/// the server answers with an error (not «not found»).
+final class FailingChannel implements StorageChannel {
+  FailingChannel(this.inner, this.failing);
+  final StorageChannel inner;
+  final int failing;
+
+  @override
+  Future<Uint8List> downloadDocument(int msgId) => msgId == failing
+      ? Future.error(const NetworkError())
+      : inner.downloadDocument(msgId);
+
+  @override
+  Future<int> sendDocument(
+    String fileName,
+    Uint8List bytes, {
+    String? caption,
+  }) => inner.sendDocument(fileName, bytes, caption: caption);
+
+  @override
+  Future<void> editCaption(int msgId, String caption) =>
+      inner.editCaption(msgId, caption);
+
+  @override
+  Future<void> setPinned(int msgId, {required bool pinned}) =>
+      inner.setPinned(msgId, pinned: pinned);
+
+  @override
+  Future<List<int>> pinnedMessages() => inner.pinnedMessages();
+
+  @override
+  Future<List<ChannelEntry?>> getMessages(List<int> ids) =>
+      inner.getMessages(ids);
+
+  @override
+  Future<List<ChannelEntry>> history({
+    int afterId = 0,
+    int limit = StorageChannel.batch,
+  }) => inner.history(afterId: afterId, limit: limit);
+
+  @override
+  Future<void> deleteMessages(List<int> ids) => inner.deleteMessages(ids);
+}
+
 void main() {
   setUpAll(initCrypto);
 
@@ -187,6 +236,125 @@ void main() {
     await g.pull();
     expect(g.hash, e.hash);
     expect(await Recovery(engine: e.engine, channel: net).fromCaptions(), 0);
+  });
+
+  test('SYNC-6.5-b: a known container is read too; files of a lost '
+      'registration record come back, the container is not added twice '
+      '(adversary #105)', () async {
+    final f1 = await nested(300, 1, path: 'a.txt');
+    final f2 = await nested(400, 2, path: 'b.txt');
+    final box = await uploadContainer(a, [f1, f2]);
+    // The first record registered the container and f1; the record with f2
+    // is lost (a skipped journal block, SYNC-4.4-b).
+    final c = (await scanContainers(a.engine, net)).single;
+    final fk = crypto.secureCopy(Uint8List.fromList(c.caption.fk!));
+    final ContainerIndex index;
+    try {
+      index = await readContainerIndex(
+        crypto,
+        source: await containerSource(net, c.msgId),
+        containerObjectId: box.objectId,
+        containerFk: fk,
+        containerSize: c.caption.size,
+      );
+    } finally {
+      fk.dispose();
+    }
+    final first = PathPlacer(a.engine)
+      ..addContainer(c, index, [
+        index.directory.entries.firstWhere((e) => _same(e.objectId, f1.id)),
+      ]);
+    await a.run(first.ops);
+    expect(_known(a.engine.sql, f2.id), isFalse, reason: 'not registered');
+
+    final r = Recovery(engine: a.engine, channel: net);
+    expect(await r.fromCaptions(), 1);
+    final queued = a.engine.pendingOps();
+    expect(
+      queued.where(
+        (o) => o.type == 'object.add' && _same(o.id('object_id'), box.objectId),
+      ),
+      isEmpty,
+      reason: 'no second object.add of the container',
+    );
+    await a.settle();
+    final row = objectRow(a.engine.sql, f2.id);
+    expect(row['container'], box.objectId);
+    expect(row['state'], 0);
+    expect(liveNodes(a.engine.sql)['b.txt'], isNotNull);
+    expect(a.engine.readOnly, isFalse);
+    final g = device('G');
+    await g.pull();
+    expect(g.hash, a.hash);
+  });
+
+  test('SYNC-6.5-b: a container the channel does not give is put aside, '
+      'the rest is recovered; a directory of a newer version asks for an '
+      'update, not an integrity warning (adversary #105)', () async {
+    final f1 = await nested(300, 1, path: 'a.txt');
+    final f2 = await nested(400, 2, path: 'b.txt');
+    final ok = await uploadContainer(a, [f1]);
+    final lost = await uploadContainer(a, [f2]);
+    final dir = cborEncode({'v': 2, 'e': <Object?>[]});
+    final newer = await uploadContainer(
+      a,
+      const [],
+      plaintext: Uint8List.fromList([
+        ...(ByteData(4)..setUint32(0, dir.length)).buffer.asUint8List(),
+        ...dir,
+      ]),
+    );
+    final single = await uploadObject(
+      crypto: crypto,
+      keys: a.ring,
+      channel: net,
+      type: ObjectType.file,
+      data: patternBytes(5000, 9),
+      mime: 'text/plain',
+      mtimeMs: 0,
+      padded: false,
+    );
+
+    final e = device('E');
+    e.enqueue([register(e)]);
+    final r = Recovery(
+      engine: e.engine,
+      channel: FailingChannel(net, lost.parts.single.msgId),
+    );
+    expect(await r.fromCaptions(), 2, reason: 'f1 and the single file');
+    expect(r.unreadContainers, [lost.parts.single.msgId]);
+    expect(r.newerContainers, [newer.parts.single.msgId]);
+    expect(r.damagedContainers, isEmpty);
+    await e.settle();
+    expect(objectRow(e.engine.sql, f1.id)['container'], ok.objectId);
+    expect(objectState(e.engine.sql, single.objectId), 0);
+    expect(_known(e.engine.sql, f2.id), isFalse);
+  });
+
+  test('SYNC-6.5-b: a collected container (state 3) is not read', () async {
+    final f1 = await nested(300, 1);
+    final box = await uploadContainer(a, [f1]);
+    await a.run([
+      KnownOp('object.add', {
+        'object_id': box.objectId,
+        'type': 7,
+        'fk': net.bytes(32),
+        'size': 1000,
+        'mime': 'application/octet-stream',
+        'padded': true,
+        'parts': [
+          {'msg_id': box.parts.single.msgId, 'part_hash': net.bytes(32)},
+        ],
+      }),
+      op('object.gc', {'object_id': box.objectId}),
+    ]);
+    expect(objectState(a.engine.sql, box.objectId), 3);
+    final r = Recovery(
+      engine: a.engine,
+      channel: FailingChannel(net, box.parts.single.msgId),
+    );
+    expect(await r.fromCaptions(), 0);
+    expect(r.unreadContainers, isEmpty, reason: 'never downloaded');
   });
 
   group('readContainerIndex (SYNC-6.5-b, CRYPTO-5.7-f)', () {
