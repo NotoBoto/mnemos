@@ -100,17 +100,35 @@ void _fuzzLoop(
 /// Two tests per parser. The fuzz test itself runs everywhere. The memory
 /// check measures the RSS of the whole process, which other test suites
 /// running in parallel also move: it is tagged `perf` and CI runs it apart,
-/// with `--concurrency=1` (`dart test -t perf --concurrency=1`).
+/// with `--concurrency=1` (`dart test -t perf --concurrency=1`). In a full
+/// local run under load it fails by design, so outside CI it is skipped
+/// unless `MNEMOS_PERF=1` (a `dart_test.yaml` exclusion cannot do this: it
+/// would also cancel the CI run `-t perf`). GitHub Actions sets `CI`.
+final String? _perfSkip =
+    Platform.environment.containsKey('CI') ||
+        Platform.environment['MNEMOS_PERF'] == '1'
+    ? null
+    : 'perf: run with MNEMOS_PERF=1 dart test -t perf --concurrency=1';
+
 void fuzz(String name, List<Uint8List> corpus, void Function(Uint8List) parse) {
   test('fuzz $name (seed $seed, $iterations runs)', () {
     _fuzzLoop(name, corpus, parse);
   });
-  test('fuzz $name: memory stays bounded', () {
-    final rssBefore = ProcessInfo.currentRss;
-    _fuzzLoop(name, corpus, parse);
-    final grown = ProcessInfo.currentRss - rssBefore;
-    expect(grown, lessThan(256 * 1024 * 1024), reason: 'memory grew by $grown');
-  }, tags: 'perf');
+  test(
+    'fuzz $name: memory stays bounded',
+    () {
+      final rssBefore = ProcessInfo.currentRss;
+      _fuzzLoop(name, corpus, parse);
+      final grown = ProcessInfo.currentRss - rssBefore;
+      expect(
+        grown,
+        lessThan(256 * 1024 * 1024),
+        reason: 'memory grew by $grown',
+      );
+    },
+    tags: 'perf',
+    skip: _perfSkip,
+  );
 }
 
 void main() async {
