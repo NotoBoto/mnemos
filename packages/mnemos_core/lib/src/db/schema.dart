@@ -368,6 +368,7 @@ void createSchema(CommonDatabase db) {
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
   );
   if (existing.isNotEmpty) {
+    _addContainerPlace(db);
     db.execute(_localDdl2c);
     db.execute(_localDdl2d);
     db.execute(_localDdl2e);
@@ -391,6 +392,25 @@ void createSchema(CommonDatabase db) {
     db.execute('ROLLBACK');
     rethrow;
   }
+}
+
+/// A profile made before containers (stage 2, session 2 of 3) has
+/// `objects` without `container_off` and `container_len` (section 3.1).
+/// Idempotent; the column order of the profile table is not part of the
+/// state: hashes and snapshots name the columns (SYNC-6.6-a, SYNC-6.1-d).
+void _addContainerPlace(CommonDatabase db) {
+  final have = {
+    for (final r in db.select("SELECT name FROM pragma_table_info('objects')"))
+      r['name'],
+  };
+  for (final c in ['container_off', 'container_len']) {
+    if (!have.contains(c)) {
+      db.execute('ALTER TABLE objects ADD COLUMN $c INTEGER');
+    }
+  }
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS objects_container ON objects(container)',
+  );
 }
 
 /// Rows every synchronised state has from the start (SYNC-5.8-a, format

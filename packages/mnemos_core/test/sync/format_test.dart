@@ -45,6 +45,42 @@ void main() {
     );
   });
 
+  test('a profile made before containers gets container_off/len on open; '
+      'its state hash and snapshot match a fresh profile', () {
+    final fresh = sqlite3.openInMemory();
+    final old = sqlite3.openInMemory();
+    addTearDown(fresh.close);
+    addTearDown(old.close);
+    createSchema(fresh);
+    createSchema(old);
+    old.execute('DROP INDEX objects_container');
+    old.execute('ALTER TABLE objects DROP COLUMN container_off');
+    old.execute('ALTER TABLE objects DROP COLUMN container_len');
+    createSchema(old); // the next open of the same file
+    createSchema(old); // idempotent
+    final row = [
+      id(1), 7, Uint8List(32), 300, null, 'application/octet-stream', 1, //
+      cborEncode([1]), cborEncode([Uint8List(32)]), null, null, null, 1, //
+      Uint8List(16), 0,
+    ];
+    for (final db in [fresh, old]) {
+      db.execute(
+        'INSERT INTO objects(object_id, type, fk, size, cid, mime, padded, '
+        'part_msg_ids, part_hashes, container, container_off, container_len, '
+        'created_at, created_by, state) VALUES '
+        '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        row,
+      );
+    }
+    expect(stateHash(Sql(old), crypto), stateHash(Sql(fresh), crypto));
+    expect(
+      old.select(
+        "SELECT 1 FROM sqlite_master WHERE name = 'objects_container'",
+      ),
+      hasLength(1),
+    );
+  });
+
   group('operations (SYNC-4.4-a)', () {
     test('every v1 type has a schema and round-trips through CBOR', () {
       expect(opSchemas.keys, hasLength(46)); // + container.repack (4.5)
