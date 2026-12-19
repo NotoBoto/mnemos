@@ -705,7 +705,12 @@ class _LoginState extends ConsumerState<_Login> {
     final step = s.step;
     _onStep(step);
     final problem = _problem;
-    final waiting = problem != null && _isWait(problem);
+    // A pause from Telegram: the wait banner. Its controls wait only for a
+    // known end; one of unknown length (PHONE_NUMBER_FLOOD gives none) is
+    // shown without a time and locks nothing, or nothing would ever let the
+    // user go on (stage 3 review, minor 4).
+    final pause = problem != null && _isWait(problem);
+    final waiting = pause && _waitAt != null;
     final children = <Widget>[];
 
     Widget field(
@@ -737,9 +742,7 @@ class _LoginState extends ConsumerState<_Login> {
       decoration: InputDecoration(
         labelText: label,
         // A pause from Telegram is «waiting», shown above (8.1).
-        errorText: problem == null || waiting
-            ? null
-            : _loginProblem(l, problem),
+        errorText: problem == null || pause ? null : _loginProblem(l, problem),
         errorMaxLines: 3,
         suffixIcon: obscure
             ? IconButton(
@@ -795,7 +798,7 @@ class _LoginState extends ConsumerState<_Login> {
       ),
     );
 
-    if (waiting) {
+    if (pause) {
       children.add(
         SeverityBanner(
           key: const ValueKey('fr-login-wait'),
@@ -851,7 +854,7 @@ class _LoginState extends ConsumerState<_Login> {
               ),
             );
           }
-          if (problem != null && !waiting) {
+          if (problem != null && !pause) {
             children.add(
               Padding(
                 padding: const EdgeInsets.only(top: 12),
@@ -1067,7 +1070,7 @@ class _LoginState extends ConsumerState<_Login> {
             );
       }
     }
-    if (waiting && _waitAt != null) {
+    if (waiting) {
       final at = _when(context, _waitAt!);
       children.addAll([
         const SizedBox(height: 24),

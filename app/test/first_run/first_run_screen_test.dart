@@ -764,6 +764,33 @@ void main() {
       expect(find.byKey(const ValueKey('fr-banned')), findsOneWidget);
     });
 
+    testWidgets('PHONE_NUMBER_FLOOD (stage 3 review, minor 4): a pause of '
+        'unknown length is the wait banner without a time, never an error '
+        'under the field; the number may be typed again later', (tester) async {
+      final tg = await toLogin(tester);
+      tg.phoneProblem = const LoginProblem(
+        LoginProblemKind.tooManyAttempts,
+        code: 'PHONE_NUMBER_FLOOD',
+      );
+      await tapKey(tester, 'fr-method-phone');
+      await phone(tester, '+99966');
+      final banner = tester.widget<SeverityBanner>(
+        find.byKey(const ValueKey('fr-login-wait')),
+      );
+      expect(banner.severity, Severity.waiting);
+      expect((banner.title, banner.text), (l.frWaitTitle, l.frWaitText));
+      expect(find.byKey(const ValueKey('fr-wait-at')), findsNothing);
+      expect(find.text(l.frOther), findsNothing);
+      expect(find.text(l.frNetwork), findsNothing);
+      // The pause has no end the app knows: the number is not locked out
+      // for good, it may be typed again, and no error is under the field.
+      final field = find.byKey(const ValueKey('fr-field'));
+      expect(field, findsOneWidget);
+      expect(tester.widget<TextField>(field).decoration?.errorText, isNull);
+      await phone(tester, '+99966');
+      expect(find.text(l.frCodeTitle), findsOneWidget);
+    });
+
     testWidgets('no account: «Другой номер» types the number again', (
       tester,
     ) async {
