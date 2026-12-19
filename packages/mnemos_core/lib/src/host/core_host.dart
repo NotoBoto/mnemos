@@ -626,14 +626,30 @@ final class Profile {
   /// does not start meanwhile (review of PR 68, second check, Г).
   int _keysChanging = 0;
 
-  Future<T> _keysChange<T>(Future<T> Function() body) => _withoutLive(() async {
+  /// Stage 3 review, Б3: a key change is an active task of the profile.
+  /// [isIdle] is false while it runs, and [_close] waits for it to end
+  /// instead of tearing it down halfway (a switch or the app lock closing
+  /// a strict profile). Completed when the last running change ends.
+  Completer<void>? _keysDone;
+
+  /// Set by [_close]: no new key change starts.
+  bool _closing = false;
+
+  Future<T> _keysChange<T>(Future<T> Function() body) async {
+    if (_closing || _closed) throw StateError('profile is closing');
     _keysChanging++;
+    _activeTasks++;
+    _keysDone ??= Completer<void>();
     try {
-      return await body();
+      return await _withoutLive(body);
     } finally {
-      _keysChanging--;
+      _activeTasks--;
+      if (--_keysChanging == 0) {
+        _keysDone?.complete();
+        _keysDone = null;
+      }
     }
-  });
+  }
 
   Future<T> _withoutLive<T>(Future<T> Function() body) async {
     _holdLive++;
@@ -2769,6 +2785,13 @@ final class Profile {
   }
 
   Future<void> _close() async {
+    // Stage 3 review, Б3: a running key change ends first, with the
+    // profile still working (its syncs decide a rotation); only then does
+    // the closing stop the rest.
+    _closing = true;
+    while (_keysDone != null) {
+      await _keysDone!.future;
+    }
     _closed = true;
     _flushTimer?.cancel();
     await _syncing;

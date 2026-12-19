@@ -1199,6 +1199,57 @@ void main() {
       expect(await a.checkPassword(pw(newPw)), isTrue);
     });
 
+    // Stage 3 review, Б3: a key change is an active task; closing the
+    // profile meanwhile (a switch, the app lock) waits for it to end.
+    for (final kind in ['password', 'recovery key', 'rotation']) {
+      test('stage 3 review Б3: a $kind change keeps the profile busy, a '
+          'close waits for it and it ends whole; no change starts on a '
+          'closing profile', () async {
+        final s = await create();
+        s.recoveryKey!.dispose();
+        final a = await open('A', s);
+        await a.flush();
+        await pumpEventQueue();
+        expect(a.isIdle, isTrue);
+        final Future<bool> change = switch (kind) {
+          'password' =>
+            a
+                .changePassword(pw(newPw), keysService: fastKeys())
+                .then((r) => r == KeysUpdateResult.done),
+          'recovery key' => a.newRecoveryKey(keysService: fastKeys()).then((r) {
+            r.$2.dispose();
+            return r.$1 == KeysUpdateResult.done;
+          }),
+          _ => a.rotate(pw(newPw), keysService: fastKeys()).then((r) {
+            r.recoveryKey?.dispose();
+            return r.won && r.verified;
+          }),
+        };
+        expect(a.isIdle, isFalse);
+        var ended = false;
+        unawaited(change.whenComplete(() => ended = true));
+        final close = host.closeProfile('A').then((_) => ended);
+        await Future<void>.delayed(Duration.zero);
+        await expectLater(
+          a.changePassword(pw('yet another password'), keysService: fastKeys()),
+          throwsStateError,
+        );
+        expect(await change, isTrue);
+        expect(await close, isTrue, reason: 'closed after the change ended');
+        // The change is in the channel: a login with the new password
+        // works (for the recovery key the old password still does).
+        final c = await openStorage(
+          crypto: crypto,
+          channel: channel.reopen(),
+          password: pw(kind == 'recovery key' ? oldPw : newPw),
+          keysService: fastKeys(),
+        );
+        expect(c.keys.currentVersion, kind == 'rotation' ? 2 : 1);
+        c.keys.dispose();
+        expect(keysCopies(), hasLength(1), reason: 'old copies deleted');
+      });
+    }
+
     test('CRYPTO-4.4-b: a password change is announced, read back, old '
         'copies go; the other device accepts it; the old password no longer '
         'opens', () async {
