@@ -5,6 +5,8 @@
 /// (CRYPTO-4.1-d).
 library;
 
+import '../text/unicode_normalization.dart';
+
 /// `Default_Ignorable_Code_Point` of Unicode 15.1.0
 /// (`DerivedCoreProperties.txt`), as inclusive ranges.
 const _defaultIgnorable = <(int, int)>[
@@ -36,7 +38,8 @@ bool isDefaultIgnorable(int c) {
   return false;
 }
 
-/// Cyrillic letters that look like Latin ones, and their Latin twins.
+/// Cyrillic letters that look like Latin ones, and their Latin twins. Only
+/// these go back to Cyrillic in the Cyrillic skeleton.
 const _cyrToLat = {
   'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'у': 'y', 'х': 'x', //
   'і': 'i', 'ј': 'j', 'ѕ': 's', 'ԛ': 'q', 'ԝ': 'w', 'һ': 'h', 'ӏ': 'l',
@@ -45,11 +48,29 @@ const _cyrToLat = {
   'Ѕ': 'S', 'Ԛ': 'Q', 'Ԝ': 'W',
 };
 
-final Map<int, int> _toLatin = {
-  for (final e in _cyrToLat.entries) e.key.runes.single: e.value.runes.single,
+/// Other letters that look like Latin ones (review of #100, adversary):
+/// Greek, IPA and small capitals.
+const _otherToLat = {
+  // Greek.
+  'α': 'a', 'ο': 'o', 'ρ': 'p', 'ι': 'i', 'κ': 'k', 'ν': 'v', 'υ': 'u', //
+  'χ': 'x', 'ε': 'e', 'Α': 'A', 'Β': 'B', 'Ε': 'E', 'Ζ': 'Z', 'Η': 'H',
+  'Ι': 'I', 'Κ': 'K', 'Μ': 'M', 'Ν': 'N', 'Ο': 'O', 'Ρ': 'P', 'Τ': 'T',
+  'Υ': 'Y', 'Χ': 'X',
+  // IPA.
+  'ɑ': 'a', 'ɡ': 'g', 'ɩ': 'i', 'ɛ': 'e', 'ɔ': 'o',
+  // Small capitals.
+  'ᴀ': 'a', 'ʙ': 'b', 'ᴄ': 'c', 'ᴅ': 'd', 'ᴇ': 'e', 'ꜰ': 'f', 'ɢ': 'g',
+  'ʜ': 'h', 'ɪ': 'i', 'ᴊ': 'j', 'ᴋ': 'k', 'ʟ': 'l', 'ᴍ': 'm', 'ɴ': 'n',
+  'ᴏ': 'o', 'ᴘ': 'p', 'ʀ': 'r', 'ꜱ': 's', 'ᴛ': 't', 'ᴜ': 'u', 'ᴠ': 'v',
+  'ᴡ': 'w', 'ʏ': 'y', 'ᴢ': 'z',
 };
 
-/// The other way; «H» goes to «Н», «h» to «һ».
+final Map<int, int> _toLatin = {
+  for (final m in [_cyrToLat, _otherToLat])
+    for (final e in m.entries) e.key.runes.single: e.value.runes.single,
+};
+
+/// Latin letters back to Cyrillic; «H» goes to «Н», «h» to «һ».
 final Map<int, int> _toCyrillic = {
   for (final e in _cyrToLat.entries)
     if (e.key != 'Һ') e.value.runes.single: e.key.runes.single,
@@ -59,20 +80,26 @@ bool _isLatinLetter(int c) =>
     (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a);
 bool _isCyrillicLetter(int c) => c >= 0x400 && c <= 0x52f;
 
-/// For a text with letters of both scripts and at least one look-alike
-/// letter: the text with every look-alike letter made Latin, and with every
-/// one made Cyrillic (`раѕѕwоrd` → `password`). Otherwise nothing: a text
-/// in one script is not a mix (CRYPTO-4.1-d).
+/// Texts the password is also scored by; the worst score counts
+/// (CRYPTO-4.1-d):
+/// - Latin skeleton, when there is a look-alike letter of another script
+///   (Cyrillic, Greek, IPA, small capitals): every look-alike made Latin
+///   (`раѕѕwоrd` → `password`, `ѕсһооӏ` → `school`, `pαsswοrd` → `password`);
+/// - Cyrillic skeleton, when Cyrillic letters are mixed with Latin
+///   look-alikes: every Latin look-alike made Cyrillic (`пaрoль` → `пароль`);
+/// - without marks, when there are combining marks after NFKD: `pässwörd`
+///   → `password` ([withoutMarks]).
 List<String> lookAlikeSkeletons(String text) {
   final cps = text.runes.toList();
-  final hasLatin = cps.any(_isLatinLetter);
-  final hasCyrillic = cps.any(_isCyrillicLetter);
-  if (!hasLatin || !hasCyrillic) return const [];
-  if (!cps.any((c) => _toLatin.containsKey(c) || _toCyrillic.containsKey(c))) {
-    return const [];
+  final out = <String>[];
+  if (cps.any(_toLatin.containsKey)) {
+    out.add(String.fromCharCodes(cps.map((c) => _toLatin[c] ?? c)));
   }
-  return [
-    String.fromCharCodes(cps.map((c) => _toLatin[c] ?? c)),
-    String.fromCharCodes(cps.map((c) => _toCyrillic[c] ?? c)),
-  ];
+  if (cps.any(_isCyrillicLetter) &&
+      cps.any((c) => _isLatinLetter(c) && _toCyrillic.containsKey(c))) {
+    out.add(String.fromCharCodes(cps.map((c) => _toCyrillic[c] ?? c)));
+  }
+  final bare = withoutMarks(text);
+  if (bare != text) out.add(bare);
+  return out;
 }

@@ -15,6 +15,12 @@ String nfkc(String s) => _Normalizer.instance.normalize(s, compat: true);
 /// NFC of [s].
 String nfc(String s) => _Normalizer.instance.normalize(s, compat: false);
 
+/// [s] in NFKD without combining marks (canonical combining class ≠ 0),
+/// composed again: `pässwörd` → `password`, `ёж` → `еж`. For the strength
+/// estimate only (CRYPTO-4.1-d), never for keys.
+String withoutMarks(String s) =>
+    _Normalizer.instance.normalize(s, compat: true, dropMarks: true);
+
 // Hangul constants (Unicode chapter 3.12).
 const _sBase = 0xAC00, _lBase = 0x1100, _vBase = 0x1161, _tBase = 0x11A7;
 const _lCount = 19, _vCount = 21, _tCount = 28;
@@ -59,11 +65,12 @@ final class _Normalizer {
 
   int ccc(int cp) => _ccc[cp] ?? 0;
 
-  String normalize(String s, {required bool compat}) {
+  String normalize(String s, {required bool compat, bool dropMarks = false}) {
     final out = <int>[];
     for (final cp in s.runes) {
       _decompose(cp, compat, out);
     }
+    if (dropMarks) out.removeWhere((cp) => ccc(cp) != 0);
     _reorder(out);
     _composeInPlace(out);
     return String.fromCharCodes(out);

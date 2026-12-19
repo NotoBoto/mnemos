@@ -298,17 +298,42 @@ void main() {
       expect(lookAlikeSkeletons('пaрoль'), contains('пароль'));
     });
 
-    test('one script is not a mix: no skeletons, strong passwords pass', () {
-      expect(lookAlikeSkeletons('тихий вечер над рекой'), isEmpty);
-      expect(lookAlikeSkeletons('a brand new long password'), isEmpty);
-      for (final ok in [
-        'тихий вечер над рекой',
-        'собака-рыбак-2019',
-        'a brand new long password',
-        'Москва2019 sunrise orbit', // a real mix of words, not look-alikes
+    test('adversary of #100: all letters twins of one other script; Greek, '
+        'IPA and small capitals; letters with marks', () {
+      for (final weak in [
+        'ѕсһооӏ123456', // all Cyrillic twins of «school»
+        'јеѕѕіса12345',
+        'pαsswοrd1234', // Greek α, ο
+        'Ρassword1234', // Greek Ρ
+        'pɑssword1234', // IPA ɑ
+        'ᴘᴀssword1234', // small capitals
+        'pässwörd1234', // marks
+        'contraseña12',
+        'dragön123456',
       ]) {
-        expect(checkPassword(ok).ok, isTrue, reason: ok);
+        expect(checkPassword(weak).ok, isFalse, reason: weak);
       }
+      expect(lookAlikeSkeletons('ѕсһооӏ'), contains('school'));
+      expect(lookAlikeSkeletons('ᴘᴀss'), contains('pass'));
+      expect(lookAlikeSkeletons('pässwörd'), contains('password'));
+      expect(withoutMarks('ёжик'), 'ежик');
     });
+
+    test(
+      'plain Latin has no skeletons; strong passwords of any script pass',
+      () {
+        expect(lookAlikeSkeletons('a brand new long password'), isEmpty);
+        for (final ok in [
+          'тихий вечер над рекой',
+          'собака-рыбак-2019',
+          'a brand new long password',
+          'Москва2019 sunrise orbit', // a real mix of words, not look-alikes
+          'ёжик в тумане 1975',
+          'Correct Hоrse Battery', // one look-alike in a strong phrase
+        ]) {
+          expect(checkPassword(ok).ok, isTrue, reason: ok);
+        }
+      },
+    );
   });
 }
