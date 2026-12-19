@@ -91,8 +91,12 @@ class FakeSession implements TelegramSession {
 
   @override
   Future<void> retry() async {}
+
+  /// As the real session: only while the login is ready (the cast of
+  /// `_TdlibSession.userId`).
   @override
-  int get userId => 777;
+  int get userId =>
+      step is LoginReady ? 777 : throw StateError('userId outside LoginReady');
   @override
   bool get testDc => true;
 

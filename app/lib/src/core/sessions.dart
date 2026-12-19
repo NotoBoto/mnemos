@@ -213,7 +213,7 @@ final class ProfileSessions extends ChangeNotifier {
       debugPrint('release backend: ${e.runtimeType}');
     }
     try {
-      c.db.dispose();
+      c.db.close();
     } on Object catch (e) {
       debugPrint('release db: ${e.runtimeType}');
     }

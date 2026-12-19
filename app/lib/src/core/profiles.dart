@@ -1,8 +1,10 @@
 // The profiles of this device (requirements 3.6; plan/STAGE_03.md, 3b:
 // «основа профилей»): `profiles.json` in the app support folder. Keys live
-// in the system key store (profile_keys.dart), never here. The file names
-// no channel title and no phone number (INVARIANTS.md #24, #25: it stays
-// on the device, but it is not a place for them either).
+// in the system key store (profile_keys.dart), never here. No phone number
+// is written here (INVARIANTS.md #24, #25). The name of a profile is shown
+// in the switcher: «Mnemos» for a storage made here, the channel's title for
+// one connected from the list (stage 3 review, minor of «Мастер и
+// профили»); it stays on the device and never goes into logs.
 
 import 'dart:convert';
 import 'dart:io';

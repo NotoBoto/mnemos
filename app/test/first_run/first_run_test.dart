@@ -1821,6 +1821,21 @@ void main() {
     });
   });
 
+  test('stage 3 review, minor of «Мастер и профили»: a session ended in '
+      'Telegram right as keys.bin goes out still saves the storage it '
+      'published (the account id is kept from the login, not read from the '
+      'ended session)', () async {
+    tg.made = (id) =>
+        ProbeChannel(chatId: id)
+          ..beforeDocument = (name) => tg.emit(const LoginEnded());
+    final w = await signIn();
+    expect(tg.created, 1);
+    expect(finished, hasLength(1));
+    expect(finished.single.$1.userId, 777);
+    await w.abandon();
+    w.dispose();
+  });
+
   // ------------------------------------------------------------------
   group('4d-2: several storages at once', () {
     /// Storages -401 «A», -402 «B», -403 «C» in the account, each with the

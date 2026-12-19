@@ -279,6 +279,11 @@ final class FirstRun extends ChangeNotifier {
   /// The account the wizard logged in with (from [LoginReady]).
   int? _userId;
 
+  /// [_userId], kept from [LoginReady]: the session's own step may have
+  /// moved on (a session ended while the storage was made must still be
+  /// saved; stage 3 review, minor of «Мастер и профили»).
+  int _accountId(TelegramSession session) => _userId ?? session.userId;
+
   bool _onDevice(FoundChannel c) {
     final user = _userId;
     final testDc = _session?.testDc;
@@ -602,8 +607,8 @@ final class FirstRun extends ChangeNotifier {
   }
 
   /// The account of [session] as [createdChannelsFile] names it.
-  static String _account(TelegramSession session) =>
-      '${session.userId} ${session.testDc ? 'test' : 'main'}';
+  String _account(TelegramSession session) =>
+      '${_accountId(session)} ${session.testDc ? 'test' : 'main'}';
 
   /// The lines of [createdChannelsFile]; unreadable: none.
   Future<List<String>> _createdChannelLines() async {
@@ -620,7 +625,7 @@ final class FirstRun extends ChangeNotifier {
   }
 
   /// The chat id of a [createdChannelsFile] line of [session]'s account.
-  static int? _createdChannelOf(String line, TelegramSession session) {
+  int? _createdChannelOf(String line, TelegramSession session) {
     final parts = line.split(' ');
     if (parts.length != 3) return null;
     if ('${parts[1]} ${parts[2]}' != _account(session)) return null;
@@ -1467,7 +1472,7 @@ final class FirstRun extends ChangeNotifier {
       jsonEncode({
         'chat_id': chatId,
         'storage_id': hexOf(s.storageId),
-        'user_id': session.userId,
+        'user_id': _accountId(session),
         'test_dc': session.testDc,
         'keys_hash': hexOf(s.keysHash),
         'key_version': s.keys.currentVersion,
@@ -1787,7 +1792,7 @@ final class FirstRun extends ChangeNotifier {
         chatId: _openedChat!,
         storageId: s.storageId,
         deviceId: crypto.randomBytes(16),
-        userId: session.userId,
+        userId: _accountId(session),
         testDc: session.testDc,
       );
       await finish(record, s, newStorage: createdHere);
