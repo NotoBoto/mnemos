@@ -19,6 +19,7 @@ import '../providers.dart';
 import '../shell/destinations.dart';
 import 'first_run.dart';
 import 'first_run_providers.dart';
+import '../system_ui.dart';
 
 class FirstRunScreen extends ConsumerStatefulWidget {
   const FirstRunScreen({super.key});
@@ -42,6 +43,7 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
     // Watched: the wizard lives while its screen does.
     final async = ref.watch(firstRunProvider);
     final w = async.value;
+    if (w != null || async.hasError) SplashRelease.ready();
     if (w == null) {
       return Scaffold(
         body: Center(

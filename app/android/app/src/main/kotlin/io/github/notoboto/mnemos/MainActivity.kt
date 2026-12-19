@@ -5,9 +5,15 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.app.UiModeManager
 import android.content.IntentFilter
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
+import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -17,6 +23,51 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterFragmentActivity() {
     private var screen: MethodChannel? = null
     private var secureSetting = false
+
+    /**
+     * The system splash stays until the app has settled on its first
+     * screen (requirements 8.4, «Заставка»): no frame of the interface,
+     * then an empty one, then the interface again. At most [SPLASH_MAX_MS].
+     */
+    private var splashDone = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val content = findViewById<View>(android.R.id.content)
+        content.viewTreeObserver.addOnPreDrawListener(
+            object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    if (!splashDone) return false
+                    content.viewTreeObserver.removeOnPreDrawListener(this)
+                    return true
+                }
+            },
+        )
+        Handler(Looper.getMainLooper()).postDelayed({ releaseSplash() }, SPLASH_MAX_MS)
+    }
+
+    private fun releaseSplash() {
+        if (splashDone) return
+        splashDone = true
+        findViewById<View>(android.R.id.content)?.invalidate()
+    }
+
+    /**
+     * The theme chosen in Mnemos for the system's own drawing of the app:
+     * the splash at the next start and the bars (Android 13+; requirements
+     * 8.2, «Системные панели»). The system keeps it between starts.
+     */
+    private fun setNightMode(mode: String?) {
+        if (Build.VERSION.SDK_INT < 33) return
+        val ui = getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
+        ui.setApplicationNightMode(
+            when (mode) {
+                "dark" -> UiModeManager.MODE_NIGHT_YES
+                "light" -> UiModeManager.MODE_NIGHT_NO
+                else -> UiModeManager.MODE_NIGHT_AUTO
+            },
+        )
+    }
 
     private fun applySecure() {
         if (secureSetting) {
@@ -50,6 +101,12 @@ class MainActivity : FlutterFragmentActivity() {
                 if (call.method == "setSecure") {
                     secureSetting = call.arguments == true
                     applySecure()
+                    result.success(null)
+                } else if (call.method == "firstScreen") {
+                    releaseSplash()
+                    result.success(null)
+                } else if (call.method == "setNightMode") {
+                    setNightMode(call.arguments as String?)
                     result.success(null)
                 } else if (call.method == "setRecentsHidden") {
                     // While the app lock is on: no picture of the app in
@@ -86,6 +143,10 @@ class MainActivity : FlutterFragmentActivity() {
         // ACTION_SCREEN_OFF is delivered only to receivers registered at
         // run time; it is a protected system broadcast.
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+    }
+
+    private companion object {
+        const val SPLASH_MAX_MS = 2500L
     }
 
     private fun clipboard() =

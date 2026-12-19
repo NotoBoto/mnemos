@@ -77,12 +77,17 @@ class PhotosScreen extends StatelessWidget {
             tabs: [for (final t in tabs) Tab(text: t)],
           ),
         ),
-        body: TabBarView(
-          children: [
-            EmptyState(icon: Icons.photo_library_outlined, text: l.emptyPhotos),
-            for (var i = 1; i < tabs.length; i++)
-              EmptyState(icon: Icons.photo_outlined, text: l.emptyScreen),
-          ],
+        body: BannerSlot(
+          child: TabBarView(
+            children: [
+              EmptyState(
+                icon: Icons.photo_library_outlined,
+                text: l.emptyPhotos,
+              ),
+              for (var i = 1; i < tabs.length; i++)
+                EmptyState(icon: Icons.photo_outlined, text: l.emptyScreen),
+            ],
+          ),
         ),
       ),
     );
@@ -98,7 +103,9 @@ class FilesScreen extends StatelessWidget {
     final l = MnemosL10n.of(context);
     return Scaffold(
       appBar: AppBar(title: Text(l.navFiles), actions: const [ProfileAvatar()]),
-      body: EmptyState(icon: Icons.folder_outlined, text: l.emptyFiles),
+      body: BannerSlot(
+        child: EmptyState(icon: Icons.folder_outlined, text: l.emptyFiles),
+      ),
     );
   }
 }
@@ -115,7 +122,9 @@ class TransfersScreen extends StatelessWidget {
         title: Text(l.navTransfers),
         actions: const [ProfileAvatar()],
       ),
-      body: EmptyState(icon: Icons.swap_vert, text: l.emptyTransfers),
+      body: BannerSlot(
+        child: EmptyState(icon: Icons.swap_vert, text: l.emptyTransfers),
+      ),
     );
   }
 }
@@ -140,11 +149,13 @@ class SharedScreen extends StatelessWidget {
             ],
           ),
         ),
-        body: TabBarView(
-          children: [
-            EmptyState(icon: Icons.share_outlined, text: l.emptyShared),
-            EmptyState(icon: Icons.people_outline, text: l.emptyShared),
-          ],
+        body: BannerSlot(
+          child: TabBarView(
+            children: [
+              EmptyState(icon: Icons.share_outlined, text: l.emptyShared),
+              EmptyState(icon: Icons.people_outline, text: l.emptyShared),
+            ],
+          ),
         ),
       ),
     );
@@ -167,20 +178,22 @@ class MoreScreen extends StatelessWidget {
     );
     return Scaffold(
       appBar: AppBar(title: Text(l.navMore), actions: const [ProfileAvatar()]),
-      body: ListView(
-        children: [
-          for (final e in [
-            Extra.deviceBackup,
-            Extra.freeSpace,
-            Extra.hidden,
-            Extra.trash,
-            Extra.export,
-          ])
-            tile(e.icon, e.label(l), e.path),
-          const Divider(),
-          tile(Icons.settings_outlined, l.navSettings, '/more/settings'),
-          tile(Icons.info_outline, l.navAbout, '/more/about'),
-        ],
+      body: BannerSlot(
+        child: ListView(
+          children: [
+            for (final e in [
+              Extra.deviceBackup,
+              Extra.freeSpace,
+              Extra.hidden,
+              Extra.trash,
+              Extra.export,
+            ])
+              tile(e.icon, e.label(l), e.path),
+            const Divider(),
+            tile(Icons.settings_outlined, l.navSettings, '/more/settings'),
+            tile(Icons.info_outline, l.navAbout, '/more/about'),
+          ],
+        ),
       ),
     );
   }
@@ -200,7 +213,9 @@ class ExtraScreen extends StatelessWidget {
         title: Text(extra.label(l)),
         actions: const [ProfileAvatar()],
       ),
-      body: EmptyState(icon: extra.icon, text: l.emptyScreen),
+      body: BannerSlot(
+        child: EmptyState(icon: extra.icon, text: l.emptyScreen),
+      ),
     );
   }
 }

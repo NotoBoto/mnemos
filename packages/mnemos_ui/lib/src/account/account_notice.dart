@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/banners.dart';
+
 import '../../l10n/gen/mnemos_localizations.dart';
 
 /// What happened to the Telegram account (MNEMOS_REQUIREMENTS.md 3.9;
@@ -135,9 +137,9 @@ class AccountNotice extends StatelessWidget {
                     if (opened) return;
                     await Clipboard.setData(ClipboardData(text: link));
                     if (!context.mounted) return;
-                    ScaffoldMessenger.maybeOf(
-                      context,
-                    )?.showSnackBar(SnackBar(content: Text(l.accOpenFailed)));
+                    ScaffoldMessenger.maybeOf(context)?.replaceSnackBar(
+                      SnackBar(content: Text(l.accOpenFailed)),
+                    );
                   },
                 ),
               OutlinedButton.icon(
@@ -148,7 +150,7 @@ class AccountNotice extends StatelessWidget {
                   await Clipboard.setData(ClipboardData(text: link));
                   if (!context.mounted) return;
                   ScaffoldMessenger.maybeOf(context)
-                      ?.showSnackBar(SnackBar(content: Text(l.accCopied)));
+                      ?.replaceSnackBar(SnackBar(content: Text(l.accCopied)));
                 },
               ),
             ],

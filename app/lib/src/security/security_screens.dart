@@ -96,8 +96,12 @@ class _Page extends ConsumerStatefulWidget {
     this.gated = true,
     this.above,
     this.replace,
+    this.except = const {},
   });
   final String title;
+
+  /// Banners this screen is the target of (requirements 8.1).
+  final Set<BannerTopic> except;
   final List<Widget> Function(BuildContext, KeyChanges) builder;
   final bool gated;
 
@@ -126,26 +130,29 @@ class _PageState extends ConsumerState<_Page> {
     }
     return Scaffold(
       appBar: AppBar(title: Text(widget.title)),
-      body: keys == null
-          ? Center(child: Text(l.secNoProfile))
-          : ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                // The restriction is said before anything is tried.
-                if (keys.accountStatus != AccountStatus.ok) ...[
-                  outcomeBanner(l, KeyChangeOutcome.restricted)!,
-                  const SizedBox(height: 16),
+      body: BannerSlot(
+        except: widget.except,
+        child: keys == null
+            ? Center(child: Text(l.secNoProfile))
+            : ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  // The restriction is said before anything is tried.
+                  if (keys.accountStatus != AccountStatus.ok) ...[
+                    outcomeBanner(l, KeyChangeOutcome.restricted)!,
+                    const SizedBox(height: 16),
+                  ],
+                  ...?widget.above?.call(context, keys),
+                  if (widget.gated && !_passed)
+                    CurrentSecretGate(
+                      keys: keys,
+                      onPassed: () => setState(() => _passed = true),
+                    )
+                  else
+                    ...widget.builder(context, keys),
                 ],
-                ...?widget.above?.call(context, keys),
-                if (widget.gated && !_passed)
-                  CurrentSecretGate(
-                    keys: keys,
-                    onPassed: () => setState(() => _passed = true),
-                  )
-                else
-                  ...widget.builder(context, keys),
-              ],
-            ),
+              ),
+      ),
     );
   }
 }
@@ -588,7 +595,7 @@ class _KeyShown extends ConsumerWidget {
                   await ref
                       .read(keyClipboardProvider)
                       .copy(text, (b) => crypto.blake2b(Uint8List.fromList(b)));
-                  messenger.showSnackBar(
+                  messenger.replaceSnackBar(
                     SnackBar(content: Text(l.frKeyCopied)),
                   );
                 },
@@ -778,6 +785,7 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
   Widget _page(MnemosL10n l, bool pending) {
     return _Page(
       title: l.sNewRecoveryKey,
+      except: const {BannerTopic.recoveryKey},
       // No password yet: a recovery key needs one first (CRYPTO-4.2-e).
       replace: (keys) =>
           keys.passwordUnset != false ? const ProtectScreen() : null,
@@ -913,6 +921,7 @@ class _RotateKeyScreenState extends ConsumerState<RotateKeyScreen> {
     final strict = list?.byId(list.defaultId ?? '')?.strict ?? false;
     return _Page(
       title: l.sRotateMainKey,
+      except: const {BannerTopic.publicAdvice},
       gated: !strict,
       // A change already started: its progress, without the password.
       above: (context, keys) {
@@ -1145,6 +1154,7 @@ class _RotationProgressState extends State<RotationProgressScreen> {
     final l = MnemosL10n.of(context);
     return _Page(
       title: l.sRotateMainKey,
+      except: const {BannerTopic.publicAdvice},
       gated: false,
       builder: (context, keys) {
         _keys = keys;
@@ -1501,6 +1511,7 @@ class _ProtectScreenState extends ConsumerState<ProtectScreen> {
     final lock = ref.watch(appLockProvider).value;
     return _Page(
       title: l.protectTitle,
+      except: const {BannerTopic.protect},
       gated: false,
       builder: (context, keys) {
         if (_done) {
@@ -1641,25 +1652,28 @@ class ProtectFirst extends ConsumerWidget {
     final l = MnemosL10n.of(context);
     return Scaffold(
       appBar: AppBar(title: Text(title)),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          SeverityBanner(
-            key: const ValueKey('protect-first'),
-            severity: Severity.error,
-            text: l.protectFirstText,
-            actions: [
-              FilledButton(
-                key: const ValueKey('protect-first-go'),
-                // Pushed: «Защитить» ends with a pop back here, where the
-                // feature now opens (requirements 4.1: «после пароля
-                // действие продолжается»).
-                onPressed: () => context.push('/more/settings/protect'),
-                child: Text(l.protectAction),
-              ),
-            ],
-          ),
-        ],
+      body: BannerSlot(
+        except: const {BannerTopic.protect},
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            SeverityBanner(
+              key: const ValueKey('protect-first'),
+              severity: Severity.error,
+              text: l.protectFirstText,
+              actions: [
+                FilledButton(
+                  key: const ValueKey('protect-first-go'),
+                  // Pushed: «Защитить» ends with a pop back here, where the
+                  // feature now opens (requirements 4.1: «после пароля
+                  // действие продолжается»).
+                  onPressed: () => context.push('/more/settings/protect'),
+                  child: Text(l.protectAction),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

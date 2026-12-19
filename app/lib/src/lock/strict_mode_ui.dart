@@ -111,65 +111,67 @@ class _ProfileUnlockScreenState extends ConsumerState<ProfileUnlockScreen> {
     return Scaffold(
       key: const ValueKey('profile-locked'),
       appBar: AppBar(actions: const [ProfileAvatar()]),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: ListView(
-            shrinkWrap: true,
-            padding: const EdgeInsets.all(24),
-            children: [
-              const Icon(Icons.lock_outline, size: 48),
-              const SizedBox(height: 16),
-              Semantics(
-                header: true,
-                child: Text(
-                  l.pfLockedTitle(widget.profile.name),
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(l.pfLockedText, textAlign: TextAlign.center),
-              const SizedBox(height: 16),
-              // The recovery key typed in is out of captures (8.5).
-              Semantics(
-                liveRegion: true,
-                child: _usesKey ? SecretScreen(child: field) : field,
-              ),
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TextButton(
-                  key: const ValueKey('profile-unlock-mode'),
-                  onPressed: _busy
-                      ? null
-                      : () => setState(() {
-                          _usesKey = !_usesKey;
-                          _field.clear();
-                          _error = null;
-                        }),
+      body: BannerSlot(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.all(24),
+              children: [
+                const Icon(Icons.lock_outline, size: 48),
+                const SizedBox(height: 16),
+                Semantics(
+                  header: true,
                   child: Text(
-                    _usesKey ? l.secGateUsePassword : l.secGateUseKey,
+                    l.pfLockedTitle(widget.profile.name),
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.titleLarge,
                   ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              Align(
-                alignment: AlignmentDirectional.centerEnd,
-                child: FilledButton(
-                  key: const ValueKey('profile-unlock'),
-                  onPressed: _busy ? null : _open,
-                  child: _busy
-                      ? SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            semanticsLabel: l.pfUnlocking,
-                          ),
-                        )
-                      : Text(l.pfUnlock),
+                const SizedBox(height: 8),
+                Text(l.pfLockedText, textAlign: TextAlign.center),
+                const SizedBox(height: 16),
+                // The recovery key typed in is out of captures (8.5).
+                Semantics(
+                  liveRegion: true,
+                  child: _usesKey ? SecretScreen(child: field) : field,
                 ),
-              ),
-            ],
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton(
+                    key: const ValueKey('profile-unlock-mode'),
+                    onPressed: _busy
+                        ? null
+                        : () => setState(() {
+                            _usesKey = !_usesKey;
+                            _field.clear();
+                            _error = null;
+                          }),
+                    child: Text(
+                      _usesKey ? l.secGateUsePassword : l.secGateUseKey,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: FilledButton(
+                    key: const ValueKey('profile-unlock'),
+                    onPressed: _busy ? null : _open,
+                    child: _busy
+                        ? SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              semanticsLabel: l.pfUnlocking,
+                            ),
+                          )
+                        : Text(l.pfUnlock),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -234,7 +236,7 @@ class StrictModeSection extends ConsumerWidget {
     // is decided (CRYPTO-10-b; review of 4d-3): strict mode waits for it.
     // Refused before the password is asked (review of PR 102, minor 9).
     if (on && changes.rotationPending) {
-      messenger.showSnackBar(SnackBar(content: Text(l.pfStrictRotating)));
+      messenger.replaceSnackBar(SnackBar(content: Text(l.pfStrictRotating)));
       return;
     }
     final password = await showDialog<Uint8List>(
@@ -273,7 +275,7 @@ class StrictModeSection extends ConsumerWidget {
       password.fillRange(0, password.length, 0);
     }
     if (error != null) {
-      messenger.showSnackBar(SnackBar(content: Text(error)));
+      messenger.replaceSnackBar(SnackBar(content: Text(error)));
     }
   }
 }

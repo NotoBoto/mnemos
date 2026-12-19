@@ -13,6 +13,7 @@ export 'src/shortcuts/shortcuts.dart';
 export 'src/theme/build_theme.dart';
 export 'src/theme/muses.dart';
 export 'src/theme/theme_picker.dart';
+export 'src/widgets/banners.dart';
 export 'src/widgets/help_sheet.dart';
 export 'src/widgets/recovery_words.dart';
 export 'src/widgets/severity.dart';

@@ -28,14 +28,12 @@ class _AboutScreenState extends ConsumerState<AboutScreen> {
       case TapNothing():
         break;
       case TapHint(:final left):
-        messenger
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            SnackBar(
-              content: Text(l.aboutTapsLeft(left)),
-              duration: const Duration(milliseconds: 900),
-            ),
-          );
+        messenger.replaceSnackBar(
+          SnackBar(
+            content: Text(l.aboutTapsLeft(left)),
+            duration: const Duration(milliseconds: 900),
+          ),
+        );
       case TapOpen():
         messenger.hideCurrentSnackBar();
         showMnemosynePoem(context);
@@ -48,56 +46,58 @@ class _AboutScreenState extends ConsumerState<AboutScreen> {
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(title: Text(l.navAbout)),
-      body: ListView(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
-            child: Column(
-              children: [
-                Text(
-                  'Mnemos',
-                  style: theme.textTheme.headlineMedium?.copyWith(
-                    color: theme.colorScheme.primary,
+      body: BannerSlot(
+        child: ListView(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
+              child: Column(
+                children: [
+                  Text(
+                    'Mnemos',
+                    style: theme.textTheme.headlineMedium?.copyWith(
+                      color: theme.colorScheme.primary,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 8),
-                Text(l.aboutTagline, textAlign: TextAlign.center),
-              ],
-            ),
-          ),
-          ListTile(
-            key: const ValueKey('about-version'),
-            leading: const Icon(Icons.info_outline),
-            title: Text(l.aboutVersion),
-            subtitle: const Text(appVersion),
-            onTap: _onVersionTap,
-          ),
-          ListTile(
-            leading: const Icon(Icons.send_outlined),
-            title: Text(l.aboutTelegramApi),
-            subtitle: Text(l.aboutNotOfficial),
-          ),
-          ListTile(
-            leading: const Icon(Icons.gavel_outlined),
-            title: Text(l.aboutLicenses),
-            subtitle: Text(l.aboutLicense),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => showLicensePage(
-              context: context,
-              applicationName: 'Mnemos',
-              applicationVersion: appVersion,
-              applicationIcon: const Padding(
-                padding: EdgeInsets.all(8),
-                child: BrandImage(BrandArt.coin, width: 64),
+                  const SizedBox(height: 8),
+                  Text(l.aboutTagline, textAlign: TextAlign.center),
+                ],
               ),
             ),
-          ),
-          ExpansionTile(
-            leading: const Icon(Icons.memory_outlined),
-            title: Text(l.aboutComponents),
-            children: const [_Components()],
-          ),
-        ],
+            ListTile(
+              key: const ValueKey('about-version'),
+              leading: const Icon(Icons.info_outline),
+              title: Text(l.aboutVersion),
+              subtitle: const Text(appVersion),
+              onTap: _onVersionTap,
+            ),
+            ListTile(
+              leading: const Icon(Icons.send_outlined),
+              title: Text(l.aboutTelegramApi),
+              subtitle: Text(l.aboutNotOfficial),
+            ),
+            ListTile(
+              leading: const Icon(Icons.gavel_outlined),
+              title: Text(l.aboutLicenses),
+              subtitle: Text(l.aboutLicense),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => showLicensePage(
+                context: context,
+                applicationName: 'Mnemos',
+                applicationVersion: appVersion,
+                applicationIcon: const Padding(
+                  padding: EdgeInsets.all(8),
+                  child: BrandImage(BrandArt.coin, width: 64),
+                ),
+              ),
+            ),
+            ExpansionTile(
+              leading: const Icon(Icons.memory_outlined),
+              title: Text(l.aboutComponents),
+              children: const [_Components()],
+            ),
+          ],
+        ),
       ),
     );
   }

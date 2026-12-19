@@ -289,7 +289,7 @@ class ProfileLockTile extends ConsumerWidget {
     try {
       await locks.set(profile.id, kind, secret);
     } on Object {
-      messenger.showSnackBar(SnackBar(content: Text(l.pfLockFailed)));
+      messenger.replaceSnackBar(SnackBar(content: Text(l.pfLockFailed)));
     }
   }
 
@@ -329,7 +329,7 @@ class ProfileLockTile extends ConsumerWidget {
       secret.fillRange(0, secret.length, 0);
     }
     if (error != null) {
-      messenger.showSnackBar(SnackBar(content: Text(error)));
+      messenger.replaceSnackBar(SnackBar(content: Text(error)));
     }
   }
 }

@@ -268,20 +268,60 @@ Future<void> protectProfile(
   BuildContext context,
   WidgetRef ref,
   ProfileRecord r,
+) => _openFor(context, ref, r.id, '/more/settings/protect');
+
+/// «Сменить главный ключ» of the SYNC-13-e advice for profile [id]: another
+/// profile is switched to first, as with «Защитить».
+Future<void> openRotateKey(BuildContext context, WidgetRef ref, String id) =>
+    _openFor(context, ref, id, '/more/settings/rotate-key');
+
+Future<void> _openFor(
+  BuildContext context,
+  WidgetRef ref,
+  String id,
+  String path,
 ) async {
   final list = ref.read(profilesProvider).value;
   final current = list?.defaultProfile;
-  if (current != null && current.id != r.id) {
+  if (current != null && current.id != id) {
     if (!await confirmLeave(context, ref, current)) return;
-    await ref.read(profilesProvider.notifier).setDefault(r.id);
+    await ref.read(profilesProvider.notifier).setDefault(id);
   }
-  if (context.mounted) unawaited(context.push('/more/settings/protect'));
+  if (context.mounted) unawaited(context.push(path));
+}
+
+/// Whether the recovery key of the open profile is still to be saved
+/// (or its words were never confirmed, finding В4 of the PR 64 review);
+/// «Позже» does not change it (requirements 4.1).
+bool recoveryKeyUnsaved(WidgetRef ref) {
+  final keys = ref.watch(keyChangesProvider);
+  final r = ref.watch(profilesProvider).value?.defaultProfile;
+  if (keys == null || r == null) return false;
+  return keys.recoveryKeyUnseen ||
+      r.recoveryKeyPendingAt(
+        wonRotation: keys.wonRotation,
+        rotationPending: keys.rotationPending,
+      );
+}
+
+/// The dot at «Ещё», «Настройки» and «Безопасность»: the yellow banner was
+/// put off with «Позже» and the key is still not saved (decision of
+/// 19.12.2026, requirements 4.1).
+bool recoveryKeyDot(WidgetRef ref) {
+  if (ref.watch(storagePasswordsProvider).unset.isNotEmpty) return false;
+  final r = ref.watch(profilesProvider).value?.defaultProfile;
+  if (r == null || !recoveryKeyUnsaved(ref)) return false;
+  return recoveryBannerHidden(
+    r,
+    ref.watch(settingsStoreProvider),
+    ref.watch(clockProvider)(),
+  );
 }
 
 /// The banner over the main screen, or null when there is nothing to warn
 /// of. Named when the device has several profiles. Red while any storage
 /// of the device has no password (ПР-10), whichever profile is open.
-Widget? recoveryKeyBanner(BuildContext context, WidgetRef ref) {
+(BannerTopic, Widget)? recoveryKeyBanner(BuildContext context, WidgetRef ref) {
   final list = ref.watch(profilesProvider).value;
   final passwords = ref.watch(storagePasswordsProvider);
   final l = MnemosL10n.of(context);
@@ -294,73 +334,69 @@ Widget? recoveryKeyBanner(BuildContext context, WidgetRef ref) {
     );
     // One button (ПР-10, requirements 4.1): «Защитить»; the details open
     // by a tap on the text, «Подробности» for a screen reader.
-    return Semantics(
-      onTap: details,
-      onTapHint: l.accDetails,
-      child: GestureDetector(
-        key: const ValueKey('pw-details'),
-        excludeFromSemantics: true,
-        behavior: HitTestBehavior.opaque,
+    return (
+      BannerTopic.protect,
+      Semantics(
         onTap: details,
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: SeverityBanner(
-            key: const ValueKey('pw-unset'),
-            // Red although «риск» is amber (requirements 4.1: the owner's
-            // decision, «плашка обязательно должна содержать информацию о
-            // рисках»).
-            severity: Severity.error,
-            text: several
-                ? l.pwUnsetBannerNamed(passwords.names)
-                : l.pwUnsetBanner,
-            actions: [
-              FilledButton(
-                key: const ValueKey('pw-protect'),
-                onPressed: () => protectProfile(context, ref, first),
-                child: Text(l.protectAction),
-              ),
-            ],
+        onTapHint: l.accDetails,
+        child: GestureDetector(
+          key: const ValueKey('pw-details'),
+          excludeFromSemantics: true,
+          behavior: HitTestBehavior.opaque,
+          onTap: details,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: SeverityBanner(
+              key: const ValueKey('pw-unset'),
+              // Red although «риск» is amber (requirements 4.1: the owner's
+              // decision, «плашка обязательно должна содержать информацию о
+              // рисках»).
+              severity: Severity.error,
+              text: several
+                  ? l.pwUnsetBannerNamed(passwords.names)
+                  : l.pwUnsetBanner,
+              actions: [
+                FilledButton(
+                  key: const ValueKey('pw-protect'),
+                  onPressed: () => protectProfile(context, ref, first),
+                  child: Text(l.protectAction),
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
-  final keys = ref.watch(keyChangesProvider);
   final r = list?.defaultProfile;
-  // Also a key made on this device whose words were not confirmed
-  // (finding В4 of the PR 64 review): the user may never have seen it.
-  if (keys == null ||
-      r == null ||
-      !(keys.recoveryKeyUnseen ||
-          r.recoveryKeyPendingAt(
-            wonRotation: keys.wonRotation,
-            rotationPending: keys.rotationPending,
-          ))) {
-    return null;
-  }
+  if (r == null || !recoveryKeyUnsaved(ref)) return null;
   final store = ref.watch(settingsStoreProvider);
   if (recoveryBannerHidden(r, store, ref.watch(clockProvider)())) return null;
   final name = several ? r.name : null;
-  return SeverityBanner(
-    key: const ValueKey('rk-unseen'),
-    severity: Severity.risk,
-    text: name == null ? l.rkUnseenBanner : l.rkUnseenBannerNamed(name),
-    actions: [
-      TextButton(
-        key: const ValueKey('rk-later'),
-        onPressed: () {
-          final now = ref.read(clockProvider)().millisecondsSinceEpoch ~/ 1000;
-          ref
-              .read(profilesProvider.notifier)
-              .updateRecord(r.id, (r) => r.copyWith(recoveryLaterAt: now));
-        },
-        child: Text(l.frLater),
-      ),
-      FilledButton(
-        key: const ValueKey('rk-save'),
-        onPressed: () => context.go('/more/settings/new-recovery-key'),
-        child: Text(l.rkSaveShort),
-      ),
-    ],
+  return (
+    BannerTopic.recoveryKey,
+    SeverityBanner(
+      key: const ValueKey('rk-unseen'),
+      severity: Severity.risk,
+      text: name == null ? l.rkUnseenBanner : l.rkUnseenBannerNamed(name),
+      actions: [
+        TextButton(
+          key: const ValueKey('rk-later'),
+          onPressed: () {
+            final now =
+                ref.read(clockProvider)().millisecondsSinceEpoch ~/ 1000;
+            ref
+                .read(profilesProvider.notifier)
+                .updateRecord(r.id, (r) => r.copyWith(recoveryLaterAt: now));
+          },
+          child: Text(l.frLater),
+        ),
+        FilledButton(
+          key: const ValueKey('rk-save'),
+          onPressed: () => context.go('/more/settings/new-recovery-key'),
+          child: Text(l.rkSaveShort),
+        ),
+      ],
+    ),
   );
 }

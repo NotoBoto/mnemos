@@ -26,13 +26,15 @@ class AppLockScreen extends ConsumerWidget {
     final async = ref.watch(appLockProvider);
     return Scaffold(
       appBar: AppBar(title: Text(l.sAppLock)),
-      body: switch (async) {
-        AsyncData(value: final lock) => ListenableBuilder(
-          listenable: lock,
-          builder: (context, _) => _body(context, ref, l, lock),
-        ),
-        _ => const Center(child: CircularProgressIndicator()),
-      },
+      body: BannerSlot(
+        child: switch (async) {
+          AsyncData(value: final lock) => ListenableBuilder(
+            listenable: lock,
+            builder: (context, _) => _body(context, ref, l, lock),
+          ),
+          _ => const Center(child: CircularProgressIndicator()),
+        },
+      ),
     );
   }
 
@@ -145,7 +147,7 @@ Widget _bioTile(
               builder: (_) => _BioConfirmDialog(lock),
             );
             if (error != null) {
-              messenger.showSnackBar(SnackBar(content: Text(error)));
+              messenger.replaceSnackBar(SnackBar(content: Text(error)));
             }
           },
   );
@@ -407,14 +409,12 @@ Future<void> editWipeSetting(BuildContext context) async {
   final passwords = readStoragePasswordsWith(container.read);
   if (!passwords.wipeAllowed) {
     ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(wipeRefusal(l, passwords))));
+        .replaceSnackBar(SnackBar(content: Text(wipeRefusal(l, passwords))));
     return;
   }
   if (!lock.enabled) {
     ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(l.wpNeedsLock)));
+        .replaceSnackBar(SnackBar(content: Text(l.wpNeedsLock)));
     return;
   }
   // The setting first, the confirmation second: a confirmation without

@@ -19,6 +19,7 @@ import '../security/storage_unlock_screen.dart';
 import '../transfer_settings.dart';
 import 'destinations.dart';
 import 'drop.dart';
+import '../system_ui.dart';
 
 /// Narrower than this: bottom tabs (phone); otherwise a side panel
 /// (requirements 8.2, 8.3).
@@ -122,6 +123,7 @@ class AccountBannerArea extends ConsumerWidget {
       if (state.isLoading || list?.defaultId != id) {
         return const Scaffold(key: ValueKey('profile-locks-wait'));
       }
+      SplashRelease.ready();
       final locks = state.requireValue;
       return ListenableBuilder(
         listenable: locks,
@@ -134,6 +136,13 @@ class AccountBannerArea extends ConsumerWidget {
             : _content(context, ref, startup),
       );
     }
+    // Still opening: not the interface yet, then an empty screen, then
+    // the interface again (the user's check of 19.12.2026); the splash
+    // covers this.
+    if (startup.isLoading && !startup.hasValue && !startup.hasError) {
+      return const Scaffold(key: ValueKey('startup-wait'));
+    }
+    SplashRelease.ready();
     return _content(context, ref, startup);
   }
 
@@ -141,117 +150,122 @@ class AccountBannerArea extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     AsyncValue<String?> startup,
-  ) {
-    final notices = ref.watch(accountNoticesProvider);
-    if (startup.hasError && !startup.isLoading) {
-      final l = MnemosL10n.of(context);
-      final lost = startup.error is SessionLost;
-      // The MK is gone: no «введите пароль» promise — a storage without a
-      // password cannot be opened at all (CRYPTO_SPEC.md 10, honest text).
-      final keyGone = startup.error is ProfileKeyMissing;
-      final list = ref.watch(profilesProvider).value;
-      return Column(
-        children: [
-          MaterialBanner(
-            key: const ValueKey('startup-error'),
-            content: Text(
-              lost
-                  ? l.frSessionLost
-                  : keyGone
-                  ? l.keyMissingNoPassword(list?.defaultProfile?.name ?? '')
-                  : l.frOpenFailed,
+  ) => BannerHost(banners: shellBanners(context, ref, startup), child: child);
+}
+
+/// The banners of the app, in their order (requirements 8.1): the profile
+/// that could not be opened; storage passwords and copies of `keys.bin`;
+/// the channel; the account; the storage without a password or the
+/// recovery key. Each screen shows them under its title ([BannerSlot]).
+List<BannerEntry> shellBanners(
+  BuildContext context,
+  WidgetRef ref,
+  AsyncValue<String?> startup,
+) {
+  final l = MnemosL10n.of(context);
+  final profiles = ref.watch(profilesProvider).value;
+  // Named when the device has several profiles (review of 3d).
+  String? nameOf(String id) => profiles != null && profiles.profiles.length > 1
+      ? profiles.byId(id)?.name
+      : null;
+  if (startup.hasError && !startup.isLoading) {
+    final lost = startup.error is SessionLost;
+    // The MK is gone: no «введите пароль» promise — a storage without a
+    // password cannot be opened at all (CRYPTO_SPEC.md 10, honest text).
+    final keyGone = startup.error is ProfileKeyMissing;
+    return [
+      BannerEntry(
+        BannerTopic.startup,
+        SeverityBanner(
+          key: const ValueKey('startup-error'),
+          severity: Severity.error,
+          text: lost
+              ? l.frSessionLost
+              : keyGone
+              ? l.keyMissingNoPassword(profiles?.defaultProfile?.name ?? '')
+              : l.frOpenFailed,
+          actions: [
+            TextButton(
+              onPressed: () => ref.invalidate(startupProvider),
+              child: Text(l.frRetry),
             ),
-            actions: [
-              TextButton(
-                onPressed: () => ref.invalidate(startupProvider),
-                child: Text(l.frRetry),
-              ),
-            ],
-          ),
-          Expanded(child: child),
-        ],
-      );
-    }
-    final keysNotices = ref.watch(keysNoticesProvider);
-    // The recovery key not saved or not checked (requirements 8.4): under
-    // the account banner, over everything else.
-    final rk = recoveryKeyBanner(context, ref);
-    final rkArea = rk == null
-        ? null
-        : Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 0), child: rk);
-    // Named when the device has several profiles (review of 3d).
-    final profiles = ref.watch(profilesProvider).value;
-    String? nameOf(String id) =>
-        profiles != null && profiles.profiles.length > 1
-        ? profiles.byId(id)?.name
-        : null;
-    // Each profile that waits for its storage password (B4; review of PR
-    // 68, 8): said first, its sync stands still until then.
-    final channelNotices = ref.watch(channelNoticesProvider);
-    final channelChecked = ref.watch(channelCheckedProvider);
-    final sessions = ref.watch(sessionsProvider).value;
-    final keysBanners = [
-      for (final MapEntry(key: id, value: notice) in keysNotices.entries)
+          ],
+        ),
+      ),
+    ];
+  }
+  final notices = ref.watch(accountNoticesProvider);
+  final keysNotices = ref.watch(keysNoticesProvider);
+  // Each profile that waits for its storage password (B4; review of PR
+  // 68, 8): said first, its sync stands still until then.
+  final channelNotices = ref.watch(channelNoticesProvider);
+  final channelChecked = ref.watch(channelCheckedProvider);
+  final sessions = ref.watch(sessionsProvider).value;
+  final banners = [
+    for (final MapEntry(key: id, value: notice) in keysNotices.entries)
+      BannerEntry(
+        BannerTopic.keys,
         KeysNoticeBanner(
           key: ValueKey('keys-notice-$id'),
           notice: notice,
           profileName: nameOf(id),
           onEnter: () => openStorageUnlock(context, id),
         ),
-      // CRYPTO-4.4-a (review of PR 68, second check, М2).
-      for (final MapEntry(key: id, value: kind)
-          in ref.watch(keysCopyStuckProvider).entries)
+      ),
+    // CRYPTO-4.4-a (review of PR 68, second check, М2).
+    for (final MapEntry(key: id, value: kind)
+        in ref.watch(keysCopyStuckProvider).entries)
+      BannerEntry(
+        BannerTopic.keys,
         KeysNoticeBanner.copyStuck(
           key: ValueKey('keys-copy-stuck-$id'),
           copyStuck: kind,
           profileName: nameOf(id),
         ),
-      // SYNC-13-b, SYNC-13-d: writes stopped until the channel is fixed.
-      for (final MapEntry(key: id, value: notice) in channelNotices.entries)
+      ),
+    // SYNC-13-b, SYNC-13-d: writes stopped until the channel is fixed.
+    for (final MapEntry(key: id, value: notice) in channelNotices.entries)
+      BannerEntry(
+        BannerTopic.channel,
         ChannelNoticeBanner(
           key: ValueKey('channel-notice-$id'),
           notice: notice,
           profileName: nameOf(id),
         ),
-      // SYNC-13-e: the channel was public: change the main key.
-      for (final r in profiles?.profiles ?? const <ProfileRecord>[])
-        if (publicAdviceShown(
-          r,
-          checked: channelChecked.contains(r.id),
-          now: channelNotices[r.id],
-          keyVersion: sessions?[r.id]?.profile.engine.keyVersion,
-        ))
+      ),
+    // SYNC-13-e: the channel was public: change the main key.
+    for (final r in profiles?.profiles ?? const <ProfileRecord>[])
+      if (publicAdviceShown(
+        r,
+        checked: channelChecked.contains(r.id),
+        now: channelNotices[r.id],
+        keyVersion: sessions?[r.id]?.profile.engine.keyVersion,
+      ))
+        BannerEntry(
+          BannerTopic.publicAdvice,
           PublicAdviceBanner(
             key: ValueKey('channel-was-public-${r.id}'),
             profileName: nameOf(r.id),
-            onClose: () => ref
+            onLater: () => ref
                 .read(profilesProvider.notifier)
                 .updateRecord(
                   r.id,
                   (r) => r.copyWith(publicNoticeClosed: true),
                 ),
+            onRotate: () => openRotateKey(context, ref, r.id),
           ),
-    ];
-    if (notices.isEmpty) {
-      if (keysBanners.isEmpty && rkArea == null) return child;
-      return Column(
-        children: [
-          ...keysBanners,
-          ?rkArea,
-          Expanded(child: child),
-        ],
-      );
-    }
+        ),
+  ];
+  if (notices.isNotEmpty) {
     final MapEntry(key: profileId, value: n) = notices.entries.first;
-    final name = nameOf(profileId);
     final hours = restrictionRecheckOf(ref.watch(settingsStoreProvider))
         .inHours;
-    return Column(
-      children: [
-        ...keysBanners,
+    banners.add(
+      BannerEntry(
+        BannerTopic.account,
         AccountBanner(
           kind: n.kind,
-          profileName: name,
+          profileName: nameOf(profileId),
           onDetails: () => showAccountNotice(
             context,
             kind: n.kind,
@@ -260,11 +274,15 @@ class AccountBannerArea extends ConsumerWidget {
             onOpenLink: ref.read(linkOpenerProvider),
           ),
         ),
-        ?rkArea,
-        Expanded(child: child),
-      ],
+      ),
     );
   }
+  // The recovery key not saved or not checked (requirements 8.4): under
+  // the account banner, over everything else.
+  if (recoveryKeyBanner(context, ref) case (final topic, final banner)) {
+    banners.add(BannerEntry(topic, banner));
+  }
+  return banners;
 }
 
 /// PC and tablet navigation: sections, quick access, then transfers
