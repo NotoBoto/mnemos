@@ -5,6 +5,7 @@
 // text contrast in light and dark, and the font at 200% without overflow.
 // accessibility_test.dart keeps the 3a screens.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -15,9 +16,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos/src/app.dart';
 import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/key_vault.dart';
+import 'package:mnemos/src/core/profile_keys.dart';
 import 'package:mnemos/src/core/profile_opener.dart';
 import 'package:mnemos/src/core/profiles.dart';
 import 'package:mnemos/src/core/sessions.dart';
+import 'package:mnemos/src/first_run/first_run.dart' show FirstRunStage;
 import 'package:mnemos/src/first_run/first_run_providers.dart';
 import 'package:mnemos/src/first_run/first_run_screen.dart';
 import 'package:mnemos/src/first_run/telegram_session.dart';
@@ -407,24 +410,91 @@ Future<void> _appLockTile(
 
 // -------------------------------------------------------------- wizard
 
-/// The wizard of a build that can log in; [tg] stands for Telegram.
-Future<FakeSession> _wizard(WidgetTester tester, SettingsStore store) async {
+/// Opens the profiles the wizard writes, on the channels of [channels]
+/// (the further login of 4d-2 needs the first one open).
+final class _WizardOpener implements ProfileOpener {
+  _WizardOpener(this.channels);
+  final Map<int, InMemoryChannelBackend> channels;
+  late ProfileKeyStore keys;
+  final dbs = <Database>[];
+
+  @override
+  Future<bool> checkStrict(ProfileRecord r, Uint8List password) async => false;
+  @override
+  Future<ProfileConfig> config(
+    ProfileRecord r, {
+    AcceptedKeys? loginKeys,
+    StrictSecret? secret,
+  }) async {
+    final db = sqlite3.openInMemory();
+    dbs.add(db);
+    return ProfileConfig(
+      id: r.id,
+      db: db,
+      sqlite: sqlite3,
+      backend: channels[r.chatId]!,
+      keys: (await keys.loadMasters(r.id))!,
+      storageId: r.storageId,
+      deviceId: r.deviceId,
+      deviceName: 'test',
+      sources: (_) => null,
+      sinks: (k, {required resumeAt}) async => MemorySink(),
+      batchDelay: Duration.zero,
+      loginKeys: loginKeys,
+    );
+  }
+}
+
+/// A list whose writes never end.
+final class _HeldProfilesFile implements ProfilesFile {
+  @override
+  Future<ProfileList> read() async => ProfileList.empty;
+  @override
+  Future<void> write(ProfileList l) => Completer<void>().future;
+}
+
+/// The wizard of a build that can log in; [tg] stands for Telegram. With
+/// [sessions], further clients are started for further storages (4d-2)
+/// and the profiles written are opened.
+Future<FakeSession> _wizard(
+  WidgetTester tester,
+  SettingsStore store, {
+  FakeSessions Function(FakeSession tg)? sessions,
+  ProfilesFile? profiles,
+}) async {
   final support = Directory.systemTemp.createTempSync('mnemos_a11y');
   addTearDown(() => support.deleteSync(recursive: true));
   final tg = FakeSession(<int, InMemoryChannelBackend>{});
+  final opener = sessions == null ? null : _WizardOpener(tg.channels);
+  if (opener != null) {
+    _atEnd.add((t) async {
+      await t.runAsync(() async {
+        await (await _container(t).read(coreHostProvider.future)).dispose();
+      });
+      for (final d in opener.dbs) {
+        d.close();
+      }
+    });
+  }
   await pumpApp(
     tester,
     store: store,
-    profiles: MemoryProfilesFile(),
+    profiles: profiles ?? MemoryProfilesFile(),
     overrides: [
       telegramBuildProvider.overrideWithValue(
         const TelegramBuild(apiId: 1, apiHash: 'test', testDc: true),
       ),
-      telegramSessionsProvider.overrideWithValue(FakeSessions(tg)),
+      telegramSessionsProvider.overrideWithValue(
+        sessions?.call(tg) ?? FakeSessions(tg),
+      ),
       supportDirProvider.overrideWithValue(support.path),
       cryptoProvider.overrideWith((ref) async => crypto),
       firstRunKeysServiceProvider.overrideWithValue(_fastKeys()),
-      profileOpenerProvider.overrideWith((ref) async => _LockedOpener()),
+      profileOpenerProvider.overrideWith((ref) async {
+        if (opener == null) return _LockedOpener();
+        opener.keys = await ref.watch(profileKeysProvider.future);
+        return opener;
+      }),
     ],
   );
   expect(find.byType(FirstRunScreen), findsOneWidget);
@@ -461,6 +531,39 @@ Future<void> _logIn(WidgetTester tester, FakeSession tg) async {
     await tester.enterText(find.byKey(const ValueKey('fr-field')), '22222');
     await Future<void>.delayed(const Duration(milliseconds: 100));
   });
+}
+
+/// A spinner keeps the frames busy: time goes on without settling.
+Future<void> _spin(WidgetTester tester, Finder f) async {
+  for (var i = 0; i < 100 && f.evaluate().isEmpty; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+  expect(f, findsWidgets);
+  for (var i = 0; i < 3; i++) {
+    // Real time too: the files the work wrote are closed.
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
+void _stageIs(WidgetTester tester, FirstRunStage stage) =>
+    expect(_container(tester).read(firstRunProvider).value!.stage, stage);
+
+/// A tap that starts work under a spinner: never settled.
+Future<void> _tapGo(WidgetTester tester, String key) async {
+  final f = find.byKey(ValueKey(key));
+  await tester.ensureVisible(f);
+  await tester.pump();
+  await tester.runAsync(() async {
+    await tester.tap(f);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  });
+  await tester.pump(const Duration(milliseconds: 50));
 }
 
 /// A storage made in [id] by another device, with [password] or without.
@@ -615,6 +718,65 @@ final Map<String, _Open> _screens = {
       ];
     await _logIn(t, tg);
     await _waitFor(t, find.byKey(const ValueKey('fr-problem')));
+  },
+  // «Работаю…»: a new storage published, its profile never written (the
+  // list's write does not end). The stage «done» draws the same widget for
+  // one frame before the app opens.
+  'wizard: working (a new storage)': (t, s) async {
+    final tg = await _wizard(t, s, profiles: _HeldProfilesFile());
+    await _logIn(t, tg);
+    await _spin(t, find.byType(CircularProgressIndicator));
+    _stageIs(t, FirstRunStage.working);
+  },
+  // «Подключаю «Работа»…»: the second of two checked storages opening.
+  'wizard: working (connecting one of several)': (t, s) async {
+    final tg = await _wizard(t, s, sessions: FakeSessions.new);
+    await _storageIn(t, tg, -401, password: 'password of -401!');
+    await _storageIn(t, tg, -402, password: 'password of -402!');
+    tg.found = [_channel(-401, 'Личное'), _channel(-402, 'Работа')];
+    await _logIn(t, tg);
+    await _waitFor(t, find.byKey(const ValueKey('fr-connect')));
+    await _tap(t, 'fr-connect');
+    await t.enterText(
+      find.byKey(const ValueKey('fr-unlock')),
+      'password of -401!',
+    );
+    await _tapGo(t, 'fr-next');
+    await _waitFor(t, find.byKey(const ValueKey('fr-unlock')));
+    // The second one's channel never answers: «Подключаю…» stays.
+    tg.channels[-402]!
+      ..latency = const Duration(milliseconds: 1)
+      ..sleep = (_) => Completer<void>().future;
+    await t.enterText(
+      find.byKey(const ValueKey('fr-unlock')),
+      'password of -402!',
+    );
+    await _tapGo(t, 'fr-next');
+    await _spin(t, find.byType(CircularProgressIndicator));
+    _stageIs(t, FirstRunStage.working);
+    expect(_container(t).read(firstRunProvider).value!.queueTotal, 2);
+  },
+  'wizard: extra login of a second storage': (t, s) async {
+    final tg = await _wizard(t, s, sessions: FakeSessions.new);
+    await _storageIn(t, tg, -401, password: 'password of -401!');
+    await _storageIn(t, tg, -402, password: 'password of -402!');
+    tg.found = [_channel(-401, 'Личное'), _channel(-402, 'Работа')];
+    await _logIn(t, tg);
+    await _waitFor(t, find.byKey(const ValueKey('fr-connect')));
+    await _tap(t, 'fr-connect');
+    await t.enterText(
+      find.byKey(const ValueKey('fr-unlock')),
+      'password of -401!',
+    );
+    await _tapGo(t, 'fr-next');
+    await _waitFor(t, find.byKey(const ValueKey('fr-unlock')));
+    await t.enterText(
+      find.byKey(const ValueKey('fr-unlock')),
+      'password of -402!',
+    );
+    await _tapGo(t, 'fr-next');
+    await _waitFor(t, find.byKey(const ValueKey('fr-later')));
+    expect(find.byKey(const ValueKey('fr-method-phone')), findsOneWidget);
   },
   'wizard: search failed': (t, s) async {
     final tg = await _wizard(t, s);
