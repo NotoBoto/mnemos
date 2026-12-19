@@ -113,7 +113,6 @@ final class ProfileSessions extends ChangeNotifier {
 
   /// Being opened: their events (emitted while the host opens them) count.
   final Set<String> _opening = {};
-  final Set<String> _loggingOut = {};
 
   /// The synced values last given to the settings (review: refresh only on
   /// a change, not after every sync pass).
@@ -239,27 +238,15 @@ final class ProfileSessions extends ChangeNotifier {
     } finally {
       _closing.remove(id);
     }
-    _loggingOut.remove(id);
     onClosed?.call(id);
     notifyListeners();
   }
-
-  /// The user logs out of Telegram in [id]: the session end that follows is
-  /// not an account problem (review of 3d). Call [logoutEnded] when the
-  /// logout finished or failed: a later revoke is shown again.
-  void expectLogout(String id) => _loggingOut.add(id);
-
-  void logoutEnded(String id) => _loggingOut.remove(id);
 
   void _onEvent(HostEvent e) {
     switch (e) {
       case AccountStateChanged(:final profile, :final status):
         // A late event of a closed profile is not shown (review).
         if (!_open.containsKey(profile) && !_opening.contains(profile)) {
-          return;
-        }
-        if (status == AccountStatus.sessionEnded &&
-            _loggingOut.contains(profile)) {
           return;
         }
         onAccountState(e);

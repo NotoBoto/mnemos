@@ -14,6 +14,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_tdlib/mnemos_tdlib.dart';
@@ -104,6 +105,10 @@ enum FirstRunProblem {
 
   /// A further storage's login was another Telegram account.
   otherAccount,
+
+  /// Telegram asks to wait (FLOOD_WAIT) before the next request: until
+  /// [FirstRun.waitUntil], not «no network» (stage 3 review, minor 3).
+  wait,
   network,
   other,
 }
@@ -189,6 +194,10 @@ final class FirstRun extends ChangeNotifier {
 
   FirstRunStage stage = FirstRunStage.welcome;
   FirstRunProblem? problem;
+
+  /// [FirstRunProblem.wait]: when Telegram takes requests again; null when
+  /// it did not say.
+  DateTime? waitUntil;
   bool busy = false;
 
   TelegramSession? _session;
@@ -426,8 +435,8 @@ final class FirstRun extends ChangeNotifier {
       return await f();
     } on NetworkError {
       problem = FirstRunProblem.network;
-    } on FloodWait {
-      problem = FirstRunProblem.network;
+    } on FloodWait catch (e) {
+      _waitFor(e);
     } on Object {
       // Anything else (a TDLib error, a key store failure, a search cut
       // short): the step stays and says so; nothing is left hanging.
@@ -447,6 +456,15 @@ final class FirstRun extends ChangeNotifier {
 
   /// The session was ended in Telegram ([LoginEnded]).
   bool _ended = false;
+
+  /// A pause asked by Telegram: shown as a wait with its end, never as «no
+  /// network» (stage 3 review, minor 3).
+  void _waitFor(FloodWait e) {
+    problem = FirstRunProblem.wait;
+    waitUntil = e.seconds > 0
+        ? clock.now().add(Duration(seconds: e.seconds))
+        : null;
+  }
 
   /// Welcome → login: a new profile id, its folder and TDLib key.
   Future<void> begin() async {
@@ -885,7 +903,11 @@ final class FirstRun extends ChangeNotifier {
       } on Object catch (e) {
         debugPrint('channel check: ${e.runtimeType}');
         busy = false;
-        problem = FirstRunProblem.network;
+        if (e is FloodWait) {
+          _waitFor(e);
+        } else {
+          problem = FirstRunProblem.network;
+        }
         notifyListeners();
         return;
       }

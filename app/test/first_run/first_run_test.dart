@@ -388,6 +388,22 @@ void main() {
       expect(finished.single.$2, isTrue);
     });
 
+    test('FLOOD_WAIT on a step after the login is a wait with its end, '
+        'not «no network» (stage 3 review, minor 3)', () async {
+      tg.findFails = const FloodWait(90, 'searchChats');
+      final before = DateTime.now();
+      final w = await signIn(until: FirstRunStage.searchFailed);
+      expect(w.problem, FirstRunProblem.wait);
+      final left = w.waitUntil!.difference(before).inSeconds;
+      expect(left, inInclusiveRange(89, 91));
+      // Telegram did not say how long: a wait without a time.
+      tg.findFails = const FloodWait(0);
+      await w.findStorages();
+      expect(w.problem, FirstRunProblem.wait);
+      expect(w.waitUntil, isNull);
+      expect(tg.created, 0);
+    });
+
     test('finding В6: a found storage whose keys.bin cannot be read is not '
         '«nothing found»: nothing is created', () async {
       await withPassword(-400, 'password of A!');

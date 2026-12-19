@@ -226,27 +226,6 @@ void main() {
     expect((channel.calls['sendText'] ?? 0) > before, isTrue);
   });
 
-  test('the user\'s own logout is not shown as «сеанс завершён» '
-      '(review of 3d); a revoked session is', () async {
-    final (r, c) = await newProfile('p1');
-    await sessions.openProfile(r, c, isDefault: true);
-    sessions.expectLogout('p1');
-    channel.endSession();
-    await settle();
-    expect(account, isEmpty);
-  });
-
-  test('after the logout ends (or fails), a revoke is shown again', () async {
-    final (r, c) = await newProfile('p1');
-    await sessions.openProfile(r, c, isDefault: true);
-    sessions
-      ..expectLogout('p1')
-      ..logoutEnded('p1');
-    channel.endSession();
-    await settle();
-    expect(account.map((e) => e.status), [AccountStatus.sessionEnded]);
-  });
-
   test('events of a closed profile are dropped; closing clears its '
       'notice', () async {
     final closed = <String>[];
@@ -259,9 +238,8 @@ void main() {
     );
     final (r, c) = await newProfile('p1');
     await sessions.openProfile(r, c, isDefault: true);
-    // The user's logout: the session ends and the profile closes before
-    // the host's event is delivered.
-    sessions.expectLogout('p1');
+    // The session ends and the profile closes before the host's event is
+    // delivered.
     channel.endSession();
     await sessions.closeProfile('p1');
     expect(closed, ['p1']);

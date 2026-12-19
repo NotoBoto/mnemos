@@ -1082,6 +1082,29 @@ void main() {
       await closeHost(tester, opener);
     });
 
+    testWidgets('FLOOD_WAIT after the login (stage 3 review, minor 3): a '
+        'wait with its time, not «no network»; «Повторить» goes on', (
+      tester,
+    ) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      tg.findFails = const FloodWait(600, 'searchChats');
+      await logIn(tester);
+      await waitFor(tester, find.byKey(const ValueKey('fr-search-failed')));
+      final banner = tester.widget<SeverityBanner>(
+        find.byKey(const ValueKey('fr-problem')),
+      );
+      expect(banner.severity, Severity.waiting);
+      final at = RegExp.escape(l.frWaitAt('TIME'))
+          .replaceFirst('TIME', r'\d{1,2}:\d{2}.*');
+      expect(banner.text, matches(RegExp('^$at\$')));
+      expect(banner.text, isNot(l.frNetwork));
+      tg.findFails = null;
+      await tapGo(tester, find.byKey(const ValueKey('fr-retry')));
+      await appOpened(tester, opener);
+      expect((await profiles.read()).profiles.single.chatId, -200);
+      await closeHost(tester, opener);
+    });
+
     testWidgets('ПР-14: creating fails midway: «Не удалось создать», '
         '«Повторить» goes on in the channel already made, not a new one', (
       tester,

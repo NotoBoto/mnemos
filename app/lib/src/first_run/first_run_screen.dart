@@ -209,8 +209,11 @@ class _Frame extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       child: SeverityBanner(
                         key: const ValueKey('fr-problem'),
-                        severity: Severity.error,
-                        text: _problemText(l, problem),
+                        // A pause from Telegram is «waiting» (8.1).
+                        severity: problem == FirstRunProblem.wait
+                            ? Severity.waiting
+                            : Severity.error,
+                        text: _problemText(context, l, problem, w.waitUntil),
                       ),
                     ),
                   child,
@@ -424,7 +427,12 @@ class _PhaseBar extends StatelessWidget {
   }
 }
 
-String _problemText(MnemosL10n l, FirstRunProblem p) => switch (p) {
+String _problemText(
+  BuildContext context,
+  MnemosL10n l,
+  FirstRunProblem p,
+  DateTime? waitUntil,
+) => switch (p) {
   FirstRunProblem.cannotCreateChannel => l.frCannotCreate,
   FirstRunProblem.channelUnfit => l.frChannelUnfit,
   FirstRunProblem.channelNotEmpty => l.frChannelNotEmpty,
@@ -433,6 +441,9 @@ String _problemText(MnemosL10n l, FirstRunProblem p) => switch (p) {
   FirstRunProblem.stillNoPassword => l.frStillNoPassword,
   FirstRunProblem.notDeleted => l.frNotDeleted,
   FirstRunProblem.otherAccount => l.frOtherAccount,
+  // The time of the login steps' pause (stage 3 review, minor 3).
+  FirstRunProblem.wait =>
+    waitUntil == null ? l.frWaitTitle : l.frWaitAt(_when(context, waitUntil)),
   FirstRunProblem.network => l.frNetwork,
   FirstRunProblem.other => l.frOther,
 };
