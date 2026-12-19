@@ -173,8 +173,13 @@ class _CurrentSecretGateState extends ConsumerState<CurrentSecretGate> {
 
   Future<void> _check() async {
     final l = MnemosL10n.of(context);
-    final text = _field.text.trim();
-    if (text.isEmpty || _busy) return;
+    // Stage 3 review, В3: the password exactly as typed (the wizard and
+    // «Забыли PIN?» do not trim it either; a space at its edge is part of
+    // it). Only the recovery key is read loosely, as in the wizard (pasted
+    // with numbers from the printed list, minor of «Мастер и профили»).
+    final text = _field.text;
+    final words = _usesKey ? normalizeRecoveryWords(text) : const <String>[];
+    if ((_usesKey ? words.isEmpty : text.isEmpty) || _busy) return;
     _field.clear();
     setState(() {
       _busy = true;
@@ -189,9 +194,7 @@ class _CurrentSecretGateState extends ConsumerState<CurrentSecretGate> {
       final r = await lock.checkStorageSecret(() {
         const limit = Duration(seconds: 30);
         if (usesKey) {
-          return keys
-              .checkRecoveryKey(text.split(RegExp(r'\s+')))
-              .timeout(limit);
+          return keys.checkRecoveryKey(words).timeout(limit);
         }
         // Zeroed by the check.
         return keys.checkPassword(_bytes(text)).timeout(limit);

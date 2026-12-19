@@ -1587,6 +1587,30 @@ void main() {
     expect(SecureWindow.instance.held, isFalse);
   });
 
+  testWidgets('stage 3 review, В3: the gate checks the password as typed, '
+      'a space at its edge included; never trimmed', (tester) async {
+    final keys = FakeKeys();
+    await open(tester, keys, '/more/settings/change-password', pass: false);
+    await passGate(tester, ' $currentPassword ');
+    expect(keys.checked, [' $currentPassword ']);
+    expect(find.text(l.secPasswordText), findsNothing);
+    expect(find.text(l.secGateWrong), findsOneWidget);
+  });
+
+  testWidgets('stage 3 review, minor of «Мастер и профили»: the key pasted '
+      'from the printed list (numbers, line breaks) opens the gate, as in '
+      'the wizard', (tester) async {
+    final keys = FakeKeys()..recoveryWords = List.filled(24, 'abandon');
+    await open(tester, keys, '/more/settings/new-recovery-key', pass: false);
+    await tap(tester, 'sec-current-mode');
+    await passGate(
+      tester,
+      [for (var i = 1; i <= 24; i++) '$i. Abandon'].join('\n'),
+    );
+    expect(keys.checked, [List.filled(24, 'abandon').join(' ')]);
+    expect(find.text(l.secNewKeyText), findsOneWidget);
+  });
+
   testWidgets('a rotation being decided: no new change, the progress says '
       'it waits and never «complete»', (tester) async {
     final keys = FakeKeys()
