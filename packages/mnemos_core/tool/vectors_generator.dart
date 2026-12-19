@@ -331,49 +331,157 @@ Future<List<Object?>> _objects(SodiumSumo sodium) async {
     final c = _det(sodium, seed++);
     final fk = c.randomKey();
     try {
-      final enc = ObjectEncryptor(c);
-      final header = enc.newHeader(fk: fk, type: type, padded: padded);
-      final data = vectorPattern(length, seed);
-      final parts = <BytesBuilder>[];
-      await for (final p in enc.encrypt(
-        fk: fk,
-        header: header,
-        dataLength: length,
-        data: Stream.value(data),
+      final v = await _objectVector(
+        c,
+        fk,
+        name: name,
+        type: type,
+        padded: padded,
+        data: vectorPattern(length, seed),
+        seed: seed,
         totalLengthOverride: override,
-      )) {
-        while (parts.length <= p.partIndex) {
-          parts.add(BytesBuilder());
-        }
-        parts[p.partIndex].add(p.bytes);
-      }
-      final part = parts.single.takeBytes();
-      final layout = ObjectLayout(
-        override ??
-            ObjectEncryptor.totalLengthFor(length, padded: header.padded),
       );
-      final lastSeg = Uint8List.sublistView(
-        part,
-        layout.chunkOffsetInPart(layout.lastChunk),
-      );
-      out.add({
-        'name': name,
-        'fk': _hex(fk.extractBytes()),
-        'type': type.code,
-        'padded': header.padded,
-        'data_length': length,
-        'data_pattern_seed': seed,
-        'total_length': layout.totalLength,
-        'part_header': _hex(part.sublist(0, 96)),
-        'commitment': _hex(header.keyCommit),
-        'part_length': part.length,
-        'part_blake2b': _hex(c.blake2b(part)),
-        'last_segment': _hex(lastSeg),
-        if (part.length <= 4096) 'part': _hex(part),
-      });
+      out.add(v.json);
     } finally {
       fk.dispose();
     }
+  }
+  out.addAll(await _container(sodium));
+  return out;
+}
+
+/// One encrypted object as a vector (CRYPTO_SPEC.md 13): header, last
+/// segment and hash of the whole part; the part itself when small.
+Future<({Map<String, Object?> json, Uint8List part, ObjectHeader header})>
+_objectVector(
+  CryptoPrimitives c,
+  SecureKey fk, {
+  required String name,
+  required ObjectType type,
+  required bool padded,
+  required Uint8List data,
+  int? seed,
+  int? totalLengthOverride,
+}) async {
+  final enc = ObjectEncryptor(c);
+  final header = enc.newHeader(fk: fk, type: type, padded: padded);
+  final parts = <BytesBuilder>[];
+  await for (final p in enc.encrypt(
+    fk: fk,
+    header: header,
+    dataLength: data.length,
+    data: Stream.value(data),
+    totalLengthOverride: totalLengthOverride,
+  )) {
+    while (parts.length <= p.partIndex) {
+      parts.add(BytesBuilder());
+    }
+    parts[p.partIndex].add(p.bytes);
+  }
+  final part = parts.single.takeBytes();
+  final layout = ObjectLayout(
+    totalLengthOverride ??
+        ObjectEncryptor.totalLengthFor(data.length, padded: header.padded),
+  );
+  final lastSeg = Uint8List.sublistView(
+    part,
+    layout.chunkOffsetInPart(layout.lastChunk),
+  );
+  return (
+    json: <String, Object?>{
+      'name': name,
+      'fk': _hex(fk.extractBytes()),
+      'type': type.code,
+      'padded': header.padded,
+      'data_length': data.length,
+      'data_pattern_seed': ?seed,
+      'total_length': layout.totalLength,
+      'part_header': _hex(part.sublist(0, 96)),
+      'commitment': _hex(header.keyCommit),
+      'part_length': part.length,
+      'part_blake2b': _hex(c.blake2b(part)),
+      'last_segment': _hex(lastSeg),
+      if (part.length <= 4096) 'part': _hex(part),
+    },
+    part: part,
+    header: header,
+  );
+}
+
+/// A container of three files (CRYPTO-5.7-b…d): unpadded, padded, and one
+/// over 1 MiB that crosses the boundary of the container's segment 0. The
+/// nested objects are ordinary file vectors (a file of a container shared
+/// on its own is read like any file, CRYPTO-11-c); the container vector
+/// gives its directory and the names of its nested objects instead of a
+/// data pattern: plaintext = `dir_len(u32) || dir || nested parts`.
+Future<List<Object?>> _container(SodiumSumo sodium) async {
+  const mib = 1048576;
+  final out = <Object?>[];
+  final items = <(ContainerItem, Uint8List)>[];
+  final names = <String>[];
+  final files = <(String, bool, int, String?, Uint8List?)>[
+    ('container file: small', false, 700, 'Фото/IMG_0001.jpg', null),
+    ('container file: padded', true, 3000, 'b.txt', vectorPattern(32, 41)),
+    ('container file: over 1 MiB', false, mib + 777, null, null),
+  ];
+  var seed = 140;
+  for (final (name, padded, length, path, cid) in files) {
+    final c = _det(sodium, seed++);
+    final fk = c.randomKey();
+    try {
+      final v = await _objectVector(
+        c,
+        fk,
+        name: name,
+        type: ObjectType.file,
+        padded: padded,
+        data: vectorPattern(length, seed),
+        seed: seed,
+      );
+      out.add(v.json);
+      names.add(name);
+      items.add((
+        ContainerItem(
+          objectId: v.header.objectId,
+          fk: fk.extractBytes(),
+          len: v.part.length,
+          size: length,
+          mtime: 1765700000000 + items.length,
+          mime: 'application/octet-stream',
+          path: path,
+          cid: cid,
+        ),
+        v.part,
+      ));
+    } finally {
+      fk.dispose();
+    }
+  }
+  final c = _det(sodium, seed);
+  final plain = ContainerPlaintext.assemble(c, items);
+  final fk = c.randomKey();
+  try {
+    final v = await _objectVector(
+      c,
+      fk,
+      name: 'container (type 7)',
+      type: ObjectType.container,
+      padded: true,
+      data: plain.bytes,
+    );
+    out.add({
+      ...v.json,
+      'container': {
+        'dir': _hex(plain.directory.bytes),
+        'nested': names,
+        'entries': [
+          for (final e in plain.entries)
+            {'off': e.off, 'len': e.len, 'size': e.size},
+        ],
+      },
+    });
+  } finally {
+    fk.dispose();
   }
   return out;
 }
@@ -476,7 +584,7 @@ Map<String, Object?> _captions() {
   );
   final longPath = '${'Папка с длинным именем/' * 30}видео.mp4';
   return {
-    'description': 'Caption CBOR (CRYPTO-7-a, 7-b, 7-c, 7-e)',
+    'description': 'Caption CBOR (CRYPTO-7-a, 7-b, 7-c, 7-e, 7-f)',
     // CRYPTO-7-e: mtime at both limits (±8.64e15 ms); one more is refused.
     'mtime_limits': {
       'max_ms': maxUserDateMs,
@@ -515,6 +623,20 @@ Map<String, Object?> _captions() {
       'full_path': longPath,
       'cbor': _hex(cap(longPath, cid: vectorPattern(32, 4)).encode()),
     },
+    // CRYPTO-7-f: a container caption has k, one part, no p, pt and c.
+    'container': _hex(
+      Caption(
+        partHash: Uint8List.fromList(List.filled(32, 0xab)),
+        objectId: objectId,
+        type: ObjectType.container,
+        partIndex: 0,
+        partCount: 1,
+        size: 1052000,
+        mtime: 1765700000000,
+        mime: ContainerFormat.captionMime,
+        fk: vectorPattern(32, 6),
+      ).encode(),
+    ),
     'snapshot': _hex(
       Caption(
         partHash: Uint8List.fromList(List.filled(32, 0xab)),

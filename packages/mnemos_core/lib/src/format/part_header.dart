@@ -15,21 +15,15 @@ enum ObjectType {
   shareManifest(5),
   textPack(6),
 
-  /// Reserved (CRYPTO-5.7-a): never written, rejected on read.
+  /// Container of small files (CRYPTO-5.7-b).
   container(7),
   mirrorMap(8);
 
   const ObjectType(this.code);
   final int code;
 
-  /// Parses a type code. Type 7 and unknown codes are rejected
-  /// (CRYPTO-5.3-b, CRYPTO-5.7-a).
+  /// Parses a type code; unknown codes are rejected (CRYPTO-5.3-b).
   static ObjectType fromCode(int code) {
-    if (code == container.code) {
-      throw const NeedsNewerVersionException(
-        'container objects (type 7) need a newer version of Mnemos',
-      );
-    }
     for (final t in values) {
       if (t.code == code) return t;
     }
@@ -65,6 +59,9 @@ abstract final class ObjectFormat {
   /// from overflow and bounds `part_count` for untrusted headers.
   static const maxObjectSize = 1 << 40;
 
+  /// Largest container plaintext without padding: 128 MiB (CRYPTO-5.7-b).
+  static const maxContainerSize = 128 * 1024 * 1024;
+
   /// Parts of an object of [maxObjectSize]: ⌈2^20 segments / 1984⌉ = 529
   /// (CRYPTO-5.2-a, CRYPTO-7-f).
   static const maxPartCount =
@@ -85,9 +82,6 @@ final class ObjectHeader {
         noncePrefix.length != ObjectFormat.noncePrefixSize ||
         keyCommit.length != ObjectFormat.keyCommitSize) {
       throw CryptoUsageError('bad object header field length');
-    }
-    if (type == ObjectType.container) {
-      throw const CryptoUsageError('object type 7 must not be written');
     }
   }
 

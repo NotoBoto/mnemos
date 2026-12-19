@@ -237,7 +237,7 @@ void main() {
           'parts': [
             {'msg_id': 1, 'part_hash': key()},
           ],
-        }, // CRYPTO-5.7-a
+        }, // containers wait for the index branch (plan/STAGE_02.md)
       ];
       for (final b in bad) {
         expect(Op.fromCbor(b), isA<UnknownOp>(), reason: '$b');

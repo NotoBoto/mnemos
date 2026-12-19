@@ -20,7 +20,8 @@ final class MalformedDataException extends MnemosCryptoException {
 }
 
 /// A structure or object was rejected because it was produced by a newer
-/// version of Mnemos (unknown format version, object type 7). CRYPTO-5.7-a.
+/// version of Mnemos (unknown format version, `v` of a container directory
+/// or a manifest; CRYPTO-5.7-c).
 final class NeedsNewerVersionException extends MnemosCryptoException {
   const NeedsNewerVersionException(super.message);
 }

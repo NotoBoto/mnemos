@@ -168,15 +168,17 @@ void main() {
     expect(r3.readChunk(1984), throwsA(isA<MalformedDataException>()));
 
     // Attack: a non-last part with fewer than 1984 segments (CRYPTO-5.2-a).
-    final r4 = await ObjectReader.open(
-      crypto: crypto,
-      fk: fk,
-      source: _ShortFirstPart(source),
-      dataLength: length,
-      partCount: 2,
+    // Part 0 is checked in full when the reader opens.
+    await expectLater(
+      ObjectReader.open(
+        crypto: crypto,
+        fk: fk,
+        source: _ShortFirstPart(source),
+        dataLength: length,
+        partCount: 2,
+      ),
+      throwsA(isA<MalformedDataException>()),
     );
-    addTearDown(r4.close);
-    expect(r4.readChunk(0), throwsA(isA<MalformedDataException>()));
   }, timeout: const Timeout(Duration(minutes: 20)));
 
   test('speed: encrypt and decrypt 100 MiB', () async {

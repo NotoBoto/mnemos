@@ -79,7 +79,8 @@ export const OP_SHAPES: Record<string, Shape> = {
   'device.seen': { req: { upto_msg: uint() } },
   'device.retire': { req: { device_id: id } },
   'object.add': {
-    // `type: uint 1…8`, and never 7 (CRYPTO-5.7-a).
+    // `type: uint 1…8`; 7 (container) waits for the index branch of plan/STAGE_02.md
+    // (`in`, references, INDEX_SYNC_SPEC.md 4.5), as in the core.
     req: { object_id: id, type: (v) => uint(1, 8)(v) && v !== 7, fk: key, size: uint(), mime: text, padded: bool, parts: arrayOf(part, true) },
     opt: { cid: key, media },
   },
