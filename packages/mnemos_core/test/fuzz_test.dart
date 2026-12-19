@@ -1,5 +1,6 @@
 /// Fuzzing of the parsers of untrusted input (CRYPTO_SPEC.md section 13):
-/// `keys.bin`, part header, CBOR and captions, envelopes, journal padding.
+/// `keys.bin`, part header, CBOR and captions, envelopes, journal padding,
+/// the directory of a container (CRYPTO-5.7-c).
 /// Random and mutated inputs must only ever raise [MnemosCryptoException]
 /// (no RangeError, TypeError, StackOverflow, hang or big allocation).
 ///
@@ -209,6 +210,31 @@ void main() async {
       final d = ByteData.sublistView(b);
       ObjectLayout.fromParts(d.getUint32(0), d.getUint32(4));
     },
+  );
+
+  // CRYPTO-5.7-c: the directory and the plaintext of a container.
+  final (_, nestedParts) = await encryptToParts(fk, patternBytes(40));
+  final nestedId = Uint8List.sublistView(nestedParts[0], 16, 32);
+  final box = ContainerPlaintext.assemble([
+    (
+      ContainerItem(
+        objectId: Uint8List.fromList(nestedId),
+        fk: fk.extractBytes(),
+        len: nestedParts[0].length,
+        size: 40,
+        mtime: 1,
+        mime: 'text/plain',
+        path: 'a/b.txt',
+        cid: Uint8List(32),
+      ),
+      nestedParts[0],
+    ),
+  ]);
+  fuzz('container plaintext', [box.bytes], ContainerPlaintext.parse);
+  fuzz(
+    'container directory',
+    [box.directory.bytes],
+    (b) => ContainerDirectory.decode(b, plaintextLength: box.bytes.length),
   );
 
   test('fuzz object reader (whole part file)', () async {
