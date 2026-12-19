@@ -141,6 +141,8 @@ final class FakeKeys implements KeyChanges {
 
   @override
   Future<RotationResult> rotate(Uint8List password) async {
+    if (throwing case final e?) throw e;
+    await hold?.future;
     passwords.add(String.fromCharCodes(password));
     final r =
         rotation?.call() ??
@@ -1297,6 +1299,71 @@ void main() {
     expect(find.byKey(const ValueKey('sec-until')), findsOneWidget);
     expect(find.text(l.secOldAwaiting(45)), findsOneWidget);
     expect(find.byKey(const ValueKey('sec-complete')), findsNothing);
+  });
+
+  group('crash bench keys.rotate: the new recovery key of a rotation is '
+      'marked like «Сохранить ключ» (finding В4 of the PR 64 review)', () {
+    MemoryProfilesFile file() =>
+        MemoryProfilesFile(ProfileList([record], defaultId: record.id));
+
+    testWidgets('killed after keys.rotate went out: after the restart the '
+        'yellow banner is there and gives a new key; «Записал» ends it', (
+      tester,
+    ) async {
+      final f = file();
+      final keys = FakeKeys()..hold = Completer<void>();
+      await open(tester, keys, '/more/settings/rotate-key', profiles: f);
+      await password(tester, 'another good password');
+      await tester.tap(find.byKey(const ValueKey('sec-rotate')));
+      await settle(tester);
+      expect(f.list.byId(record.id)!.recoveryKeyPending, isTrue);
+      // Killed: the rotation wins after the restart, its words are lost.
+      await tester.pumpWidget(const SizedBox());
+      keys.hold!.complete();
+      keys.hold = null;
+      await settle(tester);
+      await open(tester, keys, '/photos', profiles: f);
+      expect(find.byKey(const ValueKey('rk-unseen')), findsOneWidget);
+      await tap(tester, 'rk-save');
+      await passGate(tester);
+      expect(find.text(l.secNewKeyUnsaved), findsOneWidget);
+      await tap(tester, 'sec-new-key');
+      expect(find.byType(RecoveryWordsGrid), findsOneWidget);
+      await tap(tester, 'sec-key-done');
+      expect(f.list.byId(record.id)!.recoveryKeyPending, isFalse);
+      await home(tester);
+      expect(find.byKey(const ValueKey('rk-unseen')), findsNothing);
+    });
+
+    testWidgets('won: the mark stays while the words are shown, «Записал» '
+        'clears it', (tester) async {
+      final f = file();
+      final keys = FakeKeys();
+      await open(tester, keys, '/more/settings/rotate-key', profiles: f);
+      await password(tester, 'another good password');
+      await tap(tester, 'sec-rotate');
+      expect(find.byType(RecoveryWordsGrid), findsOneWidget);
+      expect(f.list.byId(record.id)!.recoveryKeyPending, isTrue);
+      await tap(tester, 'sec-key-done');
+      expect(f.list.byId(record.id)!.recoveryKeyPending, isFalse);
+    });
+
+    testWidgets('lost, or refused before keys.rotate was queued: no new key '
+        'in force, the record as it was', (tester) async {
+      final f = file();
+      final keys = FakeKeys()..rotation = () => const RotationResult.lost();
+      await open(tester, keys, '/more/settings/rotate-key', profiles: f);
+      await password(tester, 'another good password');
+      await tap(tester, 'sec-rotate');
+      expect(f.list.byId(record.id)!.recoveryKeyPending, isFalse);
+      keys
+        ..rotation = null
+        ..throwing = const NetworkError('offline');
+      await password(tester, 'another good password');
+      await tap(tester, 'sec-rotate');
+      expect(find.byType(RecoveryWordsGrid), findsNothing);
+      expect(f.list.byId(record.id)!.recoveryKeyPending, isFalse);
+    });
   });
 
   testWidgets('the main key: lost to another device, or not decided yet', (

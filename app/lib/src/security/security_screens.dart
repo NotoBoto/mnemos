@@ -814,9 +814,27 @@ class _RotateKeyScreenState extends ConsumerState<RotateKeyScreen> {
       _outcome = null;
       _lost = false;
     });
+    // A rotation always makes a new recovery key (CRYPTO-4.5-a): marked
+    // before it starts, as «Сохранить ключ» does (finding В4 of the PR 64
+    // review). Killed after keys.rotate went out, the rotation wins after
+    // the restart and its words were never shown: the yellow banner offers
+    // a new key (crash bench, keys.rotate). «Записал» clears the mark.
+    final before = ref.read(profilesProvider).value?.defaultProfile;
+    if (!await _markRecoveryKeyPending(ref, before?.id, on: true)) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _outcome = KeyChangeOutcome.failed;
+      });
+      return;
+    }
     final bytes = _bytes(p);
     final (o, r) = await runKeyChange(keys, () => keys.rotate(bytes));
     bytes.fillRange(0, bytes.length, 0);
+    // No new key in force: refused before keys.rotate was queued (nothing
+    // pending), or lost to another device. The record is as it was.
+    final none = r == null ? !keys.rotationPending : !r.won && !r.pending;
+    if (none && before != null) await _restoreRecoveryKeyMark(ref, before);
     final key = r?.recoveryKey;
     final words = key?.toWords();
     key?.dispose();
@@ -892,7 +910,10 @@ class _RotateKeyScreenState extends ConsumerState<RotateKeyScreen> {
             ],
             _KeyShown(
               words: words,
-              onDone: () {
+              onDone: () async {
+                final id = ref.read(profilesProvider).value?.defaultId;
+                await _markRecoveryKeyPending(ref, id, on: false);
+                if (!context.mounted) return;
                 setState(() => _words = null);
                 context.go('/more/settings/rotation');
               },
@@ -954,6 +975,53 @@ class _RotateKeyScreenState extends ConsumerState<RotateKeyScreen> {
         ];
       },
     );
+  }
+}
+
+/// Marks or clears «a new recovery key, not confirmed» in the record of
+/// [id] (finding В4 of the PR 64 review), for the rotation. False: it could
+/// not be written.
+Future<bool> _markRecoveryKeyPending(
+  WidgetRef ref,
+  String? id, {
+  required bool on,
+}) async {
+  if (id == null) return true;
+  try {
+    await ref
+        .read(profilesProvider.notifier)
+        .updateRecord(
+          id,
+          (r) => r.copyWith(
+            recoveryKeyPending: on,
+            // The banner must come back even if «Позже» hid it.
+            clearRecoveryLater: on,
+          ),
+        );
+    return true;
+  } on Object catch (e) {
+    debugPrint('recovery key mark: ${e.runtimeType}');
+    return false;
+  }
+}
+
+/// Puts back the mark and «Позже» of [before] (no new key in force).
+Future<void> _restoreRecoveryKeyMark(
+  WidgetRef ref,
+  ProfileRecord before,
+) async {
+  try {
+    await ref
+        .read(profilesProvider.notifier)
+        .updateRecord(
+          before.id,
+          (r) => r.copyWith(
+            recoveryKeyPending: before.recoveryKeyPending,
+            recoveryLaterAt: before.recoveryLaterAt,
+          ),
+        );
+  } on Object catch (e) {
+    debugPrint('recovery key mark: ${e.runtimeType}');
   }
 }
 
