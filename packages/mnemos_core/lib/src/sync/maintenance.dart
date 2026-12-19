@@ -22,9 +22,6 @@ import 'engine.dart';
 import 'object_io.dart';
 import 'ops.dart';
 
-/// SYNC-5.7-b: the clock may differ from a fresh message date by this much.
-const int clockToleranceSeconds = 3600;
-
 /// SYNC-7.2-a: an object without references waits this long before GC.
 const int gcDelaySeconds = 30 * 24 * 3600;
 
@@ -119,21 +116,10 @@ final class Maintenance {
   /// Notes a message the device has just received (its own confirmed
   /// record, for example) with the device clock at that moment.
   void noteFreshMessage({required int date, required int nowSeconds}) =>
-      engine.sql.setLocal('fresh_msg', [date, nowSeconds]);
+      engine.noteFreshMessage(date: date, nowSeconds: nowSeconds);
 
-  /// SYNC-5.7-b: automatic deletions are sent only when a message was
-  /// received within the last hour (device clock) and the clock agrees
-  /// with its date within one hour.
-  bool clockTrusted(int nowSeconds) {
-    final f = engine.sql.local('fresh_msg') as List?;
-    if (f == null) return false;
-    final date = f[0]! as int, receivedAt = f[1]! as int;
-    if (nowSeconds < receivedAt ||
-        nowSeconds - receivedAt > clockToleranceSeconds) {
-      return false;
-    }
-    return (nowSeconds - date).abs() <= clockToleranceSeconds;
-  }
+  /// SYNC-5.7-b, see [SyncEngine.clockTrusted].
+  bool clockTrusted(int nowSeconds) => engine.clockTrusted(nowSeconds);
 
   // ======================================================= candidates
 

@@ -163,6 +163,13 @@ int cborItemCount(Object? v) => switch (v) {
 /// SYNC-6.6-a: an unchecked checkpoint is due after this many operations.
 const int checkpointEvery = 1000;
 
+/// SYNC-5.7-b: the clock may differ from a fresh message date by this much.
+const int clockToleranceSeconds = 3600;
+
+/// SYNC-4.5-h, SYNC-4.5-e: a container is registered by its writer only
+/// within 12 hours of the date of its message.
+const int containerRegistrationLimitSeconds = 12 * 3600;
+
 /// SYNC-5.5-g: a gap is reported when not closed after this many seconds.
 const int gapWarningSeconds = 600;
 
@@ -1099,7 +1106,7 @@ final class SyncEngine {
   int _prepareReconnect(KnownOp register) {
     final kept = [
       for (final r in _sql.select(
-        'SELECT op, queued_at FROM pending_ops ORDER BY local_id',
+        'SELECT op, queued_at, grp FROM pending_ops ORDER BY local_id',
       ))
         if (!reconnectDropped.contains(
           Op.fromCbor(cborDecode(r['op']! as Uint8List)).type,
@@ -1114,10 +1121,11 @@ final class SyncEngine {
       now,
     ]);
     for (final r in kept) {
-      _sql.exec('INSERT INTO pending_ops(op, queued_at) VALUES (?, ?)', [
-        r['op'],
-        r['queued_at'],
-      ]);
+      // Registration groups stay groups (SYNC-4.5-h).
+      _sql.exec(
+        'INSERT INTO pending_ops(op, queued_at, grp) VALUES (?, ?, ?)',
+        [r['op'], r['queued_at'], r['grp']],
+      );
     }
     for (final k in const ['last_seq', 'last_own_msg']) {
       _sql.setLocal(k, null);
@@ -1136,6 +1144,197 @@ final class SyncEngine {
 
   int get _lastSeq => (_sql.local('last_seq') as int?) ?? 0;
 
+  // ======================================================== clock
+
+  /// Notes a message the device has just received (its own confirmed
+  /// record or part, for example) with the device clock at that moment.
+  void noteFreshMessage({required int date, required int nowSeconds}) =>
+      _sql.setLocal('fresh_msg', [date, nowSeconds]);
+
+  /// SYNC-5.7-b: automatic deletions (and the container registration limit,
+  /// SYNC-4.5-h) trust the clock only when a message was received within
+  /// the last hour (device clock) and the clock agrees with its date within
+  /// one hour.
+  bool clockTrusted(int nowSeconds) {
+    final f = _sql.local('fresh_msg') as List?;
+    if (f == null) return false;
+    final date = f[0]! as int, receivedAt = f[1]! as int;
+    if (nowSeconds < receivedAt ||
+        nowSeconds - receivedAt > clockToleranceSeconds) {
+      return false;
+    }
+    return (nowSeconds - date).abs() <= clockToleranceSeconds;
+  }
+
+  /// Operations of the next record to seal, or null when nothing is
+  /// queued. Ungrouped operations are taken in order, bounded so every
+  /// reader can decode the record (CBOR item and size limits), and never
+  /// together with a group; a group (SYNC-4.5-h) is sealed alone and whole
+  /// after [_prepareGroup].
+  List<Map<String, Object?>>? _nextUnsealed(int nowMs) {
+    // A group row lives while any operation of the group is queued (a
+    // reconnect may queue a sealed group again, SYNC-7.5-a).
+    _sql.exec(
+      'DELETE FROM pending_groups WHERE grp NOT IN '
+      '(SELECT grp FROM pending_ops WHERE grp IS NOT NULL)',
+    );
+    while (true) {
+      final candidates = _sql.select(
+        'SELECT local_id, op, grp FROM pending_ops WHERE seq IS NULL '
+        'ORDER BY local_id LIMIT ?',
+        [maxOpsPerRecord],
+      );
+      if (candidates.isEmpty) return null;
+      final grp = candidates.first['grp'] as int?;
+      if (grp != null) {
+        final ops = _prepareGroup(grp, nowMs);
+        if (ops == null) continue; // dropped: look again
+        return ops;
+      }
+      final pending = <Map<String, Object?>>[];
+      var items = 0, bytes = 0;
+      for (final r in candidates) {
+        if (r['grp'] != null) break;
+        final b = r['op']! as Uint8List;
+        final n = cborItemCount(cborDecode(b));
+        if (pending.isNotEmpty &&
+            (items + n > maxItemsPerRecord ||
+                bytes + b.length > maxOpBytesPerRecord)) {
+          break;
+        }
+        pending.add(r);
+        items += n;
+        bytes += b.length;
+      }
+      return pending;
+    }
+  }
+
+  /// SYNC-4.5-h: a registration group about to be sealed. Past the 12-hour
+  /// limit from the container message (or with a clock the device does not
+  /// trust, SYNC-5.7-b) every unsent group of that container is dropped,
+  /// without deletions: integrity checks register its files (SYNC-10-e).
+  /// Otherwise files already in `objects` (adopted, or registered by an
+  /// earlier attempt) are dropped with their node operation, and so is the
+  /// container's own `object.add` when it is known. Returns the operations
+  /// left, or null when the group was dropped or is left empty.
+  List<Map<String, Object?>>? _prepareGroup(int grp, int nowMs) {
+    final g = _sql.one(
+      'SELECT container, msg_date FROM pending_groups WHERE grp = ?',
+      [grp],
+    );
+    void dropGroups(String where, List<Object?> args) {
+      _sql.exec(
+        'DELETE FROM pending_ops WHERE seq IS NULL AND grp IN '
+        '(SELECT grp FROM pending_groups WHERE $where)',
+        args,
+      );
+      _sql.exec('DELETE FROM pending_groups WHERE $where', args);
+    }
+
+    final now = nowMs ~/ 1000;
+    if (g == null) {
+      // A group without its row cannot be checked: not sent (writer bug).
+      _tx(() {
+        _sql.exec('DELETE FROM pending_ops WHERE seq IS NULL AND grp = ?', [
+          grp,
+        ]);
+      });
+      return null;
+    }
+    final msgDate = g['msg_date']! as int;
+    if (!clockTrusted(now) ||
+        now - msgDate >= containerRegistrationLimitSeconds) {
+      _tx(() => dropGroups('container = ?', [g['container']]));
+      return null;
+    }
+    final rows = _sql.select(
+      'SELECT local_id, op, grp FROM pending_ops WHERE seq IS NULL AND grp = ? '
+      'ORDER BY local_id',
+      [grp],
+    );
+    final known = <String>{};
+    bool inObjects(Object? id) =>
+        id is Uint8List &&
+        _sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id]);
+    final keep = <Map<String, Object?>>[];
+    final drop = <Object?>[];
+    var files = 0;
+    for (final r in rows) {
+      final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
+      final f = op is KnownOp ? op.fields : const <String, Object?>{};
+      final id = f['object_id'];
+      final isNode = op.type == 'node.create' || op.type == 'node.version';
+      if (op.type == 'object.add' && inObjects(id)) {
+        drop.add(r['local_id']);
+        if (f['in'] != null) known.add(hexOf(id! as Uint8List));
+      } else if (isNode && id is Uint8List && known.contains(hexOf(id))) {
+        drop.add(r['local_id']);
+      } else {
+        if (op.type == 'object.add' && f['in'] != null) files++;
+        keep.add(r);
+      }
+    }
+    _tx(() {
+      // Nothing left to register: the container's object.add alone would
+      // leave it without holders (SYNC-4.5-b), so it goes too.
+      for (final r in files == 0 ? rows : const <Map<String, Object?>>[]) {
+        _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [
+          r['local_id'],
+        ]);
+      }
+      for (final id in drop) {
+        _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [id]);
+      }
+    });
+    return files == 0 ? null : keep;
+  }
+
+  /// SYNC-4.5-b, SYNC-4.5-h: queues the registration of container
+  /// [containerId] (its message dated [msgDate], seconds) as [records]:
+  /// groups, each sealed alone and whole into one record, in this order.
+  /// The first must begin with the container's `object.add` and hold at
+  /// least one file. Each group must fit one record ([fitsOneRecord]).
+  void enqueueRegistration({
+    required Uint8List containerId,
+    required int msgDate,
+    required List<List<KnownOp>> records,
+    required int nowMs,
+  }) {
+    for (final r in records) {
+      if (r.isEmpty || !fitsOneRecord(r)) {
+        throw ArgumentError('a registration record does not fit');
+      }
+    }
+    _tx(() {
+      for (final r in records) {
+        _sql.exec(
+          'INSERT INTO pending_groups(container, msg_date) VALUES (?, ?)',
+          [containerId, msgDate],
+        );
+        final grp = _db.lastInsertRowId;
+        for (final op in r) {
+          _sql.exec(
+            'INSERT INTO pending_ops(op, queued_at, grp) VALUES (?, ?, ?)',
+            [cborEncode(op.toCbor()), nowMs, grp],
+          );
+        }
+      }
+    });
+  }
+
+  /// Whether [ops] fit one record (operation count, CBOR items and size).
+  static bool fitsOneRecord(List<KnownOp> ops) {
+    if (ops.length > maxOpsPerRecord) return false;
+    var items = 0, bytes = 0;
+    for (final op in ops) {
+      final c = op.toCbor();
+      items += cborItemCount(c);
+      bytes += cborEncode(c).length;
+    }
+    return items <= maxItemsPerRecord && bytes <= maxOpBytesPerRecord;
+  }
+
   /// SYNC-4.1-c: the next record to send, or null. Only one record is in
   /// flight: `seq + 1` waits until `seq` is confirmed (applied from the
   /// channel, not rejected). Nothing is sent before the channel is read to
@@ -1152,27 +1351,8 @@ final class SyncEngine {
     }
     var rec = _sql.one('SELECT * FROM pending_records ORDER BY seq LIMIT 1');
     if (rec == null) {
-      final candidates = _sql.select(
-        'SELECT local_id, op FROM pending_ops WHERE seq IS NULL '
-        'ORDER BY local_id LIMIT ?',
-        [maxOpsPerRecord],
-      );
-      if (candidates.isEmpty) return null;
-      // Bounded so every reader can decode it (CBOR item and size limits).
-      final pending = <Map<String, Object?>>[];
-      var items = 0, bytes = 0;
-      for (final r in candidates) {
-        final b = r['op']! as Uint8List;
-        final n = cborItemCount(cborDecode(b));
-        if (pending.isNotEmpty &&
-            (items + n > maxItemsPerRecord ||
-                bytes + b.length > maxOpBytesPerRecord)) {
-          break;
-        }
-        pending.add(r);
-        items += n;
-        bytes += b.length;
-      }
+      final pending = _nextUnsealed(nowMs);
+      if (pending == null) return null;
       final seq = _nextSeq();
       _tx(() {
         for (final r in pending) {

@@ -11,6 +11,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import '../backend/channel_backend.dart';
@@ -23,12 +24,16 @@ import '../crypto/errors.dart';
 import '../crypto/object_cipher.dart';
 import '../format/caption.dart';
 import '../format/cbor.dart';
+import '../format/container.dart';
 import '../format/part_header.dart';
 import '../sync/engine.dart';
 import '../sync/ids.dart';
+import '../sync/maintenance.dart' show SyncedSettings;
 import '../sync/ops.dart';
 import 'local_io.dart';
 import 'scheduler.dart';
+
+part 'container_writer.dart';
 
 /// A queued upload or download as the host sees it.
 final class TransferInfo {
@@ -60,6 +65,14 @@ final class UploadResult {
 
   /// The file referred to an existing live object (SYNC-4.3-b).
   final bool deduplicated;
+
+  /// A container task ran (SYNC-4.5-b): its files are registered by the
+  /// queued records, not by one node.
+  static final container = UploadResult(
+    nodeId: Uint8List(0),
+    objectId: Uint8List(0),
+    deduplicated: false,
+  );
 }
 
 /// The source of a queued upload is gone or changed beyond repair.
@@ -111,8 +124,12 @@ final class FileTransfers {
     String? path,
     TransferPriority priority = TransferPriority.interactive,
     List<KnownOp> then = const [],
+    int? batch,
   }) {
     final item = <String, Object?>{
+      // SYNC-4.5-f: the queue batch (one user action or backup run) whose
+      // small files may share a container; see [newBatch].
+      'batch': ?batch,
       'asset': assetKey,
       'name': name,
       'parent': ?parentId,
@@ -131,6 +148,15 @@ final class FileTransfers {
       cborEncode(item),
     ]);
     return engine.db.lastInsertRowId;
+  }
+
+  /// SYNC-4.5-f: a new queue batch for [enqueueUpload]: the uploads put
+  /// by one user action (a folder, several selected files) or one backup
+  /// run.
+  int newBatch() {
+    final n = ((engine.sql.local('upload_batch') as int?) ?? 0) + 1;
+    engine.sql.setLocal('upload_batch', n);
+    return n;
   }
 
   /// Queues a download of the current object of file [nodeId] to the
@@ -185,6 +211,17 @@ final class FileTransfers {
   ];
 
   TransferInfo _info(int id, bool upload, Map<String, Object?> item) {
+    if (item['kind'] == 'container') {
+      // SYNC-4.5-b: one container upload; its files are queued in it.
+      final total = (item['size'] as int?) ?? 0;
+      return TransferInfo(
+        id: id,
+        upload: true,
+        priority: TransferPriority.values[item['prio']! as int],
+        done: item['msg'] != null ? total : 0,
+        total: total,
+      );
+    }
     final total = upload
         ? (item['size'] as int?) ?? 0
         : (item['size'] as int?) ?? 0;
@@ -230,10 +267,12 @@ final class FileTransfers {
           scheduler.allowed(TransferPriority.values[item['prio']! as int]);
     }
 
+    // SYNC-4.5-f: small files of a batch go into containers first.
+    if (uploads) await _packSmallFiles();
     final futures = <Future<bool>>[
       if (uploads)
         for (final id in pendingUploads())
-          if (allowedNow('upload_queue', id))
+          if (allowedNow('upload_queue', id) && !_inContainer(id))
             _guard(() async => (await runUpload(id)) != null),
       for (final id in pendingDownloads())
         if (allowedNow('download_queue', id)) _guard(() => runDownload(id)),
@@ -260,6 +299,9 @@ final class FileTransfers {
     return false;
   }
 
+  /// A file queued inside a container task: uploaded by that task.
+  bool _inContainer(int id) => _item('upload_queue', id)?['c'] != null;
+
   Future<bool> _guard(Future<bool> Function() f) async {
     try {
       return await f();
@@ -284,6 +326,17 @@ final class FileTransfers {
   Future<UploadResult?> _upload(int id) async {
     final item = _item('upload_queue', id);
     if (item == null) return null;
+    if (item['kind'] == 'container') {
+      // SYNC-4.5-b: the files are registered by queued records; there is
+      // no single result.
+      await _uploadContainer(id);
+      return UploadResult.container;
+    }
+    final c = item['c'] as int?;
+    if (c != null) {
+      await _uploadContainer(c);
+      return UploadResult.container;
+    }
     final src = sources(item['asset']! as String);
     if (src == null) throw const SourceUnavailable('source is gone');
     final length = src.length;

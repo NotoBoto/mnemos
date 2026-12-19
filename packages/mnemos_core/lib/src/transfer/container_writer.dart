@@ -1,0 +1,557 @@
+part of 'file_transfers.dart';
+
+// The writer of small-file containers (INDEX_SYNC_SPEC.md 4.5,
+// CRYPTO_SPEC.md 5.7): packing the small files of a queue batch
+// (SYNC-4.5-a, SYNC-4.5-f, SYNC-4.5-g), uploading the container with
+// resumption (SYNC-4.5-e) and queueing its registration records
+// (SYNC-4.5-b, SYNC-4.5-h).
+
+/// SYNC-4.5-a: files smaller than this go into containers.
+const int packThreshold = 1024 * 1024;
+
+/// SYNC-4.5-f: a container closes at this much plaintext (without padding).
+const int containerTargetSize = 32 * 1024 * 1024;
+
+/// SYNC-4.5-f: a directory that would grow past this with the next file
+/// closes the container. A safe bound of the real CBOR length
+/// ([_entryBound]), so the writer never builds a directory over 16 MiB.
+const int _dirBudget = ContainerFormat.maxDirLength;
+
+/// SYNC-4.5-g: the synchronised setting that turns packing off.
+const String packSmallSetting = 'pack_small';
+
+/// An upper bound of the CBOR length of a directory entry (CRYPTO-5.7-c):
+/// keys, `o` (16), `k` (32), `c` (32), five integers of at most 9 bytes,
+/// the MIME and the path with their headers.
+int _entryBound(int mimeBytes, int pathBytes) =>
+    64 + 16 + 32 + 32 + 5 * 9 + (mimeBytes + 9) + (pathBytes + 9);
+
+/// Length of the nested object of a file of [size] bytes: one part of type
+/// 1 without padding (CRYPTO-5.7-d).
+int _nestedLength(int size) => ObjectLayout(size).partLength(0);
+
+extension _ContainerWriter on FileTransfers {
+  /// SYNC-4.5-g: packing is on unless the profile setting is `false`
+  /// (no value or not a `bool` — `true`, as SYNC-8-b).
+  bool get _packSmall {
+    final v = SyncedSettings(engine).get('profile', packSmallSetting);
+    return v is bool ? v : true;
+  }
+
+  /// SYNC-4.5-a, SYNC-4.5-f: forms containers of the small files of each
+  /// queue batch that are ready now (not started, allowed by the network,
+  /// source present). Files of a hidden folder and the rest never share a
+  /// container. A file whose `cid` names a live object is finished by
+  /// deduplication first (SYNC-4.3-b). A file whose path is over 4096 bytes
+  /// stays a stand-alone object (CRYPTO_SPEC.md 5.7). A container gets at
+  /// least two files; a single file is uploaded on its own.
+  Future<void> _packSmallFiles() async {
+    if (!_packSmall) return;
+    final groups = <String, List<(int, Map<String, Object?>, int)>>{};
+    for (final id in pendingUploads()) {
+      final item = _item('upload_queue', id);
+      if (item == null || !_packable(item)) continue;
+      final prio = TransferPriority.values[item['prio']! as int];
+      if (!scheduler.allowed(prio)) continue;
+      final src = sources(item['asset']! as String);
+      if (src == null || src.length >= packThreshold) continue;
+      final size = src.length;
+      if (_liveObjectOfSize(size)) {
+        // SYNC-4.3-b: deduplication before packing.
+        final cid = await contentId(src.open());
+        final live = _liveObjectByCid(cid);
+        if (live != null) {
+          item['cid'] = cid;
+          _finishDedup(id, item, live);
+          continue;
+        }
+      }
+      final key = '${item['batch']}/${item['prio']}/${_destHidden(item)}';
+      (groups[key] ??= []).add((id, item, size));
+    }
+    for (final files in groups.values) {
+      var current = <(int, Map<String, Object?>, int)>[];
+      var plain = ContainerFormat.dirLenSize + 16;
+      var dir = 16;
+      void close() {
+        if (current.length >= 2) _newContainerTask(current);
+        current = [];
+        plain = ContainerFormat.dirLenSize + 16;
+        dir = 16;
+      }
+
+      for (final f in files) {
+        final (_, item, size) = f;
+        final entry = _entryBound(
+          utf8.encode(item['mime']! as String).length,
+          utf8.encode(item['path']! as String).length,
+        );
+        final len = _nestedLength(size);
+        if (current.isNotEmpty &&
+            (current.length >= ContainerFormat.maxEntries ||
+                plain + entry + len > containerTargetSize ||
+                dir + entry > _dirBudget)) {
+          close();
+        }
+        current.add(f);
+        plain += entry + len;
+        dir += entry;
+      }
+      close();
+    }
+  }
+
+  /// A queued file that may go into a container: from a batch, not started,
+  /// not in a container yet, without operations to send after it (a channel
+  /// switch re-upload, SYNC-12.6-g), and with a path a directory takes
+  /// whole (at most 4096 bytes, CRYPTO_SPEC.md 5.7).
+  bool _packable(Map<String, Object?> item) =>
+      item['kind'] == null &&
+      item['batch'] != null &&
+      item['c'] == null &&
+      item['oid'] == null &&
+      item['inflight'] == null &&
+      (item['parts']! as List).isEmpty &&
+      item['then'] == null &&
+      item['nopack'] != true &&
+      utf8.encode(item['path']! as String).length <=
+          ContainerFormat.maxPathBytes;
+
+  /// Whether the file goes into a hidden folder (or replaces a hidden
+  /// file), in the optimistic state: its folders may still be queued.
+  bool _destHidden(Map<String, Object?> item) => engine.optimistic((sql) {
+    Uint8List? id =
+        (item['replace'] == true ? item['node'] : item['parent']) as Uint8List?;
+    for (var depth = 0; id != null && depth < 10000; depth++) {
+      final n = sql.one(
+        'SELECT parent_id, hidden FROM nodes WHERE node_id = ?',
+        [id],
+      );
+      if (n == null) return false;
+      if (n['hidden'] == 1) return true;
+      id = n['parent_id'] as Uint8List?;
+    }
+    return false;
+  }, nowSeconds: nowMs() ~/ 1000);
+
+  void _newContainerTask(List<(int, Map<String, Object?>, int)> files) {
+    engine.transaction(() {
+      engine.sql.exec('INSERT INTO upload_queue(item) VALUES (?)', [
+        cborEncode({
+          'kind': 'container',
+          'prio': files.first.$2['prio'],
+          'members': [for (final f in files) f.$1],
+        }),
+      ]);
+      final cid = engine.db.lastInsertRowId;
+      for (final (id, item, _) in files) {
+        item['c'] = cid;
+        _save('upload_queue', id, item);
+      }
+    });
+  }
+
+  /// Members of container task [item] still queued in it.
+  List<(int, Map<String, Object?>)> _members(
+    int id,
+    Map<String, Object?> item,
+  ) => [
+    for (final m in (item['members']! as List).cast<int>())
+      if (_item('upload_queue', m) case final mi? when mi['c'] == id) (m, mi),
+  ];
+
+  /// Removes container task [id]; its members go back to stand-alone
+  /// uploads ([unlink]) or are removed with it (they were registered or
+  /// left to integrity checks, SYNC-4.5-h).
+  void _dropContainerTask(
+    int id,
+    Map<String, Object?> item, {
+    required bool unlink,
+  }) {
+    engine.transaction(() {
+      for (final (m, mi) in _members(id, item)) {
+        if (unlink) {
+          mi
+            ..remove('c')
+            ..['nopack'] = true;
+          _save('upload_queue', m, mi);
+        } else {
+          engine.sql.exec('DELETE FROM upload_queue WHERE id = ?', [m]);
+        }
+      }
+      engine.sql.exec('DELETE FROM upload_queue WHERE id = ?', [id]);
+    });
+  }
+
+  /// Uploads container task [id] and queues its registration.
+  Future<void> _uploadContainer(int id) async {
+    final item = _item('upload_queue', id);
+    if (item == null) return;
+    final coid = item['coid'] as Uint8List?;
+    if (coid != null &&
+        engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [
+          coid,
+        ])) {
+      // Already known (adopted by an integrity check, or registered from
+      // a record of an earlier run): nothing left to upload or register;
+      // nothing registered is deleted (SYNC-4.5-h).
+      _dropContainerTask(id, item, unlink: false);
+      return;
+    }
+    if (item['msg'] != null) return _register(id, item);
+
+    // SYNC-4.5-e: the container is built again from the sources, with the
+    // same keys if nothing changed, otherwise with new ones.
+    final members = _members(id, item);
+    final datas = <Uint8List>[];
+    var changed = members.length != (item['members']! as List).length;
+    final keep = <(int, Map<String, Object?>)>[];
+    for (final (m, mi) in members) {
+      final src = sources(mi['asset']! as String);
+      if (src == null || src.length >= packThreshold) {
+        changed = true;
+        mi
+          ..remove('c')
+          ..['nopack'] = true;
+        _save('upload_queue', m, mi);
+        continue;
+      }
+      final b = BytesBuilder(copy: false);
+      await for (final c in src.open()) {
+        b.add(c);
+      }
+      // A source edited while read shows up as another cid below.
+      final data = b.takeBytes();
+      if (data.length >= packThreshold) {
+        changed = true;
+        mi
+          ..remove('c')
+          ..['nopack'] = true;
+        _save('upload_queue', m, mi);
+        continue;
+      }
+      datas.add(data);
+      keep.add((m, mi));
+    }
+    if (keep.length < 2) {
+      _dropContainerTask(id, item, unlink: true);
+      return;
+    }
+    final cids = [for (final d in datas) await contentId(Stream.value(d))];
+    final files = (item['files'] as List?)?.cast<Map<Object?, Object?>>();
+    if (files != null) {
+      if (files.length != keep.length) changed = true;
+      for (var i = 0; !changed && i < keep.length; i++) {
+        if (files[i]['t'] != keep[i].$1 ||
+            !bytesEqual(files[i]['cid']! as Uint8List, cids[i])) {
+          changed = true;
+        }
+      }
+    }
+    if (files == null || changed) {
+      _newContainerKeys(item, keep, datas, cids);
+    }
+    item['members'] = [for (final (m, _) in keep) m];
+    _save('upload_queue', id, item);
+
+    final built = await _buildContainer(item, keep, datas);
+    final hash = partHash(engine.crypto, built.part);
+    final inflight = item['inflight'] as Uint8List?;
+    if (inflight != null && !bytesEqual(inflight, hash)) {
+      // SYNC-4.5-e: another plaintext under the same keys must never be
+      // sent (INVARIANTS.md rule 5): new keys for everything.
+      _newContainerKeys(item, keep, datas, cids);
+      _save('upload_queue', id, item);
+      return _uploadContainer(id);
+    }
+    item['inflight'] = hash;
+    _save('upload_queue', id, item);
+
+    final header = ObjectHeader.decode(item['chdr']! as Uint8List);
+    final sent = await scheduler.request(
+      () => backend.sendPart(
+        partFileName(header.objectId, 0),
+        built.part.length,
+        Stream.value(built.part),
+        caption: () async =>
+            EnvelopeCodec(engine.crypto, engine.keys).sealCaption(
+              objectId: header.objectId,
+              partIndex: 0,
+              plaintext: Caption(
+                objectId: header.objectId,
+                type: ObjectType.container,
+                partIndex: 0,
+                partCount: 1,
+                size: built.size,
+                mtime: clampUserDateMs(nowMs()),
+                mime: ContainerFormat.captionMime,
+                partHash: hash,
+                fk: item['cfk']! as Uint8List,
+              ).encode(),
+            ),
+      ),
+    );
+    final kv = engine.keys.currentVersion;
+    engine.transaction(() {
+      engine.recordOwnPart(header.objectId, 0, sent.id, kv);
+      item
+        ..['msg'] = sent.id
+        ..['date'] = sent.date
+        ..['h'] = hash
+        ..['k'] = kv
+        ..['size'] = built.size
+        ..['places'] = [
+          for (final e in built.entries) [e.off, e.len],
+        ];
+      _save('upload_queue', id, item);
+    });
+    // SYNC-5.7-c: the server date of our own fresh message.
+    engine.noteFreshMessage(date: sent.date, nowSeconds: nowMs() ~/ 1000);
+    _traffic(upload: true, bytes: built.part.length);
+    return _register(id, item);
+  }
+
+  /// New random keys for the container and every nested object
+  /// (INVARIANTS.md rule 5). Nothing of an abandoned attempt is known to be
+  /// in the channel (its message id came back only with a send that
+  /// succeeded, after which the keys never change).
+  void _newContainerKeys(
+    Map<String, Object?> item,
+    List<(int, Map<String, Object?>)> keep,
+    List<Uint8List> datas,
+    List<Uint8List> cids,
+  ) {
+    final enc = ObjectEncryptor(engine.crypto);
+    final files = <Map<String, Object?>>[];
+    for (var i = 0; i < keep.length; i++) {
+      final fk = engine.crypto.randomKey();
+      try {
+        final h = enc.newHeader(fk: fk, type: ObjectType.file, padded: false);
+        files.add({
+          't': keep[i].$1,
+          // The member as queued: registered from this copy (SYNC-4.5-h).
+          'm': {...keep[i].$2}..remove('c'),
+          'oid': h.objectId,
+          'hdr': h.encode(),
+          'fk': fk.extractBytes(),
+          'cid': cids[i],
+          'size': datas[i].length,
+        });
+      } finally {
+        fk.dispose();
+      }
+    }
+    final cfk = engine.crypto.randomKey();
+    try {
+      final h = enc.newHeader(
+        fk: cfk,
+        type: ObjectType.container,
+        padded: true,
+      );
+      item
+        ..['files'] = files
+        ..['coid'] = h.objectId
+        ..['chdr'] = h.encode()
+        ..['cfk'] = cfk.extractBytes()
+        ..remove('inflight');
+    } finally {
+      cfk.dispose();
+    }
+  }
+
+  /// Encrypts the nested objects and the container (CRYPTO-5.7-b,
+  /// CRYPTO-5.7-d) with the keys of [item]: the same keys give the same
+  /// bytes (SYNC-4.5-e).
+  Future<_BuiltContainer> _buildContainer(
+    Map<String, Object?> item,
+    List<(int, Map<String, Object?>)> keep,
+    List<Uint8List> datas,
+  ) async {
+    final crypto = engine.crypto;
+    final enc = ObjectEncryptor(crypto);
+    final files = (item['files']! as List).cast<Map<Object?, Object?>>();
+    final nested = <(ContainerItem, Uint8List)>[];
+    for (var i = 0; i < keep.length; i++) {
+      final f = files[i];
+      final mi = keep[i].$2;
+      final fk = crypto.secureCopy(Uint8List.fromList(f['fk']! as Uint8List));
+      try {
+        final bytes = await _collect(
+          enc.encrypt(
+            fk: fk,
+            header: ObjectHeader.decode(f['hdr']! as Uint8List),
+            dataLength: datas[i].length,
+            data: Stream.value(datas[i]),
+          ),
+        );
+        nested.add((
+          ContainerItem(
+            objectId: f['oid']! as Uint8List,
+            fk: f['fk']! as Uint8List,
+            len: bytes.length,
+            size: datas[i].length,
+            mtime: mi['mtime']! as int,
+            mime: mi['mime']! as String,
+            path: mi['path'] as String?,
+            cid: f['cid']! as Uint8List,
+          ),
+          bytes,
+        ));
+      } finally {
+        fk.dispose();
+      }
+    }
+    final plain = ContainerPlaintext.assemble(crypto, nested);
+    final cfk = crypto.secureCopy(
+      Uint8List.fromList(item['cfk']! as Uint8List),
+    );
+    try {
+      final part = await _collect(
+        enc.encrypt(
+          fk: cfk,
+          header: ObjectHeader.decode(item['chdr']! as Uint8List),
+          dataLength: plain.bytes.length,
+          data: Stream.value(plain.bytes),
+        ),
+      );
+      return _BuiltContainer(part, plain.bytes.length, plain.directory.entries);
+    } finally {
+      cfk.dispose();
+    }
+  }
+
+  Future<Uint8List> _collect(Stream<PartChunk> chunks) async {
+    final b = BytesBuilder(copy: false);
+    await for (final c in chunks) {
+      b.add(c.bytes);
+    }
+    return b.takeBytes();
+  }
+
+  /// SYNC-4.5-b, SYNC-4.5-h: queues the registration records of the
+  /// uploaded container and removes the task with its members, in one
+  /// transaction. Past the 12-hour limit (or with a clock the device does
+  /// not trust, SYNC-5.7-b) the task is removed without registering and
+  /// without deletions: integrity checks register the files (SYNC-10-e).
+  void _register(int id, Map<String, Object?> item) {
+    final now = nowMs() ~/ 1000;
+    final date = item['date']! as int;
+    if (!engine.clockTrusted(now) ||
+        now - date >= containerRegistrationLimitSeconds) {
+      _dropContainerTask(id, item, unlink: false);
+      return;
+    }
+    final coid = item['coid']! as Uint8List;
+    final files = (item['files']! as List).cast<Map<Object?, Object?>>();
+    final places = (item['places']! as List).cast<List<Object?>>();
+    final containerAdd = KnownOp('object.add', {
+      'object_id': coid,
+      'type': ObjectType.container.code,
+      'fk': item['cfk'],
+      'size': item['size'],
+      'mime': ContainerFormat.captionMime,
+      'padded': true,
+      'parts': [
+        {'msg_id': item['msg'], 'part_hash': item['h']},
+      ],
+    });
+    final records = <List<KnownOp>>[];
+    var current = <KnownOp>[containerAdd];
+    var cost = _RecordCost()..add(containerAdd);
+    final assets = <List<Object?>>[];
+    for (var i = 0; i < files.length; i++) {
+      final f = files[i];
+      // The member as it was when the container was built: one removed
+      // from the queue after the upload is still in the container and is
+      // registered with the bytes uploaded (SYNC-4.5-h).
+      final mi = (f['m']! as Map).cast<String, Object?>();
+      final oid = f['oid']! as Uint8List;
+      final pair = [
+        KnownOp('object.add', {
+          'object_id': oid,
+          'type': ObjectType.file.code,
+          'fk': f['fk'],
+          'size': f['size'],
+          'cid': f['cid'],
+          'mime': mi['mime'],
+          'padded': false,
+          'parts': const <Object?>[],
+          'in': {'o': coid, 'off': places[i][0], 'len': places[i][1]},
+        }),
+        _nodeOp(mi, oid),
+      ];
+      final next = cost.copy()..addAll(pair);
+      if (!next.fits && current.length > 1) {
+        records.add(current);
+        current = [];
+        cost = _RecordCost();
+      }
+      current.addAll(pair);
+      cost.addAll(pair);
+      if (mi['asset'] != null) {
+        assets.add([mi['asset'], f['cid'], mi['node']]);
+      }
+    }
+    if (current.length > 1 || records.isEmpty) records.add(current);
+    if (records.first.length < 2) {
+      // No file left: the container stays unregistered; integrity checks
+      // never adopt it either (SYNC-10-e: no entry to take).
+      _dropContainerTask(id, item, unlink: false);
+      return;
+    }
+    engine.transaction(() {
+      engine.enqueueRegistration(
+        containerId: coid,
+        msgDate: date,
+        records: records,
+        nowMs: nowMs(),
+      );
+      for (final a in assets) {
+        engine.sql.exec(
+          'INSERT OR REPLACE INTO local_assets(asset_key, cid, node_id) '
+          'VALUES (?, ?, ?)',
+          a,
+        );
+      }
+      _dropContainerTask(id, item, unlink: false);
+    });
+  }
+}
+
+final class _BuiltContainer {
+  _BuiltContainer(this.part, this.size, this.entries);
+
+  /// The one part file of the container.
+  final Uint8List part;
+
+  /// Plaintext length without padding (`objects.size`).
+  final int size;
+
+  /// Directory entries (offsets and lengths of the nested objects).
+  final List<ContainerEntry> entries;
+}
+
+/// Running size of a record being filled (same bounds as
+/// [SyncEngine.fitsOneRecord]).
+final class _RecordCost {
+  int ops = 0, items = 0, bytes = 0;
+
+  void add(KnownOp op) {
+    final c = op.toCbor();
+    ops++;
+    items += cborItemCount(c);
+    bytes += cborEncode(c).length;
+  }
+
+  void addAll(Iterable<KnownOp> ops) => ops.forEach(add);
+
+  _RecordCost copy() => _RecordCost()
+    ..ops = ops
+    ..items = items
+    ..bytes = bytes;
+
+  bool get fits =>
+      ops <= maxOpsPerRecord &&
+      items <= maxItemsPerRecord &&
+      bytes <= maxOpBytesPerRecord;
+}
