@@ -45,8 +45,9 @@ extension _ContainerWriter on FileTransfers {
   /// deduplication first (SYNC-4.3-b). A file whose path is over 4096 bytes
   /// stays a stand-alone object (CRYPTO_SPEC.md 5.7). A container gets at
   /// least two files; a single file is uploaded on its own.
-  Future<void> _packSmallFiles() async {
-    if (!_packSmall) return;
+  Future<int> _packSmallFiles() async {
+    if (!_packSmall) return 0;
+    var dedup = 0;
     final groups = <String, List<(int, Map<String, Object?>, int)>>{};
     final hiddenOf = <String, bool>{}; // by destination folder or node
     for (final id in pendingUploads()) {
@@ -64,6 +65,7 @@ extension _ContainerWriter on FileTransfers {
         if (live != null) {
           item['cid'] = cid;
           _finishDedup(id, item, live);
+          dedup++;
           continue;
         }
       }
@@ -106,6 +108,7 @@ extension _ContainerWriter on FileTransfers {
       }
       close();
     }
+    return dedup;
   }
 
   /// A queued file that may go into a container: from a batch, not started,
@@ -190,10 +193,11 @@ extension _ContainerWriter on FileTransfers {
     });
   }
 
-  /// Uploads container task [id] and queues its registration.
-  Future<void> _uploadContainer(int id) async {
+  /// Uploads container task [id] and queues its registration. Returns how
+  /// many files were queued for registration (0 when nothing was).
+  Future<int> _uploadContainer(int id) async {
     final item = _item('upload_queue', id);
-    if (item == null) return;
+    if (item == null) return 0;
     final coid = item['coid'] as Uint8List?;
     if (coid != null &&
         engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [
@@ -203,7 +207,7 @@ extension _ContainerWriter on FileTransfers {
       // a record of an earlier run): nothing left to upload or register;
       // nothing registered is deleted (SYNC-4.5-h).
       _dropContainerTask(id, item, unlink: false);
-      return;
+      return 0;
     }
     if (item['msg'] != null) return _register(id, item);
 
@@ -242,7 +246,7 @@ extension _ContainerWriter on FileTransfers {
     }
     if (keep.length < 2) {
       _dropContainerTask(id, item, unlink: true);
-      return;
+      return 0;
     }
     final cids = [for (final d in datas) await contentId(Stream.value(d))];
     final files = (item['files'] as List?)?.cast<Map<Object?, Object?>>();
@@ -446,13 +450,13 @@ extension _ContainerWriter on FileTransfers {
   /// transaction. Past the 12-hour limit (or with a clock the device does
   /// not trust, SYNC-5.7-b) the task is removed without registering and
   /// without deletions: integrity checks register the files (SYNC-10-e).
-  void _register(int id, Map<String, Object?> item) {
+  int _register(int id, Map<String, Object?> item) {
     final now = nowMs() ~/ 1000;
     final date = item['date']! as int;
     if (!engine.clockTrusted(now) ||
         now - date >= containerRegistrationLimitSeconds) {
       _dropContainerTask(id, item, unlink: false);
-      return;
+      return 0;
     }
     final coid = item['coid']! as Uint8List;
     final files = (item['files']! as List).cast<Map<Object?, Object?>>();
@@ -510,7 +514,7 @@ extension _ContainerWriter on FileTransfers {
       // No file left: the container stays unregistered; integrity checks
       // never adopt it either (SYNC-10-e: no entry to take).
       _dropContainerTask(id, item, unlink: false);
-      return;
+      return 0;
     }
     engine.transaction(() {
       engine.enqueueRegistration(
@@ -528,6 +532,7 @@ extension _ContainerWriter on FileTransfers {
       }
       _dropContainerTask(id, item, unlink: false);
     });
+    return files.length;
   }
 }
 

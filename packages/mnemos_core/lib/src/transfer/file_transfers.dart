@@ -60,6 +60,7 @@ final class UploadResult {
     required this.nodeId,
     required this.objectId,
     required this.deduplicated,
+    this.files = 1,
   });
   final Uint8List nodeId;
   final Uint8List objectId;
@@ -67,12 +68,16 @@ final class UploadResult {
   /// The file referred to an existing live object (SYNC-4.3-b).
   final bool deduplicated;
 
-  /// A container task ran (SYNC-4.5-b): its files are registered by the
-  /// queued records, not by one node.
-  static final container = UploadResult(
+  /// Files this upload queued for registration: 1, or for a container
+  /// task (SYNC-4.5-b) its files, registered by the queued records rather
+  /// than by one node ([nodeId] and [objectId] are then empty).
+  final int files;
+
+  static UploadResult container(int files) => UploadResult(
     nodeId: Uint8List(0),
     objectId: Uint8List(0),
     deduplicated: false,
+    files: files,
   );
 }
 
@@ -258,7 +263,8 @@ final class FileTransfers {
 
   /// Runs every queued transfer the network allows now (uploads first,
   /// through the scheduler); a backup task held for Wi-Fi stays queued and
-  /// is not waited for. Returns how many finished; a task that fails stays
+  /// is not waited for. Returns how many finished (files: a container task
+  /// counts its files, SYNC-4.5-b); a task that fails stays
   /// queued. Without [uploads] only downloads run (SYNC-13-c: the account
   /// holds writes).
   Future<int> runAll({bool uploads = true}) async {
@@ -269,18 +275,18 @@ final class FileTransfers {
     }
 
     // SYNC-4.5-f: small files of a batch go into containers first.
-    if (uploads) await _packSmallFiles();
-    final futures = <Future<bool>>[
+    var n = uploads ? await _packSmallFiles() : 0;
+    final futures = <Future<int>>[
       if (uploads)
         for (final id in pendingUploads())
           if (allowedNow('upload_queue', id) && !_inContainer(id))
-            _guard(() async => (await runUpload(id)) != null),
+            _count(() async => (await runUpload(id))?.files ?? 0),
       for (final id in pendingDownloads())
-        if (allowedNow('download_queue', id)) _guard(() => runDownload(id)),
+        if (allowedNow('download_queue', id))
+          _count(() async => await runDownload(id) ? 1 : 0),
     ];
-    var n = 0;
-    for (final ok in await Future.wait(futures)) {
-      if (ok) n++;
+    for (final k in await Future.wait(futures)) {
+      n += k;
     }
     return n;
   }
@@ -302,6 +308,16 @@ final class FileTransfers {
 
   /// A file queued inside a container task: uploaded by that task.
   bool _inContainer(int id) => _item('upload_queue', id)?['c'] != null;
+
+  Future<int> _count(Future<int> Function() f) async {
+    try {
+      return await f();
+    } on ChannelException {
+      return 0;
+    } on SourceUnavailable {
+      return 0;
+    }
+  }
 
   Future<bool> _guard(Future<bool> Function() f) async {
     try {
@@ -330,14 +346,10 @@ final class FileTransfers {
     if (item['kind'] == 'container') {
       // SYNC-4.5-b: the files are registered by queued records; there is
       // no single result.
-      await _uploadContainer(id);
-      return UploadResult.container;
+      return UploadResult.container(await _uploadContainer(id));
     }
     final c = item['c'] as int?;
-    if (c != null) {
-      await _uploadContainer(c);
-      return UploadResult.container;
-    }
+    if (c != null) return UploadResult.container(await _uploadContainer(c));
     final src = sources(item['asset']! as String);
     if (src == null) throw const SourceUnavailable('source is gone');
     final length = src.length;
