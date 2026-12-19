@@ -135,8 +135,7 @@ Future<void> rememberPublicSeen(
   if (r.publicSeenKeyVersion == keyVersion && r.publicLaterAt == null) return;
   await profiles.updateRecord(
     id,
-    (r) =>
-        r.copyWith(publicSeenKeyVersion: keyVersion, clearPublicLater: true),
+    (r) => r.copyWith(publicSeenKeyVersion: keyVersion, clearPublicLater: true),
   );
 }
 
@@ -172,9 +171,8 @@ bool publicAdviceShown(
   if (seen == null) return false;
   // «Позже»: back after [publicAdviceLaterDays] (decision of 20.12.2026).
   if (r.publicLaterAt case final at?) {
-    final until = DateTime.fromMillisecondsSinceEpoch(
-      at * 1000,
-    ).add(const Duration(days: publicAdviceLaterDays));
+    final until = DateTime.fromMillisecondsSinceEpoch(at * 1000)
+        .add(const Duration(days: publicAdviceLaterDays));
     if (time.isBefore(until)) return false;
   }
   if (!checked || now == ChannelNotice.public) return false;
