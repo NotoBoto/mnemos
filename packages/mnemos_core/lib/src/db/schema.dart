@@ -435,6 +435,12 @@ void _addPendingGroups(CommonDatabase db) {
     'grp INTEGER PRIMARY KEY AUTOINCREMENT, container BLOB NOT NULL, '
     'msg_date INTEGER NOT NULL)',
   );
+  // SYNC-4.3-e, SYNC-4.3-f: objects this device began to send, and those
+  // it abandoned (new keys after a send that may have arrived).
+  db.execute(
+    'CREATE TABLE IF NOT EXISTS own_uploads ('
+    'object_id BLOB PRIMARY KEY, abandoned INTEGER NOT NULL DEFAULT 0)',
+  );
 }
 
 /// Rows every synchronised state has from the start (SYNC-5.8-a, format

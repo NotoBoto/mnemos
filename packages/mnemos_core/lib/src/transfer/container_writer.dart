@@ -179,6 +179,8 @@ extension _ContainerWriter on FileTransfers {
     required bool unlink,
   }) {
     engine.transaction(() {
+      final coid = item['coid'] as Uint8List?;
+      if (unlink && coid != null) engine.abandonOwnUpload(coid);
       for (final (m, mi) in _members(id, item)) {
         if (unlink) {
           mi
@@ -278,6 +280,7 @@ extension _ContainerWriter on FileTransfers {
       _save('upload_queue', id, item);
       return _uploadContainer(id);
     }
+    engine.noteOwnUpload(item['coid']! as Uint8List);
     item['inflight'] = hash;
     _save('upload_queue', id, item);
 
@@ -336,6 +339,10 @@ extension _ContainerWriter on FileTransfers {
     List<Uint8List> datas,
     List<Uint8List> cids,
   ) {
+    // The container of the earlier keys may have reached the channel: its
+    // document is deleted when read (SYNC-4.3-e, SYNC-4.5-e).
+    final old = item['coid'] as Uint8List?;
+    if (old != null) engine.abandonOwnUpload(old);
     final enc = ObjectEncryptor(engine.crypto);
     final files = <Map<String, Object?>>[];
     for (var i = 0; i < keep.length; i++) {

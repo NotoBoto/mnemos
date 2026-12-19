@@ -28,7 +28,7 @@ import 'seen_ops.dart';
 import 'snapshot_file.dart';
 import 'state_hash.dart' as sh;
 import '../backend/channel_errors.dart' show ChannelNotFound;
-import '../backend/storage_channel.dart' show ChannelEntry;
+import '../backend/storage_channel.dart' show ChannelEntry, parsePartFileName;
 
 /// A message of the storage channel, as the engine needs it.
 final class ChannelMessage {
@@ -698,10 +698,56 @@ final class SyncEngine {
 
   // ======================================================= 2c bookkeeping
 
+  /// SYNC-4.3-e, SYNC-4.3-f: a part document of an object this device
+  /// began to send is its own (`own_parts`), even when the send never
+  /// returned its message id; of an abandoned object it is deleted.
+  void _noteOwnDocument(ChannelMessage m) {
+    final name = parsePartFileName(m.fileName);
+    if (name == null) return;
+    final (hex, index) = name;
+    final oid = hexDecode(hex);
+    final own = _sql.one(
+      'SELECT abandoned FROM own_uploads WHERE object_id = ?',
+      [oid],
+    );
+    if (own == null) return;
+    _sql.exec(
+      'INSERT OR IGNORE INTO own_parts(msg_id, object_id, part_index, '
+      'key_version) VALUES (?, ?, ?, ?)',
+      [m.id, oid, index, keyVersion],
+    );
+    if (own['abandoned'] == 1) {
+      _sql.exec('INSERT OR IGNORE INTO part_deletions(msg_id) VALUES (?)', [
+        m.id,
+      ]);
+    }
+  }
+
+  /// The writer is about to send a part of [objectId] (SYNC-4.3-e): its
+  /// documents read from the channel are own ones.
+  void noteOwnUpload(Uint8List objectId) => _sql.exec(
+    'INSERT OR IGNORE INTO own_uploads(object_id, abandoned) VALUES (?, 0)',
+    [objectId],
+  );
+
+  /// The writer gave up [objectId] for new keys (SYNC-4.3-e, SYNC-4.5-e):
+  /// every own document of it, read already or later, is deleted.
+  void abandonOwnUpload(Uint8List objectId) => _tx(() {
+    _sql.exec('UPDATE own_uploads SET abandoned = 1 WHERE object_id = ?', [
+      objectId,
+    ]);
+    _sql.exec(
+      'INSERT OR IGNORE INTO part_deletions(msg_id) '
+      'SELECT msg_id FROM own_parts WHERE object_id = ?',
+      [objectId],
+    );
+  });
+
   /// Remembers a snapshot part seen in the channel (INDEX_SYNC_SPEC.md 6.2,
   /// `channel_snapshots`). Anything that is not an authentic type-2 part
   /// caption is ignored: apply never reads documents.
   void _noteDocument(ChannelMessage m) {
+    _noteOwnDocument(m);
     if (m.caption == null) return;
     final found = openPartCaption(
       crypto: _crypto,
@@ -970,16 +1016,28 @@ final class SyncEngine {
   int? get loadedSnapshotUpto => _sql.local('snapshot_upto') as int?;
 
   /// Part messages to delete (SYNC-7.2-c, 7.4-b, 10-c), ascending.
-  /// SYNC-4.3-f: a message of an own upload whose `object_id` is in
-  /// `objects` in `state` 0, 1, 2 or 4 is never deleted from this queue
+  /// SYNC-4.3-f: a message of an own upload that is a registered part of an
+  /// object in `state` 0, 1, 2 or 4 is never deleted from this queue
   /// (someone registered it, an adopted orphan for example): it leaves the
-  /// queue, and only garbage collection deletes it.
+  /// queue, and only garbage collection deletes it. A second document of a
+  /// registered own object (a send repeated after a crash) is queued.
   List<int> pendingPartDeletions({int limit = 100}) {
-    _sql.exec(
-      'DELETE FROM part_deletions WHERE msg_id IN (SELECT p.msg_id FROM '
-      'own_parts p JOIN objects o ON o.object_id = p.object_id '
-      'WHERE o.state IN (0, 1, 2, 4))',
-    );
+    _tx(() {
+      _queueOwnDuplicates();
+      for (final r in _sql.select(
+        'SELECT d.msg_id, o.part_msg_ids FROM part_deletions d '
+        'JOIN own_parts p ON p.msg_id = d.msg_id '
+        'JOIN objects o ON o.object_id = p.object_id '
+        'WHERE o.state IN (0, 1, 2, 4)',
+      )) {
+        final parts = cborDecode(r['part_msg_ids']! as Uint8List)! as List;
+        if (parts.contains(r['msg_id'])) {
+          _sql.exec('DELETE FROM part_deletions WHERE msg_id = ?', [
+            r['msg_id'],
+          ]);
+        }
+      }
+    });
     return [
       for (final r in _sql.select(
         'SELECT msg_id FROM part_deletions ORDER BY msg_id LIMIT ?',
@@ -987,6 +1045,37 @@ final class SyncEngine {
       ))
         r['msg_id']! as int,
     ];
+  }
+
+  /// SYNC-4.3-f: an own object registered and read up to its last part:
+  /// its other documents (a send that arrived but whose message id was
+  /// lost, then repeated) are queued for deletion, and the object is no
+  /// longer watched.
+  void _queueOwnDuplicates() {
+    for (final r in _sql.select(
+      'SELECT u.object_id, o.part_msg_ids FROM own_uploads u '
+      'JOIN objects o ON o.object_id = u.object_id WHERE u.abandoned = 0',
+    )) {
+      final parts = (cborDecode(r['part_msg_ids']! as Uint8List)! as List)
+          .cast<int>();
+      if (parts.isEmpty ||
+          parts.reduce((a, b) => a > b ? a : b) > appliedUpto) {
+        continue; // not read that far yet
+      }
+      for (final p in _sql.select(
+        'SELECT msg_id FROM own_parts WHERE object_id = ?',
+        [r['object_id']],
+      )) {
+        if (!parts.contains(p['msg_id'])) {
+          _sql.exec('INSERT OR IGNORE INTO part_deletions(msg_id) VALUES (?)', [
+            p['msg_id'],
+          ]);
+        }
+      }
+      _sql.exec('DELETE FROM own_uploads WHERE object_id = ?', [
+        r['object_id'],
+      ]);
+    }
   }
 
   void queuePartDeletions(Iterable<int> msgIds) => _tx(() {

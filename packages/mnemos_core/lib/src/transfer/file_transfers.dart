@@ -406,6 +406,10 @@ final class FileTransfers {
         (p as Map)['m']! as int,
     ];
     if (sent.isNotEmpty) engine.queuePartDeletions(sent);
+    // A part whose send may have arrived without its message id: its
+    // document is deleted when read (SYNC-4.3-e).
+    final oid = item['oid'] as Uint8List?;
+    if (oid != null) engine.abandonOwnUpload(oid);
     item
       ..remove('inflight')
       ..remove('oid')
@@ -532,6 +536,7 @@ final class FileTransfers {
             throw const _SourceChanged();
           }
         } else {
+          engine.noteOwnUpload(objectId);
           item['inflight'] = {'p': p, 'hs': <Uint8List>[]};
           _save('upload_queue', id, item);
         }

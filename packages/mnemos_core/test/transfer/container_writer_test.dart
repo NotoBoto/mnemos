@@ -639,6 +639,28 @@ void main() {
     expect(r.status().complete, isFalse);
   });
 
+  group('orphan containers (SYNC-10-e, session 3b)', () {
+    // Placeholders: the integrity check that adopts orphan containers is
+    // written in session 3b (tools/spec_trace_deferred.txt).
+    const later = 'session 3b: integrity check of containers (SYNC-10-e)';
+    test('an orphan container never brings back a file deleted after its '
+        'message, without a rotation (adversary #108, important 3)', () {
+      // A abandons a sent container, stays offline > 24 h; the user
+      // deletes f0 (state 2, unref_since_msg > the orphan's msg_id) and
+      // B adopts the orphan: no object.add or node for f0's entry.
+    }, skip: later);
+    test('an orphan container gives no node in the open tree to a file '
+        'moved into a hidden folder (adversary #108, important 3)', () {
+      // As above, f1 moved into a hidden folder: its entry gets no node.
+    }, skip: later);
+    test('the files of a known container whose groups were dropped (clock '
+        'not trusted, 12 hours) are registered by the integrity check '
+        '(adversary #108, minor 4)', () {
+      // The writer seals group 1 and drops groups 2..n; after 24 hours
+      // the check registers the rest by the directory.
+    }, skip: later);
+  });
+
   group('deletions', () {
     test('the own-deletions queue never deletes a message of an object in '
         'objects in state 0, 1, 2 or 4 (SYNC-4.3-f)', () async {
@@ -651,6 +673,84 @@ void main() {
           (cborDecode(o['part_msg_ids']! as Uint8List)! as List).single as int;
       a.engine.queuePartDeletions([msg]);
       expect(a.engine.pendingPartDeletions(), isEmpty);
+    });
+
+    for (final readBetween in [false, true]) {
+      test('a container abandoned for new keys after a send that arrived '
+          'is deleted when read (SYNC-4.3-e, SYNC-4.5-e; read '
+          '${readBetween ? 'before' : 'after'} the new keys)', () async {
+        final t = transfers(a);
+        queue(t, 3);
+        net.failAfterPost = 1;
+        await t.runAll();
+        if (readBetween) await a.pull();
+        files['f0'] = MemorySource(patternBytes(1000, 77)); // edited
+        await t.runAll();
+        await a.settle();
+        expect(net.sentParts, hasLength(2));
+        final pending = a.engine.pendingPartDeletions();
+        expect(pending, contains(net.sentParts[0].$2));
+        expect(pending, isNot(contains(net.sentParts[1].$2)));
+        // B never adopts it: A deletes it first, and A does not adopt its
+        // own part (SYNC-10-b).
+        expect(
+          a.engine.sql.exists('SELECT 1 FROM own_parts WHERE msg_id = ?', [
+            net.sentParts[0].$2,
+          ]),
+          isTrue,
+        );
+      });
+    }
+
+    test('a container sent again with the same keys after a send that '
+        'arrived leaves no second document: it is deleted once the '
+        'container is registered (SYNC-4.3-f)', () async {
+      final t = transfers(a);
+      queue(t, 3);
+      net.failAfterPost = 1;
+      await t.runAll();
+      await t.runAll();
+      await a.settle();
+      expect(net.sentParts, hasLength(2));
+      expect(net.sentParts[0].$1, net.sentParts[1].$1);
+      final box = objects(a, type: 7).single;
+      expect(
+        (cborDecode(box['part_msg_ids']! as Uint8List)! as List).single,
+        net.sentParts[1].$2,
+      );
+      expect(a.engine.pendingPartDeletions(), [net.sentParts[0].$2]);
+      expect(
+        a.engine.sql.select('SELECT * FROM own_uploads'),
+        isEmpty,
+        reason: 'a registered object is no longer watched',
+      );
+    });
+
+    test('a stand-alone part: a send that arrived is deleted when the '
+        'object starts over, and a repeated one once registered '
+        '(SYNC-4.3-e, SYNC-4.3-f)', () async {
+      final t = transfers(a);
+      files['x'] = MemorySource(patternBytes(5000, 3));
+      final id = t.enqueueUpload(assetKey: 'x', name: 'x.bin');
+      net.failAfterPost = 1;
+      await t.runAll();
+      files['x'] = MemorySource(patternBytes(6000, 4)); // edited
+      net.failAfterPost = 1;
+      await t.runAll();
+      await t.runAll();
+      await a.settle();
+      expect(net.sentParts, hasLength(3));
+      expect(net.sentParts[1].$1, net.sentParts[2].$1);
+      final o = fileObject(a, 'x.bin');
+      expect(
+        (cborDecode(o['part_msg_ids']! as Uint8List)! as List).single,
+        net.sentParts[2].$2,
+      );
+      expect(a.engine.pendingPartDeletions(), [
+        net.sentParts[0].$2,
+        net.sentParts[1].$2,
+      ]);
+      expect(id, isPositive);
     });
 
     test('own object.gc of a file in a container queues no deletions; the '

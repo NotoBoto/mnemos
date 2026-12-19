@@ -397,6 +397,7 @@ Future<RelocationReport> relocate({
 /// the container is built and registered anew in the new channel. Groups
 /// of a registration not sent yet are gone with the own queue.
 void resetUploadsForNewChannel(Sql sql) {
+  sql.exec('DELETE FROM own_uploads');
   sql.exec(
     'DELETE FROM pending_groups WHERE grp NOT IN '
     '(SELECT grp FROM pending_ops WHERE grp IS NOT NULL)',
