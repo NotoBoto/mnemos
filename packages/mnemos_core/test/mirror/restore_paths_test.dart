@@ -313,6 +313,69 @@ void main() {
     }
   });
 
+  test('a channel switch on a device with a container task sent to the '
+      'old channel: the task keeps only its files, own_uploads and groups '
+      'without operations are cleared (SYNC-12.6-e; adversary #108 '
+      'recheck, N1)', () async {
+    final s = await createStorage(
+      crypto: crypto,
+      channel: channel,
+      password: password,
+      keysService: fastKeys(),
+    );
+    final a = await open('A', s);
+    await upload(a, 'x', 'Фото/x.jpg', patternBytes(1200, 5));
+    await a.snapshotNow();
+    final mid = await a.setMirror(kind: MirrorKinds.disk, enabled: true);
+    final fs = MemoryMirrorFileSystem();
+    await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+    await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+    final (engine, _, _, view, keysBin) = await restore(DiskMirrorStore(fs));
+    // The device that runs the switch had a container sent, not registered.
+    final coid = crypto.randomBytes(16);
+    engine.sql.exec('INSERT INTO upload_queue(item) VALUES (?)', [
+      cborEncode({
+        'kind': 'container',
+        'prio': 0,
+        'members': [7, 8],
+        'coid': coid,
+        'msg': 4242,
+        'date': 1700000000,
+        'size': 2000,
+        'inflight': crypto.randomBytes(32),
+      }),
+    ]);
+    engine.noteOwnUpload(coid);
+    engine.sql.exec(
+      'INSERT INTO pending_groups(container, msg_date) VALUES (?, ?)',
+      [coid, 1700000000],
+    );
+    final fresh = InMemoryChannelBackend(random: null, chatId: -1005);
+    await ChannelSwitch(
+      engine: engine,
+      view: view,
+      sqlite: sqlite3,
+      newChannel: fresh,
+      newChannelRef: 2,
+      keysBin: keysBin,
+      fromMirrorChannel: false,
+      nowMs: () => nowMs,
+    ).run();
+    final item =
+        cborDecode(
+              engine.sql.one('SELECT item FROM upload_queue')!['item']!
+                  as Uint8List,
+            )!
+            as Map;
+    expect(item, {
+      'kind': 'container',
+      'prio': 0,
+      'members': [7, 8],
+    });
+    expect(engine.sql.select('SELECT * FROM own_uploads'), isEmpty);
+    expect(engine.sql.select('SELECT * FROM pending_groups'), isEmpty);
+  });
+
   test('a mirror channel removes copies of collected parts by message id; '
       'copies it may not delete stay and are retried by the next run '
       '(SYNC-12.1-b, check 20 of stage 1)', () async {

@@ -23,6 +23,7 @@ import '../sync/engine.dart';
 import '../sync/journal_record.dart';
 import '../sync/object_io.dart';
 import '../sync/ops.dart';
+import '../sync/relocation.dart' show resetUploadsForNewChannel;
 import '../sync/snapshots.dart';
 import 'documents_only_channel.dart';
 import 'mirror_map.dart';
@@ -440,6 +441,9 @@ final class ChannelSwitch {
 
     // Local facts about the old channel mean nothing in the new one.
     engine.forgetChannelPositions();
+    // SYNC-12.6-e: unfinished uploads start over; a container task keeps
+    // only its files (its message is in the old channel).
+    resetUploadsForNewChannel(_sql);
     _sql.setLocal('last_journal_msg', noticeId);
     _sql.setLocal('ops_since_checkpoint', 0);
     _sql.setLocal('snapshot_upto', noticeId);
