@@ -388,8 +388,10 @@ final class FirstRun extends ChangeNotifier {
   /// copy is in the channel (ПР-14). An id leaves the file once done.
   static const startedOverFile = 'started-over';
 
-  /// `<support>/created-channels`: chat ids of channels this device created
-  /// for a storage (one per line), written right after Telegram made the
+  /// `<support>/created-channels`: channels this device created for a
+  /// storage, one per line as `<chat_id> <user_id> <test|main>` (the
+  /// account and its servers: a line of another account is never read as
+  /// this one's), written right after Telegram made the
   /// channel, before anything else: a process killed before the storage's
   /// id reaches [createdStoragesFile] (or before its notice is sent) leaves
   /// an empty channel that only this record names (review A of PR 97, В2).
@@ -532,7 +534,7 @@ final class FirstRun extends ChangeNotifier {
       for (final (c, id) in recreate) {
         await session.deleteStorage(c);
         await _forgetCreated({id});
-        await _forgetChats(createdChannelsFile, {c.chatId});
+        await _forgetCreatedChannels(session, {c.chatId});
         _channels = [
           for (final o in _channels)
             if (o.chatId != c.chatId) o,
@@ -598,16 +600,75 @@ final class FirstRun extends ChangeNotifier {
     if (s != null) _published = (s, chat);
   }
 
-  /// Review A of PR 97, В2: the channels of [createdChannelsFile]. One a
-  /// listed profile holds, or gone from Telegram, leaves the file. One this
-  /// account owns that holds no message of Mnemos (a process killed right
-  /// after Telegram made it, or before its notice was sent) gets the notice,
-  /// pinned, as [createStorage] would have sent it: it is an unfinished
-  /// channel now, finished silently or offered on the list
-  /// ([StorageChannelKind.unfinished]), never left silently. The channel of
-  /// this run is finished by [_create] itself.
+  /// The account of [session] as [createdChannelsFile] names it.
+  static String _account(TelegramSession session) =>
+      '${session.userId} ${session.testDc ? 'test' : 'main'}';
+
+  /// The lines of [createdChannelsFile]; unreadable: none.
+  Future<List<String>> _createdChannelLines() async {
+    final f = File('$supportDir${Platform.pathSeparator}$createdChannelsFile');
+    try {
+      if (!f.existsSync()) return [];
+      return [
+        for (final l in await f.readAsLines())
+          if (l.trim().isNotEmpty) l.trim(),
+      ];
+    } on FileSystemException {
+      return [];
+    }
+  }
+
+  /// The chat id of a [createdChannelsFile] line of [session]'s account.
+  static int? _createdChannelOf(String line, TelegramSession session) {
+    final parts = line.split(' ');
+    if (parts.length != 3) return null;
+    if ('${parts[1]} ${parts[2]}' != _account(session)) return null;
+    return int.tryParse(parts[0]);
+  }
+
+  /// Removes [ids] of [session]'s account from [createdChannelsFile]; the
+  /// lines of other accounts stay. A failure leaves them.
+  Future<void> _forgetCreatedChannels(
+    TelegramSession session,
+    Set<int> ids,
+  ) async {
+    final f = File('$supportDir${Platform.pathSeparator}$createdChannelsFile');
+    try {
+      final lines = await _createdChannelLines();
+      final left = [
+        for (final l in lines)
+          if (!ids.contains(_createdChannelOf(l, session))) l,
+      ];
+      if (left.length == lines.length) return;
+      if (left.isEmpty) {
+        if (f.existsSync()) await f.delete();
+        return;
+      }
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsString('${left.join('\n')}\n', flush: true);
+      await tmp.rename(f.path);
+    } on FileSystemException {
+      // Kept: the next search checks the channel again.
+    }
+  }
+
+  /// Review A of PR 97, В2, В4, В5: the channels of [createdChannelsFile]
+  /// of this account. One a listed profile holds, or gone from Telegram,
+  /// leaves the file. One this account owns that holds only service
+  /// messages of Telegram and perhaps the notice of Mnemos (a process
+  /// killed right after Telegram made it, or before the notice was sent or
+  /// pinned) gets the notice pinned — sent first if it is not there — as
+  /// [createStorage] would have: it is an unfinished channel now, finished
+  /// silently or offered on the list ([StorageChannelKind.unfinished]),
+  /// never left silently. One with anything else (content of the user, or
+  /// other data) is never touched and leaves the file (CRYPTO_SPEC.md 10;
+  /// review of PR 64, В2). The channel of this run is finished by
+  /// [_create] itself.
   Future<void> _noticeCreatedChannels(TelegramSession session) async {
-    final ids = await _chatsIn(createdChannelsFile);
+    final ids = {
+      for (final l in await _createdChannelLines())
+        ?_createdChannelOf(l, session),
+    };
     if (ids.isEmpty) return;
     final held = {for (final p in existing.profiles) p.chatId};
     final done = <int>{...ids.intersection(held)};
@@ -620,16 +681,22 @@ final class FirstRun extends ChangeNotifier {
       }
       if (c.kind != StorageChannelKind.other || !c.isOwner) continue;
       final backend = await session.channel(id);
-      var mnemos = false;
+      ChannelEntry? notice;
+      var other = false;
       await for (final e in readWholeChannel(backend)) {
-        if (isMnemosMessage(e)) {
-          mnemos = true;
+        if (e.text == storageNotice) {
+          notice ??= e;
+        } else if (!e.service) {
+          other = true;
           break;
         }
       }
-      if (mnemos) continue;
-      final notice = await backend.sendText(storageNotice);
-      await backend.setPinned(notice.id, pinned: true);
+      if (other) {
+        done.add(id);
+        continue;
+      }
+      final pin = notice?.id ?? (await backend.sendText(storageNotice)).id;
+      await backend.setPinned(pin, pinned: true);
       _channels = [
         for (final o in _channels)
           o.chatId != id
@@ -643,7 +710,7 @@ final class FirstRun extends ChangeNotifier {
                 ),
       ];
     }
-    if (done.isNotEmpty) await _forgetChats(createdChannelsFile, done);
+    if (done.isNotEmpty) await _forgetCreatedChannels(session, done);
   }
 
   /// What the `keys.bin` copies of [chatId] say, only those of its storage
@@ -888,7 +955,7 @@ final class FirstRun extends ChangeNotifier {
     final route = await _run(() async {
       try {
         await _session!.deleteUnfinished(c);
-        await _forgetChats(createdChannelsFile, {c.chatId});
+        await _forgetCreatedChannels(_session!, {c.chatId});
       } on StateError {
         problem = FirstRunProblem.channelNotEmpty;
         return false;
@@ -1051,7 +1118,7 @@ final class FirstRun extends ChangeNotifier {
   /// The chat ids of [startedOverFile].
   Future<Set<int>> _startedOverChats() => _chatsIn(startedOverFile);
 
-  /// The chat ids of [name] ([startedOverFile], [createdChannelsFile]).
+  /// The chat ids of [name] ([startedOverFile]).
   Future<Set<int>> _chatsIn(String name) async {
     final f = File('$supportDir${Platform.pathSeparator}$name');
     try {
@@ -1121,7 +1188,8 @@ final class FirstRun extends ChangeNotifier {
   /// The old storage of «Начать заново» is gone (or kept): a new one next.
   Future<_Route> _startedOver(FoundChannel t) async {
     await _forgetStartedOver(t.chatId);
-    await _forgetChats(createdChannelsFile, {t.chatId});
+    final session = _session;
+    if (session != null) await _forgetCreatedChannels(session, {t.chatId});
     // The channel this run made is gone (or kept): never reused.
     if (_createdChat == t.chatId) _createdChat = null;
     if (_rebuiltChat == t.chatId) _rebuiltChat = null;
@@ -1225,7 +1293,11 @@ final class FirstRun extends ChangeNotifier {
           // В2: named on the device before anything else, for a process
           // killed before the storage's id is listed.
           await File('$supportDir${Platform.pathSeparator}$createdChannelsFile')
-              .writeAsString('$chatId\n', mode: FileMode.append, flush: true);
+              .writeAsString(
+                '$chatId ${_account(session)}\n',
+                mode: FileMode.append,
+                flush: true,
+              );
           crashPoint('first_run.create.channel_made');
         } on AccountRestricted {
           restricted = true;
@@ -1664,7 +1736,7 @@ final class FirstRun extends ChangeNotifier {
     _rebuiltChat = null;
     // The profile holds the MK now: never recreated (review of PR 64, В2).
     if (createdHere) await _forgetCreated({hexOf(s.storageId)});
-    if (chat != null) await _forgetChats(createdChannelsFile, {chat});
+    if (chat != null) await _forgetCreatedChannels(session, {chat});
     crashPoint('first_run.persist.forgotten');
     _opened = null;
     _openedChat = null;

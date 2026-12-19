@@ -284,6 +284,7 @@ void main() {
       'first_run.persist.forgotten',
       'first_run.persist.listed',
       'storage.create.keys_sent',
+      'storage.create.notice_sent',
     ]);
   });
 }

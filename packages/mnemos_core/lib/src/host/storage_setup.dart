@@ -151,6 +151,9 @@ Future<OpenedStorage> createStorage({
       );
   if (oldNotice == null) {
     final notice = await channel.sendText(storageNotice);
+    // Sent, not pinned yet: the channel is not «unfinished» to the search
+    // until the wizard pins it (review A of PR 97, В4).
+    crashPoint('storage.create.notice_sent');
     await channel.setPinned(notice.id, pinned: true);
   } else if (!oldNotice.pinned) {
     await channel.setPinned(oldNotice.id, pinned: true);
