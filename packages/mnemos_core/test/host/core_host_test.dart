@@ -1269,11 +1269,17 @@ void main() {
         unawaited(change.then((_) {}, onError: (_) {}));
         await pumpEventQueue();
         expect(a.isIdle, isFalse);
-        final closed = Stopwatch()..start();
-        await host
+        // No wall clock: a Stopwatch may read a little less than the timer
+        // the close waits on (CI, Linux: 199.6 ms for 200 ms). With a wait,
+        // the close is still pending once the event queue has run; it then
+        // ends by itself, well before the timeout.
+        var done = false;
+        final closing = host
             .closeProfile('A', keysWait: wait)
-            .timeout(const Duration(seconds: 5));
-        expect(closed.elapsed, greaterThanOrEqualTo(wait));
+            .whenComplete(() => done = true);
+        await pumpEventQueue();
+        expect(done, wait == Duration.zero, reason: 'waits only with a bound');
+        await closing.timeout(const Duration(seconds: 5));
         expect(host.profile('A'), isNull);
         expect(
           () => s.keys.master(1),
@@ -1301,11 +1307,17 @@ void main() {
         unawaited(a.flush().then((_) {}, onError: (_) {}));
         await pumpEventQueue();
         expect(a.isIdle, isFalse);
-        final closed = Stopwatch()..start();
-        await host
+        // No wall clock: a Stopwatch may read a little less than the timer
+        // the close waits on (CI, Linux: 199.6 ms for 200 ms). With a wait,
+        // the close is still pending once the event queue has run; it then
+        // ends by itself, well before the timeout.
+        var done = false;
+        final closing = host
             .closeProfile('A', keysWait: wait)
-            .timeout(const Duration(seconds: 5));
-        expect(closed.elapsed, greaterThanOrEqualTo(wait));
+            .whenComplete(() => done = true);
+        await pumpEventQueue();
+        expect(done, wait == Duration.zero, reason: 'waits only with a bound');
+        await closing.timeout(const Duration(seconds: 5));
         expect(
           () => s.keys.master(1),
           throwsA(anything),
