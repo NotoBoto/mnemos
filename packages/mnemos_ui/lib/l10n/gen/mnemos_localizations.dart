@@ -4142,8 +4142,20 @@ abstract class MnemosL10n {
   /// No description provided for @secVerifyFailed.
   ///
   /// In ru, this message translates to:
-  /// **'Новый файл ключей не открылся после загрузки. Старые копии остались, попробуйте ещё раз.'**
+  /// **'Пароль уже действует, но копию файла ключей в канале проверить не удалось. Приложение само опубликует её снова, а старые копии удалит после проверки. До этого старый пароль тоже открывает хранилище.'**
   String get secVerifyFailed;
+
+  /// No description provided for @secVerifyFailedKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Новый ключ уже действует, запишите его. Копию файла ключей в канале проверить не удалось: приложение само опубликует её снова, а старые копии удалит после проверки. До этого старый ключ тоже открывает хранилище.'**
+  String get secVerifyFailedKey;
+
+  /// No description provided for @secVerifyFailedFirst.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль уже действует, но копию файла ключей в канале проверить не удалось. Приложение само опубликует её снова, а старые копии удалит после проверки.'**
+  String get secVerifyFailedFirst;
 
   /// No description provided for @secFailed.
   ///
@@ -4360,6 +4372,72 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Старый ключ восстановления перестанет работать. Новый будет показан один раз.'**
   String get secNewKeyConfirm;
+
+  /// No description provided for @keysBannerNeed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Главный ключ хранилища изменён на другом устройстве. Синхронизация стоит, пока не введён новый пароль хранилища.'**
+  String get keysBannerNeed;
+
+  /// No description provided for @keysBannerHeld.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключи хранилища изменены не этим приложением. Профиль ничего не отправляет, пока не введён текущий пароль хранилища.'**
+  String get keysBannerHeld;
+
+  /// No description provided for @keysBannerAction.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ввести пароль'**
+  String get keysBannerAction;
+
+  /// No description provided for @keysBannerCopyStuck.
+  ///
+  /// In ru, this message translates to:
+  /// **'Копию файла ключей в канале не удаётся проверить: скачанный файл не совпадает с отправленным. Новый пароль действует, но старые копии не удалены, и старый пароль тоже открывает хранилище. Проверьте связь; если не поможет — сообщите об ошибке.'**
+  String get keysBannerCopyStuck;
+
+  /// No description provided for @keysBannerCopyStuckKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Копию файла ключей в канале не удаётся проверить: скачанный файл не совпадает с отправленным. Новый ключ действует, но старые копии не удалены, и старый ключ тоже открывает хранилище. Проверьте связь; если не поможет — сообщите об ошибке.'**
+  String get keysBannerCopyStuckKey;
+
+  /// No description provided for @keysBannerCopyStuckFirst.
+  ///
+  /// In ru, this message translates to:
+  /// **'Копию файла ключей в канале не удаётся проверить: скачанный файл не совпадает с отправленным. Пароль действует, но старые копии не удалены. Проверьте связь; если не поможет — сообщите об ошибке.'**
+  String get keysBannerCopyStuckFirst;
+
+  /// No description provided for @keysUnlockTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль хранилища'**
+  String get keysUnlockTitle;
+
+  /// No description provided for @keysUnlockNeedText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Главный ключ хранилища изменён на другом устройстве. Введите пароль хранилища, заданный там, или новый ключ восстановления. Пока пароль не введён, файлы этого профиля не синхронизируются и фоновые задачи стоят.'**
+  String get keysUnlockNeedText;
+
+  /// No description provided for @keysUnlockHeldText.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ключи хранилища изменены не этим приложением. Если пароль меняли вы на другом устройстве, введите новый пароль. Если нет, файл ключей в канале мог подменить кто-то другой: смените пароль хранилища и главный ключ, когда профиль откроется.'**
+  String get keysUnlockHeldText;
+
+  /// No description provided for @keysUnlockDone.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль принят. Синхронизация продолжается.'**
+  String get keysUnlockDone;
+
+  /// No description provided for @keysUnlockNotFound.
+  ///
+  /// In ru, this message translates to:
+  /// **'Текущий файл ключей не найден в канале. Проверьте связь и повторите.'**
+  String get keysUnlockNotFound;
 
   /// No description provided for @pfTitle.
   ///

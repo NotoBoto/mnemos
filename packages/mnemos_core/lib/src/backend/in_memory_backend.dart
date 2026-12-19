@@ -73,6 +73,10 @@ class InMemoryChannelBackend
   /// Number of requests per operation name.
   final Map<String, int> calls = {};
 
+  /// Reads of the history from its start (`history` with `afterId` 0):
+  /// a whole-channel scan begins with one.
+  int fullReads = 0;
+
   final List<_Fault> _faults = [];
   final StreamController<ChannelEntry> _new = StreamController.broadcast(
     sync: true,
@@ -106,6 +110,9 @@ class InMemoryChannelBackend
   /// `delete`, …; any when null) fail with [error].
   void injectFailure(ChannelException error, {String? op, int times = 1}) =>
       _faults.add(_Fault(error, op, times));
+
+  /// Drops every failure still waiting (the network is back).
+  void clearFailures() => _faults.clear();
 
   /// Ids of Telegram service messages ([ChannelEntry.service]).
   final Set<int> serviceMessages = {};
@@ -374,6 +381,7 @@ class InMemoryChannelBackend
     int limit = StorageChannel.batch,
   }) async {
     await _request('history');
+    if (afterId == 0) fullReads++;
     return [
       for (final m in messages.where((m) => m.id > afterId).take(limit))
         _entry(m),

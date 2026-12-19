@@ -13,6 +13,7 @@ import '../lock/profile_lock.dart';
 import '../lock/profile_lock_ui.dart';
 import '../lock/strict_mode_ui.dart';
 import '../providers.dart';
+import '../security/storage_unlock_screen.dart';
 import '../transfer_settings.dart';
 import 'destinations.dart';
 import 'drop.dart';
@@ -169,32 +170,55 @@ class AccountBannerArea extends ConsumerWidget {
         ],
       );
     }
+    final keysNotices = ref.watch(keysNoticesProvider);
     // The recovery key not saved or not checked (requirements 8.4): under
     // the account banner, over everything else.
     final rk = recoveryKeyBanner(context, ref);
     final rkArea = rk == null
         ? null
         : Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 0), child: rk);
-    if (notices.isEmpty) {
-      return rkArea == null
-          ? child
-          : Column(
-              children: [
-                rkArea,
-                Expanded(child: child),
-              ],
-            );
-    }
-    final MapEntry(key: profileId, value: n) = notices.entries.first;
     // Named when the device has several profiles (review of 3d).
     final profiles = ref.watch(profilesProvider).value;
-    final name = profiles != null && profiles.profiles.length > 1
-        ? profiles.byId(profileId)?.name
+    String? nameOf(String id) =>
+        profiles != null && profiles.profiles.length > 1
+        ? profiles.byId(id)?.name
         : null;
+    // Each profile that waits for its storage password (B4; review of PR
+    // 68, 8): said first, its sync stands still until then.
+    final keysBanners = [
+      for (final MapEntry(key: id, value: notice) in keysNotices.entries)
+        KeysNoticeBanner(
+          key: ValueKey('keys-notice-$id'),
+          notice: notice,
+          profileName: nameOf(id),
+          onEnter: () => openStorageUnlock(context, id),
+        ),
+      // CRYPTO-4.4-a (review of PR 68, second check, М2).
+      for (final MapEntry(key: id, value: kind)
+          in ref.watch(keysCopyStuckProvider).entries)
+        KeysNoticeBanner.copyStuck(
+          key: ValueKey('keys-copy-stuck-$id'),
+          copyStuck: kind,
+          profileName: nameOf(id),
+        ),
+    ];
+    if (notices.isEmpty) {
+      if (keysBanners.isEmpty && rkArea == null) return child;
+      return Column(
+        children: [
+          ...keysBanners,
+          ?rkArea,
+          Expanded(child: child),
+        ],
+      );
+    }
+    final MapEntry(key: profileId, value: n) = notices.entries.first;
+    final name = nameOf(profileId);
     final hours = restrictionRecheckOf(ref.watch(settingsStoreProvider))
         .inHours;
     return Column(
       children: [
+        ...keysBanners,
         AccountBanner(
           kind: n.kind,
           profileName: name,

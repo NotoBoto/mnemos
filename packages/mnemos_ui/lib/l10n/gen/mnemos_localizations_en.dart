@@ -2267,7 +2267,15 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get secVerifyFailed =>
-      'The new key file did not open after the upload. The old copies stayed; try again.';
+      'The password is already in force, but the copy of the key file in the channel could not be checked. The app will publish it again by itself and delete the old copies once it is checked. Until then the old password opens the storage too.';
+
+  @override
+  String get secVerifyFailedKey =>
+      'The new key is already in force: write it down. The copy of the key file in the channel could not be checked: the app will publish it again by itself and delete the old copies once it is checked. Until then the old key opens the storage too.';
+
+  @override
+  String get secVerifyFailedFirst =>
+      'The password is already in force, but the copy of the key file in the channel could not be checked. The app will publish it again by itself and delete the old copies once it is checked.';
 
   @override
   String get secFailed =>
@@ -2399,6 +2407,47 @@ class MnemosL10nEn extends MnemosL10n {
   @override
   String get secNewKeyConfirm =>
       'The old recovery key stops working. The new one is shown once.';
+
+  @override
+  String get keysBannerNeed =>
+      'The storage master key was changed on another device. Sync is stopped until the new storage password is entered.';
+
+  @override
+  String get keysBannerHeld =>
+      'The storage keys were changed outside this app. The profile sends nothing until the current storage password is entered.';
+
+  @override
+  String get keysBannerAction => 'Enter password';
+
+  @override
+  String get keysBannerCopyStuck =>
+      'The copy of the key file in the channel cannot be checked: the downloaded file differs from the one sent. The new password is in force, but the old copies are not deleted, and the old password also opens the storage. Check the connection; if that does not help, report the error.';
+
+  @override
+  String get keysBannerCopyStuckKey =>
+      'The copy of the key file in the channel cannot be checked: the downloaded file differs from the one sent. The new key is in force, but the old copies are not deleted, and the old key also opens the storage. Check the connection; if that does not help, report the error.';
+
+  @override
+  String get keysBannerCopyStuckFirst =>
+      'The copy of the key file in the channel cannot be checked: the downloaded file differs from the one sent. The password is in force, but the old copies are not deleted. Check the connection; if that does not help, report the error.';
+
+  @override
+  String get keysUnlockTitle => 'Storage password';
+
+  @override
+  String get keysUnlockNeedText =>
+      'The storage master key was changed on another device. Enter the storage password set there, or the new recovery key. Until then this profile\'s files do not sync and background tasks wait.';
+
+  @override
+  String get keysUnlockHeldText =>
+      'The storage keys were changed outside this app. If you changed the password on another device, enter the new one. If not, someone else may have replaced the keys file in the channel: change the storage password and the master key once the profile opens.';
+
+  @override
+  String get keysUnlockDone => 'Password accepted. Sync goes on.';
+
+  @override
+  String get keysUnlockNotFound =>
+      'The current keys file was not found in the channel. Check the connection and retry.';
 
   @override
   String get pfTitle => 'Profiles';

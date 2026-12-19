@@ -27,15 +27,23 @@ import '../lock/lock_screen.dart' show pauseText;
 import '../lock/secret_screen.dart';
 import 'key_changes.dart';
 import 'recovery_key_state.dart';
+import 'storage_unlock_screen.dart' show keysCopyStuckProvider;
 
 /// The banner of an outcome that is not «done». [ofKeys]: the screen is
-/// not about the password, so «superseded» does not name it.
+/// not about the password, so «superseded» does not name it. [first]: the
+/// storage had no password before («Защитить»), so no old one is named.
+/// [copyStuck]: the copy is no longer republished (CRYPTO-4.4-a, М2): the
+/// keys banner says so, and «verifyFailed» (which promises it) is not
+/// shown.
 Widget? outcomeBanner(
   MnemosL10n l,
   KeyChangeOutcome? o, {
   bool ofKeys = false,
+  bool first = false,
+  bool copyStuck = false,
 }) => switch (o) {
   null || KeyChangeOutcome.done => null,
+  KeyChangeOutcome.verifyFailed when copyStuck => null,
   KeyChangeOutcome.restricted => SeverityBanner(
     key: const ValueKey('sec-restricted'),
     severity: Severity.waiting,
@@ -51,10 +59,16 @@ Widget? outcomeBanner(
     severity: Severity.info,
     text: ofKeys ? l.secSupersededKeys : l.secSuperseded,
   ),
+  // CRYPTO-4.4-a (stage 3 review, V12): the new secret is in force; only
+  // the copy in the channel is unconfirmed and the old copies stay.
   KeyChangeOutcome.verifyFailed => SeverityBanner(
     key: const ValueKey('sec-verify-failed'),
-    severity: Severity.error,
-    text: l.secVerifyFailed,
+    severity: Severity.risk,
+    text: ofKeys
+        ? l.secVerifyFailedKey
+        : first
+        ? l.secVerifyFailedFirst
+        : l.secVerifyFailed,
   ),
   KeyChangeOutcome.failed => SeverityBanner(
     key: const ValueKey('sec-failed'),
@@ -97,6 +111,8 @@ class _PageState extends ConsumerState<_Page> {
     // The account status is read anew on every account event (SYNC-13-c):
     // the banner, the buttons and the re-encryption follow it.
     ref.watch(accountNoticesProvider);
+    // CRYPTO-4.4-a (М2): the copy given up on hides «verifyFailed».
+    ref.watch(keysCopyStuckProvider);
     if (keys != null) {
       if (widget.replace?.call(keys) case final other?) return other;
     }
@@ -402,8 +418,10 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
     setState(() {
       _busy = false;
       _outcome = r == null ? o : outcomeOf(r);
+      // verifyFailed: the password is in force all the same (CRYPTO-4.4-a).
       if (_outcome == KeyChangeOutcome.done ||
-          _outcome == KeyChangeOutcome.offline) {
+          _outcome == KeyChangeOutcome.offline ||
+          _outcome == KeyChangeOutcome.verifyFailed) {
         // The fields are emptied: the password is not kept on screen.
         _password = null;
         _form++;
@@ -424,7 +442,11 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
         return _protecting ? const ProtectScreen() : null;
       },
       builder: (context, keys) {
-        final banner = outcomeBanner(l, _outcome);
+        final banner = outcomeBanner(
+          l,
+          _outcome,
+          copyStuck: keys.keysCopyStuck,
+        );
         return [
           Text(l.secPasswordText),
           const SizedBox(height: 8),
@@ -655,28 +677,30 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
       return;
     }
     // The mark stays until «Записал»: a failure may come after the file
-    // went out, and a file superseded by another device may still carry
-    // this key (a password changed there keeps wrap_rk). Only a file that
-    // did not verify left the old one in force; so did a failure before
-    // the file was sent (the verifier of PR 64: a network error in the
-    // sync before it): the record is as it was.
+    // went out, a file superseded by another device may still carry this
+    // key (a password changed there keeps wrap_rk), and a file that did not
+    // verify is in force all the same (CRYPTO-4.4-a, stage 3 review V12).
+    // Only a failure before the file was sent (the verifier of PR 64: a
+    // network error in the sync before it) left the old key: the record is
+    // as it was.
     var sending = false;
     final (o, r) = await runKeyChange(
       keys,
       () => keys.newRecoveryKey(beforeSend: () => sending = true),
     );
-    if (r != null && r.$1 == KeysUpdateResult.verifyFailed) {
-      await _pending(false);
-    } else if (r == null && !sending && before != null) {
+    if (r == null && !sending && before != null) {
       await _restore(before);
     }
     if (r != null) {
       final (result, key) = r;
       final outcome = outcomeOf(result);
-      // A key that did not go out is not shown: it would not open.
+      // Shown whenever its keys.update went out: also when the copy did not
+      // verify, the new key is the one in force (CRYPTO-4.4-a). A key
+      // superseded by another device's change is not shown.
       final words =
           outcome == KeyChangeOutcome.done ||
-              outcome == KeyChangeOutcome.offline
+              outcome == KeyChangeOutcome.offline ||
+              outcome == KeyChangeOutcome.verifyFailed
           ? key.toWords()
           : null;
       key.dispose();
@@ -714,7 +738,12 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
           keys.passwordUnset != false ? const ProtectScreen() : null,
       builder: (context, keys) {
         final words = _words;
-        final banner = outcomeBanner(l, _outcome, ofKeys: true);
+        final banner = outcomeBanner(
+          l,
+          _outcome,
+          ofKeys: true,
+          copyStuck: keys.keysCopyStuck,
+        );
         if (words != null) {
           return [
             if (banner != null) ...[banner, const SizedBox(height: 16)],
@@ -879,7 +908,11 @@ class _RotateKeyScreenState extends ConsumerState<RotateKeyScreen> {
             ),
           ];
         }
-        final banner = outcomeBanner(l, _outcome);
+        final banner = outcomeBanner(
+          l,
+          _outcome,
+          copyStuck: keys.keysCopyStuck,
+        );
         return [
           Text(l.secRotateWhat),
           const SizedBox(height: 8),
@@ -1308,8 +1341,11 @@ class _ProtectScreenState extends ConsumerState<ProtectScreen> {
     setState(() {
       _busy = false;
       _outcome = outcome;
+      // verifyFailed: the password is in force all the same (CRYPTO-4.4-a);
+      // the form is emptied and the banner says so.
       if (outcome == KeyChangeOutcome.done ||
-          outcome == KeyChangeOutcome.offline) {
+          outcome == KeyChangeOutcome.offline ||
+          outcome == KeyChangeOutcome.verifyFailed) {
         _password = null;
         _form++;
         _done = outcome == KeyChangeOutcome.done;
@@ -1374,7 +1410,12 @@ class _ProtectScreenState extends ConsumerState<ProtectScreen> {
           // Set meanwhile (another device): nothing to protect here.
           return [Text(l.protectDone)];
         }
-        final banner = outcomeBanner(l, _outcome);
+        final banner = outcomeBanner(
+          l,
+          _outcome,
+          first: true,
+          copyStuck: keys.keysCopyStuck,
+        );
         final needsLock = (lock?.enabled ?? false) && !_lockPassed;
         return [
           Text(l.protectText),

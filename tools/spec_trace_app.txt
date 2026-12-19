@@ -15,3 +15,5 @@ CRYPTO-4.1-f createStorage — a storage without a password: the MK goes into th
 CRYPTO-4.2-a completeRecoveryWord — recovery words are completed from their first 4 letters in the entry field, which is the app's
 CRYPTO-4.5-b PasswordNeeded — the host stops sync after a rotation on another device; only the app can ask the user for the password
 CRYPTO-10-a KeysChanged — the host reports a new key ring; only the app stores it in the system key store
+CRYPTO-4.3-f KeysNotAccepted — the host holds back keys changed outside the app; only the app can warn the user and ask for the current password
+CRYPTO-4.4-a KeysCopyStuck — the host gives up republishing an unconfirmed keys.bin copy; only the app can tell the user that the old password still opens the storage

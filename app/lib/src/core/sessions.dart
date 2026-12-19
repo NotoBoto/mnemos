@@ -6,7 +6,9 @@
 //   - «Передача и сеть» → TransferPolicy and the recheck period, at once;
 //   - «Данные и обслуживание» → MaintenanceSchedule (when a profile opens);
 //   - synced settings ↔ the default profile;
-//   - KeysChanged → the profile's key ring is stored (CRYPTO-10-a).
+//   - KeysChanged → the profile's key ring is stored (CRYPTO-10-a);
+//   - PasswordNeeded, KeysNotAccepted → the keys banner and the storage
+//     password screen (CRYPTO-4.5-b, CRYPTO-4.3-f; stage 3 review, B4).
 
 import 'dart:async';
 import 'dart:convert';
@@ -20,6 +22,15 @@ import '../transfer_settings.dart';
 import 'profile_keys.dart';
 import 'profiles.dart';
 
+/// Why a profile waits for its storage password (stage 3 review, B4).
+enum KeysNotice {
+  /// CRYPTO-4.5-b: the master key was changed on another device.
+  passwordNeeded,
+
+  /// CRYPTO-4.3-f: «Ключи хранилища изменены не этим приложением».
+  keysNotAccepted,
+}
+
 /// One open profile.
 final class OpenProfile {
   OpenProfile(this.record, this.profile);
@@ -31,14 +42,17 @@ final class OpenProfile {
 /// password) goes to the vault, so a restart opens without the password.
 /// The record as it is now decides: never for a strict profile
 /// (INVARIANTS.md #7), nothing for a profile gone from the list.
+/// [ring]: the ring as it was when it changed (a copy the caller owns);
+/// by default the profile's own, which must still be open.
 Future<void> storeChangedKeys(
   ProfileKeyStore keys,
   ProfilesFile profiles,
-  OpenProfile o,
-) async {
+  OpenProfile o, {
+  KeyRing? ring,
+}) async {
   final r = (await profiles.read()).byId(o.record.id);
   if (r == null || r.strict) return;
-  await keys.saveMasters(r.id, o.profile.engine.keys, strict: false);
+  await keys.saveMasters(r.id, ring ?? o.profile.engine.keys, strict: false);
   // Turned strict (or removed) while it was written: the key goes again
   // (INVARIANTS.md #7; review).
   final now = (await profiles.read()).byId(o.record.id);
@@ -52,6 +66,8 @@ final class ProfileSessions extends ChangeNotifier {
     required this.onAccountState,
     this.onClosed,
     this.onKeysChanged,
+    this.onKeysNotice,
+    this.onCopyStuck,
     this.onFlagsChanged,
   });
 
@@ -66,7 +82,18 @@ final class ProfileSessions extends ChangeNotifier {
 
   /// The key ring of an open profile changed (its own rotation won, or a
   /// newer password entered): stored where the profile keeps its keys.
-  final Future<void> Function(OpenProfile o)? onKeysChanged;
+  /// [ring] is a copy taken when the change was heard (the profile may be
+  /// closing, its own ring wiped); disposed after the call.
+  final Future<void> Function(OpenProfile o, KeyRing ring)? onKeysChanged;
+
+  /// The profile now waits for its storage password ([KeysNotice]), or
+  /// no longer does (null: the password was entered).
+  final void Function(String id, KeysNotice? notice)? onKeysNotice;
+
+  /// CRYPTO-4.4-a (review of PR 68, second check, М2): the new `keys.bin`
+  /// of the profile's own change cannot be confirmed and no new copies go
+  /// out ([Profile.keysCopyStuck]), or (null) no longer so.
+  final void Function(String id, KeysCopyKind? kind)? onCopyStuck;
 
   /// The flags of an open profile's accepted `keys.bin` changed
   /// (CRYPTO-4.3-g), or it was just opened: its record keeps them.
@@ -79,6 +106,10 @@ final class ProfileSessions extends ChangeNotifier {
   final Map<String, Future<void>> _keysStores = {};
 
   final Map<String, OpenProfile> _open = {};
+
+  /// Being closed: a key change heard now is still stored (stage 3
+  /// review, V11: a rotation decided by the last sync pass).
+  final Map<String, OpenProfile> _closing = {};
 
   /// Being opened: their events (emitted while the host opens them) count.
   final Set<String> _opening = {};
@@ -148,7 +179,14 @@ final class ProfileSessions extends ChangeNotifier {
     }
     final o = _open[record.id] = OpenProfile(record, p);
     if (_keysChanged.remove(record.id)) _storeKeys(o);
+    // Asked before this run (the core says it once per run): asked again.
+    if (p.keysHeld) {
+      onKeysNotice?.call(record.id, KeysNotice.keysNotAccepted);
+    } else if (p.needsPassword) {
+      onKeysNotice?.call(record.id, KeysNotice.passwordNeeded);
+    }
     _flagsChanged(o);
+    onCopyStuck?.call(record.id, p.keysCopyStuckKind);
     if (isDefault) {
       _defaultId = record.id;
       await settings.attachStorage(
@@ -170,7 +208,16 @@ final class ProfileSessions extends ChangeNotifier {
       _syncedSeen = null;
       settings.detachStorage();
     }
-    await host.closeProfile(id);
+    _closing[id] = was;
+    try {
+      await host.closeProfile(id);
+      // Events the closing pass emitted are delivered first; then the
+      // stores they started are waited for.
+      await Future<void>.delayed(Duration.zero);
+      await _keysStores[id];
+    } finally {
+      _closing.remove(id);
+    }
     _loggingOut.remove(id);
     onClosed?.call(id);
     notifyListeners();
@@ -202,8 +249,21 @@ final class ProfileSessions extends ChangeNotifier {
           final p = _open[profile]?.profile;
           if (p != null) unawaited(p.runTransfers().catchError((_) => 0));
         }
+      // CRYPTO-4.5-b: a rotation won on another device; the banner asks
+      // for its password.
+      case PasswordNeeded(:final profile)
+          when _open.containsKey(profile) || _opening.contains(profile):
+        onKeysNotice?.call(profile, KeysNotice.passwordNeeded);
+      // CRYPTO-4.3-f: keys changed outside the app: the warning banner.
+      case KeysNotAccepted(:final profile)
+          when _open.containsKey(profile) || _opening.contains(profile):
+        onKeysNotice?.call(profile, KeysNotice.keysNotAccepted);
+      // CRYPTO-10-a: the new key ring goes to the system key store.
       case KeysChanged(:final profile):
-        final o = _open[profile];
+        // A password was entered (or a rotation decided): the core asks
+        // again by itself if it is still not enough.
+        onKeysNotice?.call(profile, null);
+        final o = _open[profile] ?? _closing[profile];
         if (o != null) {
           _storeKeys(o);
         } else if (_opening.contains(profile)) {
@@ -214,9 +274,16 @@ final class ProfileSessions extends ChangeNotifier {
       case KeysFlagsChanged(:final profile) when _open.containsKey(profile):
         _flagsChanged(_open[profile]!);
         notifyListeners();
-      case SyncProgress(:final profile) when profile == _defaultId:
+      // CRYPTO-4.4-a (М2): the copy given up on, in the keys banner.
+      case KeysCopyStuck(:final profile, :final kind)
+          when _open.containsKey(profile):
+        onCopyStuck?.call(profile, kind);
+      case SyncProgress(:final profile):
         final p = _open[profile]?.profile;
         if (p == null) return;
+        // М2: the banner goes once a later pass confirmed the copy.
+        onCopyStuck?.call(profile, p.keysCopyStuckKind);
+        if (profile != _defaultId) return;
         final now = _syncedOf(p);
         if (now != _syncedSeen) {
           _syncedSeen = now;
@@ -240,14 +307,25 @@ final class ProfileSessions extends ChangeNotifier {
   void _storeKeys(OpenProfile o) {
     final store = onKeysChanged;
     if (store == null) return;
+    // Copied now, synchronously: a profile being closed wipes its ring
+    // once its last pass ends (V11).
+    final KeyRing ring;
+    try {
+      ring = _copyRing(o.profile.engine.keys);
+    } on Object catch (e) {
+      debugPrint('keys of ${o.record.id} not copied: ${e.runtimeType}');
+      return;
+    }
     // Not stored (the vault failed): the next change stores it; until
     // then a restart asks for the password, the key is not lost. Said in
     // the debug log only (no key material).
     final id = o.record.id;
     final next = (_keysStores[id] ?? Future<void>.value()).then(
-      (_) => store(o).catchError((Object e) {
-        debugPrint('keys of $id not stored: ${e.runtimeType}');
-      }),
+      (_) => store(o, ring)
+          .catchError((Object e) {
+            debugPrint('keys of $id not stored: ${e.runtimeType}');
+          })
+          .whenComplete(ring.dispose),
     );
     _keysStores[id] = next;
     unawaited(
@@ -255,6 +333,25 @@ final class ProfileSessions extends ChangeNotifier {
         if (identical(_keysStores[id], next)) _keysStores.remove(id);
       }),
     );
+  }
+
+  KeyRing _copyRing(KeyRing from) {
+    final c = host.crypto;
+    final copy = KeyRing(c, currentVersion: from.currentVersion);
+    try {
+      for (final v in from.versions.toList()) {
+        final b = from.master(v).extractBytes();
+        try {
+          copy.addMaster(v, c.secureCopy(b));
+        } finally {
+          b.fillRange(0, b.length, 0);
+        }
+      }
+      return copy;
+    } on Object {
+      copy.dispose();
+      rethrow;
+    }
   }
 
   void _onSettings() {
