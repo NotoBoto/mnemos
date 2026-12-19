@@ -885,16 +885,28 @@ void main() {
   });
 
   group('two passes at once (adversary #108, minor 7)', () {
-    Future<void> twoPasses(FileTransfers first, FileTransfers second) async {
+    Future<void> twoPasses(
+      FileTransfers first,
+      FileTransfers second, {
+      bool edit = true,
+    }) async {
       queue(first, 3);
       Future<void>? other;
       net.beforeSend = () async {
-        files['f0'] = MemorySource(patternBytes(1000, 77)); // edited
+        if (edit) files['f0'] = MemorySource(patternBytes(1000, 77));
         other = second.runAll();
         await other;
       };
       await first.runAll();
       await other;
+      // The part the queued registration names is never queued for
+      // deletion (adversary #108 recheck, N2).
+      for (final o in a.engine.pendingOps()) {
+        if (o.type != 'object.add' || o.fields['type'] != 7) continue;
+        final parts = o.fields['parts']! as List;
+        final msg = (parts.single as Map)['msg_id'];
+        expect(a.engine.pendingPartDeletions(), isNot(contains(msg)));
+      }
       await a.settle();
       await first.runAll();
       await a.settle();
@@ -930,6 +942,22 @@ void main() {
         'task is still its own: one container registered, the other '
         'deleted', () async {
       await twoPasses(transfers(a), transfers(a));
+    });
+
+    test('in two FileTransfers with the same source both send the same '
+        'container: the loser never abandons it; its second document is '
+        'deleted once registered (adversary #108 recheck, N2)', () async {
+      await twoPasses(transfers(a), transfers(a), edit: false);
+      expect(net.sentParts, hasLength(2));
+      expect(net.sentParts[0].$1, net.sentParts[1].$1, reason: 'same keys');
+      final box = objects(a, type: 7).single;
+      final part =
+          (cborDecode(box['part_msg_ids']! as Uint8List)! as List).single;
+      expect(a.engine.pendingPartDeletions(), [
+        for (final (_, id) in net.sentParts)
+          if (id != part) id,
+      ]);
+      expect(a.engine.sql.select('SELECT * FROM own_uploads'), isEmpty);
     });
   });
 

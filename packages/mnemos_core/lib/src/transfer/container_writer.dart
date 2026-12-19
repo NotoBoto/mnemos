@@ -592,8 +592,12 @@ extension _ContainerWriter on FileTransfers {
       if (now == null ||
           !bytesEqual((now['coid'] as Uint8List?) ?? Uint8List(0), coid) ||
           now['msg'] != item['msg']) {
-        // Ours is sent but never registered: deleted, not an orphan.
-        engine.abandonOwnUpload(coid);
+        // Ours is sent but never registered: deleted, not an orphan. Unless
+        // the other pass sent the same container (same keys): then ours is
+        // only a second document, deleted once the container is registered
+        // (SYNC-4.3-f), and abandoning the object would delete the part the
+        // queued registration names.
+        if (!_containerInUse(coid, now)) engine.abandonOwnUpload(coid);
         return;
       }
       queued = true;
@@ -615,6 +619,21 @@ extension _ContainerWriter on FileTransfers {
     });
     return queued ? files.length : 0;
   }
+}
+
+/// The container [coid] is still the task's ([task]: its current state)
+/// or queued or registered: not abandoned.
+extension on FileTransfers {
+  bool _containerInUse(Uint8List coid, Map<String, Object?>? task) =>
+      (task != null &&
+          bytesEqual((task['coid'] as Uint8List?) ?? Uint8List(0), coid)) ||
+      engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [coid]) ||
+      engine.sql.exists('SELECT 1 FROM pending_groups WHERE container = ?', [
+        coid,
+      ]) ||
+      engine.pendingOps().any(
+        (o) => o.type == 'object.add' && bytesEqual(o.id('object_id'), coid),
+      );
 }
 
 final class _BuiltContainer {
