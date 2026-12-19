@@ -15,6 +15,7 @@ import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../account/account_state.dart';
+import '../account/channel_notice.dart';
 import '../core/core_providers.dart';
 import '../core/profiles.dart' show ProfileRecord;
 import '../providers.dart';
@@ -41,8 +42,15 @@ Widget? outcomeBanner(
   bool ofKeys = false,
   bool first = false,
   bool copyStuck = false,
+  ChannelNotice? channel,
 }) => switch (o) {
   null || KeyChangeOutcome.done => null,
+  // SYNC-13-b (review A of PR 106, 2): the channel banner's own words.
+  // Fixed meanwhile, or unfit without an agreed text (a group): «failed»
+  // below — trying again is right then.
+  KeyChangeOutcome.channelUnfit when channel != null => ChannelNoticeBanner(
+    notice: channel,
+  ),
   KeyChangeOutcome.verifyFailed when copyStuck => null,
   KeyChangeOutcome.restricted => SeverityBanner(
     key: const ValueKey('sec-restricted'),
@@ -70,7 +78,7 @@ Widget? outcomeBanner(
         ? l.secVerifyFailedFirst
         : l.secVerifyFailed,
   ),
-  KeyChangeOutcome.failed => SeverityBanner(
+  KeyChangeOutcome.failed || KeyChangeOutcome.channelUnfit => SeverityBanner(
     key: const ValueKey('sec-failed'),
     severity: Severity.error,
     text: l.secFailed,
@@ -464,6 +472,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
           l,
           _outcome,
           copyStuck: keys.keysCopyStuck,
+          channel: channelNoticeOf(keys.channelProblems),
         );
         return [
           Text(l.secPasswordText),
@@ -779,6 +788,7 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
           _outcome,
           ofKeys: true,
           copyStuck: keys.keysCopyStuck,
+          channel: channelNoticeOf(keys.channelProblems),
         );
         if (words != null) {
           return [
@@ -974,6 +984,7 @@ class _RotateKeyScreenState extends ConsumerState<RotateKeyScreen> {
           l,
           _outcome,
           copyStuck: keys.keysCopyStuck,
+          channel: channelNoticeOf(keys.channelProblems),
         );
         return [
           Text(l.secRotateWhat),
@@ -1087,6 +1098,10 @@ class _RotationProgressState extends State<RotationProgressScreen> {
   bool _running = false;
   bool _failed = false;
   bool _restricted = false;
+
+  /// SYNC-13-b: the re-encryption stopped on an unfit channel (review A
+  /// of PR 106, 2).
+  bool _channelUnfit = false;
   KeyChanges? _keys;
   AccountStatus? _lastStatus;
 
@@ -1098,6 +1113,7 @@ class _RotationProgressState extends State<RotationProgressScreen> {
       _running = true;
       _failed = false;
       _restricted = false;
+      _channelUnfit = false;
     });
     try {
       while (mounted) {
@@ -1115,6 +1131,8 @@ class _RotationProgressState extends State<RotationProgressScreen> {
       }
     } on AccountProblem {
       if (mounted) setState(() => _restricted = true);
+    } on ChannelUnfit {
+      if (mounted) setState(() => _channelUnfit = true);
     } on Object {
       if (mounted) setState(() => _failed = true);
     } finally {
@@ -1191,6 +1209,12 @@ class _RotationProgressState extends State<RotationProgressScreen> {
             if (_restricted && status == AccountStatus.ok)
               outcomeBanner(l, KeyChangeOutcome.restricted)!,
             if (_failed) outcomeBanner(l, KeyChangeOutcome.failed)!,
+            if (_channelUnfit)
+              outcomeBanner(
+                l,
+                KeyChangeOutcome.channelUnfit,
+                channel: channelNoticeOf(keys.channelProblems),
+              )!,
             if (!_running && !s.reencrypted && status == AccountStatus.ok)
               Align(
                 alignment: AlignmentDirectional.centerEnd,
@@ -1527,6 +1551,7 @@ class _ProtectScreenState extends ConsumerState<ProtectScreen> {
           _outcome,
           first: true,
           copyStuck: keys.keysCopyStuck,
+          channel: channelNoticeOf(keys.channelProblems),
         );
         final needsLock = (lock?.enabled ?? false) && !_lockPassed;
         return [

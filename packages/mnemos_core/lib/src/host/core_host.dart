@@ -550,6 +550,9 @@ final class Profile {
   /// The state of the Telegram account as this device knows it (SYNC-13-c).
   AccountStatus get accountStatus => guard.status;
 
+  /// What is wrong with the storage channel now (SYNC-13-b); empty: fit.
+  List<ChannelProblem> get channelProblems => guard.channelCheck.problems;
+
   /// Changes the transfer settings on the fly (parallelism, speed limits,
   /// gentle mode, retries).
   void setTransferPolicy(TransferPolicy policy) => scheduler.setPolicy(policy);

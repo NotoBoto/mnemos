@@ -57,6 +57,8 @@ final class _Keys implements KeyChanges {
   @override
   bool get keysCopyStuck => false;
   @override
+  List<ChannelProblem> get channelProblems => const [];
+  @override
   bool get rotationPending => false;
   @override
   int get keyVersion => 1;

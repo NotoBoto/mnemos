@@ -24,6 +24,10 @@ abstract interface class KeyChanges {
   /// confirmed and is no longer republished; the keys banner says so.
   bool get keysCopyStuck;
 
+  /// SYNC-13-b: what is wrong with the storage channel now; while any of
+  /// these holds writes, a change sends nothing (review A of PR 106, 2).
+  List<ChannelProblem> get channelProblems;
+
   Future<KeysUpdateResult> changePassword(Uint8List password);
 
   /// The new key is shown once; the caller disposes it. [beforeSend] is
@@ -102,6 +106,9 @@ final class ProfileKeyChanges implements KeyChanges {
 
   @override
   bool get keysCopyStuck => profile.keysCopyStuck;
+
+  @override
+  List<ChannelProblem> get channelProblems => profile.channelProblems;
 
   @override
   Future<KeysUpdateResult> changePassword(Uint8List password) async {
@@ -188,6 +195,11 @@ enum KeyChangeOutcome {
   /// The file read back did not open; old copies stay.
   verifyFailed,
 
+  /// SYNC-13-b: the channel does not fit for writes; nothing was sent.
+  /// The screen says why with the channel banner's text (review A of PR
+  /// 106, 2), not «проверьте связь».
+  channelUnfit,
+
   /// Something else (no connection before anything was sent).
   failed,
 }
@@ -208,10 +220,17 @@ Future<(KeyChangeOutcome, T?)> runKeyChange<T>(
   if (keys.accountStatus != AccountStatus.ok) {
     return (KeyChangeOutcome.restricted, null);
   }
+  // SYNC-13-b: an unfit channel holds every write; not even tried.
+  if (keys.channelProblems.any((p) => p.holdsWrites)) {
+    return (KeyChangeOutcome.channelUnfit, null);
+  }
   try {
     return (KeyChangeOutcome.done, await change());
   } on AccountProblem {
     return (KeyChangeOutcome.restricted, null);
+  } on ChannelUnfit {
+    // Turned unfit while the change ran.
+    return (KeyChangeOutcome.channelUnfit, null);
   } on Exception {
     return (KeyChangeOutcome.failed, null);
   } on StateError {
