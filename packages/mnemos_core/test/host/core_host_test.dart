@@ -1250,6 +1250,39 @@ void main() {
       });
     }
 
+    // Review of PR 102, finding 1: offline a key change never ends (TDLib
+    // holds the send). A close waits for it only a bounded time — not at
+    // all for the local data wipe — and then wipes the keys anyway.
+    for (final wait in [Duration.zero, const Duration(milliseconds: 200)]) {
+      test('review of PR 102, finding 1: a key change whose send never ends '
+          'does not hold a close (wait ${wait.inMilliseconds} ms); the '
+          'keys are wiped', () async {
+        final s = await create();
+        s.recoveryKey!.dispose();
+        final a = await open('A', s);
+        await a.flush();
+        await pumpEventQueue();
+        // Every request from now on hangs, as a send offline does.
+        channel.latency = const Duration(milliseconds: 1);
+        channel.sleep = (_) => Completer<void>().future;
+        final change = a.changePassword(pw(newPw), keysService: fastKeys());
+        unawaited(change.then((_) {}, onError: (_) {}));
+        await pumpEventQueue();
+        expect(a.isIdle, isFalse);
+        final closed = Stopwatch()..start();
+        await host
+            .closeProfile('A', keysWait: wait)
+            .timeout(const Duration(seconds: 5));
+        expect(closed.elapsed, greaterThanOrEqualTo(wait));
+        expect(host.profile('A'), isNull);
+        expect(
+          () => s.keys.master(1),
+          throwsA(anything),
+          reason: 'the MK is not left in memory',
+        );
+      });
+    }
+
     test('CRYPTO-4.4-b: a password change is announced, read back, old '
         'copies go; the other device accepts it; the old password no longer '
         'opens', () async {

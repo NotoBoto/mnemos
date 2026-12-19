@@ -219,8 +219,12 @@ final class ProfileSessions extends ChangeNotifier {
     c.keys.dispose();
   }
 
-  /// Closes a profile (and its TDLib client, rule 31).
-  Future<void> closeProfile(String id) async {
+  /// Closes a profile (and its TDLib client, rule 31). A running key
+  /// change is waited for at most [keysWait] (`CoreHost.closeProfile`).
+  Future<void> closeProfile(
+    String id, {
+    Duration keysWait = CoreHost.keysCloseWait,
+  }) async {
     final was = _open.remove(id);
     if (was == null) return;
     if (_defaultId == id) {
@@ -230,7 +234,7 @@ final class ProfileSessions extends ChangeNotifier {
     }
     _closing[id] = was;
     try {
-      await host.closeProfile(id);
+      await host.closeProfile(id, keysWait: keysWait);
       // Events the closing pass emitted are delivered first; then the
       // stores they started are waited for.
       await Future<void>.delayed(Duration.zero);
@@ -399,10 +403,10 @@ final class ProfileSessions extends ChangeNotifier {
       a.backupWifiOnly == b.backupWifiOnly &&
       a.maintenanceWifiOnly == b.maintenanceWifiOnly;
 
-  /// Closes every profile.
-  Future<void> closeAll() async {
+  /// Closes every profile; [keysWait] as in [closeProfile].
+  Future<void> closeAll({Duration keysWait = CoreHost.keysCloseWait}) async {
     for (final id in _open.keys.toList()) {
-      await closeProfile(id);
+      await closeProfile(id, keysWait: keysWait);
     }
   }
 

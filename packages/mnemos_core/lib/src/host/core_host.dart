@@ -402,9 +402,23 @@ final class CoreHost {
     return p;
   }
 
-  Future<void> closeProfile(String id) async {
+  /// How long a close waits for a running key change by default (a
+  /// switch, the app lock, the app's exit): the order of the other waits
+  /// on the network (the logout's 20 s). Offline a change never ends (TDLib
+  /// holds the send until the network is back), so the wait is bounded;
+  /// a change cut by the close is restart-safe by its crash points (stage
+  /// 3 review of PR 102, finding 1).
+  static const keysCloseWait = Duration(seconds: 20);
+
+  /// Closes profile [id]. A running key change is waited for at most
+  /// [keysWait] ([Duration.zero]: not at all — the local data wipe); then
+  /// the profile closes anyway and its keys are wiped.
+  Future<void> closeProfile(
+    String id, {
+    Duration keysWait = keysCloseWait,
+  }) async {
     final p = _profiles.remove(id);
-    await p?._close();
+    await p?._close(keysWait);
   }
 
   Future<void> dispose() async {
@@ -2787,17 +2801,32 @@ final class Profile {
     return r;
   }
 
-  Future<void> _close() async {
+  Future<void> _close(Duration keysWait) async {
     // Stage 3 review, Б3: a running key change ends first, with the
     // profile still working (its syncs decide a rotation); only then does
-    // the closing stop the rest.
+    // the closing stop the rest. The wait is bounded by [keysWait] (review
+    // of PR 102, finding 1): offline the change never ends, and the lock
+    // must still wipe the keys.
     _closing = true;
+    final waited = Stopwatch()..start();
+    var cut = false;
     while (_keysDone != null) {
-      await _keysDone!.future;
+      final left = keysWait - waited.elapsed;
+      if (left <= Duration.zero) {
+        cut = true;
+        break;
+      }
+      try {
+        await _keysDone!.future.timeout(left);
+      } on TimeoutException {
+        cut = true;
+        break;
+      }
     }
     _closed = true;
     _flushTimer?.cancel();
-    await _syncing;
+    // A cut change may hang in a sync on the same send: not waited for.
+    if (!cut) await _syncing;
     await _live?.cancel();
     // The profile owns its backend (INVARIANTS.md #31: closing the profile
     // closes the TDLib client).
