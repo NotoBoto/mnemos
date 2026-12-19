@@ -648,6 +648,10 @@ final class AppLock extends ChangeNotifier {
   Future<UnlockResult> _wrong() async {
     final limit = _wipeLimit;
     if (limit != null && _failures >= limit && wipe != null) {
+      // The try is counted and stored (_countTry), the mark not written: a
+      // process killed here comes back with the count at the limit, so the
+      // next wrong try wipes; this one was never answered.
+      crashPoint('lock.wipe.counted');
       return _finishWipe();
     }
     // Stored before the check (_countTry); started now.
@@ -662,7 +666,10 @@ final class AppLock extends ChangeNotifier {
   /// Wipes the local data (B1): the mark first, then what opens the lock,
   /// then the slow wipe, the mark last. Throws if the wipe did not finish:
   /// the mark stays, the lock stays closed and takes no try, and the next
-  /// call (or start) goes on with it.
+  /// call (or start) goes on with it. Crash points `lock.wipe.*` (here and
+  /// in [LocalDataWiper.wipe]); the invariant
+  /// (app/test/lock/wipe_crash_test.dart): after a kill, [load] finishes
+  /// the wipe before the lock takes a try, and says it was wiped.
   Future<UnlockResult> _finishWipe() async {
     final w = wipe;
     _wipePending = true;
@@ -672,14 +679,17 @@ final class AppLock extends ChangeNotifier {
     notifyListeners();
     try {
       await vault.write(wipingName, Uint8List.fromList([1]));
+      crashPoint('lock.wipe.marked');
       for (final n in _secretNames) {
         await vault.delete(n);
       }
+      crashPoint('lock.wipe.secrets_gone');
       _bioEnabled = false;
       await _forgetBioKey();
       // A mark with nothing to wipe by is never reported as wiped.
       if (w == null) throw StateError('no wipe');
       await w();
+      crashPoint('lock.wipe.data_wiped');
       for (final n in _names) {
         await vault.delete(n);
       }

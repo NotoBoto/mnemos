@@ -15,6 +15,7 @@ import '../crypto/keys_file.dart';
 import '../crypto/keys_selection.dart';
 import '../crypto/primitives.dart';
 import '../crypto/recovery_key.dart';
+import '../testing/crash_point.dart';
 
 /// File name of `keys.bin` documents in the channel.
 const String keysFileName = 'keys.bin';
@@ -150,12 +151,18 @@ Future<OpenedStorage> createStorage({
       );
   if (oldNotice == null) {
     final notice = await channel.sendText(storageNotice);
+    // Sent, not pinned yet: the channel is not «unfinished» to the search
+    // until the wizard pins it (review A of PR 97, В4).
+    crashPoint('storage.create.notice_sent');
     await channel.setPinned(notice.id, pinned: true);
   } else if (!oldNotice.pinned) {
     await channel.setPinned(oldNotice.id, pinned: true);
   }
   final bytes = s.keysFile.encode();
   final keys = await channel.sendDocumentMessage(keysFileName, bytes);
+  // Sent, not pinned yet: the search still finds it a storage (review of
+  // PR 2); the wizard's bench kills here (app/test/first_run).
+  crashPoint('storage.create.keys_sent');
   await channel.setPinned(keys.id, pinned: true);
   return OpenedStorage(
     s.keysFile.storageId,

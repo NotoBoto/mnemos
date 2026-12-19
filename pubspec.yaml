@@ -16,6 +16,7 @@ workspace:
 
 dev_dependencies:
   lints: ^6.1.0
+  test: any # tests of tools/ (tools/test); version pinned by flutter_test via the workspace
 
 # Native build hooks (workspace-wide).
 hooks:

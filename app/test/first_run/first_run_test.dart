@@ -740,6 +740,136 @@ void main() {
   });
 
   // ------------------------------------------------------------------
+  group('review A of PR 97, В2: created-channels', () {
+    File record() => File('${support.path}$sep${FirstRun.createdChannelsFile}');
+
+    /// A line of [FirstRun.createdChannelsFile] of the fake's account.
+    String line(int chatId) => '$chatId 777 test';
+
+    test('written when the channel is made, gone once the profile is '
+        'listed', () async {
+      // The channel is made, then the next request fails.
+      tg.failChannel = const NetworkError('down');
+      final w = await signIn(until: FirstRunStage.searchFailed);
+      expect(record().readAsLinesSync(), [line(-200)]);
+      tg.failChannel = null;
+      await w.findStorages();
+      await pumpUntil(() => w.stage == FirstRunStage.done && !w.busy);
+      expect(tg.created, 1);
+      expect(finished.single.$1.chatId, -200);
+      expect(record().existsSync(), isFalse);
+    });
+
+    test('an empty channel only the record names gets the notice and is '
+        'finished silently', () async {
+      channels[-401] = InMemoryChannelBackend(chatId: -401);
+      record().writeAsStringSync('${line(-401)}\n');
+      tg.found = [found(-401, kind: StorageChannelKind.other)];
+      await signIn();
+      expect(tg.created, 0);
+      expect(finished.single.$1.chatId, -401);
+      final ch = channels[-401]!;
+      expect(ch.messages.first.text, storageNotice);
+      expect(keysFiles(ch), hasLength(1));
+      expect(record().existsSync(), isFalse);
+    });
+
+    test('with other storages: on the list as unfinished; «Удалить» '
+        'forgets it', () async {
+      await withPassword(-400, 'один');
+      await withPassword(-402, 'два');
+      channels[-401] = InMemoryChannelBackend(chatId: -401);
+      record().writeAsStringSync('${line(-401)}\n');
+      tg.found = [
+        found(-400),
+        found(-402),
+        found(-401, kind: StorageChannelKind.other),
+      ];
+      final w = await signIn(until: FirstRunStage.storages);
+      final c = w.channels.singleWhere((c) => c.chatId == -401);
+      expect(c.kind, StorageChannelKind.unfinished);
+      expect(channels[-401]!.pinned, hasLength(1));
+      await w.deleteUnfinished(c);
+      expect(tg.deleted, [-401]);
+      expect(record().existsSync(), isFalse);
+      await w.abandon();
+    });
+
+    test('В4: the notice sent but not pinned is pinned, not sent again; '
+        'the channel is finished silently', () async {
+      final ch = channels[-401] = InMemoryChannelBackend(chatId: -401);
+      await ch.sendText(storageNotice);
+      record().writeAsStringSync('${line(-401)}\n');
+      tg.found = [found(-401, kind: StorageChannelKind.other)];
+      await signIn();
+      expect(finished.single.$1.chatId, -401);
+      expect(ch.messages.where((m) => m.text == storageNotice), hasLength(1));
+      expect(keysFiles(ch), hasLength(1));
+      expect(record().existsSync(), isFalse);
+    });
+
+    test('В5: content of the user, or other data — never touched, '
+        'forgotten; not owned — left; gone or listed — forgotten; a line '
+        'of another account stays', () async {
+      // The user posted into the orphan channel.
+      final user = channels[-401] = InMemoryChannelBackend(chatId: -401);
+      await user.sendText('мои заметки');
+      final data = channels[-405] = InMemoryChannelBackend(chatId: -405);
+      await data.sendDocumentMessage('${'cd' * 16}.0.mnm', Uint8List(4));
+      channels[-402] = InMemoryChannelBackend(chatId: -402);
+      channels[-406] = InMemoryChannelBackend(chatId: -406);
+      channels[-407] = InMemoryChannelBackend(chatId: -407);
+      tg.gone.add(-403);
+      record().writeAsStringSync(
+        [
+          line(-401),
+          line(-402),
+          line(-403),
+          line(-404),
+          line(-405),
+          '-406 778 test',
+          '-407 777 main',
+        ].map((l) => '$l\n').join(),
+      );
+      tg.found = [
+        found(-401, kind: StorageChannelKind.other),
+        found(-402, kind: StorageChannelKind.other, owner: false),
+        found(-405, kind: StorageChannelKind.other),
+        found(-406, kind: StorageChannelKind.other),
+        found(-407, kind: StorageChannelKind.other),
+      ];
+      final held = ProfileList.empty.put(
+        ProfileRecord(
+          id: 'p-00000404',
+          name: 'Mnemos',
+          chatId: -404,
+          storageId: Uint8List(16),
+          deviceId: Uint8List(16),
+        ),
+      );
+      final w = wizard(existing: held);
+      await w.begin();
+      await tg.submitPhone('+99966');
+      await tg.submitCode('22222');
+      await pumpUntil(() => w.stage == FirstRunStage.done && !w.busy);
+      // A new channel was made: none of these was finished.
+      expect(finished.single.$1.chatId, -200);
+      expect(user.messages.map((m) => m.text), ['мои заметки']);
+      expect(keysFiles(user), isEmpty);
+      expect(user.pinned, isEmpty);
+      expect(data.pinned, isEmpty);
+      for (final id in [-402, -406, -407]) {
+        expect(channels[id]!.messages, isEmpty);
+      }
+      expect(record().readAsLinesSync().toSet(), {
+        line(-402),
+        '-406 778 test',
+        '-407 777 main',
+      });
+    });
+  });
+
+  // ------------------------------------------------------------------
   group('review of PR 64', () {
     /// A copy of [first]'s `keys.bin` in a newer format (this version
     /// cannot read it), pinned in [id]: the first device on a newer app
