@@ -130,7 +130,9 @@ Map<String, Object?> _keysBin(SodiumSumo sodium) {
       return {
         'description':
             'keys.bin (CRYPTO-4.3-a). Argon2id 64 MiB / 2 to keep tests fast; '
-            'password is NFKC + UTF-8 (already normalised here).',
+            'password_utf8 is the password as typed; the reader normalises it '
+            '(NFKC, then UTF-8) before Argon2id (CRYPTO-4.1-a). The passwords '
+            'of v1 and v2_rotated are already NFKC; v1_nfkc is not.',
         'v1': {
           'password_utf8': _hex(pwBytes),
           'recovery_entropy': entropy1,
@@ -145,6 +147,8 @@ Map<String, Object?> _keysBin(SodiumSumo sodium) {
           'keys_bin': _hex(rot.keysFile.encode()),
         },
         ..._keysBinNoPassword(sodium),
+        ..._keysBinNfkc(sodium),
+        ..._keysBinBom(sodium),
       };
     } finally {
       rot.recoveryKey.dispose();
@@ -154,6 +158,71 @@ Map<String, Object?> _keysBin(SodiumSumo sodium) {
     s.keyRing.dispose();
     s.recoveryKey.dispose();
   }
+}
+
+/// CRYPTO-4.1-a: a storage created from a password typed in a form that is
+/// not NFKC (decomposed «й» and «ё», full-width Latin, the «ﬁ» ligature, «½»).
+/// The same password in another form (NFC, as another keyboard gives it) and
+/// its NFKC form open it too; the readers must normalise before Argon2id.
+Map<String, Object?> _keysBinNfkc(SodiumSumo sodium) {
+  final c = _det(sodium, 103);
+  final svc = KeysService(c, opsLimit: 2, memLimitKiB: 65536);
+  const typed = 'Ｍｎｅｍｏｓ тихи\u0438\u0306 е\u0308ж ﬁ ½';
+  const otherForm = 'Ｍｎｅｍｏｓ тихий ёж ﬁ ½';
+  final s = svc.create(Uint8List.fromList(utf8.encode(typed)));
+  try {
+    return {
+      'v1_nfkc': {
+        'note':
+            'created from password_utf8 (not NFKC); '
+            'password_other_form_utf8 (NFC) and nfkc_utf8 (its NFKC form) open it',
+        'password_utf8': _hex(utf8.encode(typed)),
+        'password_other_form_utf8': _hex(utf8.encode(otherForm)),
+        'nfkc_utf8': _hex(passwordBytes(typed)),
+        'recovery_entropy': _hex(s.recoveryKey.entropy.extractBytes()),
+        'mk': _hex(s.keyRing.master(1).extractBytes()),
+        'keys_bin': _hex(s.keysFile.encode()),
+      },
+    };
+  } finally {
+    s.keyRing.dispose();
+    s.recoveryKey.dispose();
+  }
+}
+
+/// CRYPTO-4.1-a: a password that starts with U+FEFF (BOM), once and twice
+/// (pasted from a file). The BOM is part of the password: both readers keep
+/// it, and the same password without it is wrong (review of #100).
+Map<String, Object?> _keysBinBom(SodiumSumo sodium) {
+  Map<String, Object?> one(int seed, String typed, String withoutBom) {
+    final svc = KeysService(
+      _det(sodium, seed),
+      opsLimit: 2,
+      memLimitKiB: 65536,
+    );
+    final s = svc.create(Uint8List.fromList(utf8.encode(typed)));
+    try {
+      return {
+        'note':
+            'password_utf8 starts with U+FEFF; '
+            'without_bom_utf8 must not open it',
+        'password_utf8': _hex(utf8.encode(typed)),
+        'nfkc_utf8': _hex(passwordBytes(typed)),
+        'without_bom_utf8': _hex(utf8.encode(withoutBom)),
+        'recovery_entropy': _hex(s.recoveryKey.entropy.extractBytes()),
+        'mk': _hex(s.keyRing.master(1).extractBytes()),
+        'keys_bin': _hex(s.keysFile.encode()),
+      };
+    } finally {
+      s.keyRing.dispose();
+      s.recoveryKey.dispose();
+    }
+  }
+
+  return {
+    'v1_bom': one(104, '\ufeffтихий вечер ﬁ', 'тихий вечер ﬁ'),
+    'v1_bom2': one(105, '\ufeff\ufeffquiet evening', '\ufeffquiet evening'),
+  };
 }
 
 /// CRYPTO-4.1-f, CRYPTO-4.2-e, CRYPTO-4.3-g: a storage created without a
@@ -498,9 +567,32 @@ Map<String, Object?> _link(SodiumSumo sodium) {
       msgId: 504,
       manifestKey: mfk,
     );
+    // CRYPTO-11-b: a link password typed in a form that is not NFKC; the
+    // KDF input normalises it (review of #100), so every form opens it.
+    const typed = '\ufeffＳｈａｒｅ тихи\u0438\u0306 ﬁ';
+    const otherForm = '\ufeffＳｈａｒｅ тихий ﬁ';
+    final wrappedTyped = wrapLinkKey(
+      crypto: c,
+      password: Uint8List.fromList(utf8.encode(typed)),
+      params: params,
+      invite: 'invite-hash-example',
+      msgId: 504,
+      manifestKey: mfk,
+    );
     return {
       'description':
           'Password link wrap (CRYPTO-11-b) and link fragments (SHARE-5.1-a)',
+      'nfkc': {
+        'note':
+            'wrapped from password_utf8 (not NFKC, leading U+FEFF); '
+            'password_other_form_utf8 and nfkc_utf8 open it, '
+            'without_bom_utf8 does not',
+        'password_utf8': _hex(utf8.encode(typed)),
+        'password_other_form_utf8': _hex(utf8.encode(otherForm)),
+        'nfkc_utf8': _hex(passwordBytes(typed)),
+        'without_bom_utf8': _hex(utf8.encode(typed.substring(1))),
+        'wrapped': _hex(wrappedTyped),
+      },
       'password_utf8': _hex(utf8.encode(password)),
       'salt': _hex(params.salt),
       'opslimit': 2,

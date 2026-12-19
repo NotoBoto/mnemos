@@ -273,15 +273,16 @@ class _CurrentSecretGateState extends ConsumerState<CurrentSecretGate> {
   }
 }
 
-/// A new password twice, hidden: at least [minPasswordLength] characters
-/// («Ещё N символов»), the strength, «Пароли не совпадают». No suggested
-/// phrase (owner's decision 17.12.2026, CRYPTO-4.1-e). The strict check
-/// («Слишком простой — добавьте ещё слово», NFKC) is a task of its own
-/// (Б6/Б7).
+/// A new password twice, hidden: at least [minPasswordLength] code points
+/// after NFKC («Ещё N символов»), the strength, a weak one refused («Слишком
+/// простой — добавьте ещё слово»), «Пароли не совпадают» (requirements 4;
+/// review of stage 3, Б6). No suggested phrase (owner's decision
+/// 17.12.2026, CRYPTO-4.1-e).
 class PasswordPair extends ConsumerStatefulWidget {
   const PasswordPair({super.key, required this.onChanged});
 
-  /// The password when both fields agree and it is long enough, else null.
+  /// The password when both fields agree and it passes [checkPassword],
+  /// else null.
   final ValueChanged<String?> onChanged;
 
   @override
@@ -292,13 +293,19 @@ class _PasswordPairState extends ConsumerState<PasswordPair> {
   final _a = TextEditingController();
   final _b = TextEditingController();
   bool _show = false;
+  PasswordCheck? _check;
 
   @override
   void initState() {
     super.initState();
     void changed() {
       final t = _a.text;
-      final ok = t.runes.length >= minPasswordLength && t == _b.text;
+      // CRYPTO-4.1-c, CRYPTO-4.1-d: 12 code points after NFKC and a zxcvbn
+      // score of at least 3; nothing else lets a new password through.
+      final check = t.isEmpty ? null : checkPassword(t);
+      _check = check;
+      // The same password in another Unicode form is the same password.
+      final ok = check != null && check.ok && nfkc(t) == nfkc(_b.text);
       widget.onChanged(ok ? t : null);
       setState(() {});
     }
@@ -318,7 +325,8 @@ class _PasswordPairState extends ConsumerState<PasswordPair> {
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
     final text = _a.text;
-    final score = text.isEmpty ? 0 : estimatePasswordStrength(text).score;
+    final check = _check;
+    final score = check?.strength.score ?? 0;
     final labels = [
       l.frStrength0,
       l.frStrength1,
@@ -326,7 +334,7 @@ class _PasswordPairState extends ConsumerState<PasswordPair> {
       l.frStrength3,
       l.frStrength4,
     ];
-    final short = minPasswordLength - text.runes.length;
+    final short = check == null ? 0 : minPasswordLength - check.length;
     // Shown in clear text: out of captures (question 8).
     return SecretWhen(
       active: _show && (text.isNotEmpty || _b.text.isNotEmpty),
@@ -358,8 +366,10 @@ class _PasswordPairState extends ConsumerState<PasswordPair> {
               ),
             ),
             Text(l.frStrength(labels[score])),
-            if (text.isNotEmpty && short > 0)
-              Text(key: const ValueKey('sec-pw-short'), l.pwMoreChars(short)),
+            if (short > 0)
+              Text(key: const ValueKey('sec-pw-short'), l.pwMoreChars(short))
+            else if (check?.problem == PasswordProblem.weak)
+              Text(key: const ValueKey('sec-pw-weak'), l.pwTooSimple),
             TextField(
               key: const ValueKey('sec-pw2'),
               controller: _b,
@@ -369,7 +379,7 @@ class _PasswordPairState extends ConsumerState<PasswordPair> {
               autofillHints: const [AutofillHints.newPassword],
               decoration: InputDecoration(
                 labelText: l.frPasswordAgain,
-                errorText: _b.text.isNotEmpty && _b.text != text
+                errorText: _b.text.isNotEmpty && nfkc(_b.text) != nfkc(text)
                     ? l.frPasswordsDiffer
                     : null,
               ),
@@ -381,7 +391,12 @@ class _PasswordPairState extends ConsumerState<PasswordPair> {
   }
 }
 
-Uint8List _bytes(String s) => Uint8List.fromList(utf8.encode(s));
+/// A storage password for the core (CRYPTO-4.1-a): NFKC, then UTF-8.
+Uint8List _bytes(String s) => passwordBytes(s);
+
+/// The app lock's own PIN or password: its bytes as typed (CRYPTO_SPEC.md
+/// 10; not a storage password).
+Uint8List _lockBytes(String s) => Uint8List.fromList(utf8.encode(s));
 
 /// The page already says «ожидание» when the account is restricted.
 bool _shownByPage(KeyChanges keys, KeyChangeOutcome? o) =>
@@ -1388,7 +1403,7 @@ class _ProtectScreenState extends ConsumerState<ProtectScreen> {
     if (text.isEmpty || _busy) return;
     _lockField.clear();
     setState(() => _busy = true);
-    final bytes = _bytes(text);
+    final bytes = _lockBytes(text);
     final r = await lock.unlock(bytes);
     bytes.fillRange(0, bytes.length, 0);
     if (!mounted) return;

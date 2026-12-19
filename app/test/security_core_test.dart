@@ -136,6 +136,37 @@ void main() {
     expect(await opensWith('correct horse battery staple'), isFalse);
   });
 
+  test('review of #100: a weak new password is refused by ProfileKeyChanges '
+      'before the core (CRYPTO-4.1-c, CRYPTO-4.1-d): «failed», nothing '
+      'changes, for the password change and for the rotation', () async {
+    final keys = ProfileKeyChanges(await open());
+    for (final weak in [
+      'aaaaaaaaaaaa',
+      'пароль123456',
+      'short',
+      '\ufeffabcdefghij', // 10 + BOM: still too short
+    ]) {
+      final (o, r) = await runKeyChange(
+        keys,
+        () => keys.changePassword(pw(weak)),
+      );
+      expect(o, KeyChangeOutcome.failed, reason: weak);
+      expect(r, isNull);
+      final (o2, r2) = await runKeyChange(keys, () => keys.rotate(pw(weak)));
+      expect(o2, KeyChangeOutcome.failed, reason: weak);
+      expect(r2, isNull);
+    }
+    final (o, _) = await runKeyChange(
+      keys,
+      () => keys.changePassword(Uint8List.fromList([0xff, 0xfe, 0x41])),
+    );
+    expect(o, KeyChangeOutcome.failed, reason: 'not UTF-8');
+    expect(keys.rotationPending, isFalse);
+    expect(keys.rotationStatus().rotated, isFalse);
+    expect(await opensWith('correct horse battery staple'), isTrue);
+    expect(await opensWith('aaaaaaaaaaaa'), isFalse);
+  });
+
   test('CRYPTO-4.4-c: a new recovery key opens the storage', () async {
     final keys = ProfileKeyChanges(await open());
     final (o, r) = await runKeyChange(keys, keys.newRecoveryKey);

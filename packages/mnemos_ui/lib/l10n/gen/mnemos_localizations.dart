@@ -5177,6 +5177,12 @@ abstract class MnemosL10n {
   /// **'Ещё {count} символов'**
   String pwMoreChars(int count);
 
+  /// No description provided for @pwTooSimple.
+  ///
+  /// In ru, this message translates to:
+  /// **'Слишком простой — добавьте ещё слово'**
+  String get pwTooSimple;
+
   /// No description provided for @photosQuestionTitle.
   ///
   /// In ru, this message translates to:

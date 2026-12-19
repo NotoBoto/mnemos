@@ -57,6 +57,30 @@ abstract interface class KeyChanges {
   Future<bool> checkRecoveryKey(List<String> words);
 }
 
+/// A new storage password that does not pass [checkPassword], or bytes that
+/// are not UTF-8. An [Exception], so [runKeyChange] reports «failed».
+final class WeakPasswordException implements Exception {
+  const WeakPasswordException();
+
+  @override
+  String toString() => 'WeakPasswordException';
+}
+
+/// A new storage password (change, «Защитить», rotation) is refused before
+/// the core sees it unless it passes the same check as the form
+/// (`PasswordPair`): the core takes any bytes. The text is read as the core
+/// reads it ([passwordFromUtf8]: strict, leading U+FEFF kept).
+void requireStrongPassword(Uint8List password) {
+  final String typed;
+  try {
+    typed = passwordFromUtf8(password);
+  } on FormatException {
+    throw const WeakPasswordException();
+  }
+  // CRYPTO-4.1-c, CRYPTO-4.1-d: 12 code points after NFKC, zxcvbn score ≥ 3.
+  if (!checkPassword(typed).ok) throw const WeakPasswordException();
+}
+
 /// The real profile.
 final class ProfileKeyChanges implements KeyChanges {
   ProfileKeyChanges(this.profile);
@@ -75,8 +99,10 @@ final class ProfileKeyChanges implements KeyChanges {
   bool get keysCopyStuck => profile.keysCopyStuck;
 
   @override
-  Future<KeysUpdateResult> changePassword(Uint8List password) =>
-      profile.changePassword(password);
+  Future<KeysUpdateResult> changePassword(Uint8List password) async {
+    requireStrongPassword(password);
+    return profile.changePassword(password);
+  }
 
   @override
   Future<(KeysUpdateResult, RecoveryKey)> newRecoveryKey({
@@ -84,7 +110,10 @@ final class ProfileKeyChanges implements KeyChanges {
   }) => profile.newRecoveryKey(beforeSend: beforeSend);
 
   @override
-  Future<RotationResult> rotate(Uint8List password) => profile.rotate(password);
+  Future<RotationResult> rotate(Uint8List password) async {
+    requireStrongPassword(password);
+    return profile.rotate(password);
+  }
 
   @override
   bool get rotationPending => profile.rotationPending;

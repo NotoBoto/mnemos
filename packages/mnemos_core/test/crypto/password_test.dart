@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' as dart_crypto;
@@ -211,4 +212,159 @@ void main() {
       expect(checkPassword('зелёный трамвай поёт басом').ok, isTrue);
     });
   });
+
+  group('CRYPTO-4.1-a passwordFromUtf8 (review of #100: leading BOM)', () {
+    test('keeps every leading U+FEFF, unlike utf8.decode', () {
+      expect(utf8.decode([0xef, 0xbb, 0xbf, 0x41]), 'A');
+      expect(passwordFromUtf8([0xef, 0xbb, 0xbf, 0x41]), '\ufeffA');
+      expect(
+        passwordFromUtf8([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf, 0x41]),
+        '\ufeff\ufeffA',
+      );
+      expect(passwordFromUtf8([0xef, 0xbb, 0xbf]), '\ufeff');
+      expect(passwordFromUtf8(utf8.encode('тихий')), 'тихий');
+    });
+
+    test('strict: malformed bytes throw', () {
+      expect(
+        () => passwordFromUtf8([0xef, 0xbb, 0xbf, 0xff]),
+        throwsFormatException,
+      );
+    });
+
+    test('the BOM goes to Argon2id but, invisible, is not counted', () {
+      const typed = '\ufeffabcdefghijk'; // 11 + BOM
+      expect(checkPassword(typed).length, 11);
+      expect(passwordFromUtf8(passwordBytes(typed)).runes.length, 12);
+    });
+
+    test('argon2PasswordInput: ASCII as it is, the rest NFKC; not UTF-8 '
+        'throws', () {
+      expect(argon2PasswordInput(utf8.encode('abc')), utf8.encode('abc'));
+      expect(
+        argon2PasswordInput(utf8.encode('\ufeffＡ\u0438\u0306')),
+        utf8.encode('\ufeffAй'),
+      );
+      expect(
+        () => argon2PasswordInput(Uint8List.fromList([0xc3])),
+        throwsFormatException,
+      );
+    });
+  });
+
+  group('CRYPTO-4.1-c invisible characters are not counted (user 19.12)', () {
+    test('Default_Ignorable_Code_Point of Unicode 15.1', () {
+      for (final c in [
+        0x00ad, 0x034f, 0x061c, 0x115f, 0x180e, 0x200b, 0x200c, 0x200d, //
+        0x2060, 0x2064, 0x206f, 0x3164, 0xfe0f, 0xfeff, 0xffa0, 0x1d173,
+        0xe0001, 0xe0100,
+      ]) {
+        expect(isDefaultIgnorable(c), isTrue, reason: c.toRadixString(16));
+      }
+      for (final c in [0x20, 0x41, 0x0439, 0x00a0, 0x2010, 0x1f600]) {
+        expect(isDefaultIgnorable(c), isFalse, reason: c.toRadixString(16));
+      }
+    });
+
+    test('padding with invisible characters does not reach 12', () {
+      for (final pad in ['\u200b', '\u00ad', '\u200d', '\ufe0f', '\u2060']) {
+        final c = checkPassword('xk9vbz${pad * 6}');
+        expect(c.length, 6, reason: pad);
+        expect(c.problem, PasswordProblem.tooShort, reason: pad);
+      }
+      // Invisible characters do not make a weak password strong either.
+      final c = checkPassword('password\u200b1\u200b2\u200b3\u200b4');
+      expect(c.length, 12);
+      expect(c.problem, PasswordProblem.weak);
+    });
+  });
+
+  group('CRYPTO-4.1-d look-alike Cyrillic and Latin letters (user 19.12)', () {
+    test('a mix is scored by its skeletons, the worst counts', () {
+      for (final mixed in [
+        'pаssword1234', // Cyrillic а
+        'раѕѕwоrd2024', // р, а, ѕ, о Cyrillic
+        'qwеrtyuiор12', // е, о, р Cyrillic
+        'пaрoль123456', // Latin a, o in a Russian word
+        'PАSSWОRD2024',
+      ]) {
+        expect(
+          checkPassword(mixed).problem,
+          PasswordProblem.weak,
+          reason: mixed,
+        );
+      }
+      expect(lookAlikeSkeletons('раѕѕwоrd'), contains('password'));
+      expect(lookAlikeSkeletons('пaрoль'), contains('пароль'));
+    });
+
+    test('adversary of #100: all letters twins of one other script; Greek, '
+        'IPA and small capitals; letters with marks', () {
+      for (final weak in [
+        'ѕсһооӏ123456', // all Cyrillic twins of «school»
+        'јеѕѕіса12345',
+        'pαsswοrd1234', // Greek α, ο
+        'Ρassword1234', // Greek Ρ
+        'pɑssword1234', // IPA ɑ
+        'ᴘᴀssword1234', // small capitals
+        'pässwörd1234', // marks
+        'contraseña12',
+        'dragön123456',
+      ]) {
+        expect(checkPassword(weak).ok, isFalse, reason: weak);
+      }
+      expect(lookAlikeSkeletons('ѕсһооӏ'), contains('school'));
+      expect(lookAlikeSkeletons('ᴘᴀss'), contains('pass'));
+      expect(lookAlikeSkeletons('pässwörd'), contains('password'));
+      expect(withoutMarks('ёжик'), 'ежик');
+    });
+
+    test(
+      'plain Latin has no skeletons; strong passwords of any script pass',
+      () {
+        expect(lookAlikeSkeletons('a brand new long password'), isEmpty);
+        for (final ok in [
+          'тихий вечер над рекой',
+          'собака-рыбак-2019',
+          'a brand new long password',
+          'Москва2019 sunrise orbit', // a real mix of words, not look-alikes
+          'ёжик в тумане 1975',
+          'Correct Hоrse Battery', // one look-alike in a strong phrase
+        ]) {
+          expect(checkPassword(ok).ok, isTrue, reason: ok);
+        }
+      },
+    );
+  });
+
+  group(
+    'CRYPTO-4.1-d «İ» does not shift match positions (review A of #100)',
+    () {
+      test('a word after İ is found at its own code points', () {
+        // «İ».toLowerCase() is two code points; scoring lower-cases each code
+        // point alone, so «password» stays at indices 2..9.
+        final s = estimatePasswordStrength('İİpassword');
+        final word = s.matches.where((m) => m.kind == MatchKind.dictionary);
+        expect(word.map((m) => (m.i, m.j)), contains((2, 9)));
+        for (final m in s.matches) {
+          expect(m.j, lessThan('İİpassword'.runes.length));
+        }
+        expect(checkPassword('İİİİpassword1').ok, isFalse);
+      });
+
+      test('a capital İ inside a word counts as one capital', () {
+        final s = estimatePasswordStrength('passİng');
+        final m = s.matches.firstWhere((m) => m.kind == MatchKind.dictionary);
+        expect((m.i, m.j), (0, 6));
+        // One capital in the middle of 7 letters: C(7,1) = 7 variations.
+        expect(
+          m.guesses,
+          closeTo(
+            estimatePasswordStrength('passing').matches.single.guesses * 7,
+            1e-6,
+          ),
+        );
+      });
+    },
+  );
 }

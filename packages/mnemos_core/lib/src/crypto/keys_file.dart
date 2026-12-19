@@ -10,6 +10,7 @@ import 'package:sodium/sodium_sumo.dart';
 import 'bytes.dart';
 import 'errors.dart';
 import 'key_hierarchy.dart';
+import 'password.dart';
 import 'primitives.dart';
 import 'recovery_key.dart';
 
@@ -288,8 +289,11 @@ final class KeysChange {
 
 /// Operations on `keys.bin` (CRYPTO_SPEC.md, sections 4.3–4.5).
 ///
-/// [password] arguments are the password bytes AFTER NFKC normalisation
-/// and UTF-8 encoding (CRYPTO-4.1-a, see `password.dart`).
+/// [password] arguments are the UTF-8 bytes of the password as typed. The
+/// service itself normalises them (NFKC, then UTF-8; CRYPTO-4.1-a) right
+/// before Argon2id, on every path: create, open, change, rotate and the
+/// check of a republished copy. Bytes already normalised by
+/// [passwordBytes] stay the same (NFKC is idempotent).
 final class KeysService {
   KeysService(
     this._crypto, {
@@ -303,13 +307,26 @@ final class KeysService {
   final int opsLimit;
   final int memLimitKiB;
 
-  SecureKey _kekPw(Uint8List password, Uint8List salt, int ops, int memKiB) =>
-      _crypto.argon2id(
-        password: password,
+  SecureKey _kekPw(Uint8List password, Uint8List salt, int ops, int memKiB) {
+    // CRYPTO-4.1-a: one place for every storage password, so no caller can
+    // reach Argon2id with another normalisation form.
+    final Uint8List normalized;
+    try {
+      normalized = argon2PasswordInput(password);
+    } on FormatException {
+      throw const CryptoUsageError('password bytes are not UTF-8');
+    }
+    try {
+      return _crypto.argon2id(
+        password: normalized,
         salt: salt,
         opsLimit: ops,
         memLimitKiB: memKiB,
       );
+    } finally {
+      normalized.fillRange(0, normalized.length, 0);
+    }
+  }
 
   /// `keys_mac` of [file] under KbK = KDF(MK, "mnms_kbf") (CRYPTO-4.3-e).
   Uint8List _mac(KeysFile file, SecureKey mk) {

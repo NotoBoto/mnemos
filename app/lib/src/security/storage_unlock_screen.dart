@@ -7,7 +7,6 @@
 // is stored by `KeysChanged` (CRYPTO-10-a). Built from existing parts: no
 // mockup yet (notes for the designer in the session notes).
 
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -275,7 +274,8 @@ class _StorageUnlockScreenState extends ConsumerState<StorageUnlockScreen> {
           if (words != null) {
             await keys.withWords(words);
           } else {
-            await keys.withPassword(Uint8List.fromList(utf8.encode(text)));
+            // CRYPTO-4.1-a: NFKC, then UTF-8.
+            await keys.withPassword(passwordBytes(text));
           }
           return true;
         } on WrongPasswordException {

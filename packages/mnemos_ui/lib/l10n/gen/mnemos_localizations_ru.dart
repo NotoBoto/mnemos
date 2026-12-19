@@ -2929,6 +2929,9 @@ class MnemosL10nRu extends MnemosL10n {
   }
 
   @override
+  String get pwTooSimple => 'Слишком простой — добавьте ещё слово';
+
+  @override
   String get photosQuestionTitle => 'Сохранять фото с телефона?';
 
   @override

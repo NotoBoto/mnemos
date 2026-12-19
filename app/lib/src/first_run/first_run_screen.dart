@@ -2,7 +2,6 @@
 // section 10): one step at a time, «Далее» and «Назад», outside the shell.
 
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
@@ -1477,7 +1476,8 @@ class _UnlockState extends State<_Unlock> {
       w.unlock(words: words);
     } else {
       _field.clear();
-      w.unlock(password: Uint8List.fromList(utf8.encode(t)));
+      // CRYPTO-4.1-a: NFKC, then UTF-8 (the core normalises again).
+      w.unlock(password: passwordBytes(t));
     }
   }
 
