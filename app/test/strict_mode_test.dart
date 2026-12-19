@@ -465,9 +465,7 @@ void main() {
   testWidgets('CRYPTO-4.5-h: strict mode is not turned on while the '
       'device\'s own rotation is undecided (its new MK waits in rot_mk, '
       'CRYPTO-10-b): said before the password is asked (review of PR 102, '
-      'minor 9), nothing changes', (
-    tester,
-  ) async {
+      'minor 9), nothing changes', (tester) async {
     final (:file, :opener, :vault, :c) = await start(tester, strict: false);
     final l = await MnemosL10n.delegate.load(const Locale('ru'));
     final keys = ProfileKeyStore(vault, crypto);

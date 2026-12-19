@@ -83,10 +83,7 @@ void main() {
       'closed anyway, its files free', () async {
     fake.online = false;
     final s = await start();
-    expect(
-      await s.logOut(timeout: const Duration(milliseconds: 100)),
-      isFalse,
-    );
+    expect(await s.logOut(timeout: const Duration(milliseconds: 100)), isFalse);
     expect(fake.requests.where((r) => r == 'logOut'), hasLength(1));
     expect(fake.requests.last, 'close', reason: 'closed after the timeout');
   });
