@@ -1194,6 +1194,8 @@ final class FirstRun extends ChangeNotifier {
       );
       crashPoint('first_run.create.listed_created');
       try {
+        // CRYPTO-4.1-f (CRYPTO_SPEC.md 10): the MK is in the system store
+        // (saveMasters above) before keys.bin names it in the channel.
         final s = await createStorage(
           crypto: crypto,
           channel: backend,

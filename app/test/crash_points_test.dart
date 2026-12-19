@@ -63,16 +63,17 @@ void main() {
     },
   );
 
-  test('every operation with crash points in lib/ has a bench test: its '
-      'name is in an `operations:` list of a test', () {
+  test('every operation with crash points in the app or the core has a '
+      'bench test: its name is in an `operations:` list of a test', () {
     final ops = <String>{
       for (final s in appSources())
         for (final p in crashPointsIn(s)) p.substring(0, p.lastIndexOf('.')),
     };
     expect(ops, isNotEmpty);
     final tests = [
-      for (final f in Directory('test').listSync(recursive: true))
-        if (f is File && f.path.endsWith('_test.dart')) f.readAsStringSync(),
+      for (final root in testRoots)
+        for (final f in Directory(root).listSync(recursive: true))
+          if (f is File && f.path.endsWith('_test.dart')) f.readAsStringSync(),
     ];
     final benched = <String>{
       for (final t in tests)

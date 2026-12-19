@@ -132,8 +132,10 @@ void main() {
           );
         }
         await lock.load();
-        // Finished in load: nothing is left to take a try against.
+        // Finished in load: nothing is left to take a try against, and
+        // the user is told the data were wiped.
         expect(lock.wipePending, isFalse, reason: why);
+        if (point != null) expect(lock.wiped, isTrue, reason: why);
         expect(
           vault.values.keys.where((n) => n.startsWith('mnemos.')),
           isEmpty,

@@ -129,6 +129,10 @@ void main(List<String> args) {
     final String status;
     if (at.isNotEmpty) {
       status = 'called: ${at.join(', ')}';
+      // A forgotten deferral would hide the call going away later.
+      if (deferredApp.containsKey(r.id)) {
+        problems.add('${r.id}: called, but its app deferral is still there');
+      }
     } else if (deferredApp[r.id] case final why?) {
       status = 'deferred: $why';
     } else {

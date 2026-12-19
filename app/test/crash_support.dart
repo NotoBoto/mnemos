@@ -3,11 +3,18 @@
 // points and a copy of the files at the moment of the kill.
 import 'dart:io';
 
-/// The texts of every Dart file under [root] (the app's `lib`: tests run
-/// in the app folder).
-List<String> appSources([String root = 'lib']) => [
-  for (final f in Directory(root).listSync(recursive: true))
-    if (f is File && f.path.endsWith('.dart')) f.readAsStringSync(),
+/// Where crash points may be: the app's `lib` and the core's (an operation
+/// of the app may run through the core). Tests run in the app folder.
+const sourceRoots = ['lib', '../packages/mnemos_core/lib'];
+
+/// Where bench tests may be.
+const testRoots = ['test', '../packages/mnemos_core/test'];
+
+/// The texts of every Dart file under [roots].
+List<String> appSources([List<String> roots = sourceRoots]) => [
+  for (final root in roots)
+    for (final f in Directory(root).listSync(recursive: true))
+      if (f is File && f.path.endsWith('.dart')) f.readAsStringSync(),
 ];
 
 /// The files under a folder, copied synchronously: crash points are plain

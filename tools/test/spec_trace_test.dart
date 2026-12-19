@@ -106,6 +106,16 @@ void f() {
       repo(rules: rule, deferred: 'CRYPTO-4.1-a stage 9 — tests later\n'),
     );
     expect(r.exitCode, 1);
+    // Called, but the deferral forgotten: it would hide a lost call later.
+    r = await trace(
+      repo(
+        rules: rule,
+        app: 'final b = passwordBytes(t); // CRYPTO-4.1-a\n',
+        deferred: 'CRYPTO-4.1-a app — fix Б7\n',
+      ),
+    );
+    expect(r.exitCode, 1);
+    expect('${r.stderr}', contains('its app deferral is still there'));
   });
 
   test('a bad line, an ID in no spec, an app deferral of an ID not in the '

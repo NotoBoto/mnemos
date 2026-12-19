@@ -660,11 +660,12 @@ final class AppLock extends ChangeNotifier {
   }
 
   /// Wipes the local data (B1): the mark first, then what opens the lock,
-  /// then the slow wipe, the mark last. Crash points `lock.wipe.*` (here and
-  /// in [LocalDataWiper.wipe]); invariant (app/test/lock/wipe_crash_test.dart):
-  /// after a kill, [load] finishes the wipe before the lock takes a try. Throws if the wipe did not finish:
+  /// then the slow wipe, the mark last. Throws if the wipe did not finish:
   /// the mark stays, the lock stays closed and takes no try, and the next
-  /// call (or start) goes on with it.
+  /// call (or start) goes on with it. Crash points `lock.wipe.*` (here and
+  /// in [LocalDataWiper.wipe]); the invariant
+  /// (app/test/lock/wipe_crash_test.dart): after a kill, [load] finishes
+  /// the wipe before the lock takes a try, and says it was wiped.
   Future<UnlockResult> _finishWipe() async {
     final w = wipe;
     _wipePending = true;

@@ -9,6 +9,10 @@
 /// the bench finds the points of an operation by reading the sources
 /// (`crashPointsIn`, package:mnemos_core/testing.dart).
 ///
+/// A kill happens only at a marked point: a write torn in its middle is not
+/// modelled, so a file written in one step must still be atomic (a
+/// temporary file, then a rename), which review checks.
+///
 /// Outside tests the call does nothing: the hook runs inside an `assert`,
 /// which release and profile builds drop, and no hook is set in a debug
 /// run of the app either.

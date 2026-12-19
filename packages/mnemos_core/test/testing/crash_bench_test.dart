@@ -2,6 +2,7 @@
 // проверки»): it kills an operation at every point its sources name, checks
 // from the files of the moment of the kill, and fails on an operation
 // without points, a point never reached and a point that is not a literal.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:mnemos_core/mnemos_core.dart';
@@ -49,6 +50,19 @@ Future<void> stubborn() async {
 }
 
 int stubbornEnded = 0;
+
+/// Reaches its point only on the first run of the test.
+var flakyRuns = 0;
+Future<void> flaky() async {
+  if (flakyRuns++ == 0) crashPoint('demo.flaky.once');
+}
+
+/// Leaves a failing step running without awaiting it.
+Future<void> leaky() async {
+  crashPoint('demo.leaky.step');
+  unawaited(Future<void>.error(StateError('lost step')));
+  await Future<void>.delayed(Duration.zero);
+}
 
 void main() {
   final source = File('test/testing/crash_bench_test.dart').readAsStringSync();
@@ -192,5 +206,56 @@ void crashPoint(String point) {}
   test('without the bench crashPoint does nothing', () {
     setCrashHook(null);
     crashPoint('demo.swap.tmp_written');
+  });
+
+  test('no operation given fails', () async {
+    await expectLater(
+      checkCrashPoints<int>(
+        operations: const [],
+        sources: [source],
+        setUp: () async {},
+        run: (_) async {},
+        capture: () => 0,
+        check: (_, _) async {},
+      ),
+      throwsA(isA<CrashBenchFailure>()),
+    );
+  });
+
+  test('a point reached without a kill but not in its own run fails', () async {
+    flakyRuns = 0;
+    await expectLater(
+      bench('demo.flaky', flaky, (_, _) async {}),
+      throwsA(
+        isA<CrashBenchFailure>().having(
+          (e) => e.message,
+          'message',
+          contains('demo.flaky.once: not reached in its own run'),
+        ),
+      ),
+    );
+  });
+
+  test('a step left failing before any kill fails the run; after the kill '
+      'it is dropped', () async {
+    await expectLater(
+      bench('demo.leaky', leaky, (_, _) async {}),
+      throwsA(isA<StateError>()),
+    );
+  });
+
+  test('a failure of the check after a kill is passed on as it is', () async {
+    const own = CrashBenchFailure('own');
+    await expectLater(
+      bench('demo.swap', () => swap('new'), (_, point) async {
+        if (point != null) throw own;
+      }),
+      throwsA(same(own)),
+    );
+  });
+
+  test('the signal and the failure name themselves', () {
+    expect('${CrashSignal('a.b')}', 'CrashSignal(a.b)');
+    expect('${const CrashBenchFailure('x')}', 'CrashBenchFailure: x');
   });
 }
