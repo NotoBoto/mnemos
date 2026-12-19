@@ -110,10 +110,19 @@ Future<Wizard> startWizard(
     overrides: wizardOverrides(tg, opener, support.path),
   );
   expect(find.byType(FirstRunScreen), findsOneWidget);
-  // The wizard is made with real I/O (keys, the profiles folder).
-  await tester.runAsync(
-    () => Future<void>.delayed(const Duration(milliseconds: 200)),
-  );
+  // The wizard is made with real I/O (keys, the profiles folder). Wait for
+  // it to end, not a fixed time: under CI load 200 ms was not always enough,
+  // and the spinner of the unfinished load made the first pumpAndSettle of
+  // the test time out (flaky 4d-2 on PR 91).
+  for (var i = 0; i < 200; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+    if (find.byType(CircularProgressIndicator).evaluate().isEmpty && i >= 3) {
+      break;
+    }
+  }
   await tester.pumpAndSettle();
   return (tg: tg, opener: opener, profiles: profiles, support: support.path);
 }
