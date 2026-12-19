@@ -48,7 +48,7 @@ String passwordFromUtf8(List<int> bytes) {
     start += 3;
   }
   final boms = start ~/ 3;
-  return '\ufeff' * boms + utf8.decode(bytes.sublist(start));
+  return '\ufeff' * boms + const Utf8Decoder().convert(bytes, start);
 }
 
 enum PasswordProblem { tooShort, weak }

@@ -67,7 +67,7 @@ PasswordStrength estimatePasswordStrength(
 }) {
   final cps = password.runes.take(_maxLength).toList();
   if (cps.isEmpty) return const PasswordStrength(1, 0, []);
-  final lower = String.fromCharCodes(cps).toLowerCase().runes.toList();
+  final lower = _lowerCodePoints(cps);
   final matches = <PasswordMatch>[
     ..._dictionaryMatches(cps, lower, userInputs),
     ..._spatialMatches(cps, lower),
@@ -156,20 +156,28 @@ final Map<int, int> _cyrToLat = {
   for (final e in _latToCyr.entries) e.value: e.key,
 };
 
+/// Lower case taken code point by code point, so that index k of the result
+/// is index k of [cps]. `toLowerCase` of a whole string may change its
+/// length: «İ» (U+0130) becomes «i» and U+0307, which would shift every
+/// match after it (review A of #100). A code point whose lower case is
+/// longer keeps only its first code point.
+List<int> _lowerCodePoints(List<int> cps) => [
+  for (final c in cps) String.fromCharCode(c).toLowerCase().runes.first,
+];
+
 double _uppercaseVariations(List<int> word) {
-  final s = String.fromCharCodes(word);
-  final lower = s.toLowerCase();
-  if (s == lower) return 1;
+  final lower = _lowerCodePoints(word);
   final upperCount = [
-    for (var k = 0; k < s.length; k++)
-      if (s[k] != lower[k]) 1,
+    for (var k = 0; k < word.length; k++)
+      if (word[k] != lower[k]) 1,
   ].length;
-  final lowerCount = s.length - upperCount;
+  if (upperCount == 0) return 1;
+  final lowerCount = word.length - upperCount;
   // First letter upper, last upper, or all upper: ×2.
-  final upper = s.toUpperCase();
-  if (s == upper ||
-      (upperCount == 1 &&
-          (s[0] != lower[0] || s[s.length - 1] != lower[s.length - 1]))) {
+  final s = String.fromCharCodes(word);
+  final last = word.length - 1;
+  if (s == s.toUpperCase() ||
+      (upperCount == 1 && (word[0] != lower[0] || word[last] != lower[last]))) {
     return 2;
   }
   var v = 0.0;

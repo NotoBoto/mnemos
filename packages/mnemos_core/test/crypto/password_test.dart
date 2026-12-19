@@ -336,4 +336,35 @@ void main() {
       },
     );
   });
+
+  group(
+    'CRYPTO-4.1-d «İ» does not shift match positions (review A of #100)',
+    () {
+      test('a word after İ is found at its own code points', () {
+        // «İ».toLowerCase() is two code points; scoring lower-cases each code
+        // point alone, so «password» stays at indices 2..9.
+        final s = estimatePasswordStrength('İİpassword');
+        final word = s.matches.where((m) => m.kind == MatchKind.dictionary);
+        expect(word.map((m) => (m.i, m.j)), contains((2, 9)));
+        for (final m in s.matches) {
+          expect(m.j, lessThan('İİpassword'.runes.length));
+        }
+        expect(checkPassword('İİİİpassword1').ok, isFalse);
+      });
+
+      test('a capital İ inside a word counts as one capital', () {
+        final s = estimatePasswordStrength('passİng');
+        final m = s.matches.firstWhere((m) => m.kind == MatchKind.dictionary);
+        expect((m.i, m.j), (0, 6));
+        // One capital in the middle of 7 letters: C(7,1) = 7 variations.
+        expect(
+          m.guesses,
+          closeTo(
+            estimatePasswordStrength('passing').matches.single.guesses * 7,
+            1e-6,
+          ),
+        );
+      });
+    },
+  );
 }

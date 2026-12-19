@@ -72,8 +72,7 @@ final Map<int, int> _toLatin = {
 
 /// Latin letters back to Cyrillic; «H» goes to «Н», «h» to «һ».
 final Map<int, int> _toCyrillic = {
-  for (final e in _cyrToLat.entries)
-    if (e.key != 'Һ') e.value.runes.single: e.key.runes.single,
+  for (final e in _cyrToLat.entries) e.value.runes.single: e.key.runes.single,
 };
 
 bool _isLatinLetter(int c) =>
