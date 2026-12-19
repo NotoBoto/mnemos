@@ -608,6 +608,95 @@ Future<ContainerPlaintext> openContainer(
   }
 }
 
+/// The directory of a container read by ranges, with the `padded` flag of
+/// each nested object (the directory does not carry it), keyed by the hex
+/// `object_id`.
+final class ContainerIndex {
+  ContainerIndex._(this.directory, this.padded);
+
+  final ContainerDirectory directory;
+  final Map<String, bool> padded;
+}
+
+/// Reads the directory of a container by a range of its segments
+/// (SYNC-6.5-b, CRYPTO-5.7-f), without downloading the files: first
+/// `dir_len`, bounded by `4 + dir_len ≤ s` where [containerSize] is `s` of
+/// the caption, before any more segments are read (adversary of PR #103,
+/// item 5); then `dir`, parsed with `plaintextLength = s` (CRYPTO-5.7-c).
+/// The `padded` flag of a nested object follows from `len` and `s`: the
+/// layout of `s` bytes without padding and with Padmé never has the same
+/// length (`padme(s + 8) > s`, CRYPTO-5.6-a); an entry matching neither is
+/// a damaged directory. The files themselves are not read (they are
+/// checked when opened, CRYPTO-5.7-d). Checks the document length and the
+/// container header like [readContainedFile]. Throws
+/// [MalformedDataException] for a damaged container.
+Future<ContainerIndex> readContainerIndex(
+  CryptoPrimitives crypto, {
+  required PartSource source,
+  required Uint8List containerObjectId,
+  required SecureKey containerFk,
+  required int containerSize,
+}) async {
+  final expectedLength = containerPartLength(containerSize);
+  if (containerSize < ContainerFormat.dirLenSize + 1) {
+    throw const MalformedDataException('container shorter than dir_len');
+  }
+  if (await source.partLength(0) != expectedLength) {
+    throw const MalformedDataException('container part has a wrong length');
+  }
+  final reader = await ObjectReader.open(
+    crypto: crypto,
+    fk: containerFk,
+    source: source,
+    dataLength: containerSize,
+    partCount: 1,
+    expectedObjectId: containerObjectId,
+    expectedType: ObjectType.container,
+  );
+  Future<Uint8List> range(int from, int to) async {
+    final out = BytesBuilder(copy: false);
+    await for (final piece in reader.readRange(from, to)) {
+      out.add(piece);
+    }
+    return out.takeBytes();
+  }
+
+  try {
+    final dirLen = ByteReader(await range(0, ContainerFormat.dirLenSize)).u32();
+    if (dirLen < 1 ||
+        dirLen > ContainerFormat.maxDirLength ||
+        ContainerFormat.dirLenSize + dirLen > containerSize) {
+      throw const MalformedDataException('container: bad dir_len');
+    }
+    final directory = ContainerDirectory.decode(
+      await range(
+        ContainerFormat.dirLenSize,
+        ContainerFormat.dirLenSize + dirLen,
+      ),
+      plaintextLength: containerSize,
+    );
+    final padded = <String, bool>{};
+    for (final e in directory.entries) {
+      padded[hexOf(e.objectId)] = nestedPadded(e.size, e.len);
+    }
+    return ContainerIndex._(directory, padded);
+  } finally {
+    reader.close();
+  }
+}
+
+/// Whether a nested object of [len] bytes holding [size] bytes of a file is
+/// padded (CRYPTO-5.6-a, CRYPTO-5.7-d); throws [MalformedDataException] when
+/// [len] fits neither layout.
+bool nestedPadded(int size, int len) {
+  int length(bool padded) =>
+      ObjectLayout(ObjectEncryptor.totalLengthFor(size, padded: padded))
+          .partLength(0);
+  if (len == length(false)) return false;
+  if (len == length(true)) return true;
+  throw const MalformedDataException('nested object of a wrong length');
+}
+
 /// One file read out of a container by [readContainedFile].
 final class ContainedFile {
   ContainedFile._(this.nestedBytes, this.data);

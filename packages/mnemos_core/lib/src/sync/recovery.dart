@@ -6,9 +6,14 @@ library;
 
 import 'dart:typed_data';
 
+import '../backend/channel_backend.dart';
+import '../backend/channel_part_source.dart';
 import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
+import '../crypto/errors.dart';
+import '../crypto/object_cipher.dart';
 import '../db/sql.dart';
+import '../format/container.dart';
 import '../format/part_header.dart';
 import 'engine.dart';
 import 'names.dart';
@@ -84,6 +89,39 @@ Future<List<FoundFile>> scanFiles(SyncEngine engine, StorageChannel ch) async {
   }
   return out;
 }
+
+/// Captions of containers (`t = 7`, one part, CRYPTO-5.7-b) in the channel,
+/// newest message first (SYNC-6.5-b: a file found in several containers is
+/// taken from the one with the largest `msg_id`).
+Future<List<FoundCaption>> scanContainers(
+  SyncEngine engine,
+  StorageChannel ch,
+) async {
+  final out = <FoundCaption>[];
+  await for (final e in readWholeChannel(ch)) {
+    final c = openPartCaption(
+      crypto: engine.crypto,
+      keys: engine.keys,
+      entry: e,
+    );
+    if (c == null ||
+        c.caption.type != ObjectType.container ||
+        c.caption.partCount != 1 ||
+        c.caption.fk == null) {
+      continue;
+    }
+    out.add(c);
+  }
+  out.sort((a, b) => b.msgId.compareTo(a.msgId));
+  return out;
+}
+
+/// The one part of a container read by ranges when the channel can
+/// (`readRange`, CRYPTO-5.7-f), otherwise downloaded whole.
+Future<PartSource> containerSource(StorageChannel ch, int msgId) async =>
+    ch is ChannelBackend
+    ? ChannelPartSource(ch, [msgId])
+    : MemoryPartSource([await ch.downloadDocument(msgId)]);
 
 bool _eqOpt(Uint8List? a, Uint8List? b) =>
     a == null ? b == null : b != null && bytesEqual(a, b);
@@ -177,6 +215,57 @@ final class PathPlacer {
         }),
       );
   }
+
+  /// SYNC-6.5-b: `object.add` of container [c] (as written at upload,
+  /// SYNC-4.5-b) and, for each of its [entries], `object.add` with `in` and
+  /// `node.create` by the path `p` of the directory (`modified_at` = `m`).
+  void addContainer(
+    FoundCaption c,
+    ContainerIndex index,
+    List<ContainerEntry> entries,
+  ) {
+    final box = c.caption;
+    ops.add(
+      KnownOp('object.add', {
+        'object_id': box.objectId,
+        'type': ObjectType.container.code,
+        'fk': box.fk!,
+        'size': box.size,
+        'mime': box.mime,
+        'padded': true,
+        'parts': [
+          {'msg_id': c.msgId, 'part_hash': box.partHash},
+        ],
+      }),
+    );
+    for (final e in entries) {
+      final (folder, name) = place(e.path, false, e.objectId);
+      ops
+        ..add(
+          KnownOp('object.add', {
+            'object_id': e.objectId,
+            'type': ObjectType.file.code,
+            'fk': e.fk,
+            'size': e.size,
+            'cid': ?e.cid,
+            'mime': e.mime,
+            'padded': index.padded[hexOf(e.objectId)]!,
+            'parts': <Object?>[],
+            'in': {'o': box.objectId, 'off': e.off, 'len': e.len},
+          }),
+        )
+        ..add(
+          KnownOp('node.create', {
+            'node_id': _newId(),
+            'parent_id': folder,
+            'kind': 2,
+            'name': name,
+            'object_id': e.objectId,
+            'modified_at': e.mtime,
+          }),
+        );
+    }
+  }
 }
 
 /// The `padded` flag is in the part header, not in the caption: read it
@@ -208,8 +297,13 @@ final class Recovery {
     ]);
   }
 
+  /// Message ids of containers skipped because their directory could not be
+  /// read (SYNC-6.5-b: skipped with an integrity warning).
+  final List<int> damagedContainers = [];
+
   /// SYNC-6.5-b: registers every complete file found by captions that the
-  /// index does not know. Queues the operations; returns how many files.
+  /// index does not know, and the files of containers by their directories
+  /// read by ranges. Queues the operations; returns how many files.
   Future<int> fromCaptions() => _adopt(nowSeconds: null);
 
   /// SYNC-10-b: the same for orphans, except those younger than 24 hours
@@ -219,6 +313,7 @@ final class Recovery {
   Future<int> _adopt({required int? nowSeconds}) async {
     final placer = PathPlacer(engine);
     var n = 0;
+    final taken = <String>{};
     for (final f in await scanFiles(engine, channel)) {
       if (_known(f.objectId)) continue;
       if (nowSeconds != null) {
@@ -227,9 +322,50 @@ final class Recovery {
       }
       await readPadded(channel, f);
       placer.addFile(f);
+      taken.add(hexOf(f.objectId));
       n++;
     }
+    // Orphan containers (SYNC-10-e) are adopted by their own rules, not
+    // here; this is recovery by captions only.
+    if (nowSeconds == null) n += await _containers(placer, taken);
     if (placer.ops.isNotEmpty) engine.enqueue(placer.ops, nowMs: 0);
+    return n;
+  }
+
+  /// SYNC-6.5-b: a container's directory stands for the captions of its
+  /// files. Newest container first, so a file in several containers (a
+  /// repack whose old container is not collected yet) comes from the one
+  /// with the largest `msg_id`; a container none of whose entries is taken
+  /// is not registered; a damaged one is skipped with a warning.
+  Future<int> _containers(PathPlacer placer, Set<String> taken) async {
+    var n = 0;
+    for (final c in await scanContainers(engine, channel)) {
+      final box = c.caption;
+      if (_known(box.objectId)) continue;
+      final ContainerIndex index;
+      final fk = engine.crypto.secureCopy(Uint8List.fromList(box.fk!));
+      try {
+        index = await readContainerIndex(
+          engine.crypto,
+          source: await containerSource(channel, c.msgId),
+          containerObjectId: box.objectId,
+          containerFk: fk,
+          containerSize: box.size,
+        );
+      } on MnemosCryptoException {
+        damagedContainers.add(c.msgId);
+        continue;
+      } finally {
+        fk.dispose();
+      }
+      final entries = [
+        for (final e in index.directory.entries)
+          if (!_known(e.objectId) && taken.add(hexOf(e.objectId))) e,
+      ];
+      if (entries.isEmpty) continue;
+      placer.addContainer(c, index, entries);
+      n += entries.length;
+    }
     return n;
   }
 }

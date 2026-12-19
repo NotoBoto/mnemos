@@ -99,22 +99,21 @@ SYNC-14-d stage 7a — other devices wipe only after they applied storage.delete
 # carry them (no test expected). A withdrawn ID must not come back in code.
 CRYPTO-5.7-a withdrawn — "type 7 needs a newer version", replaced by the container format (CRYPTO_SPEC.md 5.7, 18.12.2026)
 # Small-file containers (decision B8, 18.12.2026, PR #95): rules written before the code;
-# the code branch stage-02-containers (plan/STAGE_02.md) adds the tests and removes these lines.
-CRYPTO-4.5-g stage 2 (containers) — small-file containers, code branch stage-02-containers
+# the code branches stage-02-containers-* (plan/STAGE_02.md) add the tests and remove these lines.
+CRYPTO-4.5-g stage 2 (containers, session 3) — rotation by containers (the writer); apply of object.reencrypt with in is done
 CRYPTO-11-c stage 2 (containers) — small-file containers, code branch stage-02-containers
 SHARE-3-e stage 2 (containers) — small-file containers, code branch stage-02-containers
 SHARE-4-f stage 2 (containers) — small-file containers, code branch stage-02-containers
 SYNC-4.3-f stage 2 (containers) — small-file containers, code branch stage-02-containers
 SYNC-4.5-a stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-4.5-b stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-4.5-c stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-4.5-b stage 2 (containers, session 3) — the writer: upload and registration records; apply of object.add with in is done
 SYNC-4.5-d stage 2 (containers) — small-file containers, code branch stage-02-containers
 SYNC-4.5-e stage 2 (containers) — small-file containers, code branch stage-02-containers
 SYNC-4.5-f stage 2 (containers) — small-file containers, code branch stage-02-containers
 SYNC-4.5-g stage 2 (containers) — small-file containers, code branch stage-02-containers
 SYNC-4.5-h stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-7.2-d stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-7.3-d stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-7.2-d stage 2 (containers, session 3) — own object.gc of a nested file queues no deletions (maintenance); apply is done
+SYNC-7.3-d stage 2 (containers, session 3) — choosing and building a repack (maintenance window); apply of container.repack is done
 SYNC-7.3-e stage 2 (containers) — small-file containers, code branch stage-02-containers
 SYNC-7.3-f stage 2 (containers) — small-file containers, code branch stage-02-containers
 SYNC-7.3-g stage 2 (containers) — small-file containers, code branch stage-02-containers

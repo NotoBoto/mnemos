@@ -341,6 +341,5 @@ KnownOp containerRepack(
 });
 
 /// Row of `objects` for assertions.
-Map<String, Object?> objectRow(Sql sql, Uint8List id) => Map.of(
-  sql.one('SELECT * FROM objects WHERE object_id = ?', [id])!,
-);
+Map<String, Object?> objectRow(Sql sql, Uint8List id) =>
+    Map.of(sql.one('SELECT * FROM objects WHERE object_id = ?', [id])!);
