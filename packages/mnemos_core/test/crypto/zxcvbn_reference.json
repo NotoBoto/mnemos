@@ -1,0 +1,481 @@
+{
+  "description": "Scores of the reference zxcvbn 4.4.2 (npm, integrity in tool/zxcvbn_reference.mjs) for English passwords, no user inputs (CRYPTO-4.1-d). Written by tool/zxcvbn_reference.mjs; known differences of our port are listed with their reason in test/crypto/zxcvbn_reference_test.dart.",
+  "reference": "zxcvbn@4.4.2",
+  "passwords": [
+    {
+      "text": "password",
+      "score": 0,
+      "guesses_log10": 0.477
+    },
+    {
+      "text": "password1",
+      "score": 0,
+      "guesses_log10": 2.279
+    },
+    {
+      "text": "Password123",
+      "score": 1,
+      "guesses_log10": 3.076
+    },
+    {
+      "text": "qwerty",
+      "score": 0,
+      "guesses_log10": 0.699
+    },
+    {
+      "text": "letmein",
+      "score": 0,
+      "guesses_log10": 1.23
+    },
+    {
+      "text": "iloveyou",
+      "score": 0,
+      "guesses_log10": 1.681
+    },
+    {
+      "text": "monkey",
+      "score": 0,
+      "guesses_log10": 1.204
+    },
+    {
+      "text": "dragon",
+      "score": 0,
+      "guesses_log10": 1.041
+    },
+    {
+      "text": "football",
+      "score": 0,
+      "guesses_log10": 1.176
+    },
+    {
+      "text": "baseball",
+      "score": 0,
+      "guesses_log10": 1.114
+    },
+    {
+      "text": "sunshine",
+      "score": 0,
+      "guesses_log10": 1.672
+    },
+    {
+      "text": "princess",
+      "score": 0,
+      "guesses_log10": 1.778
+    },
+    {
+      "text": "welcome",
+      "score": 0,
+      "guesses_log10": 2.053
+    },
+    {
+      "text": "shadow",
+      "score": 0,
+      "guesses_log10": 1.255
+    },
+    {
+      "text": "superman",
+      "score": 0,
+      "guesses_log10": 1.431
+    },
+    {
+      "text": "trustno1",
+      "score": 0,
+      "guesses_log10": 1.568
+    },
+    {
+      "text": "starwars",
+      "score": 0,
+      "guesses_log10": 1.724
+    },
+    {
+      "text": "whatever",
+      "score": 0,
+      "guesses_log10": 2.021
+    },
+    {
+      "text": "passwordpassword",
+      "score": 0,
+      "guesses_log10": 0.845
+    },
+    {
+      "text": "correct",
+      "score": 1,
+      "guesses_log10": 3.057
+    },
+    {
+      "text": "correcthorse",
+      "score": 2,
+      "guesses_log10": 6.206
+    },
+    {
+      "text": "correct horse battery staple",
+      "score": 4,
+      "guesses_log10": 20.33
+    },
+    {
+      "text": "elephant",
+      "score": 0,
+      "guesses_log10": 2.441
+    },
+    {
+      "text": "chocolate",
+      "score": 1,
+      "guesses_log10": 3.068
+    },
+    {
+      "text": "butterfly",
+      "score": 0,
+      "guesses_log10": 2.946
+    },
+    {
+      "text": "computer",
+      "score": 0,
+      "guesses_log10": 1.716
+    },
+    {
+      "text": "internet",
+      "score": 0,
+      "guesses_log10": 1.954
+    },
+    {
+      "text": "p@ssw0rd",
+      "score": 0,
+      "guesses_log10": 0.954
+    },
+    {
+      "text": "P4ssw0rd!",
+      "score": 1,
+      "guesses_log10": 4.045
+    },
+    {
+      "text": "dr4g0n",
+      "score": 0,
+      "guesses_log10": 1.613
+    },
+    {
+      "text": "drowssap",
+      "score": 0,
+      "guesses_log10": 0.699
+    },
+    {
+      "text": "yeknom",
+      "score": 0,
+      "guesses_log10": 1.491
+    },
+    {
+      "text": "qwertyuiop",
+      "score": 0,
+      "guesses_log10": 1.362
+    },
+    {
+      "text": "qwertyuiop123",
+      "score": 1,
+      "guesses_log10": 4.147
+    },
+    {
+      "text": "asdfghjkl",
+      "score": 0,
+      "guesses_log10": 2.367
+    },
+    {
+      "text": "zxcvbnm",
+      "score": 0,
+      "guesses_log10": 1.602
+    },
+    {
+      "text": "1qaz2wsx",
+      "score": 0,
+      "guesses_log10": 1.462
+    },
+    {
+      "text": "qazwsxedc",
+      "score": 0,
+      "guesses_log10": 2.378
+    },
+    {
+      "text": "!@#$%^&*",
+      "score": 1,
+      "guesses_log10": 3.782
+    },
+    {
+      "text": "poiuytrewq",
+      "score": 0,
+      "guesses_log10": 1.653
+    },
+    {
+      "text": "xsw2",
+      "score": 1,
+      "guesses_log10": 3.113
+    },
+    {
+      "text": "rfvbgt",
+      "score": 1,
+      "guesses_log10": 5.308
+    },
+    {
+      "text": "mju7",
+      "score": 1,
+      "guesses_log10": 3.113
+    },
+    {
+      "text": "tgbnhy",
+      "score": 1,
+      "guesses_log10": 5.308
+    },
+    {
+      "text": "edcvfr",
+      "score": 1,
+      "guesses_log10": 5.308
+    },
+    {
+      "text": "ujmnhy",
+      "score": 1,
+      "guesses_log10": 5.308
+    },
+    {
+      "text": "qwerfdsa",
+      "score": 1,
+      "guesses_log10": 4.007
+    },
+    {
+      "text": "zaq12wsx",
+      "score": 0,
+      "guesses_log10": 2.682
+    },
+    {
+      "text": "QWErty",
+      "score": 0,
+      "guesses_log10": 2.217
+    },
+    {
+      "text": "ASDFG",
+      "score": 1,
+      "guesses_log10": 3.074
+    },
+    {
+      "text": "Zxcvbnm,",
+      "score": 1,
+      "guesses_log10": 4.069
+    },
+    {
+      "text": "#$%^&",
+      "score": 1,
+      "guesses_log10": 3.539
+    },
+    {
+      "text": "xsw2#EDC",
+      "score": 2,
+      "guesses_log10": 7.494
+    },
+    {
+      "text": "aaaaaaaaaaaa",
+      "score": 0,
+      "guesses_log10": 2.161
+    },
+    {
+      "text": "abcabcabcabc",
+      "score": 0,
+      "guesses_log10": 1.724
+    },
+    {
+      "text": "111111",
+      "score": 0,
+      "guesses_log10": 0.954
+    },
+    {
+      "text": "123456",
+      "score": 0,
+      "guesses_log10": 0.301
+    },
+    {
+      "text": "12345678",
+      "score": 0,
+      "guesses_log10": 0.602
+    },
+    {
+      "text": "123456789012",
+      "score": 1,
+      "guesses_log10": 4.176
+    },
+    {
+      "text": "abcdefghijkl",
+      "score": 0,
+      "guesses_log10": 1.69
+    },
+    {
+      "text": "zyxwvutsrqpo",
+      "score": 0,
+      "guesses_log10": 1.987
+    },
+    {
+      "text": "13579",
+      "score": 0,
+      "guesses_log10": 1.322
+    },
+    {
+      "text": "abababab",
+      "score": 0,
+      "guesses_log10": 1.568
+    },
+    {
+      "text": "1987",
+      "score": 0,
+      "guesses_log10": 1.602
+    },
+    {
+      "text": "19871987",
+      "score": 0,
+      "guesses_log10": 1.908
+    },
+    {
+      "text": "12/25/1999",
+      "score": 1,
+      "guesses_log10": 4.596
+    },
+    {
+      "text": "2023-01-15",
+      "score": 1,
+      "guesses_log10": 4.465
+    },
+    {
+      "text": "john1985",
+      "score": 1,
+      "guesses_log10": 4.176
+    },
+    {
+      "text": "mary2000!",
+      "score": 2,
+      "guesses_log10": 7
+    },
+    {
+      "text": "20230115",
+      "score": 1,
+      "guesses_log10": 3.863
+    },
+    {
+      "text": "1999.12.31",
+      "score": 1,
+      "guesses_log10": 4.596
+    },
+    {
+      "text": "1/2/99",
+      "score": 1,
+      "guesses_log10": 4.596
+    },
+    {
+      "text": "25.12.1985",
+      "score": 1,
+      "guesses_log10": 4.777
+    },
+    {
+      "text": "311299",
+      "score": 1,
+      "guesses_log10": 3.994
+    },
+    {
+      "text": "7/4/1776",
+      "score": 1,
+      "guesses_log10": 5.562
+    },
+    {
+      "text": "michael",
+      "score": 0,
+      "guesses_log10": 0.699
+    },
+    {
+      "text": "jennifer123",
+      "score": 1,
+      "guesses_log10": 4.176
+    },
+    {
+      "text": "Jessica!",
+      "score": 1,
+      "guesses_log10": 4.047
+    },
+    {
+      "text": "thomas1234",
+      "score": 1,
+      "guesses_log10": 4.176
+    },
+    {
+      "text": "a brand new long password",
+      "score": 4,
+      "guesses_log10": 18.034
+    },
+    {
+      "text": "the current storage password",
+      "score": 4,
+      "guesses_log10": 18.647
+    },
+    {
+      "text": "new password for rotation",
+      "score": 4,
+      "guesses_log10": 15.634
+    },
+    {
+      "text": "first password set later",
+      "score": 4,
+      "guesses_log10": 15.843
+    },
+    {
+      "text": "quick orbit maple yellow harvest zone",
+      "score": 4,
+      "guesses_log10": 29.975
+    },
+    {
+      "text": "blue sky green grass",
+      "score": 4,
+      "guesses_log10": 16.17
+    },
+    {
+      "text": "ilovemydog",
+      "score": 3,
+      "guesses_log10": 8.258
+    },
+    {
+      "text": "mypasswordissecret",
+      "score": 3,
+      "guesses_log10": 8.287
+    },
+    {
+      "text": "thisisalongpassword",
+      "score": 3,
+      "guesses_log10": 8.945
+    },
+    {
+      "text": "Tr0ub4dor&3",
+      "score": 4,
+      "guesses_log10": 11
+    },
+    {
+      "text": "xkq9vbz2",
+      "score": 2,
+      "guesses_log10": 8
+    },
+    {
+      "text": "J8#fk2!pQz",
+      "score": 3,
+      "guesses_log10": 10
+    },
+    {
+      "text": "ghdkslwpqo",
+      "score": 3,
+      "guesses_log10": 10
+    },
+    {
+      "text": "mN7$wq2Lx!9z",
+      "score": 4,
+      "guesses_log10": 12
+    },
+    {
+      "text": "zt8kpw",
+      "score": 1,
+      "guesses_log10": 6
+    },
+    {
+      "text": "Q7v!rT2m",
+      "score": 2,
+      "guesses_log10": 8
+    }
+  ]
+}

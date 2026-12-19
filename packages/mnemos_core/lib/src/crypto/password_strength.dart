@@ -55,6 +55,8 @@ const _minSubmatchGuessesMultiChar = 50.0;
 const _bruteforceCardinality = 10.0;
 const _referenceYear = 2026;
 const _minYearSpace = 20;
+const _minDateYear = 1000;
+const _maxDateYear = 2050;
 
 /// Estimates the strength of [password] (already NFKC-normalised).
 /// [userInputs]: words the attacker likely knows (profile name, e-mail
@@ -68,7 +70,7 @@ PasswordStrength estimatePasswordStrength(
   final lower = String.fromCharCodes(cps).toLowerCase().runes.toList();
   final matches = <PasswordMatch>[
     ..._dictionaryMatches(cps, lower, userInputs),
-    ..._spatialMatches(lower),
+    ..._spatialMatches(cps, lower),
     ..._repeatMatches(cps, userInputs),
     ..._sequenceMatches(lower),
     ..._dateMatches(cps),
@@ -264,11 +266,30 @@ const _keyboardRows = <List<String>>[
   ['1234567890-=', 'йцукенгшщзхъ', 'фывапролджэ', 'ячсмитьбю.'],
 ];
 
+/// The same keys with Shift (zxcvbn's qwerty graph has both characters of
+/// a key; the ЙЦУКЕН digit row has its own symbols).
+const _shiftedRows = <List<String>>[
+  ['!@#\$%^&*()_+', 'QWERTYUIOP{}', 'ASDFGHJKL:"', 'ZXCVBNM<>?'],
+  ['!"№;%:?*()_+', 'ЙЦУКЕНГШЩЗХЪ', 'ФЫВАПРОЛДЖЭ', 'ЯЧСМИТЬБЮ,'],
+];
+
 final List<Map<int, (int, int)>> _keyPos = [
-  for (final rows in _keyboardRows)
+  for (final (layout, rows) in _keyboardRows.indexed)
     {
+      for (final (r, row) in _shiftedRows[layout].indexed)
+        for (var c = 0; c < row.length; c++) row.codeUnitAt(c): (r, c),
       for (final (r, row) in rows.indexed)
         for (var c = 0; c < row.length; c++) row.codeUnitAt(c): (r, c),
+    },
+];
+
+/// Shifted characters of each layout (symbols; capitals are found by case).
+final List<Set<int>> _shiftedSymbols = [
+  for (final rows in _shiftedRows)
+    {
+      for (final row in rows)
+        for (final c in row.runes)
+          if (String.fromCharCode(c).toLowerCase() == String.fromCharCode(c)) c,
     },
 ];
 
@@ -284,9 +305,11 @@ final List<Map<int, (int, int)>> _keyPos = [
   return null;
 }
 
-Iterable<PasswordMatch> _spatialMatches(List<int> lower) sync* {
-  const starts = 47.0, degree = 4.6;
-  for (final pos in _keyPos) {
+Iterable<PasswordMatch> _spatialMatches(List<int> cps, List<int> lower) sync* {
+  // zxcvbn: 94 starting keys of the qwerty graph (each key with and without
+  // Shift), average degree of that graph.
+  const starts = 94.0, degree = 4.595744680851064;
+  for (final (layout, pos) in _keyPos.indexed) {
     var i = 0;
     while (i < lower.length - 2) {
       var j = i;
@@ -305,6 +328,27 @@ Iterable<PasswordMatch> _spatialMatches(List<int> lower) sync* {
         for (var k = 2; k <= len; k++) {
           for (var t = 1; t <= math.min(turns, k - 1); t++) {
             g += _nCk(k - 1, t - 1) * starts * math.pow(degree, t);
+          }
+        }
+        // Shifted keys (capitals and symbols such as «!@#»): zxcvbn's
+        // shifted_variations.
+        var shifted = 0;
+        for (var k = i; k <= j; k++) {
+          final isCapital = k < cps.length && cps[k] != lower[k];
+          if (isCapital || _shiftedSymbols[layout].contains(lower[k])) {
+            shifted++;
+          }
+        }
+        if (shifted > 0) {
+          final unshifted = len - shifted;
+          if (unshifted == 0) {
+            g *= 2;
+          } else {
+            var v = 0.0;
+            for (var t = 1; t <= math.min(shifted, unshifted); t++) {
+              v += _nCk(shifted + unshifted, t);
+            }
+            g *= v;
           }
         }
         yield PasswordMatch(MatchKind.spatial, i, j, g, 'keyboard');
@@ -356,9 +400,9 @@ bool _same(List<int> a, int x, int y, int len) {
 // --------------------------------------------------------------- sequence
 
 Iterable<PasswordMatch> _sequenceMatches(List<int> lower) sync* {
-  if (lower.length < 3) return;
+  if (lower.length < 2) return;
   var i = 0;
-  while (i < lower.length - 2) {
+  while (i < lower.length - 1) {
     final delta = lower[i + 1] - lower[i];
     if (delta == 0 || delta.abs() > 5 || !_sameClass(lower[i], lower[i + 1])) {
       i++;
@@ -370,7 +414,8 @@ Iterable<PasswordMatch> _sequenceMatches(List<int> lower) sync* {
         _sameClass(lower[j], lower[j + 1])) {
       j++;
     }
-    if (j - i + 1 >= 3) {
+    // zxcvbn: three or more, or two with a step of ±1 («ab», «98»).
+    if (j - i + 1 >= 3 || delta.abs() == 1) {
       final first = lower[i];
       double base;
       if ('az19аяё0'.runes.contains(first)) {
@@ -411,6 +456,9 @@ bool _sameClass(int a, int b) => _class(a) != 0 && _class(a) == _class(b);
 final _yearRe = RegExp(r'(19\d\d|20\d\d)');
 final _dateRe = RegExp(r'(\d{1,2})([./\- ]?)(\d{1,2})\2(\d{4}|\d{2})');
 
+/// Year first (`2023-01-15`, `20230115`), as zxcvbn's date matcher.
+final _dateYearFirstRe = RegExp(r'(\d{4}|\d{2})([./\- ]?)(\d{1,2})\2(\d{1,2})');
+
 Iterable<PasswordMatch> _dateMatches(List<int> cps) sync* {
   // Only ASCII digits matter here, so index by code points via a map.
   final s = String.fromCharCodes(cps);
@@ -432,25 +480,38 @@ Iterable<PasswordMatch> _dateMatches(List<int> cps) sync* {
       'year',
     );
   }
+  bool validDm(int a, int b) =>
+      (a >= 1 && a <= 31 && b >= 1 && b <= 12) ||
+      (b >= 1 && b <= 31 && a >= 1 && a <= 12);
+  // zxcvbn two_to_four_digit_year and DATE_MIN_YEAR … DATE_MAX_YEAR.
+  int? year(String digits) {
+    var y = int.parse(digits);
+    if (digits.length == 2) y += y > 50 ? 1900 : 2000;
+    return y < _minDateYear || y > _maxDateYear ? null : y;
+  }
+
   for (var start = 0; start < s.length; start++) {
-    final m = _dateRe.matchAsPrefix(s, start);
-    if (m == null) continue;
-    final a = int.parse(m[1]!), b = int.parse(m[3]!);
-    final validDm =
-        (a >= 1 && a <= 31 && b >= 1 && b <= 12) ||
-        (b >= 1 && b <= 31 && a >= 1 && a <= 12);
-    if (!validDm) continue;
-    var y = int.parse(m[4]!);
-    if (m[4]!.length == 2) y += y > 50 ? 1900 : 2000;
-    if (y < 1900 || y > 2099) continue;
-    final space = math.max((y - _referenceYear).abs(), _minYearSpace);
-    yield PasswordMatch(
-      MatchKind.date,
-      cpIndex[m.start],
-      cpIndex[m.end] - 1,
-      365.0 * space * (m[0]!.length > 8 ? 4 : 1),
-      'date',
-    );
+    for (final yearFirst in [false, true]) {
+      final m = (yearFirst ? _dateYearFirstRe : _dateRe).matchAsPrefix(
+        s,
+        start,
+      );
+      if (m == null) continue;
+      final (dm1, dm2, y) = yearFirst
+          ? (m[3]!, m[4]!, year(m[1]!))
+          : (m[1]!, m[3]!, year(m[4]!));
+      if (y == null || !validDm(int.parse(dm1), int.parse(dm2))) continue;
+      final space = math.max((y - _referenceYear).abs(), _minYearSpace);
+      // zxcvbn: × 4 when the parts are separated.
+      final separated = m[2]!.isNotEmpty;
+      yield PasswordMatch(
+        MatchKind.date,
+        cpIndex[m.start],
+        cpIndex[m.end] - 1,
+        365.0 * space * (separated ? 4 : 1),
+        'date',
+      );
+    }
   }
 }
 
@@ -476,8 +537,11 @@ Iterable<PasswordMatch> _dateMatches(List<int> cps) sync* {
     fact.add(fact.last * l);
   }
 
+  // zxcvbn estimate_guesses: the floor applies only to a match that is a
+  // part of the password; one covering all of it keeps its own guesses.
   double minGuesses(PasswordMatch m) {
     final len = m.j - m.i + 1;
+    if (len == n) return math.max(m.guesses, 1);
     final floor = len == 1
         ? _minSubmatchGuessesSingleChar
         : _minSubmatchGuessesMultiChar;
