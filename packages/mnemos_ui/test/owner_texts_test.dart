@@ -16,4 +16,15 @@ void main() {
       endsWith('Changes not yet sent to Telegram are lost.'),
     );
   });
+
+  test('FLOOD_WAIT without a time: the owner\'s text (19.12.2026)', () {
+    expect(
+      lookupMnemosL10n(const Locale('ru')).frFloodWait,
+      'Telegram просит подождать. Попробуйте позже.',
+    );
+    expect(
+      lookupMnemosL10n(const Locale('en')).frFloodWait,
+      'Telegram asks to wait. Try again later.',
+    );
+  });
 }

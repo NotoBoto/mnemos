@@ -634,6 +634,7 @@
   "frCallMeIn": "Call in {time}",
   "frResendIn": "Send another way in {time}",
   "frWaitTitle": "Too many attempts.",
+  "frFloodWait": "Telegram asks to wait. Try again later.",
   "frWaitText": "Telegram does not take attempts for this number for a while. Trying before the pause ends only makes it longer, so Mnemos waits.",
   "frWaitCodeAt": "You can enter the code at {time}",
   "frWaitAt": "You can try again at {time}",

@@ -3899,6 +3899,12 @@ abstract class MnemosL10n {
   /// **'Слишком много попыток.'**
   String get frWaitTitle;
 
+  /// No description provided for @frFloodWait.
+  ///
+  /// In ru, this message translates to:
+  /// **'Telegram просит подождать. Попробуйте позже.'**
+  String get frFloodWait;
+
   /// No description provided for @frWaitText.
   ///
   /// In ru, this message translates to:

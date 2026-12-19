@@ -2115,6 +2115,9 @@ class MnemosL10nEn extends MnemosL10n {
   String get frWaitTitle => 'Too many attempts.';
 
   @override
+  String get frFloodWait => 'Telegram asks to wait. Try again later.';
+
+  @override
   String get frWaitText =>
       'Telegram does not take attempts for this number for a while. Trying before the pause ends only makes it longer, so Mnemos waits.';
 

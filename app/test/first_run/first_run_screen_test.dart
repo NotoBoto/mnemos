@@ -1105,6 +1105,22 @@ void main() {
       await closeHost(tester, opener);
     });
 
+    testWidgets('FLOOD_WAIT without a time (stage 3 review of PR 102, '
+        'owner\'s text of 19.12.2026): «Telegram просит подождать», not «too '
+        'many tries»', (tester) async {
+      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+      tg.findFails = const FloodWait(0, 'searchChats');
+      await logIn(tester);
+      await waitFor(tester, find.byKey(const ValueKey('fr-search-failed')));
+      final banner = tester.widget<SeverityBanner>(
+        find.byKey(const ValueKey('fr-problem')),
+      );
+      expect(banner.severity, Severity.waiting);
+      expect(banner.text, l.frFloodWait);
+      expect(banner.text, isNot(l.frWaitTitle));
+      await closeHost(tester, opener);
+    });
+
     testWidgets('ПР-14: creating fails midway: «Не удалось создать», '
         '«Повторить» goes on in the channel already made, not a new one', (
       tester,

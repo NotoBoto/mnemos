@@ -443,7 +443,7 @@ String _problemText(
   FirstRunProblem.otherAccount => l.frOtherAccount,
   // The time of the login steps' pause (stage 3 review, minor 3).
   FirstRunProblem.wait =>
-    waitUntil == null ? l.frWaitTitle : l.frWaitAt(_when(context, waitUntil)),
+    waitUntil == null ? l.frFloodWait : l.frWaitAt(_when(context, waitUntil)),
   FirstRunProblem.network => l.frNetwork,
   FirstRunProblem.other => l.frOther,
 };
