@@ -331,7 +331,11 @@ Widget? recoveryKeyBanner(BuildContext context, WidgetRef ref) {
   // (finding В4 of the PR 64 review): the user may never have seen it.
   if (keys == null ||
       r == null ||
-      !(keys.recoveryKeyUnseen || r.recoveryKeyPending)) {
+      !(keys.recoveryKeyUnseen ||
+          r.recoveryKeyPendingAt(
+            wonRotation: keys.wonRotation,
+            rotationPending: keys.rotationPending,
+          ))) {
     return null;
   }
   final store = ref.watch(settingsStoreProvider);
