@@ -1057,6 +1057,34 @@ void main() {
       });
     }
 
+    test('a document someone else named after an own upload is not taken '
+        'for ours: not in own_parts, never deleted or re-sealed (adversary '
+        '#108 recheck, N4)', () async {
+      final t = transfers(a);
+      queue(t, 3);
+      net.failAfterPost = 1;
+      await t.runAll();
+      final name = net.sentParts.single.$1;
+      final planted = [
+        net.post(null, fileName: name, bytes: Uint8List(64)),
+        net.post(null, fileName: name, caption: 'x', bytes: Uint8List(64)),
+      ];
+      files['f0'] = MemorySource(patternBytes(1000, 77)); // edited
+      await t.runAll();
+      await a.settle();
+      final ownParts = [
+        for (final r in a.engine.sql.select('SELECT msg_id FROM own_parts'))
+          r['msg_id'],
+      ];
+      expect(ownParts, contains(net.sentParts[0].$2));
+      final pending = a.engine.pendingPartDeletions();
+      expect(pending, contains(net.sentParts[0].$2));
+      for (final id in planted) {
+        expect(ownParts, isNot(contains(id)));
+        expect(pending, isNot(contains(id)));
+      }
+    });
+
     test('a container sent again with the same keys after a send that '
         'arrived leaves no second document: it is deleted once the '
         'container is registered (SYNC-4.3-f)', () async {

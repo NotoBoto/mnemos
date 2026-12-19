@@ -711,6 +711,24 @@ final class SyncEngine {
       [oid],
     );
     if (own == null) return;
+    // A name anyone in the channel can give: only a part whose caption
+    // opens with the storage keys and names the same object and part is
+    // taken for ours (adversary #108 recheck, N4).
+    final c = m.caption == null
+        ? null
+        : openPartCaption(
+            crypto: _crypto,
+            keys: _keys,
+            entry: ChannelEntry(
+              id: m.id,
+              date: m.date,
+              fileName: m.fileName,
+              caption: m.caption,
+            ),
+          )?.caption;
+    if (c == null || !bytesEqual(c.objectId, oid) || c.partIndex != index) {
+      return;
+    }
     _sql.exec(
       'INSERT OR IGNORE INTO own_parts(msg_id, object_id, part_index, '
       'key_version) VALUES (?, ?, ?, ?)',
