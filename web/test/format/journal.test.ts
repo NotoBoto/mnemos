@@ -145,7 +145,7 @@ describe('operation schema (SYNC-4.4-a, 4.4-t)', () => {
       expect(validateOp(op({ t, node_id: id }))).toMatch(/unknown-type/);
     }
   });
-  it('object.add of type 7 is not understood (CRYPTO-5.7-a)', () => {
+  it('object.add of type 7 is not understood until the index branch, as in the core', () => {
     const o = { t: 'object.add', object_id: id, type: 7, fk: new Uint8Array(32), size: 0, mime: 'a', padded: false, parts: [CborMap.of({ msg_id: 1, part_hash: new Uint8Array(32) })] };
     expect(validateOp(op(o))).toMatch(/type/);
   });

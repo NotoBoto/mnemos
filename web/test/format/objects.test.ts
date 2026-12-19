@@ -17,14 +17,29 @@ import {
   unpad,
 } from '../../src/format/object';
 import { flip, pattern, V } from './vectors';
+import { openNestedObject, parseContainerDir } from '../../src/format/container';
 
 beforeAll(initSodium);
 
 type Vec = (typeof V.objects)[number];
 
-/** Plaintext of a vector object: pattern data, then for padded objects zeros and the length. */
+const byName = (n: string): Vec => V.objects.find((x) => x.name === n)!;
+
+/**
+ * Data of a vector object: the pattern, or for a container (CRYPTO-5.7-b)
+ * `dir_len(u32) || dir || nested parts`, the nested parts being file vectors.
+ */
+function dataOf(o: Vec): Uint8Array {
+  if ('container' in o && o.container) {
+    const dir = fromHex(o.container.dir);
+    return concat(u32(dir.length), dir, ...o.container.nested.map((n) => wholePart(byName(n))));
+  }
+  return pattern((o as { data_pattern_seed: number }).data_pattern_seed, o.data_length);
+}
+
+/** Plaintext of a vector object: its data, then for padded objects zeros and the length. */
 function expectedPlaintext(o: Vec): Uint8Array {
-  const data = pattern(o.data_pattern_seed, o.data_length);
+  const data = dataOf(o);
   if (!o.padded) return data;
   const t = new Uint8Array(o.total_length);
   t.set(data);
@@ -80,7 +95,7 @@ describe('object vectors', () => {
           partHashes: [fromHex(o.part_blake2b)],
         });
         expect(r.totalLength).toBe(o.total_length);
-        expect(toHex(r.data)).toBe(toHex(pattern(o.data_pattern_seed, o.data_length)));
+        expect(toHex(r.data)).toBe(toHex(dataOf(o)));
       });
       it('rejects a wrong key before decryption (CRYPTO-5.3-a)', () => {
         expect(() => readObject([part], flip(fk, 0))).toThrow(/obj-wrong-key/);
@@ -100,6 +115,20 @@ describe('object vectors', () => {
       });
     });
   }
+});
+
+describe('container vector (CRYPTO-5.7-b, 5.7-c, 5.7-d)', () => {
+  const box = byName('container (type 7)') as Vec & { container: { dir: string; nested: string[]; entries: { off: number; len: number; size: number }[] } };
+  it('the directory parses and its files open as stand-alone files (CRYPTO-11-c)', () => {
+    const entries = parseContainerDir(fromHex(box.container.dir), box.data_length);
+    expect(entries.map((e) => [e.off, e.len, e.size])).toEqual(box.container.entries.map((e) => [e.off, e.len, e.size]));
+    entries.forEach((e, i) => {
+      const n = byName(box.container.nested[i]!);
+      expect(toHex(e.fk)).toBe(n.fk);
+      const data = openNestedObject(wholePart(n), e.objectId, e.fk, e.size);
+      expect(toHex(data)).toBe(toHex(dataOf(n)));
+    });
+  });
 });
 
 describe('attacks on segments (CRYPTO-5.1)', () => {
@@ -126,7 +155,7 @@ describe('attacks on segments (CRYPTO-5.1)', () => {
   });
 });
 
-describe('header checks (CRYPTO-5.3-b, 5.7-a)', () => {
+describe('header checks (CRYPTO-5.3-b, 5.6-e)', () => {
   const o = V.objects[1]!;
   const part = fromHex(o.part!);
   const fk = fromHex(o.fk);
@@ -140,7 +169,8 @@ describe('header checks (CRYPTO-5.3-b, 5.7-a)', () => {
     expect(() => readObject([set(8, [0, 2])], fk)).toThrow(/obj-version/);
     expect(() => readObject([set(10, [0])], fk)).toThrow(/obj-type/);
     expect(() => readObject([set(10, [9])], fk)).toThrow(/obj-type/);
-    expect(() => readObject([set(10, [7])], fk)).toThrow(/obj-container/);
+    // A container (type 7) is v1, and always padded (CRYPTO-5.7-b, 5.6-e).
+    expect(() => readObject([set(10, [7])], fk)).toThrow(/obj-not-padded/);
     expect(() => readObject([set(11, [2])], fk)).toThrow(/obj-flags/);
     expect(() => readObject([set(12, [0, 0, 0, 1])], fk)).toThrow(/obj-chunk-size/);
     expect(() => readObject([set(80, [0, 0, 0, 1])], fk)).toThrow(/obj-part-index/);

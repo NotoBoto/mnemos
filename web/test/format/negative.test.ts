@@ -11,6 +11,7 @@ import { checkLayout, parsePartHeader, readObject } from '../../src/format/objec
 import { openRecord, RecordError } from '../../src/format/journal';
 import { validateOp } from '../../src/format/ops';
 import { openManifestObject, parseLinkFragment, parseManifestCbor } from '../../src/format/share';
+import { openNestedObject, parseContainerDir } from '../../src/format/container';
 import negative from '../../../packages/mnemos_core/test/vectors/negative.json';
 
 beforeAll(initSodium);
@@ -25,7 +26,7 @@ interface Vector {
 }
 
 /** Error codes that mean "a newer version of Mnemos is needed". */
-const NEEDS_NEWER = new Set(['obj-version', 'obj-container', 'env-version', 'keys-version', 'cap-container', 'manifest-version']);
+const NEEDS_NEWER = new Set(['obj-version', 'env-version', 'keys-version', 'manifest-version', 'ctr-version']);
 
 function outcomeOf(e: unknown): string {
   if (e instanceof RecordError) return e.kind === 'unauthentic' ? 'unauthentic' : 'not_understood';
@@ -88,6 +89,10 @@ function run(v: Vector): string {
       return outcome(() => openManifestObject(h(m.part), h(m.mfk)));
     case 'link_fragment':
       return outcome(() => parseLinkFragment(v.input as string));
+    case 'container_dir':
+      return outcome(() => parseContainerDir(h(m.dir), m.plaintext_length as number));
+    case 'nested_object':
+      return outcome(() => openNestedObject(h(m.part), h(m.object_id), h(m.fk), m.size as number));
   }
   return `unknown kind ${v.kind}`;
 }
