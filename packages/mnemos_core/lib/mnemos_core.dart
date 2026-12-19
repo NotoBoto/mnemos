@@ -63,6 +63,7 @@ export 'src/sync/relocation.dart';
 export 'src/sync/reencrypt.dart';
 export 'src/sync/snapshots.dart';
 export 'src/sync/state_hash.dart';
+export 'src/testing/crash_point.dart' show crashPoint;
 export 'src/text/case_folding.dart';
 export 'src/text/countries.dart';
 export 'src/text/unicode_normalization.dart';

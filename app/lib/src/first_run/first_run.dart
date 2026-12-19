@@ -1114,6 +1114,13 @@ final class FirstRun extends ChangeNotifier {
   /// A new storage without a password: keys first, MK on the device, then
   /// `keys.bin` into the channel (CRYPTO_SPEC.md 10, CRYPTO-4.1-f). The
   /// recovery key is never shown (CRYPTO-4.2-e): wiped with the draft.
+  /// Crash points `first_run.create.*` and, in [_persist],
+  /// `first_run.persist.*`; the invariant after a kill and the start-up
+  /// path (app/test/first_run/first_run_crash_test.dart): a published
+  /// storage is listed with its MK, or (its marker not written yet) named
+  /// in [createdStoragesFile] or [createdInPlaceFile] for the next run to
+  /// remake (it holds nothing yet); an unlisted profile leaves no MK and
+  /// no folder.
   Future<void> _create() async {
     if (stage == FirstRunStage.working) return;
     final back = stage;
@@ -1141,6 +1148,7 @@ final class FirstRun extends ChangeNotifier {
         try {
           chatId = await session.createChannel();
           _createdChat = chatId;
+          crashPoint('first_run.create.channel_made');
         } on AccountRestricted {
           restricted = true;
           channels = await session.findChannels();
@@ -1172,6 +1180,7 @@ final class FirstRun extends ChangeNotifier {
       // The only copy of MK, before anything names it in the channel; a
       // failure here publishes nothing.
       await keys.saveMasters(id, draft.keyRing, strict: false);
+      crashPoint('first_run.create.masters_saved');
       final sep = Platform.pathSeparator;
       // Only the channel this run created may be deleted and made again;
       // a channel of the user is rebuilt in place (review of PR 64, В3).
@@ -1183,6 +1192,7 @@ final class FirstRun extends ChangeNotifier {
         mode: FileMode.append,
         flush: true,
       );
+      crashPoint('first_run.create.listed_created');
       try {
         final s = await createStorage(
           crypto: crypto,
@@ -1192,8 +1202,10 @@ final class FirstRun extends ChangeNotifier {
               t?.kind == StorageChannelKind.unfinished ||
               chatId == _createdChat,
         );
+        crashPoint('first_run.create.published');
         _published = (s, chatId);
         await _markPublished(id, s, chatId, session);
+        crashPoint('first_run.create.marked');
         _published = null;
         return (s, chatId);
       } on StateError {
@@ -1546,6 +1558,7 @@ final class FirstRun extends ChangeNotifier {
       // A new storage's MK is stored already, before its keys.bin.
       if (!createdHere) await keys.saveMasters(id, s.keys, strict: false);
       await keys.databaseKey(id, create: true);
+      crashPoint('first_run.persist.db_key');
       final record = ProfileRecord(
         id: id,
         name: _openedName ?? 'Mnemos',
@@ -1556,6 +1569,7 @@ final class FirstRun extends ChangeNotifier {
         testDc: session.testDc,
       );
       await finish(record, s, newStorage: createdHere);
+      crashPoint('first_run.persist.listed');
     } on Object {
       // Not listed: the profile does not exist yet; a retry writes it.
       busy = false;
@@ -1569,6 +1583,7 @@ final class FirstRun extends ChangeNotifier {
     _rebuiltChat = null;
     // The profile holds the MK now: never recreated (review of PR 64, В2).
     if (createdHere) await _forgetCreated({hexOf(s.storageId)});
+    crashPoint('first_run.persist.forgotten');
     _opened = null;
     _openedChat = null;
     s.keys.dispose();
