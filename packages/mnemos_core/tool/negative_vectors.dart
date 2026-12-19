@@ -5,7 +5,8 @@
 ///
 /// Outcomes:
 /// - `reject`: a format violation;
-/// - `needs_newer`: a newer format (type 7, other versions);
+/// - `needs_newer`: a newer format (other versions of a format or of a
+///   container directory);
 /// - `wrong_key`: `key_commit` does not match (CRYPTO-5.3-a);
 /// - `unauthentic`: a journal record is skipped (CRYPTO-6, SYNC-4.2);
 /// - `not_understood`: apply stops, read-only (SYNC-4.2-u);
@@ -79,6 +80,12 @@ Future<Map<String, Object?>> negativeVectors(SodiumSumo sodium) async {
     _keysBin(add, c);
     await _manifest(add, c, mfk);
     _links(add);
+    // Added after every older vector, with its own random source, so that
+    // the older vectors stay byte for byte the same.
+    await _containers(
+      add,
+      CryptoPrimitives(sodium, random: DeterministicRandom(43)),
+    );
     return {
       'description':
           'Negative vectors: input -> expected refusal (CRYPTO_SPEC.md 13, '
@@ -92,7 +99,10 @@ Future<Map<String, Object?>> negativeVectors(SodiumSumo sodium) async {
           'storage_id with JK of mk_v1 reads one message), op (one '
           'operation CBOR, SYNC-4.4-a), keys_bin (parse, checks before '
           'Argon2id), manifest_cbor and manifest_object (SHARE-4-a, object '
-          'with mfk), link_fragment (SHARE-5.1-a). Snapshot files: '
+          'with mfk), link_fragment (SHARE-5.1-a), container_dir (directory '
+          'of a container: dir, plaintext_length; CRYPTO-5.7-b, 5.7-c), '
+          'nested_object (a nested object cut out of a container: part, '
+          'object_id, fk, size; CRYPTO-5.7-d). Snapshot files: '
           'test-corpus/snapshot-v1-schema1-negative.json.',
       'context': {
         'mk_v1': _hex(mk.extractBytes()),
@@ -223,14 +233,13 @@ void _captionCbor(_Add add, Uint8List objectId) {
   mut('cap-pc-530', (m) => m['pc'] = 530, note: 'at most 529 parts');
   mut('cap-type-9', (m) => m['t'] = 9);
   mut('cap-type-0', (m) => m['t'] = 0);
-  mut('cap-type-7', (m) => m['t'] = 7, expect: 'needs_newer');
+  mut('cap-type-7', (m) => m['t'] = 7, note: 'a container has no p and c');
   mut(
     'cap-type-7-without-object-id',
     (m) => m
       ..['t'] = 7
       ..remove('o'),
-    expect: 'needs_newer',
-    note: 't = 7 is checked right after the key set',
+    note: 'type 7 is v1 since 18.12.2026: an ordinary refusal',
   );
   mut('cap-cid-on-thumb-pack', (m) => m['t'] = 3, note: 'cid only at type 1');
   mut('cap-size-negative', (m) => m['s'] = -1);
@@ -410,7 +419,12 @@ Future<void> _headersAndObjects(
           ('hdr-version-2', (b) => b[9] = 2, 'needs_newer', null),
           ('hdr-type-0', (b) => b[10] = 0, 'reject', null),
           ('hdr-type-9', (b) => b[10] = 9, 'reject', null),
-          ('hdr-type-7', (b) => b[10] = 7, 'needs_newer', null),
+          (
+            'ok-hdr-type-7',
+            (b) => b[10] = 7,
+            'accepted',
+            'control: a padded container header (CRYPTO-5.7-b)',
+          ),
           (
             'hdr-snapshot-not-padded',
             (b) {
@@ -799,28 +813,26 @@ void _journal(_Add add, CryptoPrimitives c, KeyRing ring, Uint8List storageId) {
     ),
     'not_understood',
   );
-  j(
-    'jrn-object-type-7',
-    'CRYPTO-5.7-a',
-    seal(
-      payload(
-        record([
-          {
-            't': 'object.add',
-            'object_id': _pattern(16, 66),
-            'type': 7,
-            'fk': _pattern(32, 67),
-            'size': 1,
-            'mime': 'x/y',
-            'padded': true,
-            'parts': [
-              {'msg_id': 3, 'part_hash': _pattern(32, 68)},
-            ],
-          },
-        ]),
-      ),
+  // `object.add` of type 7 waits for the index branch of plan/STAGE_02.md,
+  // which adds its own vectors. The record is still sealed, so the random
+  // nonces of the vectors after it stay the same.
+  seal(
+    payload(
+      record([
+        {
+          't': 'object.add',
+          'object_id': _pattern(16, 66),
+          'type': 7,
+          'fk': _pattern(32, 67),
+          'size': 1,
+          'mime': 'x/y',
+          'padded': true,
+          'parts': [
+            {'msg_id': 3, 'part_hash': _pattern(32, 68)},
+          ],
+        },
+      ]),
     ),
-    'not_understood',
   );
   j(
     'jrn-bad-base64',
@@ -1402,4 +1414,325 @@ Uint8List portableGzip(Uint8List data) {
       (x >> 24) & 0xff,
     ],
   ]);
+}
+
+// ------------------------------------------------------------ containers
+
+/// Containers of small files (CRYPTO-5.7-b…d, CRYPTO-7-f; CRYPTO_SPEC.md 13:
+/// directory with a gap, an overlap, a repeated `o`, no entries, a tail;
+/// nested object of another type, of several parts, with a foreign
+/// `object_id` or `key_commit`; a container caption with `p`, `c` or
+/// `pc > 1`). 4097 entries are left to the unit tests (the vector would
+/// take ~700 KB).
+Future<void> _containers(_Add add, CryptoPrimitives c) async {
+  Future<(Uint8List, Uint8List, ObjectHeader)> seal(
+    Uint8List data, {
+    ObjectType type = ObjectType.file,
+    bool padded = false,
+  }) async {
+    final fk = c.randomKey();
+    try {
+      final enc = ObjectEncryptor(c);
+      final header = enc.newHeader(fk: fk, type: type, padded: padded);
+      final b = BytesBuilder(copy: false);
+      await for (final p in enc.encrypt(
+        fk: fk,
+        header: header,
+        dataLength: data.length,
+        data: Stream.value(data),
+      )) {
+        b.add(p.bytes);
+      }
+      return (fk.extractBytes(), b.takeBytes(), header);
+    } finally {
+      fk.dispose();
+    }
+  }
+
+  final files = [
+    await seal(_pattern(50, 1)),
+    await seal(_pattern(60, 2), padded: true),
+    await seal(Uint8List(0)),
+  ];
+  final plain = ContainerPlaintext.assemble([
+    for (final (i, (fk, part, h)) in files.indexed)
+      (
+        ContainerItem(
+          objectId: h.objectId,
+          fk: fk,
+          len: part.length,
+          size: [50, 60, 0][i],
+          mtime: 1765700000000 + i,
+          mime: 'text/plain',
+          path: i == 0 ? 'Папка/a.txt' : null,
+          cid: i == 1 ? _pattern(32, 9) : null,
+        ),
+        part,
+      ),
+  ]);
+
+  // ---- directory (CRYPTO-5.7-c)
+  Map<Object, Object?> base() =>
+      (cborDecode(plain.directory.bytes)! as Map<Object, Object?>)
+          .cast<Object, Object?>();
+  List<Map<Object, Object?>> es(Map<Object, Object?> d) =>
+      (d['e']! as List<Object?>).cast<Map<Object, Object?>>();
+
+  /// Puts the entries back to back after an edit that changed the length
+  /// of the directory, so that only the edited rule is broken.
+  ({Uint8List dir, int total}) settle(Map<Object, Object?> d) {
+    while (true) {
+      final enc = cborEncode(d);
+      var off = 4 + enc.length;
+      for (final e in es(d)) {
+        if (e['off'] is int) e['off'] = off;
+        final len = e['len'];
+        off += len is int ? len : 0;
+      }
+      final again = cborEncode(d);
+      if (again.length == enc.length) return (dir: again, total: off);
+    }
+  }
+
+  void dir(
+    String id,
+    void Function(Map<Object, Object?>) f, {
+    bool fix = true,
+    String expect = 'reject',
+    String? note,
+  }) {
+    final d = base();
+    f(d);
+    final Uint8List bytes;
+    final int total;
+    if (fix) {
+      (dir: bytes, total: total) = settle(d);
+    } else {
+      bytes = cborEncode(d);
+      total = plain.bytes.length;
+    }
+    add(
+      id,
+      'CRYPTO-5.7-c',
+      'container_dir',
+      {'dir': _hex(bytes), 'plaintext_length': total},
+      expect,
+      note,
+    );
+  }
+
+  dir('ok-container-dir', (_) {}, expect: 'accepted', note: 'control');
+  dir(
+    'ctr-dir-v-2',
+    (d) => d
+      ..['v'] = 2
+      ..['e'] = 'other'
+      ..['z'] = 1,
+    fix: false,
+    expect: 'needs_newer',
+    note: 'v is looked at before the other keys',
+  );
+  dir('ctr-dir-no-v', (d) => d.remove('v'));
+  dir('ctr-dir-v-text', (d) => d['v'] = '1');
+  dir('ctr-dir-extra-key', (d) => d['x'] = 1);
+  dir('ctr-dir-no-entries', (d) => d['e'] = <Object?>[], fix: false);
+  dir('ctr-dir-e-map', (d) => d['e'] = <Object, Object?>{}, fix: false);
+  for (final (id, k, v) in <(String, String, Object?)>[
+    ('ctr-entry-o-15', 'o', _pattern(15, 1)),
+    ('ctr-entry-o-null', 'o', null),
+    ('ctr-entry-k-31', 'k', _pattern(31, 1)),
+    ('ctr-entry-k-text', 'k', 'key'),
+    ('ctr-entry-len-111', 'len', 111),
+    ('ctr-entry-s-negative', 's', -1),
+    ('ctr-entry-s-2^40+1', 's', (1 << 40) + 1),
+    ('ctr-entry-m-beyond', 'm', maxUserDateMs + 1),
+    ('ctr-entry-mi-int', 'mi', 5),
+    ('ctr-entry-p-null', 'p', null),
+    ('ctr-entry-p-4097', 'p', 'a' * 4097),
+    ('ctr-entry-c-31', 'c', _pattern(31, 1)),
+    ('ctr-entry-off-text', 'off', '0'),
+    ('ctr-entry-unknown-key', 'q', 1),
+  ]) {
+    dir(id, (d) => es(d)[0][k] = v);
+  }
+  dir(
+    'ok-container-p-4096',
+    (d) => es(d)[0]['p'] = 'a' * 4096,
+    expect: 'accepted',
+    note: 'control: a path is never truncated, 4096 bytes fit',
+  );
+  for (final k in ['o', 'k', 'off', 'len', 's', 'm', 'mi']) {
+    dir('ctr-entry-no-$k', (d) => es(d)[1].remove(k));
+  }
+  void shift(Map<Object, Object?> d, int i, String k, int by) =>
+      es(d)[i][k] = (es(d)[i][k]! as int) + by;
+  dir('ctr-dir-gap', (d) => shift(d, 1, 'off', 1), fix: false);
+  dir('ctr-dir-overlap', (d) => shift(d, 1, 'off', -1), fix: false);
+  dir('ctr-dir-first-off', (d) => shift(d, 0, 'off', 1), fix: false);
+  dir('ctr-dir-tail', (d) => shift(d, 2, 'len', -1), fix: false);
+  dir('ctr-dir-past-end', (d) => shift(d, 2, 'len', 1), fix: false);
+  dir('ctr-dir-repeated-o', (d) => es(d)[1]['o'] = es(d)[0]['o'], fix: false);
+  dir('ctr-dir-unsorted', (d) {
+    final l = d['e']! as List<Object?>;
+    l.insert(0, l.removeAt(1));
+  }, fix: false);
+  final good = plain.directory.bytes;
+  add(
+    'ctr-dir-loose-cbor',
+    'CRYPTO-5.7-c',
+    'container_dir',
+    {
+      'dir': _hex([0xb8, 0x02, ...good.skip(1)]),
+      'plaintext_length': plain.bytes.length + 1,
+    },
+    'reject',
+    'a map length in a longer form than needed (CRYPTO-7-a)',
+  );
+  add('ctr-dir-len-0', 'CRYPTO-5.7-b', 'container_dir', {
+    'dir': '',
+    'plaintext_length': plain.bytes.length,
+  }, 'reject');
+  add(
+    'ctr-dir-past-plaintext',
+    'CRYPTO-5.7-b',
+    'container_dir',
+    {'dir': _hex(good), 'plaintext_length': 3 + good.length},
+    'reject',
+    '4 + dir_len is beyond the plaintext',
+  );
+  add('ctr-dir-over-128-mib', 'CRYPTO-5.7-b', 'container_dir', {
+    'dir': _hex(good),
+    'plaintext_length': 134217729,
+  }, 'reject');
+
+  // ---- nested objects (CRYPTO-5.7-d)
+  void nested(
+    String id,
+    Uint8List part,
+    Uint8List objectId,
+    Uint8List fk,
+    int size,
+    String expect, [
+    String? note,
+  ]) => add(
+    id,
+    'CRYPTO-5.7-d',
+    'nested_object',
+    {
+      'part': _hex(part),
+      'object_id': _hex(objectId),
+      'fk': _hex(fk),
+      'size': size,
+    },
+    expect,
+    note,
+  );
+
+  final (fk0, part0, h0) = files[0];
+  final (fk1, part1, h1) = files[1];
+  nested('ok-nested', part0, h0.objectId, fk0, 50, 'accepted', 'control');
+  nested('ok-nested-padded', part1, h1.objectId, fk1, 60, 'accepted');
+  final (fkS, partS, hS) = await seal(
+    _pattern(10, 3),
+    type: ObjectType.indexSnapshot,
+  );
+  nested('ctr-nested-type-2', partS, hS.objectId, fkS, 10, 'reject');
+  final (fkC, partC, hC) = await seal(
+    _pattern(10, 4),
+    type: ObjectType.container,
+  );
+  nested(
+    'ctr-nested-container',
+    partC,
+    hC.objectId,
+    fkC,
+    10,
+    'reject',
+    'a container inside a container',
+  );
+  nested(
+    'ctr-nested-two-parts',
+    Uint8List.fromList(part0)..setRange(84, 88, _u32(2)),
+    h0.objectId,
+    fk0,
+    50,
+    'reject',
+    'part_count = 2 in a header that is otherwise valid',
+  );
+  nested(
+    'ctr-nested-foreign-object-id',
+    part1,
+    h0.objectId,
+    fk1,
+    60,
+    'reject',
+    'the nested object of another entry under this o',
+  );
+  nested(
+    'ctr-nested-foreign-key',
+    part0,
+    h0.objectId,
+    fk1,
+    50,
+    'wrong_key',
+    'FK of another entry: key_commit does not match',
+  );
+  nested(
+    'ctr-nested-size-unpadded',
+    part0,
+    h0.objectId,
+    fk0,
+    51,
+    'reject',
+    's differs from the length of an unpadded object',
+  );
+  nested(
+    'ctr-nested-size-padded',
+    part1,
+    h1.objectId,
+    fk1,
+    59,
+    'reject',
+    'the length tail differs from s (CRYPTO-5.6-c)',
+  );
+  nested(
+    'ctr-nested-truncated',
+    Uint8List.sublistView(part0, 0, part0.length - 1),
+    h0.objectId,
+    fk0,
+    50,
+    'reject',
+  );
+  final (fkE, partE, hE) = files[2];
+  nested('ok-nested-empty', partE, hE.objectId, fkE, 0, 'accepted');
+  nested(
+    'ctr-nested-empty-damaged',
+    Uint8List.fromList(partE)..[partE.length - 1] ^= 1,
+    hE.objectId,
+    fkE,
+    0,
+    'reject',
+    'the only segment of an empty file is still authenticated',
+  );
+
+  // ---- container caption (CRYPTO-7-f)
+  final capBase = <Object, Object?>{
+    'o': _pattern(16, 11),
+    'k': _pattern(32, 12),
+    't': 7,
+    'pi': 0,
+    'pc': 1,
+    's': plain.bytes.length,
+    'm': 1765700000000,
+    'mi': ContainerFormat.captionMime,
+    'h': _pattern(32, 13),
+  };
+  void cap(String id, Map<Object, Object?> m, [String expect = 'reject']) =>
+      add(id, 'CRYPTO-7-f', 'caption_cbor', _hex(cborEncode(m)), expect);
+  cap('ok-cap-container', capBase, 'accepted');
+  cap('cap-container-p', {...capBase, 'p': 'a.txt'});
+  cap('cap-container-pt', {...capBase, 'p': 'a.txt', 'pt': true});
+  cap('cap-container-c', {...capBase, 'c': _pattern(32, 14)});
+  cap('cap-container-pc-2', {...capBase, 'pc': 2});
+  cap('cap-container-kw', {...capBase, 'kw': _pattern(76, 15)}..remove('k'));
 }

@@ -22,6 +22,13 @@ Map<String, Object?> load(String name) =>
 
 Uint8List h(Object? s) => hexDecode(s! as String);
 
+List<int> u32be(int v) => [
+  v >> 24 & 0xff,
+  v >> 16 & 0xff,
+  v >> 8 & 0xff,
+  v & 0xff,
+];
+
 void main() {
   setUpAll(initCrypto);
 
@@ -242,6 +249,93 @@ void main() {
     },
   );
 
+  test('CRYPTO-5.7-b container vector: directory, nested files, range read '
+      '(CRYPTO-5.7-c, CRYPTO-5.7-d, CRYPTO-5.7-f)', () async {
+    final list = (jsonDecode(
+      File('test/vectors/objects.json').readAsStringSync(),
+    ) as List<Object?>).cast<Map<String, Object?>>();
+    final byName = {for (final o in list) o['name']! as String: o};
+
+    /// Rebuilds a whole part from its plaintext with the vector's FK and
+    /// header (encryption with a given header is deterministic).
+    Future<Uint8List> wholePart(Map<String, Object?> o, Uint8List plain) async {
+      final fk = crypto.secureCopy(h(o['fk']));
+      try {
+        final b = BytesBuilder(copy: false);
+        await for (final c in ObjectEncryptor(crypto).encrypt(
+          fk: fk,
+          header: PartHeader.decode(h(o['part_header'])).object,
+          dataLength: plain.length,
+          data: Stream.value(plain),
+        )) {
+          b.add(c.bytes);
+        }
+        final part = b.takeBytes();
+        expect(
+          hexOf(crypto.blake2b(part)),
+          o['part_blake2b'],
+          reason: '${o['name']}',
+        );
+        return part;
+      } finally {
+        fk.dispose();
+      }
+    }
+
+    final box = byName['container (type 7)']!;
+    expect(box['type'], 7);
+    final spec = box['container']! as Map<String, Object?>;
+    final nested = <Uint8List>[];
+    final data = <Uint8List>[];
+    for (final n in (spec['nested']! as List).cast<String>()) {
+      final o = byName[n]!;
+      final d = vectorPattern(
+        o['data_length']! as int,
+        o['data_pattern_seed']! as int,
+      );
+      data.add(d);
+      nested.add(await wholePart(o, d));
+    }
+    final dir = h(spec['dir']);
+    final plain = Uint8List.fromList([
+      ...u32be(dir.length),
+      ...dir,
+      for (final n in nested) ...n,
+    ]);
+    expect(plain.length, box['data_length']);
+    final part = await wholePart(box, plain);
+    final fk = crypto.secureCopy(h(box['fk']));
+    addTearDown(fk.dispose);
+    final objectId = PartHeader.decode(part).object.objectId;
+    final c = await openContainer(
+      crypto,
+      source: MemoryPartSource([part]),
+      containerObjectId: objectId,
+      containerFk: fk,
+      containerSize: plain.length,
+      partHash: h(box['part_blake2b']),
+    );
+    final entries = (spec['entries']! as List).cast<Map<String, Object?>>();
+    expect(c.entries.length, entries.length);
+    for (var i = 0; i < entries.length; i++) {
+      final e = c.entries[i];
+      expect(e.off, entries[i]['off']);
+      expect(e.len, entries[i]['len']);
+      expect(c.nestedBytes(e), nested[i]);
+      expect(await openContainerEntry(crypto, c, e), data[i]);
+      final ranged = await readContainedObject(
+        crypto,
+        source: MemoryPartSource([part]),
+        containerObjectId: objectId,
+        containerFk: fk,
+        containerSize: plain.length,
+        off: e.off,
+        len: e.len,
+      );
+      expect(ranged, nested[i]);
+    }
+  });
+
   test('CRYPTO-6 envelope vectors open', () {
     final v = load('envelopes');
     final mk = v['mk']! as Map<String, Object?>;
@@ -362,6 +456,11 @@ void main() {
     expect(c.pathTruncated, isTrue);
     expect((t['full_path']! as String).endsWith(c.path!), isTrue);
     expect(Caption.decode(h(v['snapshot'])).fkWrapped, isNotNull);
+    // CRYPTO-7-f: a container caption.
+    final box = Caption.decode(h(v['container']));
+    expect(box.type, ObjectType.container);
+    expect(box.partCount, 1);
+    expect(box.path, isNull);
     final lim = v['mtime_limits']! as Map<String, Object?>;
     final max = lim['max_ms']! as int;
     expect(max, maxUserDateMs);
