@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -81,13 +82,45 @@ final tdlibVersionProvider = Provider<String?>((ref) {
   }
 });
 
+/// Android's release and API level from the diag channel; null when the
+/// native side does not answer (an old build, a test).
+Future<AndroidVersion?> fetchAndroidVersion([
+  MethodChannel channel = CrashIntake.diagChannel,
+]) async {
+  try {
+    return AndroidVersion.parse(
+      await channel.invokeMethod<Object?>('osVersion'),
+    );
+  } on PlatformException {
+    return null;
+  } on MissingPluginException {
+    return null;
+  }
+}
+
+/// Null on other systems and until Android has answered.
+final androidVersionProvider = FutureProvider<AndroidVersion?>(
+  (ref) async => Platform.isAndroid ? fetchAndroidVersion() : null,
+);
+
+/// The system's name and version as Dart gives them.
+final hostOsProvider = Provider<({String name, String version})>(
+  (ref) => (
+    name: Platform.operatingSystem,
+    version: Platform.operatingSystemVersion,
+  ),
+);
+
 /// What the report says about the app and the device.
 final reportInfoProvider = Provider<ReportInfo>(
   (ref) => ReportInfo(
     appVersion: kReleaseMode ? appVersion : '$appVersion (not release)',
     tdlibVersion: ref.watch(tdlibVersionProvider),
-    os: Platform.operatingSystem,
-    osVersion: Platform.operatingSystemVersion,
+    os: describeOs(
+      ref.watch(hostOsProvider).name,
+      ref.watch(hostOsProvider).version,
+      android: ref.watch(androidVersionProvider).value,
+    ),
     platform: '${Abi.current()}',
   ),
 );

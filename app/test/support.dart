@@ -28,8 +28,7 @@ const fakeDiagnostics = Diagnostics(
 const fakeReportInfo = ReportInfo(
   appVersion: '0.0.1',
   tdlibVersion: '1.8.71 (b04fce4)',
-  os: 'android',
-  osVersion: '16',
+  os: 'Android 16 (SDK 36)',
   platform: 'android_arm64',
 );
 
@@ -52,6 +51,9 @@ Future<SettingsStore> pumpApp(
   ProfilesFile? profiles,
   KeyVault? vault,
   List<Override> overrides = const [],
+
+  /// False: the report's own info provider runs (its parts are overridden).
+  bool fakeReport = true,
 }) async {
   tester.view
     ..physicalSize = size
@@ -73,7 +75,7 @@ Future<SettingsStore> pumpApp(
           profiles ?? MemoryProfilesFile(),
         ),
         keyVaultProvider.overrideWithValue(vault ?? MemoryKeyVault()),
-        reportInfoProvider.overrideWithValue(fakeReportInfo),
+        if (fakeReport) reportInfoProvider.overrideWithValue(fakeReportInfo),
         ...overrides,
       ],
       child: const MnemosApp(),

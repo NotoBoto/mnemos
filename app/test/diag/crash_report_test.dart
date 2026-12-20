@@ -12,6 +12,7 @@ import 'package:mnemos/src/core/key_vault.dart';
 import 'package:mnemos/src/diag/app_diag.dart';
 import 'package:mnemos/src/diag/crash_capture.dart';
 import 'package:mnemos/src/diag/crash_intake.dart';
+import 'package:mnemos/src/diag/diag_providers.dart';
 import 'package:mnemos/src/diag/report.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:sodium/sodium_sumo.dart';
@@ -19,8 +20,7 @@ import 'package:sodium/sodium_sumo.dart';
 const _info = ReportInfo(
   appVersion: '0.0.1',
   tdlibVersion: '1.8.71 (b04fce4)',
-  os: 'windows',
-  osVersion: '"Windows 10 Pro" 10.0 (Build 19045)',
+  os: 'Windows 10 Pro 10.0 (Build 19045)',
   platform: 'windows_x64',
 );
 
@@ -466,7 +466,7 @@ void main() {
       'Mnemos bug report\n'
       'App: 0.0.1\n'
       'TDLib: 1.8.71 (b04fce4)\n'
-      'OS: windows "Windows 10 Pro" 10.0 (Build 19045)\n'
+      'OS: Windows 10 Pro 10.0 (Build 19045)\n'
       'Platform: windows_x64\n'
       '\n'
       'Steps:\n'
@@ -486,8 +486,7 @@ void main() {
       const ReportInfo(
         appVersion: '0.0.1',
         tdlibVersion: null,
-        os: 'android',
-        osVersion: '16',
+        os: 'Android 16 (SDK 36)',
         platform: 'android_arm64',
       ),
       AppDiag(echo: false),
@@ -495,5 +494,113 @@ void main() {
     expect(none, contains('TDLib: unavailable\n'));
     expect(none, contains('Steps:\n(not described)\n'));
     expect(none, endsWith('Log (0):\n(empty)\n'));
+  });
+
+  group('the OS line of the report', () {
+    // What Dart gives on the user's phone: the firmware's build id only.
+    const buildId = 'BP2A.250605.031.A3.A536BXXSPGZK2';
+
+    test('Android: the release and the API level, then the build id', () {
+      expect(
+        describeOs(
+          'android',
+          buildId,
+          android: const AndroidVersion(release: '16', sdk: 36),
+        ),
+        'Android 16 (SDK 36), build $buildId',
+      );
+    });
+
+    test('Android without the native answer says so, never a bare id', () {
+      expect(
+        describeOs('android', buildId),
+        'Android (version unknown), build $buildId',
+      );
+      expect(describeOs('android', ''), 'Android (version unknown)');
+    });
+
+    test('Windows: the name without quotes; 11 by its build', () {
+      expect(
+        describeOs('windows', '"Windows 10 Pro" 10.0 (Build 19045)'),
+        'Windows 10 Pro 10.0 (Build 19045)',
+      );
+      expect(
+        describeOs('windows', '"Windows 10 Home" 10.0 (Build 22631)'),
+        'Windows 11 Home 10.0 (Build 22631)',
+      );
+      expect(describeOs('windows', '10.0'), 'Windows 10.0');
+      // The first build of Windows 11; servers keep their own names.
+      expect(
+        describeOs('windows', '"Windows 10 Pro" 10.0 (Build 22000)'),
+        'Windows 11 Pro 10.0 (Build 22000)',
+      );
+      expect(
+        describeOs('windows', '"Windows 10 Pro" 10.0 (Build 21999)'),
+        'Windows 10 Pro 10.0 (Build 21999)',
+      );
+      expect(
+        describeOs(
+          'windows',
+          '"Windows Server 2025 Standard" 10.0 (Build 26100)',
+        ),
+        'Windows Server 2025 Standard 10.0 (Build 26100)',
+      );
+      expect(
+        describeOs(
+          'windows',
+          '"Windows Server 2022 Standard" 10.0 (Build 20348)',
+        ),
+        'Windows Server 2022 Standard 10.0 (Build 20348)',
+      );
+    });
+
+    test('other systems as Dart names them, on one line', () {
+      expect(
+        describeOs('linux', 'Linux 6.8.0\n#1 SMP'),
+        'linux Linux 6.8.0 #1 SMP',
+      );
+    });
+
+    test('the native answer: only a short version and a level pass', () {
+      final ok = AndroidVersion.parse({'release': '8.1.0', 'sdk': 27});
+      expect((ok?.release, ok?.sdk), ('8.1.0', 27));
+      for (final bad in <Object?>[
+        null,
+        'text',
+        {'release': '16'},
+        {'release': 16, 'sdk': 36},
+        {'release': '16', 'sdk': '36'},
+        {'release': '16', 'sdk': 0},
+        {'release': '', 'sdk': 36},
+        {'release': '16\nOS: x', 'sdk': 36},
+        {'release': '/data/user/0/name', 'sdk': 36},
+        {'release': '1' * 21, 'sdk': 36},
+      ]) {
+        expect(AndroidVersion.parse(bad), isNull, reason: '$bad');
+      }
+    });
+
+    test('the diag channel is asked for osVersion; no answer: null', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('io.github.notoboto.mnemos/diag');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final asked = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        asked.add(call.method);
+        return {'release': '16', 'sdk': 36};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final got = await fetchAndroidVersion(channel);
+      expect(asked, ['osVersion']);
+      expect((got?.release, got?.sdk), ('16', 36));
+
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        throw PlatformException(code: 'x');
+      });
+      expect(await fetchAndroidVersion(channel), isNull);
+      messenger.setMockMethodCallHandler(channel, null);
+      expect(await fetchAndroidVersion(channel), isNull);
+    });
   });
 }
