@@ -37,7 +37,7 @@ ROLES = [
 # Titles with these words are work on review findings, not a review.
 NOT_REVIEW = ["исправлен", "правки", "fix"]
 # Context sizes (tokens of one call) the cost is split by; 250k is the context threshold
-# of plan/README.md, section 9 (about 60 % of a 400k window).
+# of plan/README.md, section 9 (62.5 % of a 400k window; the ceiling is 300k).
 BANDS = [(100_000, "under 100k"), (250_000, "100k-250k"), (float("inf"), "over 250k")]
 # What started the turn a call belongs to.
 TRIGGERS = [
@@ -220,7 +220,7 @@ def main():
     print(
         "Peak context: %d of %d sessions went over 250k, %d over 350k; compactions: %d in %d sessions"
         % (
-            sum(s["peak"] > 240_000 for s in sessions), len(sessions), sum(s["peak"] > 350_000 for s in sessions),
+            sum(s["peak"] > 250_000 for s in sessions), len(sessions), sum(s["peak"] > 350_000 for s in sessions),
             sum(s["compactions"] for s in sessions), sum(s["compactions"] > 0 for s in sessions),
         )
     )
