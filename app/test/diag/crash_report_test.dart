@@ -529,6 +529,29 @@ void main() {
         'Windows 11 Home 10.0 (Build 22631)',
       );
       expect(describeOs('windows', '10.0'), 'Windows 10.0');
+      // The first build of Windows 11; servers keep their own names.
+      expect(
+        describeOs('windows', '"Windows 10 Pro" 10.0 (Build 22000)'),
+        'Windows 11 Pro 10.0 (Build 22000)',
+      );
+      expect(
+        describeOs('windows', '"Windows 10 Pro" 10.0 (Build 21999)'),
+        'Windows 10 Pro 10.0 (Build 21999)',
+      );
+      expect(
+        describeOs(
+          'windows',
+          '"Windows Server 2025 Standard" 10.0 (Build 26100)',
+        ),
+        'Windows Server 2025 Standard 10.0 (Build 26100)',
+      );
+      expect(
+        describeOs(
+          'windows',
+          '"Windows Server 2022 Standard" 10.0 (Build 20348)',
+        ),
+        'Windows Server 2022 Standard 10.0 (Build 20348)',
+      );
     });
 
     test('other systems as Dart names them, on one line', () {

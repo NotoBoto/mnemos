@@ -2,6 +2,7 @@
 // 8.7): the ways in, the whole report on the screen, the steps, copying
 // and saving, the link, the offer and its setting, accessibility.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -14,6 +15,7 @@ import 'package:mnemos/src/diag/app_diag.dart';
 import 'package:mnemos/src/diag/crash_capture.dart';
 import 'package:mnemos/src/diag/crash_intake.dart';
 import 'package:mnemos/src/diag/diag_providers.dart';
+import 'package:mnemos/src/diag/report.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
@@ -76,6 +78,51 @@ Future<String> _shownReport(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('the OS line: Android answers after the first frame, the '
+      'header follows and the typed steps stay', (tester) async {
+    final answer = Completer<AndroidVersion?>();
+    await pumpApp(
+      tester,
+      fakeReport: false,
+      overrides: [
+        appDiagProvider.overrideWithValue(_diagWithEntries()),
+        tdlibVersionProvider.overrideWithValue('1.8.71 (b04fce4)'),
+        hostOsProvider.overrideWithValue((name: 'android', version: 'BP2A.1')),
+        androidVersionProvider.overrideWith((ref) => answer.future),
+      ],
+    );
+    await _open(tester);
+    expect(
+      await _shownReport(tester),
+      contains('OS: Android (version unknown), build BP2A.1\n'),
+    );
+    await tester.enterText(find.byType(TextField), 'Pressed Back');
+    await tester.pump();
+
+    answer.complete(const AndroidVersion(release: '16', sdk: 36));
+    await tester.pumpAndSettle();
+    final shown = await _shownReport(tester);
+    expect(shown, contains('OS: Android 16 (SDK 36), build BP2A.1\n'));
+    expect(shown, isNot(contains('unknown')));
+    expect(shown, contains('Pressed Back'));
+    expect(shown, contains('profile open refused'));
+  });
+
+  test('the report info: this host is not Android, so the channel is not '
+      'asked and the line is the host\'s own', () async {
+    final c = ProviderContainer(
+      overrides: [tdlibVersionProvider.overrideWithValue(null)],
+    );
+    addTearDown(c.dispose);
+    expect(await c.read(androidVersionProvider.future), isNull);
+    final os = c.read(reportInfoProvider).os;
+    expect(
+      os,
+      describeOs(Platform.operatingSystem, Platform.operatingSystemVersion),
+    );
+    expect(os, isNot(contains('"')));
+  });
+
   testWidgets('«О программе» opens the report: the note, the versions and '
       'every log entry are on the screen', (tester) async {
     await pumpApp(

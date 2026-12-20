@@ -103,14 +103,22 @@ final androidVersionProvider = FutureProvider<AndroidVersion?>(
   (ref) async => Platform.isAndroid ? fetchAndroidVersion() : null,
 );
 
+/// The system's name and version as Dart gives them.
+final hostOsProvider = Provider<({String name, String version})>(
+  (ref) => (
+    name: Platform.operatingSystem,
+    version: Platform.operatingSystemVersion,
+  ),
+);
+
 /// What the report says about the app and the device.
 final reportInfoProvider = Provider<ReportInfo>(
   (ref) => ReportInfo(
     appVersion: kReleaseMode ? appVersion : '$appVersion (not release)',
     tdlibVersion: ref.watch(tdlibVersionProvider),
     os: describeOs(
-      Platform.operatingSystem,
-      Platform.operatingSystemVersion,
+      ref.watch(hostOsProvider).name,
+      ref.watch(hostOsProvider).version,
       android: ref.watch(androidVersionProvider).value,
     ),
     platform: '${Abi.current()}',
