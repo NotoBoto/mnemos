@@ -11,19 +11,39 @@ sdk=${ANDROID_HOME:?ANDROID_HOME is not set}
 export PATH="$sdk/platform-tools:$sdk/emulator:$PATH"
 avd=mnemos-ci
 log=${RUNNER_TEMP:-/tmp}/emulator.log
+# One place for avdmanager and the emulator (on the runner they disagreed:
+# «Unknown AVD name»).
+export ANDROID_AVD_HOME=${ANDROID_AVD_HOME:-$HOME/.android/avd}
+mkdir -p "$ANDROID_AVD_HOME"
 
 case "${1:-}" in
   start)
     image=${2:?usage: $0 start <system image package>}
     echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd \
       --force --name "$avd" --package "$image" --device pixel_6
+    if [ ! -f "$ANDROID_AVD_HOME/$avd.ini" ]; then
+      # An older avdmanager writes elsewhere: follow it.
+      ini=$(find "$HOME" "$sdk" -name "$avd.ini" -print -quit 2>/dev/null || true)
+      [ -n "$ini" ] || {
+        echo "::error::avdmanager made no $avd.ini"
+        ls -la "$ANDROID_AVD_HOME" "$HOME/.android" || true
+        exit 1
+      }
+      export ANDROID_AVD_HOME=$(dirname "$ini")
+    fi
+    echo "AVD in $ANDROID_AVD_HOME"
     nohup emulator -avd "$avd" -no-window -no-snapshot -gpu swiftshader_indirect \
       -noaudio -no-boot-anim -camera-back none -camera-front none \
       > "$log" 2>&1 &
-    # Boot: at most 10 minutes.
-    timeout 600 adb wait-for-device
+    pid=$!
+    # Boot: at most 10 minutes; a dead emulator ends the wait at once.
     end=$((SECONDS + 600))
     until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
+      if ! kill -0 "$pid" 2>/dev/null; then
+        echo "::error::the emulator exited"
+        tail -50 "$log"
+        exit 1
+      fi
       if [ "$SECONDS" -ge "$end" ]; then
         echo "::error::the emulator did not boot within 10 minutes"
         tail -50 "$log"
