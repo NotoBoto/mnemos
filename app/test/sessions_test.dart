@@ -52,6 +52,7 @@ void main() {
   late List<(String, KeysNotice?)> keysNotices;
   late List<(String, KeysCopyKind?)> copyStuck;
   late List<(String, List<ChannelProblem>)> channelChecks;
+  late List<(String, List<ChannelProblem>)> lastKnown;
 
   setUp(() async {
     channel = InMemoryChannelBackend();
@@ -67,8 +68,10 @@ void main() {
       onKeysNotice: (id, n) => keysNotices.add((id, n)),
       onCopyStuck: (id, k) => copyStuck.add((id, k)),
       onChannelCheck: (id, p, _) => channelChecks.add((id, p)),
+      onChannelLastKnown: (id, p) => lastKnown.add((id, p)),
     );
     channelChecks = [];
+    lastKnown = [];
     keysNotices = [];
     copyStuck = [];
     keysHook = null;
@@ -228,6 +231,59 @@ void main() {
     await settle();
     await p.flush();
     expect((channel.calls['sendText'] ?? 0) > before, isTrue);
+  });
+
+  test('SYNC-13-b (review A of PR 125, M4): after a restart without '
+      'network the banner of a channel last seen public is shown by what '
+      'the profile remembers, and that is no answer of a check: nothing is '
+      'confirmed and no public channel is seen anew (SYNC-13-e)', () async {
+    channel.setCheck(const ChannelCheck(isPublic: true), signal: false);
+    final (r, c) = await newProfile('p1');
+    await sessions.openProfile(r, c, isDefault: true);
+    await settle();
+    expect(channelChecks.single.$1, 'p1');
+    expect(channelChecks.single.$2, [ChannelProblem.public]);
+    expect(lastKnown, isEmpty);
+    await sessions.closeAll();
+    channelChecks.clear();
+
+    // Started again, offline: the check of the opening does not answer.
+    final offline = channel.reopen()..online = false;
+    final keys = await openStorage(
+      crypto: crypto,
+      channel: channel.reopen(),
+      password: pw('correct horse battery staple'),
+      keysService: fastKeys(),
+    );
+    await sessions.openProfile(
+      r,
+      ProfileConfig(
+        id: c.id,
+        db: c.db,
+        sqlite: sqlite3,
+        backend: offline,
+        keys: keys.keys,
+        storageId: c.storageId,
+        deviceId: c.deviceId,
+        deviceName: 'test',
+        sources: (_) => null,
+        sinks: (k, {required resumeAt}) async => MemorySink(),
+        batchDelay: Duration.zero,
+      ),
+      isDefault: true,
+    );
+    await settle();
+    expect(lastKnown.single.$1, 'p1');
+    expect(lastKnown.single.$2, [ChannelProblem.public]);
+    expect(channelChecks, isEmpty, reason: 'no check has answered');
+
+    // The network is back, the app returns to the screen: now an answer.
+    offline.online = true;
+    sessions.recheckChannels();
+    await settle();
+    expect(channelChecks.single.$1, 'p1');
+    expect(channelChecks.single.$2, [ChannelProblem.public]);
+    expect(lastKnown, hasLength(1));
   });
 
   test('SYNC-13-b, SYNC-13-d: a public channel reaches the channel banner; '

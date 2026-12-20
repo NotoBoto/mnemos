@@ -564,14 +564,115 @@ void main() {
         ]);
       });
 
-      test('checks that overlap share one look', () async {
+      test('review A of PR 125, M5: a check that finds a look in flight '
+          'waits for it and shares one look sent after it', () async {
         final n = looks().length;
-        final both = await Future.wait([
+        final three = await Future.wait([
+          backend.checkChannel(),
           backend.checkChannel(),
           backend.checkChannel(),
         ]);
-        expect(both.map((c) => c.problems), everyElement(isEmpty));
+        expect(three.map((c) => c.problems), everyElement(isEmpty));
+        expect(looks(), hasLength(n + 2));
+      });
+
+      test('review A of PR 125, M5: a look sent before the change is not '
+          'the answer of a check asked after it', () async {
+        await backend.checkChannel();
+        tg.holdLooks = true;
+        final before = backend.checkChannel();
+        await settle();
+        expect(tg.heldLooks, hasLength(1));
+        // The server has answered the first look; the name comes after.
+        tg.setUsernamesElsewhere(names(['open']));
+        final after = backend.checkChannel();
+        await settle();
+        tg.releaseLooks();
+        await before;
+        expect((await after).problems, [ChannelProblem.public]);
+        expect(looks(), hasLength(3));
+      });
+
+      test('review A of PR 125, M3: a look held while offline holds the '
+          'check and no more; it answers when the network is back', () async {
+        await backend.checkChannel();
+        tg
+          ..holdLooks = true
+          ..setUsernamesElsewhere(names(['open']));
+        ChannelCheck? got;
+        final check = backend.checkChannel().then((c) => got = c);
+        await settle();
+        expect(got, isNull);
+        // Other requests of the backend are not held by it.
+        expect(await backend.getMessages([1 << 20]), [null]);
+        tg.releaseLooks();
+        await check;
+        expect(got!.problems, [ChannelProblem.public]);
+      });
+
+      test('review A of PR 125, B1: removed from the channel, the search is '
+          'refused (live run of 20.12.2026: 400 «Can\'t access the chat»); '
+          'the check answers with the rights problem, by the update and '
+          'when asked', () async {
+        final seen = <ChannelCheck>[];
+        final sub = backend.channelChecks.listen(seen.add);
+        await backend.checkChannel();
+        for (final status in [
+          {'@type': 'chatMemberStatusBanned', 'banned_until_date': 0},
+          {'@type': 'chatMemberStatusLeft'},
+        ]) {
+          seen.clear();
+          tg.setMyStatus(status);
+          await settle();
+          expect(seen.single.problems, contains(ChannelProblem.cannotPost));
+          final asked = await backend.checkChannel();
+          expect(asked.problems, contains(ChannelProblem.cannotPost));
+          expect(asked.holdsWrites, isTrue);
+          expect(asked.isOwner, isFalse);
+        }
+        await sub.cancel();
+      });
+
+      test('review A of PR 125, B1: only a look the server did not answer '
+          'fails the check — no network or FLOOD_WAIT; a look refused for '
+          'another reason leaves the answer to what TDLib remembers', () async {
+        await backend.checkChannel();
+        tg.faults['searchChatMessages'] = [
+          {'code': 400, 'message': 'CHANNEL_PRIVATE'},
+          {'code': 400, 'message': 'SOMETHING_NEW'},
+          {'code': 429, 'message': 'Too Many Requests: retry after 7'},
+          {'code': 500, 'message': 'Internal'},
+        ];
+        expect((await backend.checkChannel()).problems, isEmpty);
+        expect((await backend.checkChannel()).problems, isEmpty);
+        await expectLater(
+          backend.checkChannel(),
+          throwsA(isA<FloodWait>().having((e) => e.seconds, 'seconds', 7)),
+        );
+        await expectLater(backend.checkChannel(), throwsA(isA<NetworkError>()));
+      });
+
+      test('review A of PR 125, M2: a re-check caused by an update reads '
+          'what TDLib remembers, without a look', () async {
+        final seen = <ChannelCheck>[];
+        final sub = backend.channelChecks.listen(seen.add);
+        await backend.checkChannel();
+        final n = looks().length;
+        tg.setAutoDelete(3600);
+        await settle();
+        tg.setProtectedContent(true);
+        await settle();
+        tg.setMyStatus(FakeTelegram.adminWith({'can_post_messages'}));
+        await settle();
+        expect(seen, hasLength(3));
+        expect(looks(), hasLength(n));
+        // The update a look brings is told without a second look.
+        tg.setUsernamesElsewhere(names(['open']));
+        await backend.checkChannel();
+        await settle();
+        expect(seen.last.isPublic, isTrue);
         expect(looks(), hasLength(n + 1));
+        await sub.cancel();
       });
 
       test('a send brings the change too: writes stop after the first '
@@ -635,11 +736,10 @@ void main() {
               TdlibChannelBackend.isPublicSupergroup(sg),
               rows.indexOf(r) < cleared,
             );
-            // What the server holds when the update's own check looks.
+            // What TDLib remembers once it has sent the update: the
+            // update's own check reads that, without a look.
             final names = sg['usernames'] as Map<String, dynamic>?;
-            tg.setUsernamesElsewhere(
-              names == null ? null : ({...names}..remove('@type')),
-            );
+            tg.usernames = names == null ? null : ({...names}..remove('@type'));
             seen.clear();
             tg.push(u);
             await settle();

@@ -206,11 +206,31 @@ final class TdlibChannelBackend
 
   /// SYNC-13-b: `getChat` (type, auto-delete, protected content) and
   /// `getSupergroup` (the account's status and rights in it, its public
-  /// names), after a look at the server ([_freshLook]). A look that fails
-  /// fails the check: what TDLib remembers may be out of date.
+  /// names), after a look at the server ([freshLook]).
+  ///
+  /// A look the server did not answer — no network, a `FLOOD_WAIT` — fails
+  /// the check: what TDLib remembers may be out of date. A look refused
+  /// for any other reason does not: an account removed from the channel
+  /// or a channel deleted is refused the search (live run of 20.12.2026,
+  /// test servers: `400 Can't access the chat`), and what TDLib remembers
+  /// then says so — no rights (review A of PR 125, B1).
   @override
   Future<ChannelCheck> checkChannel() async {
-    await _freshLook();
+    try {
+      await freshLook();
+    } on NetworkError {
+      rethrow;
+    } on FloodWait {
+      rethrow;
+    } on ChannelException {
+      // Refused: the answer is in what TDLib remembers.
+    }
+    return _remembered();
+  }
+
+  /// The check by what TDLib remembers, without a look at the server:
+  /// enough after an update, which is itself fresh (M2 of the same review).
+  Future<ChannelCheck> _remembered() async {
     final chat = await _call({'@type': 'getChat', 'chat_id': chatId});
     final type = chat['type'] as TdObject?;
     if (type == null || type['@type'] != 'chatTypeSupergroup') {
@@ -222,7 +242,9 @@ final class TdlibChannelBackend
     return channelCheckOf(chat, sg);
   }
 
+  /// The look in flight, and the one that follows it.
   Future<void>? _looking;
+  Future<void>? _nextLook;
 
   /// SYNC-13-b, SYNC-13-d: one request the server answers with the channel
   /// as it is now, so TDLib learns public names changed in another app.
@@ -236,15 +258,35 @@ final class TdlibChannelBackend
   /// the newest message is in memory. TDLib takes the names from any server
   /// answer that carries the channel and then sends `updateSupergroup`
   /// before that answer: a search without a filter always goes to the
-  /// server, and so does every send. Checks that overlap share one request.
-  Future<void> _freshLook() => _looking ??= _call({
-    '@type': 'searchChatMessages',
-    'chat_id': chatId,
-    'query': '',
-    'from_message_id': 0,
-    'offset': 0,
-    'limit': 1,
-  }).whenComplete(() => _looking = null);
+  /// server, and so does every send.
+  ///
+  /// A caller that finds a look in flight does not share it — it may have
+  /// been answered before the change the caller is after — but waits for
+  /// it and shares one look sent after it with every caller that came
+  /// meanwhile: at most one look follows (M5 of the same review).
+  Future<void> freshLook() {
+    final running = _looking;
+    if (running == null) return _looking = _look();
+    return _nextLook ??= running.then((_) {}, onError: (Object _) {}).then((_) {
+      _nextLook = null;
+      return _looking = _look();
+    });
+  }
+
+  Future<void> _look() {
+    late final Future<void> look;
+    return look =
+        _call({
+          '@type': 'searchChatMessages',
+          'chat_id': chatId,
+          'query': '',
+          'from_message_id': 0,
+          'offset': 0,
+          'limit': 1,
+        }).then((_) {}).whenComplete(() {
+          if (identical(_looking, look)) _looking = null;
+        });
+  }
 
   /// What the chat and its supergroup say, as a [ChannelCheck]. In a
   /// channel `can_edit_messages` also pins (td_api.tl).
@@ -289,14 +331,15 @@ final class TdlibChannelBackend
   ) => _checkPacer = pacer;
 
   /// A change of the chat's settings or of the account's rights: checked
-  /// again (three requests; such updates are rare).
+  /// again by what TDLib remembers (two requests it answers itself). The
+  /// update is fresh, so no look at the server is needed (SYNC-13-b).
   void _recheck() {
     if (_closed) return;
     // Only the newest of overlapping re-checks is told (review of PR 2).
     final gen = ++_recheckGen;
     // SYNC-13-f: through the profile's scheduler when it gave one.
     final pacer = _checkPacer;
-    (pacer == null ? checkChannel() : pacer(checkChannel)).then(
+    (pacer == null ? _remembered() : pacer(_remembered)).then(
       (c) {
         if (gen == _recheckGen && !_checks.isClosed) _checks.add(c);
       },

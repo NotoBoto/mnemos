@@ -1,4 +1,4 @@
-// SYNC-13-b: the storage channels of the open profiles are checked again
+// SYNC-13-g: the storage channels of the open profiles are checked again
 // when the app is back on screen (on a desktop: its window is active
 // again). Telegram tells an open client nothing of a public name given to
 // the channel in another app (live record of 20.12.2026), and the user

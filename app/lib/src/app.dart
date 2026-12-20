@@ -117,7 +117,7 @@ class MnemosApp extends ConsumerWidget {
             // The lock sits above the shortcuts and the mouse buttons:
             // while locked they do not reach the hidden app.
             child: SystemBars(
-              // SYNC-13-b: above the lock, so a locked app checks too.
+              // SYNC-13-g: above the lock, so a locked app checks too.
               child: ChannelRecheckOnResume(
                 child: LockGate(
                   child: MouseBackForward(

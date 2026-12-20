@@ -231,7 +231,7 @@ void main() {
     expect(sessions.open.map((o) => o.record.id), [a.id]);
   });
 
-  testWidgets('SYNC-13-b, SYNC-13-d (manual check of 20.12.2026): a public '
+  testWidgets('SYNC-13-g, SYNC-13-d (manual check of 20.12.2026): a public '
       'name given to the channel in another app, of which Telegram tells '
       'nothing, shows the red banner when the app is back on screen; made '
       'private again the same way, the banner goes', (tester) async {
@@ -239,7 +239,15 @@ void main() {
     await tester.runAsync(() => opener.make(-11));
     final channel = opener.channels[-11]!;
     // Made outside the test's fake time: the core runs on real time.
-    final host = (await tester.runAsync(() async => CoreHost(crypto: crypto)))!;
+    // Its clock can be moved on: a return to the screen asks again only
+    // Profile.recheckMinMs after the last answered check.
+    var ahead = 0;
+    final host = (await tester.runAsync(
+      () async => CoreHost(
+        crypto: crypto,
+        nowMs: () => DateTime.now().millisecondsSinceEpoch + ahead,
+      ),
+    ))!;
     addTearDown(() => tester.runAsync(host.dispose));
     // The app's own shell and wiring; the profile is opened by hand, with
     // the real core over the in-memory channel (not as the default one:
@@ -293,6 +301,14 @@ void main() {
     expect(banner, findsNothing);
     expect(channel.calls['checkChannel'], asked);
 
+    // Back at once (a system dialog closed): no request so soon after the
+    // check of the opening.
+    await awayAndBack();
+    await until(() => false);
+    expect(channel.calls['checkChannel'], asked);
+    expect(banner, findsNothing);
+
+    ahead += Profile.recheckMinMs;
     await awayAndBack();
     await until(() => c.read(channelNoticesProvider).isNotEmpty);
     expect(c.read(channelNoticesProvider), {a.id: ChannelNotice.public});
@@ -304,6 +320,7 @@ void main() {
 
     // Private again, not told either.
     channel.setCheck(ChannelCheck.fine, signal: false);
+    ahead += Profile.recheckMinMs;
     await awayAndBack();
     await until(() => c.read(channelNoticesProvider).isEmpty);
     expect(banner, findsNothing);

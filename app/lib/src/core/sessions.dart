@@ -71,6 +71,7 @@ final class ProfileSessions extends ChangeNotifier {
     this.onCopyStuck,
     this.onFlagsChanged,
     this.onChannelCheck,
+    this.onChannelLastKnown,
   });
 
   final CoreHost host;
@@ -110,6 +111,13 @@ final class ProfileSessions extends ChangeNotifier {
     int? keyVersion,
   )?
   onChannelCheck;
+
+  /// SYNC-13-b: at an opening, the problems the last check of the process
+  /// before found, shown until the check of this opening answers — not an
+  /// answer: nothing is confirmed and no public channel is "seen" by it
+  /// (SYNC-13-e).
+  final void Function(String id, List<ChannelProblem> problems)?
+  onChannelLastKnown;
 
   /// Changed while being opened: stored once it is open.
   final Set<String> _keysChanged = {};
@@ -151,7 +159,7 @@ final class ProfileSessions extends ChangeNotifier {
 
   OpenProfile? operator [](String id) => _open[id];
 
-  /// SYNC-13-b: the app is on screen again; every open profile checks its
+  /// SYNC-13-g: the app is on screen again; every open profile checks its
   /// channel (a public name set in another app is not told by Telegram).
   void recheckChannels() {
     for (final o in _open.values) {
@@ -311,6 +319,9 @@ final class ProfileSessions extends ChangeNotifier {
           when _open.containsKey(profile):
         onCopyStuck?.call(profile, kind);
       // SYNC-13-b, SYNC-13-d: the channel became unfit (or fit again).
+      case ChannelCheckChanged(:final profile, :final problems, answered: false)
+          when _open.containsKey(profile) || _opening.contains(profile):
+        onChannelLastKnown?.call(profile, problems);
       case ChannelCheckChanged(:final profile, :final problems)
           when _open.containsKey(profile) || _opening.contains(profile):
         onChannelCheck?.call(

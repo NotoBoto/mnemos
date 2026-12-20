@@ -284,13 +284,42 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
     }
     final after = [..._after];
     _after.clear();
-    scheduleMicrotask(() {
+    void deliver() {
       final type = r['@type'] as String?;
       if (!updatesFirst) push({...answer, '@extra': extra}, function: type);
       after.forEach(push);
       if (updatesFirst) push({...answer, '@extra': extra}, function: type);
-    });
+    }
+
+    if (holdLooks &&
+        r['@type'] == 'searchChatMessages' &&
+        r['filter'] == null) {
+      heldLooks.add(deliver);
+      return;
+    }
+    scheduleMicrotask(deliver);
   }
+
+  /// A search without a filter (the look of a check, SYNC-13-b) is taken
+  /// by the server as the channel is at that moment, and its answer does
+  /// not arrive until [releaseLooks]: a slow network, or none — TDLib
+  /// holds a request while offline and answers when the network is back.
+  var holdLooks = false;
+  final heldLooks = <void Function()>[];
+
+  /// The held answers arrive, and later looks are answered at once.
+  void releaseLooks() {
+    holdLooks = false;
+    final held = [...heldLooks];
+    heldLooks.clear();
+    for (final deliver in held) {
+      scheduleMicrotask(deliver);
+    }
+  }
+
+  static bool _noAccess(Map<String, dynamic> status) =>
+      status['@type'] == 'chatMemberStatusLeft' ||
+      status['@type'] == 'chatMemberStatusBanned';
 
   final _after = <Map<String, dynamic>>[];
 
@@ -479,6 +508,25 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
       case 'unpinChatMessage':
         _existing(r)['is_pinned'] = false;
         return {'@type': 'ok'};
+      case 'searchChatMessages'
+          when chats.containsKey(r['chat_id']) && r['filter'] == null:
+        // As for the storage chat below: refused without access, and the
+        // answer of the server carries the channel as it is now.
+        final c = chats[r['chat_id']]!;
+        if (_noAccess(c.status)) throw _Err(400, "Can't access the chat");
+        if (c.usernamesOnServer case (final names,)) {
+          c
+            ..usernamesOnServer = null
+            ..usernames = names;
+        }
+        return {
+          '@type': 'foundChatMessages',
+          'messages': c.history.take(r['limit'] as int).toList(),
+          'next_from_message_id': 0,
+        };
+      case 'searchChatMessages'
+          when r['filter'] == null && r['chat_id'] != chatId:
+        throw _Err(400, 'Chat not found');
       case 'searchChatMessages' when chats.containsKey(r['chat_id']):
         final c = chats[r['chat_id']]!;
         final from = r['from_message_id'] as int;
@@ -594,7 +642,10 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
       case 'searchChatMessages' when r['filter'] == null:
         // MessagesManager::search_dialog_messages: without a filter the
         // search always goes to the server (messages.search), whose answer
-        // carries the channel.
+        // carries the channel. An account that left the channel or was
+        // removed from it, and a deleted channel: refused by TDLib itself
+        // (live run of 20.12.2026, `live_rights_test.dart`).
+        if (_noAccess(myStatus)) throw _Err(400, "Can't access the chat");
         _channelFromServer();
         final newest = messages.values.toList()
           ..sort((a, b) => (b['id'] as int).compareTo(a['id'] as int));
@@ -845,7 +896,11 @@ final class FakeChat {
 
   /// `supergroup.usernames` as given (all its lists); wins over
   /// [publicName].
-  final Map<String, dynamic>? usernames;
+  Map<String, dynamic>? usernames;
+
+  /// Names changed in another app that TDLib has not loaded yet: the next
+  /// search without a filter brings them (`(null,)`: no names any more).
+  (Map<String, dynamic>?,)? usernamesOnServer;
   Map<String, dynamic> status;
 
   /// Pinned messages, newest first (TDLib `message` objects).

@@ -142,6 +142,9 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
         );
       }
     },
+    // SYNC-13-b: the banner of the last known check, until a check of
+    // this opening answers; it confirms nothing (SYNC-13-e).
+    onChannelLastKnown: channelNotices.onCheck,
     // CRYPTO-4.5-b, CRYPTO-4.3-f: the banner and the password screen.
     onKeysNotice: keysNotices.set,
     // CRYPTO-4.4-a (М2): the copy that cannot be confirmed, in the banner.

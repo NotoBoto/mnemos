@@ -254,7 +254,7 @@ void main() {
     },
   );
 
-  test('SYNC-13-b: a change Telegram does not tell of (a public name set '
+  test('SYNC-13-g: a change Telegram does not tell of (a public name set '
       'in another app, live record of 20.12.2026) is seen when the app asks '
       'again on its return to the screen: writes are held, and lifted the '
       'same way; calls while a check runs are dropped; a closed profile '
@@ -269,6 +269,7 @@ void main() {
     expect(a.channelProblems, isEmpty);
 
     // Back on screen; a second return before the answer asks nothing more.
+    nowMs += Profile.recheckMinMs;
     final gate = Completer<void>();
     channel.checkGate = gate.future;
     a.recheckChannel();
@@ -286,6 +287,7 @@ void main() {
     // Private again, not told either: the next return lifts the hold and
     // the held record goes out by itself.
     channel.setCheck(ChannelCheck.fine, signal: false);
+    nowMs += Profile.recheckMinMs;
     a.recheckChannel();
     await settle();
     expect(channel.calls['checkChannel'], 3);
@@ -296,9 +298,11 @@ void main() {
     // No network: nothing changes, and the next return asks again.
     channel.online = false;
     channel.setCheck(const ChannelCheck(isPublic: true), signal: false);
+    nowMs += Profile.recheckMinMs;
     a.recheckChannel();
     await settle();
     expect(checks(), hasLength(2));
+    // A check that did not answer starts no wait (M1): asked again at once.
     channel.online = true;
     a.recheckChannel();
     await settle();
@@ -310,6 +314,218 @@ void main() {
     a.recheckChannel();
     await settle();
     expect(channel.calls['checkChannel'], asked);
+  });
+
+  test('SYNC-13-g (review A of PR 125, M1): a return to the screen sooner '
+      'than Profile.recheckMinMs after an answered check asks nothing; the '
+      'bound is short, and a clock set back does not hold a check', () async {
+    expect(Profile.recheckMinMs, inInclusiveRange(5000, 15000));
+    final a = await open('A', await create());
+    await settle();
+    expect(channel.calls['checkChannel'], 1);
+    // The window is activated again and again.
+    for (var i = 0; i < 5; i++) {
+      nowMs += 1000;
+      a.recheckChannel();
+      await settle();
+    }
+    expect(channel.calls['checkChannel'], 1);
+    nowMs += Profile.recheckMinMs - 5000 - 1;
+    a.recheckChannel();
+    await settle();
+    expect(channel.calls['checkChannel'], 1);
+    nowMs += 1;
+    channel.setCheck(const ChannelCheck(isPublic: true), signal: false);
+    a.recheckChannel();
+    await settle();
+    expect(channel.calls['checkChannel'], 2);
+    expect(checks().single.problems, [ChannelProblem.public]);
+    // The bound counts from that answer.
+    nowMs += Profile.recheckMinMs - 1;
+    a.recheckChannel();
+    await settle();
+    expect(channel.calls['checkChannel'], 2);
+    // A clock set back: asked, not held until the clock catches up.
+    nowMs -= 3600 * 1000;
+    a.recheckChannel();
+    await settle();
+    expect(channel.calls['checkChannel'], 3);
+  });
+
+  test('SYNC-13-g (review A of PR 125, M3): a check Telegram does not answer '
+      '(TDLib holds a request while the device is offline) is no running '
+      'task, the profile closes under it, and a late answer changes '
+      'nothing', () async {
+    final a = await open('A', await create());
+    await settle();
+    await a.sync();
+    expect(a.isIdle, isTrue);
+    final gate = Completer<void>();
+    channel
+      ..checkGate = gate.future
+      ..setCheck(const ChannelCheck(isPublic: true), signal: false);
+    nowMs += Profile.recheckMinMs;
+    a.recheckChannel();
+    await settle();
+    expect(channel.calls['checkChannel'], 2);
+    expect(a.isIdle, isTrue, reason: 'a hung check is not a task');
+    // Returns meanwhile ask nothing more.
+    nowMs += Profile.recheckMinMs;
+    a.recheckChannel();
+    await settle();
+    expect(channel.calls['checkChannel'], 2);
+    await host.closeProfile('A').timeout(const Duration(seconds: 5));
+    gate.complete();
+    await settle();
+    expect(checks(), isEmpty);
+    expect(events.whereType<HostError>(), isEmpty);
+  });
+
+  test('SYNC-13-g (review A of PR 125, M3): the check answers once the '
+      'network is back, and the next return asks again', () async {
+    final a = await open('A', await create());
+    await settle();
+    final gate = Completer<void>();
+    channel
+      ..checkGate = gate.future
+      ..setCheck(const ChannelCheck(isPublic: true), signal: false);
+    nowMs += Profile.recheckMinMs;
+    a.recheckChannel();
+    await settle();
+    expect(checks(), isEmpty);
+    gate.complete();
+    channel.checkGate = null;
+    await settle();
+    expect(checks().single.problems, [ChannelProblem.public]);
+    channel.setCheck(ChannelCheck.fine, signal: false);
+    nowMs += Profile.recheckMinMs;
+    a.recheckChannel();
+    await settle();
+    expect(checks().last.problems, isEmpty);
+  });
+
+  test('SYNC-13-b (review A of PR 125, M4; user 20.12.2026: «плашку без '
+      'сети сейчас»): a channel last seen public is shown public after a '
+      'restart without network; nothing is written and nothing is confirmed '
+      'until a check of this opening answers, and only such an answer '
+      'lifts it', () async {
+    final s = await create();
+    final db = newDb();
+    final device = crypto.randomBytes(16);
+    var a = await open('A', s, db: db, deviceId: device);
+    await settle();
+    // Fine: the record says so, and a restart shows nothing.
+    expect(a.engine.sql.local('channel_check'), containsPair('u', false));
+    channel.setCheck(const ChannelCheck(isPublic: true), signal: false);
+    nowMs += Profile.recheckMinMs;
+    a.recheckChannel();
+    await settle();
+    expect(checks().single.problems, [ChannelProblem.public]);
+    // Local only, flags only: no ids, no names.
+    final saved = a.engine.sql.local('channel_check') as Map;
+    expect(saved['u'], isTrue);
+    expect(saved.values.every((v) => v is bool || v is int), isTrue);
+    await host.closeProfile('A');
+    events.clear();
+
+    // The app starts again without network: the check does not answer.
+    // (Keys are read anew for every opening: closing wipes them.)
+    var offline = channel.reopen()..online = false;
+    a = await open(
+      'A',
+      await join(channel.reopen()),
+      on: offline,
+      db: db,
+      deviceId: device,
+    );
+    await settle();
+    expect(checks().single.problems, [ChannelProblem.public]);
+    expect(checks().single.answered, isFalse);
+    expect(a.channelProblems, [ChannelProblem.public]);
+    expect(a.channelChecked, isFalse);
+    expect(events.whereType<ChannelConfirmed>(), isEmpty);
+    // Nothing is written on the word of the old check or against it.
+    final w = writes(channel) + writes(offline);
+    a.mkdirs('Held');
+    await expectLater(a.flush(), throwsA(isA<ChannelException>()));
+    expect(writes(channel) + writes(offline), w);
+    expect(a.engine.pendingOps(), isNotEmpty);
+
+    // The network is back and the channel is still public: told again, as
+    // an answer this time (never as «confirmed fit»), writes held.
+    offline.online = true;
+    a.recheckChannel();
+    await settle();
+    expect(checks(), hasLength(2));
+    expect(checks().last.problems, [ChannelProblem.public]);
+    expect(checks().last.answered, isTrue);
+    expect(events.whereType<ChannelConfirmed>(), isEmpty);
+    expect(a.channelChecked, isTrue);
+    await expectLater(a.flush(), throwsA(isA<ChannelUnfit>()));
+    await host.closeProfile('A');
+    events.clear();
+
+    // Made private while the app was closed; started without network:
+    // still shown public — only an answer of the server lifts it.
+    channel.setCheck(ChannelCheck.fine, signal: false);
+    offline = channel.reopen()..online = false;
+    a = await open(
+      'A',
+      await join(channel.reopen()),
+      on: offline,
+      db: db,
+      deviceId: device,
+    );
+    await settle();
+    expect(checks().single.problems, [ChannelProblem.public]);
+    expect(checks().single.answered, isFalse);
+    offline.online = true;
+    a.recheckChannel();
+    await settle();
+    expect(checks().last.problems, isEmpty);
+    expect(checks().last.answered, isTrue);
+    expect(a.channelChecked, isTrue);
+    await a.flush();
+    expect(a.engine.pendingOps(), isEmpty);
+    expect(a.engine.sql.local('channel_check'), containsPair('u', false));
+    await host.closeProfile('A');
+    events.clear();
+
+    // Last seen fit: a restart without network shows nothing.
+    offline = channel.reopen()..online = false;
+    a = await open(
+      'A',
+      await join(channel.reopen()),
+      on: offline,
+      db: db,
+      deviceId: device,
+    );
+    await settle();
+    expect(checks(), isEmpty);
+    expect(a.channelProblems, isEmpty);
+    await host.closeProfile('A');
+
+    // A damaged record restores nothing; one that held no writes neither.
+    for (final bad in <Object?>[
+      null,
+      'x',
+      {'u': true},
+      {...saved, 'a': -1},
+      {...saved, 'p': 1},
+      // Private, only the right to pin missing: writes were not held.
+      {...saved, 'u': false, 'n': false, 'o': false},
+    ]) {
+      final g = AccountGuard(channel.reopen(), nowMs: () => nowMs);
+      expect(g.restoreCheck(bad), isFalse, reason: '$bad');
+      expect(g.channelProblems, isEmpty);
+      await g.close();
+    }
+    final g = AccountGuard(channel.reopen(), nowMs: () => nowMs);
+    expect(g.restoreCheck(saved), isTrue);
+    expect(g.channelProblems, [ChannelProblem.public]);
+    expect(g.channelHeld, isFalse, reason: 'a write asks first');
+    expect(g.channelChecked, isFalse);
+    await g.close();
   });
 
   test(

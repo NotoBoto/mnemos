@@ -1,7 +1,7 @@
 # Live tests in Telegram (docs/LIVE_TESTS.md), one command, run by hand:
 #
 #   powershell -File tools/live_tests.ps1 -Account "<label>" -Production
-#   powershell -File tools/live_tests.ps1 -Account "<label>" [-MirrorAccount "<label>"]
+#   powershell -File tools/live_tests.ps1 -Account "<label>" [-SecondAccount "<label>"] [-MirrorAccount "<label>"]
 #
 # Live checks run on Telegram's test servers ("test_dc" list of test_accounts.json;
 # owner's decision 15.12.2026). -Production: a test account of the user on the
@@ -11,6 +11,10 @@
 # So is live_public_test.dart: it logs a second session of -Account in by QR
 # (no code typed; the account must have no cloud password), creates one channel
 # and deletes it, logs the second session out and deletes its folder.
+# -SecondAccount: live_rights_test.dart runs too (test servers only): the second
+# account creates two channels, takes the rights of -Account away, removes it,
+# deletes both channels; neither account is logged out. Not the same as
+# -MirrorAccount, whose test logs its account out.
 #
 # Never logs in and never asks for a code: the accounts must be logged in
 # before (`mnemos login`, the user types the code). Refuses to run in CI,
@@ -20,6 +24,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Account,
     [string]$MirrorAccount = '',
+    [string]$SecondAccount = '',
     [switch]$Production
 )
 $ErrorActionPreference = 'Stop'
@@ -71,6 +76,13 @@ function Assert-Account([string]$label) {
 
 Assert-Account $Account
 if ($MirrorAccount) { Assert-Account $MirrorAccount }
+if ($Production -and $SecondAccount) {
+    Stop-Live 'the rights test is for test-server accounts only (docs/LIVE_TESTS.md, section 1)'
+}
+if ($SecondAccount) {
+    if ($SecondAccount -eq $Account) { Stop-Live '-SecondAccount must be another account' }
+    Assert-Account $SecondAccount
+}
 
 $repo = Split-Path -Parent $PSScriptRoot
 if (-not $env:MNEMOS_TDJSON) {
@@ -81,6 +93,7 @@ if (-not $env:MNEMOS_TDJSON) {
 }
 $env:MNEMOS_LIVE_ACCOUNT = $Account
 $env:MNEMOS_LIVE_MIRROR_ACCOUNT = $MirrorAccount
+$env:MNEMOS_LIVE_SECOND_ACCOUNT = $SecondAccount
 $env:MNEMOS_LIVE_PRODUCTION = if ($Production) { '1' } else { '' }
 
 if ($Production) {

@@ -255,40 +255,59 @@ final class StorageFinder {
   /// Telegram service messages, [TdlibChannelBackend.serviceContents]; the
   /// history is read until the first other message). Null: not a channel
   /// the account owns or administers any more.
+  ///
+  /// SYNC-13-d: the server is asked first ([TdlibChannelBackend.freshLook]),
+  /// as in every check of SYNC-13-b: a public name given to the channel in
+  /// another app after the list was shown is otherwise not seen, and
+  /// keys.bin would go into a public channel (review A of PR 125, B2). A
+  /// look the server did not answer fails the check. A look refused while
+  /// TDLib still remembers the account as an owner or administrator fails
+  /// it too: nothing vouches for the names then.
   Future<NewStorageCheck?> checkForNewStorage(int chatId) async {
-    final (TdObject, TdObject)? got;
+    final b = TdlibChannelBackend(
+      client,
+      chatId: chatId,
+      tempDir: Directory.systemTemp,
+      ownsClient: false,
+    );
     try {
-      got = await _channel(chatId);
-    } on ChannelNotFound {
-      return null; // Deleted, or the account left it.
-    }
-    if (got == null) return null;
-    final (chat, sg) = got;
-    final public = TdlibChannelBackend.isPublicSupergroup(sg);
-    var empty = true;
-    if (!public) {
-      final b = TdlibChannelBackend(
-        client,
-        chatId: chatId,
-        tempDir: Directory.systemTemp,
-        ownsClient: false,
-      );
+      ChannelException? refused;
       try {
+        await b.freshLook();
+      } on NetworkError {
+        rethrow;
+      } on FloodWait {
+        rethrow;
+      } on ChannelException catch (e) {
+        refused = e;
+      }
+      final (TdObject, TdObject)? got;
+      try {
+        got = await _channel(chatId);
+      } on ChannelNotFound {
+        return null; // Deleted, or the account left it.
+      }
+      if (got == null) return null;
+      if (refused != null) throw refused;
+      final (chat, sg) = got;
+      final public = TdlibChannelBackend.isPublicSupergroup(sg);
+      var empty = true;
+      if (!public) {
         await for (final e in readWholeChannel(b)) {
           if (!e.service) {
             empty = false;
             break;
           }
         }
-      } finally {
-        await b.close();
       }
+      return NewStorageCheck(
+        check: TdlibChannelBackend.channelCheckOf(chat, sg),
+        isPublic: public,
+        isEmpty: empty,
+      );
+    } finally {
+      await b.close();
     }
-    return NewStorageCheck(
-      check: TdlibChannelBackend.channelCheckOf(chat, sg),
-      isPublic: public,
-      isEmpty: empty,
-    );
   }
 
   /// Deletes a channel Mnemos created with this account and left
