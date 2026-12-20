@@ -394,7 +394,7 @@
   "licensesNative": "Built-in libraries",
   "licensesData": "Data and fonts",
   "licensesPackages": "Dart and Flutter packages",
-  "licensesCount": "{count, plural, one{{count} license text} other{{count} license texts}}",
+  "licensesCount": "{count, plural, one{{count} license text} other{{count} license texts}}",
   "@licensesCount": {
     "placeholders": {
       "count": {

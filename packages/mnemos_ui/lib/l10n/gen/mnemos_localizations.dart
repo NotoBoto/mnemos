@@ -2438,7 +2438,7 @@ abstract class MnemosL10n {
   /// No description provided for @licensesMnemos.
   ///
   /// In ru, this message translates to:
-  /// **'Свободная программа: её можно запускать, изучать, менять и распространять на условиях GNU GPL версии 3'**
+  /// **'Свободная программа: её можно запускать, изучать, менять и распространять на условиях GNU GPL версии 3'**
   String get licensesMnemos;
 
   /// No description provided for @licensesNative.
@@ -2450,13 +2450,13 @@ abstract class MnemosL10n {
   /// No description provided for @licensesData.
   ///
   /// In ru, this message translates to:
-  /// **'Данные и шрифты'**
+  /// **'Данные и шрифты'**
   String get licensesData;
 
   /// No description provided for @licensesPackages.
   ///
   /// In ru, this message translates to:
-  /// **'Пакеты Dart и Flutter'**
+  /// **'Пакеты Dart и Flutter'**
   String get licensesPackages;
 
   /// No description provided for @licensesCount.

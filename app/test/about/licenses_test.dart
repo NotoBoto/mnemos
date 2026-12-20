@@ -169,11 +169,11 @@ void main() {
       expect(names, orderedEquals([...names]..sort()));
 
       await tester.scrollUntilVisible(
-        find.text('Данные и шрифты'),
+        find.text('Данные и\u00a0шрифты'),
         200,
         scrollable: _scrollable,
       );
-      expect(find.text('Данные и шрифты'), findsOneWidget);
+      expect(find.text('Данные и\u00a0шрифты'), findsOneWidget);
     });
 
     testWidgets('a library opens its full text; back returns to the list and '

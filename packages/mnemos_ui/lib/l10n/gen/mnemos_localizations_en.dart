@@ -1289,8 +1289,8 @@ class MnemosL10nEn extends MnemosL10n {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count license texts',
-      one: '$count license text',
+      other: '$count license texts',
+      one: '$count license text',
     );
     return '$_temp0';
   }

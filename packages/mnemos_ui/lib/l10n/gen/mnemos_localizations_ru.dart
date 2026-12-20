@@ -1279,16 +1279,16 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get licensesMnemos =>
-      'Свободная программа: её можно запускать, изучать, менять и распространять на условиях GNU GPL версии 3';
+      'Свободная программа: её можно запускать, изучать, менять и распространять на условиях GNU GPL версии 3';
 
   @override
   String get licensesNative => 'Встроенные библиотеки';
 
   @override
-  String get licensesData => 'Данные и шрифты';
+  String get licensesData => 'Данные и шрифты';
 
   @override
-  String get licensesPackages => 'Пакеты Dart и Flutter';
+  String get licensesPackages => 'Пакеты Dart и Flutter';
 
   @override
   String licensesCount(int count) {
