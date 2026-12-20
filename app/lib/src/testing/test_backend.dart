@@ -27,19 +27,41 @@ import '../first_run/first_run_providers.dart';
 const bool testBackendEnabled =
     kDebugMode && String.fromEnvironment('MNEMOS_TEST_BACKEND') == 'inmemory';
 
-/// Stops a test-backend build where its keys would not be its own: off
-/// Windows the key store is the system one, shared with the real app of
-/// the same application id, and a wipe there removes every `mnemos.*` key
-/// (review A of PR 129, 1). Windows keeps the keys in the data folder
-/// ([testBackendDir]). Part 2 of T1 (Android emulator) lifts this with a
-/// key store of the test backend's own.
-void checkTestBackendPlatform() {
-  if (!Platform.isWindows) {
+/// The application id of a test-backend build on Android: another app
+/// than the real one (`io.github.notoboto.mnemos`), so its data folder and
+/// its key store (Android Keystore and the plugin's preferences belong to
+/// the app) are its own. Set by `android/app/build.gradle.kts` for a debug
+/// build given `MNEMOS_TEST_BACKEND=inmemory`.
+const testBackendAndroidId = 'io.github.notoboto.mnemos.testbackend';
+
+/// The name of this process: on Android, the application id.
+String processName() =>
+    File('/proc/self/cmdline').readAsStringSync().split('\u0000').first;
+
+/// Stops a test-backend build where its keys would not be its own (review
+/// A of PR 129, 1): a wipe of its keys would remove the real app's. Its
+/// keys are its own on Windows, where they are files in its data folder
+/// ([testBackendDir]), and on Android when the build runs as
+/// [testBackendAndroidId]. Elsewhere the key store is the system one,
+/// shared with the real app: no start.
+void checkTestBackendPlatform({
+  String? os,
+  String Function() process = processName,
+}) {
+  os ??= Platform.operatingSystem;
+  if (os == 'windows') return;
+  if (os == 'android') {
+    final name = process();
+    if (name == testBackendAndroidId) return;
     throw UnsupportedError(
-      'MNEMOS_TEST_BACKEND runs on Windows only: elsewhere its keys would '
-      'share the system key store with the real app',
+      'MNEMOS_TEST_BACKEND on Android runs as $testBackendAndroidId only, '
+      'not as $name: its keys would share the real app\'s key store',
     );
   }
+  throw UnsupportedError(
+    'MNEMOS_TEST_BACKEND runs on Windows and Android only: elsewhere its '
+    'keys would share the system key store with the real app',
+  );
 }
 
 /// The test backend's own data folder under the app's support folder

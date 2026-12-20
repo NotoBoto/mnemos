@@ -1,8 +1,22 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+// The app's test backend (`--dart-define=MNEMOS_TEST_BACKEND=inmemory`,
+// debug builds only; docs/ARCHITECTURE.md, section 10) is another app on
+// Android: its own data folder and its own key store, never the real app's
+// (review A of PR 129, 1). Flutter hands the definitions to Gradle base64,
+// comma-separated; the Dart side checks the id at start
+// (testBackendAndroidId in lib/src/testing/test_backend.dart).
+val testBackend = (project.findProperty("dart-defines") as String?)
+    .orEmpty()
+    .split(",")
+    .filter { it.isNotEmpty() }
+    .any { String(Base64.getDecoder().decode(it)) == "MNEMOS_TEST_BACKEND=inmemory" }
 
 android {
     namespace = "io.github.notoboto.mnemos"
@@ -29,6 +43,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (testBackend) {
+                applicationIdSuffix = ".testbackend"
+            }
+        }
         release {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
