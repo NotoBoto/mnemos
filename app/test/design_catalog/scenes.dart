@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos/src/account/account_state.dart';
 import 'package:mnemos/src/app.dart';
+import 'package:mnemos/src/diag/diag_providers.dart';
 import 'package:mnemos/src/providers.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
@@ -357,6 +358,27 @@ final List<Scene> allScenes = [
 
   // About -----------------------------------------------------------------
   Scene('about', gAbout, 'О\u00a0программе', (t, c) => c.go('/more/about')),
+  // Requirements 8.6: the report (no mockup, docs/design/DEVIATIONS.md).
+  Scene('report', gAbout, 'Сообщить об ошибке', (t, c) async {
+    c.container.read(appDiagProvider)
+      ..line('profile open refused: ChannelError 400 (CHANNEL_PRIVATE)')
+      ..event(DiagLevel.error, 'dart error', {
+        'type': const SafeText('StateError'),
+        'error': const SafeText('Bad state: No element'),
+        'stack': const SafeText(
+          '#0      List.first (dart:core-patch/growable_array.dart)\n'
+          '#1      main (package:mnemos/main.dart:30:3)',
+        ),
+      });
+    await c.go('/more/report');
+  }),
+  Scene('report-offer', gStates, 'После сбоя: предложение отчёта', (
+    t,
+    c,
+  ) async {
+    c.container.read(crashOfferProvider.notifier).found();
+    await t.pumpAndSettle();
+  }),
   Scene('about-components', gAbout, 'О программе → Компоненты', (t, c) async {
     await c.go('/more/about');
     await t.tap(find.byType(ExpansionTile));

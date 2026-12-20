@@ -8,6 +8,7 @@ import '../account/channel_notice.dart';
 import '../account/relogin_screen.dart';
 import '../core/core_providers.dart';
 import '../core/profiles.dart' show ProfileRecord;
+import '../diag/diag_providers.dart';
 import '../security/recovery_key_state.dart';
 import '../core/profile_keys.dart' show ProfileKeyMissing;
 import '../core/profile_opener.dart';
@@ -171,6 +172,28 @@ class AccountBannerArea extends ConsumerWidget {
 /// the channel; the account; the storage without a password or the
 /// recovery key. Each screen shows them under its title ([BannerSlot]).
 List<BannerEntry> shellBanners(
+  BuildContext context,
+  WidgetRef ref,
+  AsyncValue<String?> startup,
+) => [
+  ..._stateBanners(context, ref, startup),
+  // Requirements 8.6: the last run ended with an error. Last: it is the
+  // least urgent, and it blocks nothing.
+  if (ref.watch(crashOfferProvider))
+    BannerEntry(
+      BannerTopic.crashReport,
+      CrashOfferBanner(
+        key: const ValueKey('crash-offer'),
+        onLater: () => ref.read(crashOfferProvider.notifier).dismiss(),
+        onView: () {
+          ref.read(crashOfferProvider.notifier).dismiss();
+          GoRouter.of(context).go('/more/report');
+        },
+      ),
+    ),
+];
+
+List<BannerEntry> _stateBanners(
   BuildContext context,
   WidgetRef ref,
   AsyncValue<String?> startup,
