@@ -8,6 +8,7 @@ import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_core/testing.dart';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
 import '../support/crypto_env.dart';
@@ -426,12 +427,19 @@ void main() {
     Future<Uint8List> forge(
       SimDevice d,
       Uint8List box,
-      ContainerItem Function(ContainerEntry e) tweak,
-    ) async {
+      ContainerItem Function(ContainerEntry e) tweak, {
+      void Function(ContainerPlaintext plain, Uint8List bytes)? spoil,
+    }) async {
       final was = await open(d, box);
-      final forged = ContainerPlaintext.assemble(crypto, [
+      var forged = ContainerPlaintext.assemble(crypto, [
         for (final e in was.entries) (tweak(e), was.nestedBytes(e)),
       ], checkKeys: false);
+      if (spoil != null) {
+        // Bytes a writer would refuse: changed after the assembly.
+        final bytes = Uint8List.fromList(forged.bytes);
+        spoil(forged, bytes);
+        forged = ContainerPlaintext.parse(bytes);
+      }
       final fk = crypto.randomKey();
       final enc = ObjectEncryptor(crypto);
       final header = enc.newHeader(
@@ -672,6 +680,66 @@ void main() {
       final lines = log.entries().length;
       expect(await r.repack(box), RepackResult.skipped);
       expect(log.entries(), hasLength(lines));
+    });
+
+    // Adversary of PR #128, finding 6: before, the attempt ended silently
+    // when the new container was assembled.
+    test('a nested object of a wrong shape (another object_id than its '
+        'entry): not repacked, a line in the log with the reason only, '
+        'whether the entry moves or is carried over '
+        '(SYNC-7.3-d item 6, CRYPTO-5.7-d)', () async {
+      for (final registered in [true, false]) {
+        if (!registered) {
+          a.dispose();
+          b.dispose();
+          await world();
+        }
+        final box = await packed();
+        final f3 = fileObject(a, 'f3.bin')['object_id']! as Uint8List;
+        // One byte of the object_id inside the nested header of f3.
+        final forged = await forge(
+          a,
+          box,
+          (e) => same(e),
+          spoil: (plain, bytes) {
+            final e = plain.entries.singleWhere(
+              (e) => hexOf(e.objectId) == hexOf(f3),
+            );
+            var at = -1;
+            for (var i = e.off; at < 0 && i + f3.length <= e.off + e.len; i++) {
+              if (hexOf(Uint8List.sublistView(bytes, i, i + f3.length)) ==
+                  hexOf(f3)) {
+                at = i;
+              }
+            }
+            expect(at, isNonNegative, reason: 'object_id in the header');
+            bytes[at] ^= 1;
+          },
+        );
+        final plain = await open(a, forged);
+        final e3 = plain.entries.singleWhere(
+          (e) => hexOf(e.objectId) == hexOf(f3),
+        );
+        expect(nestedShapeOk(plain, e3), isFalse);
+        expect(plain.entries.where((e) => nestedShapeOk(plain, e)), isNotEmpty);
+        if (!registered) {
+          // Item 5: the entry has no row, it would be carried over.
+          final sql = a.engine.sql;
+          sql.exec('PRAGMA foreign_keys = OFF');
+          sql.exec('DELETE FROM objects WHERE object_id = ?', [f3]);
+        }
+        final log = newLog(MemoryDiagStore());
+        final r = repacker(a, log: log)..beginWindow();
+        final docs = net.documents.length;
+        expect(await r.repack(forged), RepackResult.skipped);
+        expect(net.documents.length, docs);
+        expect(a.engine.pendingOps(), isEmpty);
+        expect(r.hasJobs, isFalse);
+        final line = log.entries().single;
+        expect(line.event, 'repack.refused');
+        expect(line.fields, {'reason': 'shape'}, reason: '$registered');
+        expect(line.toString(), isNot(contains('f3')));
+      }
     });
 
     test(
@@ -1026,6 +1094,71 @@ void main() {
         ),
         hasLength(2),
       );
+    });
+
+    // Review A of PR #128, finding 7 (plan/REVIEW_CHECKLIST.md, mandatory
+    // scenario «база из старой копии»). The host reads the channel before
+    // both entries of the repacker (`sync()` at the top of `runMaintenance`
+    // and before «Сжать историю»); here the same order by hand.
+    test('the database is restored from a copy taken right after the upload '
+        'of the new container (repack.sent: a job, nothing pending), while '
+        'the record is already in the channel: the channel is read, then '
+        'the maintenance — the new container is not given up, its document '
+        'stays (SYNC-7.3-d «Свой новый контейнер без записи», '
+        'SYNC-5.5-o)', () async {
+      final box = await pack(a, 3);
+      await kill(a, 'f0.bin');
+      Database? copy;
+      var copyLast = 0;
+      setCrashHook((point) {
+        if (point == 'repack.sent') {
+          copy = sqlite3.copyIntoMemory(a.db);
+          copyLast = a.lastId;
+        }
+      });
+      addTearDown(() => setCrashHook(null));
+      expect(await repacker(a).repack(box), RepackResult.queued);
+      setCrashHook(null);
+      final sentMsg = net.documents.keys.reduce((x, y) => x > y ? x : y);
+      await a.settle();
+      await b.settle();
+      final fresh = liveContainers(b).single;
+      expect(fresh, isNot(box));
+      expect(partOf(b, fresh), sentMsg);
+      final records = net.messages.length;
+
+      // The device comes back from the copy, same device id.
+      final old = SimDevice(
+        net,
+        'A',
+        id: a.deviceId,
+        database: copy,
+        nowMs: () => clockMs,
+      )..lastId = copyLast;
+      addTearDown(old.dispose);
+      final r = repacker(old)..beginWindow();
+      expect(r.hasJobs, isTrue);
+      expect(old.engine.pendingOps(), isEmpty);
+      expect(
+        old.engine.sql.select('SELECT 1 FROM objects WHERE object_id = ?', [
+          fresh,
+        ]),
+        isEmpty,
+        reason: 'the copy does not know the new container',
+      );
+
+      await old.settle(); // sync()
+      await r.run(now()); // runMaintenance: the repacker, then deletions
+      await m(old).runDeletions();
+      await old.settle();
+      await b.settle();
+      expect(r.hasJobs, isFalse);
+      expect(old.engine.pendingPartDeletions(), isEmpty);
+      expect(net.documents.containsKey(sentMsg), isTrue);
+      expect(liveContainers(old).single, fresh);
+      expect(partOf(old, fresh), sentMsg);
+      expect(net.messages.length, records, reason: 'nothing is sent again');
+      expect(old.hash, b.hash);
     });
 
     test('reconnected as a new device, a repack group that was not sent is '

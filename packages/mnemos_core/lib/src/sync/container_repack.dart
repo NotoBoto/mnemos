@@ -56,6 +56,10 @@ enum RepackRefusal {
 
   /// A row for an object of the directory that is not in a container.
   notInContainer,
+
+  /// The nested object of an entry that stays is not one part of type 1
+  /// with the `object_id` of the entry (CRYPTO-5.7-d; item 6).
+  shape,
 }
 
 /// What one call of [ContainerRepacker.repack] did.
@@ -389,6 +393,7 @@ final class ContainerRepacker {
         // Item 5: not registered (yet): the bytes are not collected and
         // must not be dropped (INVARIANTS.md rules 16, 20). Carried as they
         // are with the same directory record, not opened, not in `entries`.
+        if (!nestedShapeOk(plain, e)) return _refuse(RepackRefusal.shape);
         keep.add(e);
         continue;
       }
@@ -418,6 +423,10 @@ final class ContainerRepacker {
           (cid != null && e.cid != null && !bytesEqual(cid, e.cid!))) {
         return _refuse(RepackRefusal.fields);
       }
+      // Item 6: a writer would not put such a nested object into the new
+      // container (adversary of PR #128, finding 6: before, the attempt
+      // ended silently when the new container was assembled).
+      if (!nestedShapeOk(plain, e)) return _refuse(RepackRefusal.shape);
       // SYNC-7.3-c: the file opens (also by its key_commit) and has its
       // `cid`; otherwise it moves all the same (never dropped) but is not
       // recorded as verified. Nor is it when its `k` is not the FK of the

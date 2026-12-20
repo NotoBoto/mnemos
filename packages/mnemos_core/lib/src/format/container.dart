@@ -444,6 +444,19 @@ final class ContainerPlaintext {
 /// CRYPTO-5.3-b, the type is 1 (a container inside a container or any other
 /// type is rejected), one part, the `object_id` of the entry, and [len]
 /// bytes (CRYPTO-5.7-d).
+/// Whether the nested object of [entry] has the shape a writer may put into
+/// a container (CRYPTO-5.7-d, before any key is used). The repack of a
+/// container asks before it assembles the new one: a container with such an
+/// entry is not repacked (SYNC-7.3-d, «Записи оглавления и индекс», item 6).
+bool nestedShapeOk(ContainerPlaintext plain, ContainerEntry entry) {
+  try {
+    _checkNestedShape(plain.nestedBytes(entry), entry.objectId, entry.len);
+    return true;
+  } on MnemosCryptoException {
+    return false;
+  }
+}
+
 void _checkNestedShape(
   Uint8List bytes,
   Uint8List objectId,
