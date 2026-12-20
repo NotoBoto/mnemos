@@ -53,6 +53,19 @@ final class CompactionService {
   /// containers are queued or were just made; send, read and call again.
   bool repackPending = false;
 
+  /// Rounds of repacking used by this compaction (SYNC-7.4-d). In memory,
+  /// as the attempts of the repacker (SYNC-7.3-g): a compaction that was
+  /// interrupted leaves nothing for the next one.
+  int _repackRounds = 0;
+
+  /// A new «Сжать историю» begins (a user action or the scheduled one), not
+  /// the continuation of one that waits for its repacks: the rounds count
+  /// from zero (SYNC-7.3-g, «Окно и попытки»).
+  void beginWindow() {
+    _repackRounds = 0;
+    repackPending = false;
+  }
+
   /// SYNC-7.4-d: the last compaction began although containers with
   /// collected files were left after three rounds of repacking («Часть
   /// удалённых файлов останется в Telegram до следующего обслуживания»).
@@ -74,12 +87,12 @@ final class CompactionService {
         engine.sql.setLocal('compact_containers_left', null);
         return true;
       }
-      final rounds = (engine.sql.local('compact_repack_rounds') as int?) ?? 0;
+      final rounds = _repackRounds;
       if (rounds >= maxRepackAttempts) {
         engine.sql.setLocal('compact_containers_left', 1);
         return true;
       }
-      engine.sql.setLocal('compact_repack_rounds', rounds + 1);
+      _repackRounds = rounds + 1;
       if (rounds == 0) r.beginWindow();
       if (await r.run(0, beforeCompaction: true) > 0) return false;
     }
@@ -164,7 +177,7 @@ final class CompactionService {
         'state_hash': own,
       }),
     ], nowMs: 0);
-    engine.sql.setLocal('compact_repack_rounds', null);
+    _repackRounds = 0;
     engine.noteSnapshotMade();
     return true;
   }

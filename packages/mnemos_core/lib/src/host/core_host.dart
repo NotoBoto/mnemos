@@ -847,6 +847,7 @@ final class Profile {
       await sync();
       if (_outdated || engine.behindEpoch) return false;
       if (guard.writesHeld) return false; // SYNC-13-b, SYNC-13-c
+      compaction.beginWindow(); // SYNC-7.3-g: one window per run
       var ok = await _withoutLive(compaction.start);
       await flush();
       // SYNC-7.4-d: repacks of containers were queued: once they are read
@@ -2762,6 +2763,7 @@ final class Profile {
         schedule.compactEveryDays,
         firstRunDue: false,
       )) {
+        compaction.beginWindow();
         if (await _withoutLive(compaction.start)) {
           engine.sql.setLocal('compact_from_s', _nowSeconds);
         }

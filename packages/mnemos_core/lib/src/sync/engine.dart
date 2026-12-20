@@ -1848,7 +1848,6 @@ final class SyncEngine {
       // recorded after the move it would let «Освободить место» delete an
       // original whose copy in the new channel nobody read (rule 17).
       'container_repack_jobs',
-      'compact_repack_rounds',
       'compact_containers_left',
     ]) {
       _sql.setLocal(k, null);

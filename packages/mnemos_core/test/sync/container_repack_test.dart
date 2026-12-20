@@ -7,8 +7,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
-import 'package:mnemos_core/src/sync/relocation.dart'
-    show resetUploadsForNewChannel;
 import 'package:mnemos_core/testing.dart';
 import 'package:test/test.dart';
 
@@ -1312,6 +1310,111 @@ void main() {
     });
   });
 
+  group('review of PR #128, pass 1', () {
+    test('the old container does not download for another reason than '
+        '«gone» (network, flood): a spent attempt, and the run goes on to '
+        'the next container (SYNC-7.3-g)', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      final oldMsg = partOf(a, box);
+      var tries = 0;
+      net.onDownload = (id, bytes) {
+        if (id == oldMsg) {
+          tries++;
+          throw const ChannelError(500, 'no network');
+        }
+        return bytes;
+      };
+      final r = repacker(a);
+      expect(await r.repack(box), RepackResult.failed);
+      expect(await r.run(now()), 0, reason: 'does not throw');
+      expect(await r.run(now()), 0);
+      expect(await r.run(now()), 0, reason: 'out of attempts');
+      expect(tries, maxRepackAttempts);
+      net.onDownload = null;
+      expect(r.hasJobs, isFalse);
+    });
+
+    test('two attempts for one container at once on the same repacker (the '
+        'maintenance window and «Сжать историю»): one upload, one record '
+        '(SYNC-7.3-g)', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      final docs = net.documents.length;
+      final r = repacker(a);
+      final results = await Future.wait([r.repack(box), r.repack(box)]);
+      expect(
+        results,
+        unorderedEquals([RepackResult.queued, RepackResult.skipped]),
+      );
+      expect(net.documents.length, docs + 1);
+      // The guard is not left behind.
+      await a.settle();
+      r.settle();
+      expect(await r.repack(box), RepackResult.skipped, reason: 'state 2');
+    });
+
+    test('a row of the new container that is not the registration this '
+        'device made (another creator, another message or part_hash) gives '
+        'no record of the check (SYNC-7.3-c)', () async {
+      for (final spoil in [
+        'UPDATE objects SET created_by = x\'00\' WHERE type = 7 AND state = 0',
+        'UPDATE objects SET part_hashes = (SELECT part_hashes FROM objects '
+            'WHERE type = 7 AND state = 2) WHERE type = 7 AND state = 0',
+        'UPDATE objects SET part_msg_ids = (SELECT part_msg_ids FROM objects '
+            'WHERE type = 7 AND state = 2) WHERE type = 7 AND state = 0',
+      ]) {
+        a.dispose();
+        b.dispose();
+        await world();
+        await pack(a, 4);
+        await kill(a, 'f0.bin');
+        await kill(a, 'f1.bin');
+        final r = repacker(a);
+        expect(await r.run(now()), 1);
+        await a.settle();
+        a.engine.sql.exec(spoil);
+        r.settle();
+        expect(r.hasJobs, isFalse);
+        expect(
+          a.engine.sql.select('SELECT 1 FROM verified_objects'),
+          isEmpty,
+          reason: spoil,
+        );
+      }
+    });
+
+    test('a file registered in the new container at another offset than the '
+        'directory that was read back gets no record; the others do '
+        '(SYNC-7.3-c)', () async {
+      await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      final r = repacker(a);
+      expect(await r.run(now()), 1);
+      await a.settle();
+      final f2 = fileObject(a, 'f2.bin')['object_id']! as Uint8List;
+      final f3 = fileObject(a, 'f3.bin')['object_id']! as Uint8List;
+      a.engine.sql.exec(
+        'UPDATE objects SET container_off = container_off + 1 '
+        'WHERE object_id = ?',
+        [f2],
+      );
+      r.settle();
+      expect(
+        [
+          for (final v in a.engine.sql.select(
+            'SELECT object_id FROM verified_objects',
+          ))
+            hexOf(v['object_id']! as Uint8List),
+        ],
+        [hexOf(f3)],
+      );
+    });
+  });
+
   group('a move to another channel (SYNC-12.6-e)', () {
     test('a repack applied before the move leaves no job behind: the check '
         'of SYNC-7.3-e made in the old channel is not recorded for the new '
@@ -1466,6 +1569,56 @@ void main() {
       expect(liveContainers(a).single, isNot(box));
       expect(b.engine.sql.meta('history_compact_msg'), isNotNull);
       expect(a.engine.readOnly || b.engine.readOnly, isFalse);
+    });
+
+    test('a compaction interrupted after some rounds leaves no count '
+        'behind: the next one, after a restart or in the same process, '
+        'repacks from the first round (SYNC-7.3-g, SYNC-7.4-d)', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      net.documents[partOf(a, box)]![300] ^= 1; // never opens
+      final oldMsg = partOf(a, box);
+      var tries = 0;
+      var dieAt = 2;
+      net.onDownload = (id, bytes) {
+        if (id == oldMsg && ++tries == dieAt) {
+          throw StateError('the app is closed');
+        }
+        return bytes;
+      };
+      // Interrupted in the second round.
+      final c = comp(a);
+      Object? error;
+      try {
+        for (var i = 0; i < 8 && !await c.start(); i++) {
+          await a.settle();
+        }
+      } on StateError catch (e) {
+        error = e;
+      }
+      expect(error, isNotNull);
+      expect(a.engine.sql.local('compact_repack_rounds'), isNull);
+
+      // The same process, a new «Сжать историю» (the host begins a window).
+      tries = 0;
+      dieAt = 3;
+      c.beginWindow();
+      try {
+        for (var i = 0; i < 8 && !await c.start(); i++) {
+          await a.settle();
+        }
+        fail('not interrupted');
+      } on StateError {
+        expect(tries, 3, reason: 'two rounds were not carried over');
+      }
+
+      // After a restart: all three rounds again.
+      tries = 0;
+      dieAt = -1;
+      final again = comp(a);
+      expect(await compact(again, a), isTrue);
+      expect(tries, maxRepackAttempts);
+      expect(again.containersLeft, isTrue);
     });
 
     test('containers that cannot be repacked in three rounds do not stop '

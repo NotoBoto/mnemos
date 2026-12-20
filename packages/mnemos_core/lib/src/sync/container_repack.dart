@@ -132,6 +132,27 @@ final class ContainerRepacker {
         (o) => o.type == 'object.add' && bytesEqual(o.id('object_id'), newId),
       );
 
+  /// Whether the row of [newId] in the index is the registration job [j]
+  /// asked for: made by this device, of the message it sent and read back,
+  /// with the `part_hash` it uploaded.
+  bool _ownRegistration(Uint8List newId, Map<String, Object?> j) {
+    final r = engine.sql.one(
+      'SELECT created_by, part_msg_ids, part_hashes FROM objects '
+      'WHERE object_id = ?',
+      [newId],
+    );
+    final hash = j['hash'];
+    final msg = j['msg'];
+    if (r == null || hash is! Uint8List || msg is! int) return false;
+    final msgs = cborDecode(r['part_msg_ids']! as Uint8List)! as List;
+    final hashes = cborDecode(r['part_hashes']! as Uint8List)! as List;
+    return bytesEqual(r['created_by']! as Uint8List, engine.deviceId) &&
+        msgs.length == 1 &&
+        msgs.single == msg &&
+        hashes.length == 1 &&
+        bytesEqual(hashes.single! as Uint8List, hash);
+  }
+
   /// Finishes what earlier repacks left. A new container that is applied:
   /// the check of SYNC-7.3-e is recorded for its files (SYNC-7.3-c); its
   /// operation may have been empty (the old container is then a candidate
@@ -148,17 +169,27 @@ final class ContainerRepacker {
         // Files that opened and matched their cid (SYNC-7.3-c); a carried
         // file (item 5) that was registered in the new container later is
         // not among them.
-        final ok = {
-          for (final b in (j['ok'] as List?) ?? const [])
-            hexOf(b! as Uint8List),
+        // A row of the new container is not yet «my record was applied»:
+        // a device with the keys could have registered the document first,
+        // its own way. The check of SYNC-7.3-e counts only for the
+        // registration this device made — its message, its bytes, and each
+        // file at the offset of the directory that was read back.
+        final ids = (j['ok'] as List?) ?? const [];
+        final offs = (j['ok_off'] as List?) ?? const [];
+        final ok = <String, int>{
+          if (_ownRegistration(newId, j) && ids.length == offs.length)
+            for (var i = 0; i < ids.length; i++)
+              hexOf(ids[i]! as Uint8List): offs[i]! as int,
         };
         engine.transaction(() {
           for (final r in engine.sql.select(
-            'SELECT object_id FROM objects WHERE container = ? AND state = 0',
+            'SELECT object_id, container_off FROM objects '
+            'WHERE container = ? AND state = 0',
             [newId],
           )) {
             final id = r['object_id']! as Uint8List;
-            if (!ok.contains(hexOf(id))) continue;
+            final off = ok[hexOf(id)];
+            if (off == null || off != r['container_off']) continue;
             engine.sql.exec(
               'INSERT OR REPLACE INTO verified_objects'
               '(object_id, at_msg, cid_ok, container) VALUES (?, ?, 1, ?)',
@@ -258,8 +289,25 @@ final class ContainerRepacker {
 
   // ============================================================== repack
 
+  /// Old containers an attempt is running for. The maintenance window and
+  /// «Сжать историю» share one repacker, and the job that tells a second
+  /// attempt to stay away is saved only after the download and the
+  /// assembly; this set closes that gap (SYNC-7.3-g).
+  final Set<String> _working = {};
+
   /// One attempt to repack container [oldId] (SYNC-7.3-d, steps 1–4).
+  /// Skipped while another attempt for the same container is running.
   Future<RepackResult> repack(Uint8List oldId) async {
+    final key = hexOf(oldId);
+    if (!_working.add(key)) return RepackResult.skipped;
+    try {
+      return await _repack(oldId);
+    } finally {
+      _working.remove(key);
+    }
+  }
+
+  Future<RepackResult> _repack(Uint8List oldId) async {
     if (engine.readOnly) return RepackResult.skipped;
     final key = hexOf(oldId);
     if ((_attempts[key] ?? 0) >= maxRepackAttempts) {
@@ -300,7 +348,10 @@ final class ContainerRepacker {
       );
     } on MnemosCryptoException {
       return RepackResult.failed;
-    } on ChannelNotFound {
+    } on ChannelException {
+      // SYNC-7.3-g: a download that failed for any reason (gone, network,
+      // flood) is a spent attempt, as in step 3; it must not end the
+      // maintenance window of the caller.
       return RepackResult.failed;
     } finally {
       oldFk.dispose();
@@ -463,7 +514,19 @@ final class ContainerRepacker {
         engine.noteOwnUpload(newId);
         _saveJobs([
           ..._jobs(),
-          {'old': oldId, 'new': newId, 'ok': ok},
+          {
+            'old': oldId,
+            'new': newId,
+            'ok': ok,
+            // What [settle] compares the registration with (SYNC-7.3-c).
+            'ok_off': [
+              for (final id in ok)
+                repacked.entries
+                    .firstWhere((e) => bytesEqual(e.objectId, id))
+                    .off,
+            ],
+            'hash': hash,
+          },
         ]);
       });
       // Killed from here on, before the record is queued: [settle] gives
@@ -484,7 +547,16 @@ final class ContainerRepacker {
         fk: rawFk,
       );
       final msgId = sent.single.msgId;
-      engine.recordOwnPart(newId, 0, msgId, sent.single.keyVersion);
+      engine.transaction(() {
+        engine.recordOwnPart(newId, 0, msgId, sent.single.keyVersion);
+        _saveJobs([
+          for (final j in _jobs())
+            if (bytesEqual(j['new']! as Uint8List, newId))
+              {...j, 'msg': msgId}
+            else
+              j,
+        ]);
+      });
       crashPoint('repack.sent');
 
       if (!await _sameOnServer(msgId, hash)) {
