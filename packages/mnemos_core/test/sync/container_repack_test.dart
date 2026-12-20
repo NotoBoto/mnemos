@@ -539,6 +539,104 @@ void main() {
         expect(a.hash, b.hash);
       },
     );
+
+    /// B starts a rotation to version 2 and its `keys.rotate` lands.
+    Future<void> rotateOnB() async {
+      await b.pull();
+      net.masters[2] = net.bytes(32);
+      b.enqueue([
+        op('keys.rotate', {'new_version': 2, 'keys_hash': net.bytes(32)}),
+      ]);
+      expect(b.push(), isTrue);
+      await b.pull();
+      expect(b.engine.keyVersion, 2, reason: 'rotation won');
+      b.enterPassword();
+    }
+
+    Map<String, (String, Object?)> keysOf(SimDevice d, List<String> names) => {
+      for (final n in names)
+        n: (
+          hexOf(fileObject(d, n)['fk']! as Uint8List),
+          fileObject(d, n)['created_at'],
+        ),
+    };
+
+    test('a key rotation lands between the upload of the new container and '
+        'its record: the record is sent again under the new key and '
+        'applied, the files keep FK and created_at (CRYPTO-4.5-g, '
+        'SYNC-4.1-e)', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      await b.settle();
+      const live = ['f2.bin', 'f3.bin'];
+      final before = keysOf(a, live);
+      final r = repacker(a);
+      expect(await r.repack(box), RepackResult.queued);
+      await rotateOnB();
+
+      await a.settle();
+      // The record waits for the new key (SYNC-4.1-e).
+      expect(a.engine.needsPassword, isTrue);
+      expect(a.engine.pendingOps(), hasLength(2));
+      a.enterPassword();
+      await a.settle();
+      r.settle();
+      await b.settle();
+      expect(a.engine.pendingOps(), isEmpty);
+      expect(r.hasJobs, isFalse);
+      expect(a.engine.readOnly || b.engine.readOnly, isFalse);
+      expect(a.hash, b.hash);
+
+      final fresh = liveContainers(b).single;
+      expect(fresh, isNot(box));
+      expect(object(b, box)['state'], 2);
+      expect(strayDocuments(a), isEmpty, reason: 'nothing abandoned');
+      for (final d in [a, b]) {
+        expect(keysOf(d, live), before);
+        for (final n in live) {
+          expect(fileObject(d, n)['container'], fresh);
+        }
+      }
+      // The check of the new container counts (SYNC-7.3-c).
+      expect(
+        a.engine.sql.select(
+          'SELECT 1 FROM verified_objects WHERE container = ?',
+          [fresh],
+        ),
+        hasLength(live.length),
+      );
+    });
+
+    test('a repack started while a rotation is not finished moves the files '
+        'with their old FK and created_at (CRYPTO-4.5-g)', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      await b.settle();
+      const live = ['f2.bin', 'f3.bin'];
+      final before = keysOf(a, live);
+      await rotateOnB();
+      await a.settle();
+      a.enterPassword();
+      await a.settle();
+      expect(a.engine.keyVersion, 2);
+
+      final r = repacker(a);
+      expect(await r.run(now()), 1);
+      await a.settle();
+      r.settle();
+      await b.settle();
+      expect(a.hash, b.hash);
+      final fresh = liveContainers(b).single;
+      expect(fresh, isNot(box));
+      for (final d in [a, b]) {
+        expect(keysOf(d, live), before);
+        for (final n in live) {
+          expect(fileObject(d, n)['container'], fresh);
+        }
+      }
+    });
   });
 
   test('crash bench of the repack: killed at any point, the restart ends '
