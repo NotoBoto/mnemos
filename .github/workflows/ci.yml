@@ -342,6 +342,21 @@ jobs:
       - name: Restart without network
         working-directory: app
         run: flutter test integration_test/channel_2_restart_test.dart -d windows --dart-define=MNEMOS_TEST_BACKEND=inmemory
+      # The release check must see the test backend where it is: the debug
+      # runner the tests ran carries the test-backend mutex. A script that
+      # stops seeing its strings fails here.
+      - name: The release check fails on the test build
+        shell: bash
+        run: |
+          exe=app/build/windows/x64/runner/Debug/mnemos.exe
+          test -f "$exe"
+          if bash tools/check_no_test_backend.sh "$exe" 2>check.log; then
+            echo "::error::check_no_test_backend.sh passed a test-backend build"
+            exit 1
+          fi
+          cat check.log
+          # Failed for the right reason: the test backend's string was seen.
+          grep -q -F "contains 'test-backend'" check.log
 
   linux:
     name: Build Linux (release)

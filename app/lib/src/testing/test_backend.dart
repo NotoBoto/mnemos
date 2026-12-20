@@ -17,7 +17,6 @@ import 'package:mnemos_core/mnemos_core.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import '../core/core_providers.dart';
-import '../core/file_io.dart';
 import '../core/profile_keys.dart';
 import '../core/profile_opener.dart';
 import '../core/profiles.dart';
@@ -27,6 +26,21 @@ import '../first_run/first_run_providers.dart';
 /// build: a release build given the definition is still the real app.
 const bool testBackendEnabled =
     kDebugMode && String.fromEnvironment('MNEMOS_TEST_BACKEND') == 'inmemory';
+
+/// Stops a test-backend build where its keys would not be its own: off
+/// Windows the key store is the system one, shared with the real app of
+/// the same application id, and a wipe there removes every `mnemos.*` key
+/// (review A of PR 129, 1). Windows keeps the keys in the data folder
+/// ([testBackendDir]). Part 2 of T1 (Android emulator) lifts this with a
+/// key store of the test backend's own.
+void checkTestBackendPlatform() {
+  if (!Platform.isWindows) {
+    throw UnsupportedError(
+      'MNEMOS_TEST_BACKEND runs on Windows only: elsewhere its keys would '
+      'share the system key store with the real app',
+    );
+  }
+}
 
 /// The test backend's own data folder under the app's support folder
 /// [support]: profiles, `profiles.json`, settings and (Windows) the keys.
@@ -128,15 +142,8 @@ final class InMemoryProfileOpener implements ProfileOpener {
     if (ring == null) throw const ProfileKeyMissing('mk');
     Database? db;
     try {
-      final dbFile = File('${dirOf(r.id)}${_sep}profile.db');
-      final dbKey = await keys.databaseKey(r.id, create: !dbFile.existsSync());
-      try {
-        db = sqlite3.open(dbFile.path);
-        db.execute('PRAGMA key = "x\'${hexOf(dbKey)}\'"');
-        db.select('SELECT count(*) FROM sqlite_master'); // A wrong key fails.
-      } finally {
-        dbKey.fillRange(0, dbKey.length, 0);
-      }
+      // The same opening as the real opener's (profile_opener.dart).
+      db = await openProfileDatabase(keys, dirOf(r.id), r.id);
       // A listed profile without a channel in this process: the app was
       // restarted, and the channel in memory went with the old process.
       // It gets an empty one without network, so the app shows what it
@@ -157,12 +164,8 @@ final class InMemoryProfileOpener implements ProfileOpener {
         deviceName: 'test',
         channelRef: r.chatId,
         platform: Platform.operatingSystem,
-        sources: (key) {
-          final f = File(key);
-          return f.existsSync() ? FileSource(f) : null;
-        },
-        sinks: (key, {required resumeAt}) =>
-            FileSink.open(key, resumeAt: resumeAt),
+        sources: profileFileSource,
+        sinks: profileFileSink,
         loginKeys: loginKeys,
       );
     } on Object {

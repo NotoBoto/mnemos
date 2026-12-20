@@ -20,6 +20,7 @@ import 'src/testing/test_backend.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   registerBrandLicenses();
+  if (testBackendEnabled) checkTestBackendPlatform();
   final support = await getApplicationSupportDirectory();
   // A test-backend build (debug only) keeps its data apart from the real
   // profiles of this PC (docs/ARCHITECTURE.md, section 10).
