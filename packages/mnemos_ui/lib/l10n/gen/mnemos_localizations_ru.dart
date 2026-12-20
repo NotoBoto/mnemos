@@ -1278,6 +1278,37 @@ class MnemosL10nRu extends MnemosL10n {
   String get aboutLicense => 'Лицензия Mnemos: GPL-3.0';
 
   @override
+  String get licensesMnemos =>
+      'Свободная программа: её можно запускать, изучать, менять и распространять на условиях GNU GPL версии 3';
+
+  @override
+  String get licensesNative => 'Встроенные библиотеки';
+
+  @override
+  String get licensesData => 'Данные и шрифты';
+
+  @override
+  String get licensesPackages => 'Пакеты Dart и Flutter';
+
+  @override
+  String licensesCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count текстов лицензии',
+      few: '$count текста лицензии',
+      one: '$count текст лицензии',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get licensesLoading => 'Загрузка лицензий…';
+
+  @override
+  String get licensesError => 'Не удалось прочитать лицензии';
+
+  @override
   String aboutTapsLeft(int count) {
     return 'Ещё $count…';
   }

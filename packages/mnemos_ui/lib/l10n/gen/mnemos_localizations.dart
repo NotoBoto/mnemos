@@ -2435,6 +2435,48 @@ abstract class MnemosL10n {
   /// **'Лицензия Mnemos: GPL-3.0'**
   String get aboutLicense;
 
+  /// No description provided for @licensesMnemos.
+  ///
+  /// In ru, this message translates to:
+  /// **'Свободная программа: её можно запускать, изучать, менять и распространять на условиях GNU GPL версии 3'**
+  String get licensesMnemos;
+
+  /// No description provided for @licensesNative.
+  ///
+  /// In ru, this message translates to:
+  /// **'Встроенные библиотеки'**
+  String get licensesNative;
+
+  /// No description provided for @licensesData.
+  ///
+  /// In ru, this message translates to:
+  /// **'Данные и шрифты'**
+  String get licensesData;
+
+  /// No description provided for @licensesPackages.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пакеты Dart и Flutter'**
+  String get licensesPackages;
+
+  /// No description provided for @licensesCount.
+  ///
+  /// In ru, this message translates to:
+  /// **'{count, plural, one{{count} текст лицензии} few{{count} текста лицензии} other{{count} текстов лицензии}}'**
+  String licensesCount(int count);
+
+  /// No description provided for @licensesLoading.
+  ///
+  /// In ru, this message translates to:
+  /// **'Загрузка лицензий…'**
+  String get licensesLoading;
+
+  /// No description provided for @licensesError.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не удалось прочитать лицензии'**
+  String get licensesError;
+
   /// No description provided for @aboutTapsLeft.
   ///
   /// In ru, this message translates to:

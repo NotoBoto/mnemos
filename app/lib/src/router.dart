@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import 'about/about_screen.dart';
+import 'about/licenses.dart';
 import 'account/relogin_screen.dart';
 import 'lock/app_lock_screen.dart';
 import 'app_shortcuts.dart';
@@ -227,6 +228,23 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
                   GoRoute(
                     path: 'about',
                     pageBuilder: (c, s) => page(s, const AboutScreen()),
+                    routes: [
+                      GoRoute(
+                        path: 'licenses',
+                        pageBuilder: (c, s) => page(s, const LicensesScreen()),
+                        routes: [
+                          GoRoute(
+                            path: ':name',
+                            pageBuilder: (c, s) => page(
+                              s,
+                              LicenseTextScreen(
+                                name: s.pathParameters['name']!,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                   GoRoute(
                     path: 'report',
