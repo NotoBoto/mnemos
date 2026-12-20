@@ -264,8 +264,17 @@ void main() {
       ('missing field', {'t': 'node.rename', 'node_id': Uint8List(16)}),
       ('wrong type', {'t': 'node.trash', 'node_id': 'abc'}),
       (
-        'object type 7 (CRYPTO-5.7-a)',
+        'container without padding (CRYPTO-5.7-b)',
         {...objectAdd(SimNet(), Uint8List(16), type: 2).toCbor(), 'type': 7},
+      ),
+      (
+        'file in an unregistered container (SYNC-4.5-b)',
+        fileIn(
+          SimNet(),
+          Uint8List(16),
+          Uint8List(16)..[0] = 9,
+          off: 4,
+        ).toCbor(),
       ),
     ]) {
       test('$label stops apply and makes the profile read-only', () async {

@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/banners.dart';
+
 import '../../l10n/gen/mnemos_localizations.dart';
 import 'model.dart';
 import 'store.dart';
@@ -38,7 +40,9 @@ String categoryTitle(MnemosL10n l, SettingCategory c) => switch (c) {
 Iterable<SettingDef> visibleSettings(SettingsStore store, {bool? showSoon}) {
   final soon = showSoon ?? !kReleaseMode;
   return store.definitions.where(
-    (d) => d.availableOn(store.platform) && (d.ready || soon),
+    (d) =>
+        d.availableOn(store.platform, handset: store.handset) &&
+        (d.ready || soon),
   );
 }
 
@@ -72,9 +76,15 @@ class SettingsHomeScreen extends StatefulWidget {
     required this.onEditor,
     this.showSoon,
     this.actions,
+    this.marked = const {},
   });
 
   final SettingsStore store;
+
+  /// Categories with a dot: something there waits for the user (the
+  /// recovery key put off with «Позже», requirements 4.1); the value is
+  /// what a screen reader says of the dot.
+  final Map<SettingCategory, String> marked;
   final void Function(BuildContext context, SettingCategory c) onOpenCategory;
 
   /// App bar actions (the app adds «О программе»).
@@ -108,73 +118,80 @@ class SettingsHomeScreenState extends State<SettingsHomeScreen> {
     ];
     return Scaffold(
       appBar: AppBar(title: Text(l.navSettings), actions: widget.actions),
-      body: ListenableBuilder(
-        listenable: Listenable.merge([store, _query]),
-        builder: (context, _) {
-          final found = searchSettings(
-            store,
-            l,
-            _query.text,
-            showSoon: widget.showSoon,
-          );
-          final searching = _query.text.trim().isNotEmpty;
-          return ListView(
-            children: [
-              if (store.saveFailed)
-                ListTile(
-                  key: const ValueKey('settings-save-failed'),
-                  leading: Icon(
-                    Icons.error_outline,
-                    color: Theme.of(context).colorScheme.error,
-                  ),
-                  title: Text(l.settingsSaveFailed),
-                ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: SearchBar(
-                  key: const ValueKey('settings-search'),
-                  controller: _query,
-                  focusNode: searchFocus,
-                  hintText: l.settingsSearch,
-                  leading: const Icon(Icons.search),
-                  trailing: [
-                    if (searching)
-                      IconButton(
-                        tooltip: l.close,
-                        icon: const Icon(Icons.close),
-                        onPressed: _query.clear,
-                      ),
-                  ],
-                ),
-              ),
-              if (searching && found.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Center(child: Text(l.settingsNothingFound)),
-                ),
-              if (searching)
-                for (final d in found)
-                  SettingTile(
-                    def: d,
-                    store: store,
-                    onEditor: widget.onEditor,
-                    showCategory: true,
-                  )
-              else
-                for (final c in categories)
+      body: BannerSlot(
+        child: ListenableBuilder(
+          listenable: Listenable.merge([store, _query]),
+          builder: (context, _) {
+            final found = searchSettings(
+              store,
+              l,
+              _query.text,
+              showSoon: widget.showSoon,
+            );
+            final searching = _query.text.trim().isNotEmpty;
+            return ListView(
+              // A toast does not hide the last item (8.1).
+              padding: const EdgeInsets.only(bottom: toastClearance),
+              children: [
+                if (store.saveFailed)
                   ListTile(
-                    key: ValueKey('category-${c.id}'),
+                    key: const ValueKey('settings-save-failed'),
                     leading: Icon(
-                      c.icon,
-                      color: c.iconColor(Theme.of(context).brightness),
+                      Icons.error_outline,
+                      color: Theme.of(context).colorScheme.error,
                     ),
-                    title: Text(categoryTitle(l, c)),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => widget.onOpenCategory(context, c),
+                    title: Text(l.settingsSaveFailed),
                   ),
-            ],
-          );
-        },
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                  child: SearchBar(
+                    key: const ValueKey('settings-search'),
+                    controller: _query,
+                    focusNode: searchFocus,
+                    hintText: l.settingsSearch,
+                    leading: const Icon(Icons.search),
+                    trailing: [
+                      if (searching)
+                        IconButton(
+                          tooltip: l.close,
+                          icon: const Icon(Icons.close),
+                          onPressed: _query.clear,
+                        ),
+                    ],
+                  ),
+                ),
+                if (searching && found.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Center(child: Text(l.settingsNothingFound)),
+                  ),
+                if (searching)
+                  for (final d in found)
+                    SettingTile(
+                      def: d,
+                      store: store,
+                      onEditor: widget.onEditor,
+                      showCategory: true,
+                    )
+                else
+                  for (final c in categories)
+                    ListTile(
+                      key: ValueKey('category-${c.id}'),
+                      leading: MarkDot(
+                        label: widget.marked[c],
+                        child: Icon(
+                          c.icon,
+                          color: c.iconColor(Theme.of(context).brightness),
+                        ),
+                      ),
+                      title: Text(categoryTitle(l, c)),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => widget.onOpenCategory(context, c),
+                    ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -188,12 +205,16 @@ class SettingsCategoryScreen extends StatelessWidget {
     required this.category,
     required this.onEditor,
     this.showSoon,
+    this.header = const [],
   });
 
   final SettingsStore store;
   final SettingCategory category;
   final SettingEditorCallback onEditor;
   final bool? showSoon;
+
+  /// Shown over the settings (a notice of the app about them).
+  final List<Widget> header;
 
   @override
   Widget build(BuildContext context) {
@@ -204,13 +225,18 @@ class SettingsCategoryScreen extends StatelessWidget {
     ).where((d) => d.category == category).toList();
     return Scaffold(
       appBar: AppBar(title: Text(categoryTitle(l, category))),
-      body: ListenableBuilder(
-        listenable: store,
-        builder: (context, _) => ListView(
-          children: [
-            for (final d in defs)
-              SettingTile(def: d, store: store, onEditor: onEditor),
-          ],
+      body: BannerSlot(
+        child: ListenableBuilder(
+          listenable: store,
+          builder: (context, _) => ListView(
+            // A toast does not hide the last item (8.1).
+            padding: const EdgeInsets.only(bottom: toastClearance),
+            children: [
+              ...header,
+              for (final d in defs)
+                SettingTile(def: d, store: store, onEditor: onEditor),
+            ],
+          ),
         ),
       ),
     );
@@ -237,9 +263,7 @@ Future<void> changeSetting(
 }
 
 void _failed(ScaffoldMessengerState? messenger, MnemosL10n l) {
-  messenger
-    ?..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(l.settingsChangeFailed)));
+  messenger?.replaceSnackBar(SnackBar(content: Text(l.settingsChangeFailed)));
 }
 
 /// The generic editor of one setting.
@@ -341,8 +365,7 @@ class SettingTile extends StatelessWidget {
 
   void _soon(BuildContext context, MnemosL10n l) {
     ScaffoldMessenger.maybeOf(context)
-      ?..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(l.soonMessage)));
+        ?.replaceSnackBar(SnackBar(content: Text(l.soonMessage)));
   }
 
   Future<void> _edit(BuildContext context, MnemosL10n l) async {
@@ -517,21 +540,23 @@ class HotkeysScreen extends StatelessWidget {
     final l = MnemosL10n.of(context);
     return Scaffold(
       appBar: AppBar(title: Text(l.hotkeysTitle)),
-      body: ListView(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(l.hotkeysNote),
-          ),
-          for (final (name, combo) in rows)
-            ListTile(
-              title: Text(name),
-              trailing: Text(
-                combo,
-                style: Theme.of(context).textTheme.labelLarge,
-              ),
+      body: BannerSlot(
+        child: ListView(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(l.hotkeysNote),
             ),
-        ],
+            for (final (name, combo) in rows)
+              ListTile(
+                title: Text(name),
+                trailing: Text(
+                  combo,
+                  style: Theme.of(context).textTheme.labelLarge,
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

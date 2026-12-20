@@ -27,6 +27,8 @@ void openSettingEditor(
       context.go('/more/settings/change-password');
     case 'new_recovery_key':
       context.go('/more/settings/new-recovery-key');
+    case 'verify_recovery_key':
+      context.go('/more/settings/verify-recovery-key');
     case 'rotate_main_key':
       // A change already started shows its progress.
       context.go('/more/settings/rotate-key');
@@ -47,8 +49,7 @@ void openSettingEditor(
     default:
       final l = MnemosL10n.of(context);
       ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(l.soonMessage)));
+          .replaceSnackBar(SnackBar(content: Text(l.soonMessage)));
   }
 }
 
@@ -75,9 +76,7 @@ Future<void> _confirmReset(BuildContext context, SettingsStore store) async {
   );
   if (ok != true) return;
   await store.resetAll();
-  messenger
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(l.settingsResetDone)));
+  messenger.replaceSnackBar(SnackBar(content: Text(l.settingsResetDone)));
 }
 
 bool get _canSaveFile =>
@@ -109,9 +108,9 @@ class ExportSettingsDialog extends StatelessWidget {
         TextButton(
           onPressed: () async {
             await Clipboard.setData(ClipboardData(text: text));
-            messenger
-              ..hideCurrentSnackBar()
-              ..showSnackBar(SnackBar(content: Text(l.settingsExportCopied)));
+            messenger.replaceSnackBar(
+              SnackBar(content: Text(l.settingsExportCopied)),
+            );
           },
           child: Text(l.settingsExportCopy),
         ),
@@ -133,15 +132,13 @@ class ExportSettingsDialog extends StatelessWidget {
               } on FileSystemException {
                 saved = false; // read-only place, no space, locked file
               }
-              messenger
-                ..hideCurrentSnackBar()
-                ..showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      saved ? l.settingsExportSaved : l.settingsExportNotSaved,
-                    ),
+              messenger.replaceSnackBar(
+                SnackBar(
+                  content: Text(
+                    saved ? l.settingsExportSaved : l.settingsExportNotSaved,
                   ),
-                );
+                ),
+              );
             },
             child: Text(l.settingsExportSave),
           ),
@@ -204,13 +201,11 @@ class _ImportSettingsDialogState extends State<ImportSettingsDialog> {
       final r = await widget.store.importJson(json);
       if (!mounted) return;
       Navigator.pop(context);
-      messenger
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(l.settingsImportDone(r.applied, r.skipped.length)),
-          ),
-        );
+      messenger.replaceSnackBar(
+        SnackBar(
+          content: Text(l.settingsImportDone(r.applied, r.skipped.length)),
+        ),
+      );
     } on FormatException {
       setState(() => _error = l.settingsImportBad);
     }

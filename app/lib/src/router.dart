@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import 'about/about_screen.dart';
+import 'account/relogin_screen.dart';
 import 'lock/app_lock_screen.dart';
 import 'app_shortcuts.dart';
 import 'core/core_providers.dart';
@@ -12,10 +13,12 @@ import 'first_run/first_run_providers.dart';
 import 'first_run/first_run_screen.dart';
 import 'providers.dart';
 import 'security/security_screens.dart';
+import 'security/storage_unlock_screen.dart';
 import 'sections/sections.dart';
 import 'settings/settings_actions.dart';
 import 'shell/destinations.dart';
 import 'shell/shell.dart';
+import 'security/recovery_key_state.dart';
 
 /// Search fields of open screens, for Ctrl+F (last registered wins).
 final class SearchFocusRegistry {
@@ -135,7 +138,17 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
                       ),
                       GoRoute(
                         path: 'app-lock',
-                        pageBuilder: (c, s) => page(s, const AppLockScreen()),
+                        pageBuilder: (c, s) => page(
+                          s,
+                          ProtectFirst(
+                            title: MnemosL10n.of(c).sAppLock,
+                            child: const AppLockScreen(),
+                          ),
+                        ),
+                      ),
+                      GoRoute(
+                        path: 'protect',
+                        pageBuilder: (c, s) => page(s, const ProtectScreen()),
                       ),
                       GoRoute(
                         path: 'change-password',
@@ -148,8 +161,37 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
                             page(s, const NewRecoveryKeyScreen()),
                       ),
                       GoRoute(
+                        path: 'verify-recovery-key',
+                        pageBuilder: (c, s) =>
+                            page(s, const VerifyRecoveryKeyScreen()),
+                      ),
+                      GoRoute(
                         path: 'rotate-key',
-                        pageBuilder: (c, s) => page(s, const RotateKeyScreen()),
+                        pageBuilder: (c, s) => page(
+                          s,
+                          ProtectFirst(
+                            title: MnemosL10n.of(c).sRotateMainKey,
+                            except: const {BannerTopic.publicAdvice},
+                            child: const RotateKeyScreen(),
+                          ),
+                        ),
+                      ),
+                      GoRoute(
+                        path: 'storage-unlock/:profile',
+                        pageBuilder: (c, s) => page(
+                          s,
+                          StorageUnlockScreen(
+                            profile: s.pathParameters['profile']!,
+                          ),
+                        ),
+                      ),
+                      // Requirements 8.4, «Сеанс завершён после входа».
+                      GoRoute(
+                        path: 'relogin/:profile',
+                        pageBuilder: (c, s) => page(
+                          s,
+                          ReloginScreen(profile: s.pathParameters['profile']!),
+                        ),
                       ),
                       GoRoute(
                         path: 'rotation',
@@ -169,6 +211,10 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
                                 : SettingsCategoryScreen(
                                     store: store,
                                     category: cat,
+                                    header: [
+                                      if (cat == SettingCategory.security)
+                                        const WipeBlockedNotice(),
+                                    ],
                                     onEditor: (ctx, d) =>
                                         openSettingEditor(ctx, d, store),
                                   ),
@@ -235,9 +281,11 @@ class _SettingsHomeState extends ConsumerState<_SettingsHome> {
   @override
   Widget build(BuildContext context) {
     final store = ref.watch(settingsStoreProvider);
+    final dot = recoveryKeyDotLabel(context, ref);
     return SettingsHomeScreen(
       key: _key,
       store: store,
+      marked: {SettingCategory.security: ?dot},
       onOpenCategory: (ctx, c) => ctx.go('/more/settings/${c.id}'),
       onEditor: (ctx, d) => openSettingEditor(ctx, d, store),
       actions: [

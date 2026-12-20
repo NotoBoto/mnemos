@@ -10,6 +10,7 @@ import 'package:sodium/sodium_sumo.dart';
 import 'bytes.dart';
 import 'errors.dart';
 import 'key_hierarchy.dart';
+import 'password.dart';
 import 'primitives.dart';
 import 'recovery_key.dart';
 
@@ -22,6 +23,24 @@ abstract final class KeysFormat {
   static const wrapSize = CryptoSizes.nonce + CryptoSizes.key + CryptoSizes.mac;
   static const oldKeySize = 4 + wrapSize; // 76
   static const macSize = 32; // keys_mac (CRYPTO-4.3-e)
+  static const flagsSize = 1; // flags (CRYPTO-4.3-g)
+
+  /// Smallest file: header, no old keys, flags and keys_mac (234 bytes).
+  static const minSize = headerSize + flagsSize + macSize;
+
+  /// Largest file a reader accepts (1000 old keys, CRYPTO-4.3-f).
+  static const maxSize = minSize + maxOldKeys * oldKeySize;
+
+  /// Flag bit 0: no storage password yet; `wrap_pw` is sealed by a random
+  /// key nobody has (CRYPTO-4.1-f, CRYPTO-4.3-g).
+  static const flagPwUnset = 0x01;
+
+  /// Flag bit 1: nobody has seen the recovery key of this file
+  /// (CRYPTO-4.2-e, CRYPTO-4.3-g).
+  static const flagRkUnseen = 0x02;
+
+  /// Every known flag bit; any other bit rejects the file (CRYPTO-4.3-b).
+  static const knownFlags = flagPwUnset | flagRkUnseen;
   static const storageIdSize = 16;
 
   static const minMemLimitKiB = 65536; // 64 MiB
@@ -60,6 +79,7 @@ final class KeysFile {
     required this.wrapRk,
     required List<OldKeyEntry> oldKeys,
     required this.keysMac,
+    this.flags = 0,
   }) : oldKeys = List.unmodifiable(oldKeys) {
     _validate();
   }
@@ -72,6 +92,16 @@ final class KeysFile {
   final Uint8List wrapPw;
   final Uint8List wrapRk;
   final List<OldKeyEntry> oldKeys;
+
+  /// `flags` (CRYPTO-4.3-g). Before MK is opened they are unchecked; a device
+  /// with MK trusts them only on the accepted file (CRYPTO-4.3-c/f).
+  final int flags;
+
+  /// No storage password yet (CRYPTO-4.1-f).
+  bool get passwordUnset => flags & KeysFormat.flagPwUnset != 0;
+
+  /// The recovery key of this file was never shown (CRYPTO-4.2-e).
+  bool get recoveryKeyUnseen => flags & KeysFormat.flagRkUnseen != 0;
 
   /// BLAKE2b-256 keyed by KbK over every preceding byte (CRYPTO-4.3-e).
   /// Checked only after MK is opened (`KeysService`).
@@ -87,6 +117,9 @@ final class KeysFile {
         wrapRk.length != KeysFormat.wrapSize ||
         keysMac.length != KeysFormat.macSize) {
       throw const MalformedDataException('keys.bin: bad field length');
+    }
+    if (flags & ~KeysFormat.knownFlags != 0 || flags < 0 || flags > 0xFF) {
+      throw const MalformedDataException('keys.bin: unknown flag');
     }
     if (currentKeyVersion < 1) {
       throw const MalformedDataException('keys.bin: key_version 0');
@@ -123,6 +156,7 @@ final class KeysFile {
     wrapRk,
     u16(oldKeys.length),
     for (final o in oldKeys) ...[u32(o.keyVersion), o.wrapped],
+    u8(flags),
   ]);
 
   /// Bytes 0..55: magic … salt.
@@ -158,7 +192,7 @@ final class KeysFile {
   /// (CRYPTO-4.3-b). Any problem is a [MalformedDataException] (or
   /// [NeedsNewerVersionException] for an unknown format version).
   static KeysFile parse(Uint8List bytes) {
-    if (bytes.length < KeysFormat.headerSize) {
+    if (bytes.length < KeysFormat.minSize) {
       throw const MalformedDataException('keys.bin too short');
     }
     final r = ByteReader(bytes);
@@ -187,6 +221,7 @@ final class KeysFile {
     if (bytes.length !=
         KeysFormat.headerSize +
             n * KeysFormat.oldKeySize +
+            KeysFormat.flagsSize +
             KeysFormat.macSize) {
       throw const MalformedDataException('keys.bin: wrong length');
     }
@@ -194,6 +229,7 @@ final class KeysFile {
       for (var i = 0; i < n; i++)
         OldKeyEntry(r.u32(), r.bytes(KeysFormat.wrapSize)),
     ];
+    final flags = r.u8();
     final mac = r.bytes(KeysFormat.macSize);
     r.expectEnd();
     return KeysFile(
@@ -206,6 +242,7 @@ final class KeysFile {
       wrapRk: wrapRk,
       oldKeys: old,
       keysMac: mac,
+      flags: flags,
     );
   }
 
@@ -220,6 +257,7 @@ final class KeysFile {
     wrapRk: wrapRk,
     oldKeys: oldKeys,
     keysMac: mac,
+    flags: flags,
   );
 }
 
@@ -251,8 +289,11 @@ final class KeysChange {
 
 /// Operations on `keys.bin` (CRYPTO_SPEC.md, sections 4.3–4.5).
 ///
-/// [password] arguments are the password bytes AFTER NFKC normalisation
-/// and UTF-8 encoding (CRYPTO-4.1-a, see `password.dart`).
+/// [password] arguments are the UTF-8 bytes of the password as typed. The
+/// service itself normalises them (NFKC, then UTF-8; CRYPTO-4.1-a) right
+/// before Argon2id, on every path: create, open, change, rotate and the
+/// check of a republished copy. Bytes already normalised by
+/// [passwordBytes] stay the same (NFKC is idempotent).
 final class KeysService {
   KeysService(
     this._crypto, {
@@ -266,13 +307,26 @@ final class KeysService {
   final int opsLimit;
   final int memLimitKiB;
 
-  SecureKey _kekPw(Uint8List password, Uint8List salt, int ops, int memKiB) =>
-      _crypto.argon2id(
-        password: password,
+  SecureKey _kekPw(Uint8List password, Uint8List salt, int ops, int memKiB) {
+    // CRYPTO-4.1-a: one place for every storage password, so no caller can
+    // reach Argon2id with another normalisation form.
+    final Uint8List normalized;
+    try {
+      normalized = argon2PasswordInput(password);
+    } on FormatException {
+      throw const CryptoUsageError('password bytes are not UTF-8');
+    }
+    try {
+      return _crypto.argon2id(
+        password: normalized,
         salt: salt,
         opsLimit: ops,
         memLimitKiB: memKiB,
       );
+    } finally {
+      normalized.fillRange(0, normalized.length, 0);
+    }
+  }
 
   /// `keys_mac` of [file] under KbK = KDF(MK, "mnms_kbf") (CRYPTO-4.3-e).
   Uint8List _mac(KeysFile file, SecureKey mk) {
@@ -300,7 +354,12 @@ final class KeysService {
 
   /// Creates a new storage: random `storage_id`, MK version 1 and a recovery
   /// key.
-  NewStorage create(Uint8List password) {
+  ///
+  /// Without [password] (CRYPTO-4.1-f, CRYPTO-4.2-e): `wrap_pw` is sealed by
+  /// a random key that is wiped at once, no Argon2id runs, and the file
+  /// carries `pw_unset` and `rk_unseen`. The caller must dispose
+  /// [NewStorage.recoveryKey] without showing it.
+  NewStorage create([Uint8List? password]) {
     final storageId = _crypto.randomBytes(KeysFormat.storageIdSize);
     final mk = _crypto.randomKey();
     final RecoveryKey rk;
@@ -319,6 +378,9 @@ final class KeysService {
         password: password,
         rk: rk,
         oldKeys: const [],
+        flags: password == null
+            ? KeysFormat.flagPwUnset | KeysFormat.flagRkUnseen
+            : 0,
       );
     } catch (_) {
       mk.dispose();
@@ -333,10 +395,11 @@ final class KeysService {
     required Uint8List storageId,
     required int version,
     required SecureKey mk,
-    required Uint8List password,
+    required Uint8List? password,
     required List<OldKeyEntry> oldKeys,
     RecoveryKey? rk,
     Uint8List? wrapRk,
+    int flags = 0,
   }) {
     if ((rk == null) == (wrapRk == null)) {
       throw const CryptoUsageError('give exactly one of rk and wrapRk');
@@ -353,44 +416,55 @@ final class KeysService {
       wrapRk: Uint8List(KeysFormat.wrapSize),
       oldKeys: oldKeys,
       keysMac: Uint8List(KeysFormat.macSize),
+      flags: flags,
     );
-    final kekPw = _kekPw(password, salt, opsLimit, memLimitKiB);
+    // CRYPTO-4.1-f: no password — a random KEK nobody keeps, no Argon2id.
+    // Its plain bytes are wiped by randomKey(); the key itself is wiped
+    // (sodium_free zeroes it) right after wrap_pw, as KEK_pw is (review of
+    // PR 64, minor 7).
+    final kekPw = password == null
+        ? _crypto.randomKey()
+        : _kekPw(password, salt, opsLimit, memLimitKiB);
+    final Uint8List wPw;
     try {
-      final wPw = _crypto.wrapKey(kek: kekPw, key: mk, ad: draft.adPw());
-      final Uint8List wRk;
-      if (wrapRk != null) {
-        wRk = wrapRk;
-      } else {
-        final kekRk = _kekRk(rk!);
-        try {
-          wRk = _crypto.wrapKey(kek: kekRk, key: mk, ad: draft.adRk());
-        } finally {
-          kekRk.dispose();
-        }
-      }
-      return _sealed(
-        KeysFile(
-          storageId: storageId,
-          currentKeyVersion: version,
-          opsLimit: opsLimit,
-          memLimitKiB: memLimitKiB,
-          salt: salt,
-          wrapPw: wPw,
-          wrapRk: wRk,
-          oldKeys: oldKeys,
-          keysMac: Uint8List(KeysFormat.macSize),
-        ),
-        mk,
-      );
+      wPw = _crypto.wrapKey(kek: kekPw, key: mk, ad: draft.adPw());
     } finally {
       kekPw.dispose();
     }
+    final Uint8List wRk;
+    if (wrapRk != null) {
+      wRk = wrapRk;
+    } else {
+      final kekRk = _kekRk(rk!);
+      try {
+        wRk = _crypto.wrapKey(kek: kekRk, key: mk, ad: draft.adRk());
+      } finally {
+        kekRk.dispose();
+      }
+    }
+    return _sealed(
+      KeysFile(
+        storageId: storageId,
+        currentKeyVersion: version,
+        opsLimit: opsLimit,
+        memLimitKiB: memLimitKiB,
+        salt: salt,
+        wrapPw: wPw,
+        wrapRk: wRk,
+        oldKeys: oldKeys,
+        keysMac: Uint8List(KeysFormat.macSize),
+        flags: flags,
+      ),
+      mk,
+    );
   }
 
   /// Opens `keys.bin` with a password. The file must already be parsed
   /// (parameters checked, CRYPTO-4.3-b). A failed `wrap_pw` means a wrong
   /// password (CRYPTO-4.3-d).
   KeyRing openWithPassword(KeysFile file, Uint8List password) {
+    // CRYPTO-4.3-g: no password exists; never run Argon2id for this file.
+    if (file.passwordUnset) throw const WrongPasswordException();
     final kek = _kekPw(password, file.salt, file.opsLimit, file.memLimitKiB);
     final SecureKey mk;
     try {
@@ -450,6 +524,9 @@ final class KeysService {
 
   /// Password change (CRYPTO-4.4-b): new salt and `wrap_pw`; MK, `wrap_rk`
   /// and `old_keys` stay. The caller publishes the file with `keys.update`.
+  /// Also sets the first password of a storage without one: `pw_unset` is
+  /// cleared, `rk_unseen` stays. [file] must be the accepted file
+  /// (CRYPTO-4.3-g).
   KeysFile changePassword(KeysFile file, KeyRing ring, Uint8List newPassword) {
     final mk = ring.master(file.currentKeyVersion);
     _checkMac(file, mk); // never carry a spliced wrap_rk forward
@@ -460,6 +537,7 @@ final class KeysService {
       password: newPassword,
       oldKeys: file.oldKeys,
       wrapRk: file.wrapRk,
+      flags: file.flags & ~KeysFormat.flagPwUnset,
     );
   }
 
@@ -467,7 +545,13 @@ final class KeysService {
   /// recovery key stops working once old copies of `keys.bin` are deleted.
   /// `wrap_pw`, salt and `old_keys` stay: the AD of `wrap_rk` does not
   /// depend on them (CRYPTO-4.3-a).
+  ///
+  /// Not while `pw_unset` (CRYPTO-4.3-g): the key is offered only after the
+  /// password. The new file clears `rk_unseen`.
   KeysChange newRecoveryKey(KeysFile file, KeyRing ring) {
+    if (file.passwordUnset) {
+      throw const CryptoUsageError('set a password before a new recovery key');
+    }
     final mk = ring.master(file.currentKeyVersion);
     _checkMac(file, mk); // never carry a spliced wrap_pw forward
     final rk = RecoveryKey.generate(_crypto);
@@ -484,6 +568,7 @@ final class KeysService {
           wrapRk: _crypto.wrapKey(kek: kekRk, key: mk, ad: file.adRk()),
           oldKeys: file.oldKeys,
           keysMac: Uint8List(KeysFormat.macSize),
+          flags: file.flags & ~KeysFormat.flagRkUnseen,
         ),
         mk,
       );
@@ -504,6 +589,11 @@ final class KeysService {
   /// (and switches the current version) only when this device's
   /// `keys.rotate` wins (CRYPTO-4.5-d, see `rotation.dart`).
   KeysChange rotate(KeysFile file, KeyRing ring, Uint8List password) {
+    // The new file has flags = 0 (CRYPTO-4.3-g); no rotation without a
+    // password (MNEMOS_REQUIREMENTS.md 4.1).
+    if (file.passwordUnset) {
+      throw const CryptoUsageError('set a password before a rotation');
+    }
     _checkMac(file, ring.master(file.currentKeyVersion));
     final oldVersion = file.currentKeyVersion;
     if (oldVersion >= 0xFFFFFFFF) {

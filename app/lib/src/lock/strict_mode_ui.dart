@@ -2,11 +2,11 @@
 // strict profile and the switch in «Замок приложения».
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mnemos_core/mnemos_core.dart' show passwordBytes;
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../core/core_providers.dart';
@@ -53,7 +53,8 @@ class _ProfileUnlockScreenState extends ConsumerState<ProfileUnlockScreen> {
     final text = _field.text;
     final secret = _usesKey
         ? StrictSecret.words(text.trim().split(RegExp(r'\s+')))
-        : StrictSecret.password(Uint8List.fromList(utf8.encode(text)));
+        // CRYPTO-4.1-a: the storage password, NFKC, then UTF-8.
+        : StrictSecret.password(passwordBytes(text));
     _field.clear();
     setState(() {
       _busy = true;
@@ -229,18 +230,18 @@ class StrictModeSection extends ConsumerWidget {
   }) async {
     final l = MnemosL10n.of(context);
     final messenger = ScaffoldMessenger.of(context);
+    // CRYPTO-4.5-h: the rotation keeps its new MK in the database until it
+    // is decided (CRYPTO-10-b; review of 4d-3): strict mode waits for it.
+    // Refused before the password is asked (review of PR 102, minor 9).
+    if (on && changes.rotationPending) {
+      messenger.replaceSnackBar(SnackBar(content: Text(l.pfStrictRotating)));
+      return;
+    }
     final password = await showDialog<Uint8List>(
       context: context,
       builder: (_) => _StrictConfirmDialog(on: on),
     );
     if (password == null) return;
-    // The rotation keeps its new MK in the database until it is decided
-    // (review of 4d-3): strict mode waits for it.
-    if (on && changes.rotationPending) {
-      password.fillRange(0, password.length, 0);
-      messenger.showSnackBar(SnackBar(content: Text(l.pfStrictRotating)));
-      return;
-    }
     final lock = await ref.read(appLockProvider.future);
     String? error;
     try {
@@ -250,6 +251,7 @@ class StrictModeSection extends ConsumerWidget {
       switch (res) {
         case Unlocked():
           if (on) {
+            // CRYPTO-4.5-h: only with no rotation of its own pending (above).
             await enableStrict(ref, r);
             // The storage password asks now: the profile's own lock goes,
             // never two locks one after the other (review).
@@ -271,7 +273,7 @@ class StrictModeSection extends ConsumerWidget {
       password.fillRange(0, password.length, 0);
     }
     if (error != null) {
-      messenger.showSnackBar(SnackBar(content: Text(error)));
+      messenger.replaceSnackBar(SnackBar(content: Text(error)));
     }
   }
 }
@@ -307,7 +309,8 @@ class _StrictConfirmDialogState extends State<_StrictConfirmDialog> {
 
   void _ok() {
     if (_field.text.isEmpty) return;
-    final bytes = Uint8List.fromList(utf8.encode(_field.text));
+    // CRYPTO-4.1-a: the storage password, NFKC, then UTF-8.
+    final bytes = passwordBytes(_field.text);
     _field.clear();
     Navigator.pop(context, bytes);
   }
@@ -315,7 +318,9 @@ class _StrictConfirmDialogState extends State<_StrictConfirmDialog> {
   @override
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
+    // Scrolls at a large font (stage 3 review, В15: 200% overflowed).
     return AlertDialog(
+      scrollable: true,
       title: Text(widget.on ? l.pfStrictOnTitle : l.pfStrictOffTitle),
       content: Column(
         mainAxisSize: MainAxisSize.min,

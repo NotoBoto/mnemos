@@ -3,6 +3,7 @@
 /// file (web/test/format/negative.test.ts).
 ///
 /// Rules covered: CRYPTO-4.3-b, CRYPTO-5.1-a, CRYPTO-5.3-b, CRYPTO-5.6-e,
+/// CRYPTO-5.7-b, CRYPTO-5.7-c, CRYPTO-5.7-d,
 /// CRYPTO-6-a, CRYPTO-6-b, CRYPTO-6-c, CRYPTO-6-d, CRYPTO-7-a, CRYPTO-7-f,
 /// SYNC-4.2-u, SYNC-4.4-a, SHARE-4-a, SHARE-4-b, SHARE-5.1-a.
 library;
@@ -147,6 +148,25 @@ Future<String> _run(
       }
     case 'link_fragment':
       return _outcome(() async => ShareLinkFragment.parse(input! as String));
+    case 'container_dir':
+      final m = (input! as Map).cast<String, Object?>();
+      return _outcome(
+        () async => ContainerDirectory.decode(
+          _h(m['dir']),
+          plaintextLength: m['plaintext_length']! as int,
+        ),
+      );
+    case 'nested_object':
+      final m = (input! as Map).cast<String, Object?>();
+      return _outcome(
+        () => openNestedObject(
+          crypto,
+          bytes: _h(m['part']),
+          objectId: _h(m['object_id']),
+          fk: _h(m['fk']),
+          size: m['size']! as int,
+        ),
+      );
   }
   return 'unknown kind $kind';
 }

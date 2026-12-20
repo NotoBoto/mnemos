@@ -37,7 +37,7 @@ export function unpadCaption(pt: Uint8Array): Uint8Array {
 }
 
 const KNOWN = new Set(['o', 'k', 'kw', 't', 'pi', 'pc', 's', 'c', 'm', 'mi', 'p', 'pt', 'h']);
-const K_TYPES = new Set([1, 3, 4, 5, 6]);
+const K_TYPES = new Set([1, 3, 4, 5, 6, 7]);
 const KW_TYPES = new Set([2, 8]);
 
 function bytesField(m: CborMap, k: string, len: number, optional = false): Uint8Array | undefined {
@@ -59,7 +59,6 @@ export function parseCaptionCbor(cbor: Uint8Array): Caption {
   if (!(v instanceof CborMap)) fail('cap-not-map');
   for (const k of v.textKeys()) if (!KNOWN.has(k)) fail('cap-unknown-key', k);
   const type = intField(v, 't');
-  if (type === 7) fail('cap-container', 'needs a newer Mnemos (CRYPTO-5.7-a)');
   if (type < 1 || type > 8) fail('cap-type');
   const hasK = v.has('k');
   const hasKw = v.has('kw');
@@ -98,6 +97,8 @@ export function parseCaptionCbor(cbor: Uint8Array): Caption {
   if (cid && type !== 1) fail('cap-field', 'c only for type 1');
   if (cid) c.cid = cid;
   if (path !== undefined) c.path = path;
+  // CRYPTO-7-f: a container (type 7) has one part and no path (CRYPTO-5.7-b, 5.7-c).
+  if (type === 7 && (path !== undefined || pt !== undefined || partCount !== 1)) fail('cap-field', 'container caption');
   return c;
 }
 

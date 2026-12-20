@@ -425,8 +425,9 @@ void main() {
     expect(writes(channel), w);
   });
 
-  test('SYNC-13-c (review M2): a rotation decided while restricted is kept '
-      'until its pin can be written; nothing of it is forgotten', () async {
+  test('SYNC-13-c (review M2), CRYPTO-10-b: a rotation decided while '
+      'restricted is kept until its pin can be written; nothing of it is '
+      'forgotten (rot_mk stays until the decision is carried out)', () async {
     final s = await create();
     s.recoveryKey!.dispose();
     final a = await open('A', s);
@@ -447,6 +448,7 @@ void main() {
     final pins = channel.pinned.length;
     await a.sync();
     expect(a.rotationPending, isTrue);
+    expect(a.engine.sql.local('rot_mk'), isNotNull);
     // Lifted: the next probe pins it and only then forgets.
     channel.lift();
     nowMs += 6 * hour;
@@ -455,6 +457,7 @@ void main() {
     await a.sync();
     expect(a.accountStatus, AccountStatus.ok);
     expect(a.rotationPending, isFalse);
+    expect(a.engine.sql.local('rot_mk'), isNull);
     expect(channel.pinned.length, greaterThanOrEqualTo(pins));
   });
 

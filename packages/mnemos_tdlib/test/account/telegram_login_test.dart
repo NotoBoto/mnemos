@@ -263,6 +263,25 @@ void main() {
     },
   );
 
+  test('stage 3 review, minor of «Мастер и профили»: a login that wants a '
+      'Premium purchase sends the user to the official app, not waits '
+      'forever', () async {
+    await begin();
+    tg.push({
+      '@type': 'updateAuthorizationState',
+      'authorization_state': {
+        '@type': 'authorizationStateWaitPremiumPurchase',
+        'store_product_id': 'x',
+        'support_email_address': '',
+        'support_email_subject': '',
+      },
+    });
+    await settle();
+    expect(login.step, isA<LoginNeedsOfficialApp>());
+    // Not in the schema excerpt (only what Mnemos sends and reads).
+    tg.schemaErrors.removeWhere((e) => e.contains('unknown constructor'));
+  });
+
   test('review of PR 2: getMe failing after login is a step with retry, '
       'not a hang', () async {
     tg.hasPassword = false;
@@ -306,5 +325,25 @@ void main() {
         .skip(1)
         .map((r) => r['@type']);
     expect(after, everyElement('close'));
+  });
+
+  test('stage 3 review, minor of «Мастер и профили»: a refused account whose '
+      'folder cannot be deleted (a file held open, Windows) is still '
+      'refused, without an error thrown out of the login', () async {
+    tg.hasPassword = false;
+    await begin(never: {tg.meId});
+    final held = File('${dir.path}/held').openSync(mode: FileMode.write)
+      ..lockSync();
+    try {
+      await login.submitPhone('+99966');
+      await settle();
+      await login.submitCode('22222');
+      await settle();
+      expect(login.step, isA<LoginRefused>());
+    } finally {
+      held
+        ..unlockSync()
+        ..closeSync();
+    }
   });
 }

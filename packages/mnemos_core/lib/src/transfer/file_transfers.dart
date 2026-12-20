@@ -11,6 +11,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import '../backend/channel_backend.dart';
@@ -23,12 +24,17 @@ import '../crypto/errors.dart';
 import '../crypto/object_cipher.dart';
 import '../format/caption.dart';
 import '../format/cbor.dart';
+import '../format/container.dart';
 import '../format/part_header.dart';
 import '../sync/engine.dart';
 import '../sync/ids.dart';
+import '../sync/maintenance.dart' show SyncedSettings;
 import '../sync/ops.dart';
+import '../testing/crash_point.dart';
 import 'local_io.dart';
 import 'scheduler.dart';
+
+part 'container_writer.dart';
 
 /// A queued upload or download as the host sees it.
 final class TransferInfo {
@@ -54,12 +60,25 @@ final class UploadResult {
     required this.nodeId,
     required this.objectId,
     required this.deduplicated,
+    this.files = 1,
   });
   final Uint8List nodeId;
   final Uint8List objectId;
 
   /// The file referred to an existing live object (SYNC-4.3-b).
   final bool deduplicated;
+
+  /// Files this upload queued for registration: 1, or for a container
+  /// task (SYNC-4.5-b) its files, registered by the queued records rather
+  /// than by one node ([nodeId] and [objectId] are then empty).
+  final int files;
+
+  static UploadResult container(int files) => UploadResult(
+    nodeId: Uint8List(0),
+    objectId: Uint8List(0),
+    deduplicated: false,
+    files: files,
+  );
 }
 
 /// The source of a queued upload is gone or changed beyond repair.
@@ -69,6 +88,11 @@ final class SourceUnavailable implements Exception {
   @override
   String toString() => 'SourceUnavailable: $reason';
 }
+
+/// CBOR element limit of a queue item: local data this device wrote; a
+/// container task keeps a snapshot of each of its thousands of files
+/// (SYNC-4.5-e), well past the limit for data read from the channel.
+const int queueItemMaxItems = 1 << 24;
 
 final class FileTransfers {
   FileTransfers({
@@ -81,6 +105,8 @@ final class FileTransfers {
     this.onProgress,
   });
 
+  /// Container tasks a pass is uploading now (SYNC-4.5-e).
+  final Set<int> _busyContainers = {};
   final SyncEngine engine;
   final ChannelBackend backend;
   final TransferScheduler scheduler;
@@ -111,8 +137,12 @@ final class FileTransfers {
     String? path,
     TransferPriority priority = TransferPriority.interactive,
     List<KnownOp> then = const [],
+    int? batch,
   }) {
     final item = <String, Object?>{
+      // SYNC-4.5-f: the queue batch (one user action or backup run) whose
+      // small files may share a container; see [newBatch].
+      'batch': ?batch,
       'asset': assetKey,
       'name': name,
       'parent': ?parentId,
@@ -122,6 +152,9 @@ final class FileTransfers {
       'mtime': clampUserDateMs(mtimeMs), // SYNC-4.4-t, CRYPTO-7-e
       'mime': mime,
       'path': path ?? name,
+      // The full path was given (a container directory needs it,
+      // CRYPTO_SPEC.md 5.7); otherwise the writer finds it.
+      if (path != null) 'xp': true,
       'prio': priority.index,
       'parts': <Object?>[],
       // SYNC-12.6-g: queued with the node operation, in the same record.
@@ -131,6 +164,15 @@ final class FileTransfers {
       cborEncode(item),
     ]);
     return engine.db.lastInsertRowId;
+  }
+
+  /// SYNC-4.5-f: a new queue batch for [enqueueUpload]: the uploads put
+  /// by one user action (a folder, several selected files) or one backup
+  /// run.
+  int newBatch() {
+    final n = ((engine.sql.local('upload_batch') as int?) ?? 0) + 1;
+    engine.sql.setLocal('upload_batch', n);
+    return n;
   }
 
   /// Queues a download of the current object of file [nodeId] to the
@@ -162,7 +204,9 @@ final class FileTransfers {
   Map<String, Object?>? _item(String table, int id) {
     final r = engine.sql.one('SELECT item FROM $table WHERE id = ?', [id]);
     if (r == null) return null;
-    return (cborDecode(r['item']! as Uint8List)! as Map).cast();
+    return (cborDecode(r['item']! as Uint8List, maxItems: queueItemMaxItems)!
+            as Map)
+        .cast();
   }
 
   void _save(String table, int id, Map<String, Object?> item) => engine.sql
@@ -180,11 +224,24 @@ final class FileTransfers {
         _info(
           r['id']! as int,
           upload,
-          (cborDecode(r['item']! as Uint8List)! as Map).cast(),
+          (cborDecode(r['item']! as Uint8List, maxItems: queueItemMaxItems)!
+                  as Map)
+              .cast(),
         ),
   ];
 
   TransferInfo _info(int id, bool upload, Map<String, Object?> item) {
+    if (item['kind'] == 'container') {
+      // SYNC-4.5-b: one container upload; its files are queued in it.
+      final total = (item['size'] as int?) ?? 0;
+      return TransferInfo(
+        id: id,
+        upload: true,
+        priority: TransferPriority.values[item['prio']! as int],
+        done: item['msg'] != null ? total : 0,
+        total: total,
+      );
+    }
     final total = upload
         ? (item['size'] as int?) ?? 0
         : (item['size'] as int?) ?? 0;
@@ -220,7 +277,8 @@ final class FileTransfers {
 
   /// Runs every queued transfer the network allows now (uploads first,
   /// through the scheduler); a backup task held for Wi-Fi stays queued and
-  /// is not waited for. Returns how many finished; a task that fails stays
+  /// is not waited for. Returns how many finished (files: a container task
+  /// counts its files, SYNC-4.5-b); a task that fails stays
   /// queued. Without [uploads] only downloads run (SYNC-13-c: the account
   /// holds writes).
   Future<int> runAll({bool uploads = true}) async {
@@ -230,17 +288,19 @@ final class FileTransfers {
           scheduler.allowed(TransferPriority.values[item['prio']! as int]);
     }
 
-    final futures = <Future<bool>>[
+    // SYNC-4.5-f: small files of a batch go into containers first.
+    var n = uploads ? await _packSmallFiles() : 0;
+    final futures = <Future<int>>[
       if (uploads)
         for (final id in pendingUploads())
-          if (allowedNow('upload_queue', id))
-            _guard(() async => (await runUpload(id)) != null),
+          if (allowedNow('upload_queue', id) && !_inContainer(id))
+            _count(() async => (await runUpload(id))?.files ?? 0),
       for (final id in pendingDownloads())
-        if (allowedNow('download_queue', id)) _guard(() => runDownload(id)),
+        if (allowedNow('download_queue', id))
+          _count(() async => await runDownload(id) ? 1 : 0),
     ];
-    var n = 0;
-    for (final ok in await Future.wait(futures)) {
-      if (ok) n++;
+    for (final k in await Future.wait(futures)) {
+      n += k;
     }
     return n;
   }
@@ -258,6 +318,19 @@ final class FileTransfers {
       return _guard(() async => (await runUpload(id)) != null);
     }
     return false;
+  }
+
+  /// A file queued inside a container task: uploaded by that task.
+  bool _inContainer(int id) => _item('upload_queue', id)?['c'] != null;
+
+  Future<int> _count(Future<int> Function() f) async {
+    try {
+      return await f();
+    } on ChannelException {
+      return 0;
+    } on SourceUnavailable {
+      return 0;
+    }
   }
 
   Future<bool> _guard(Future<bool> Function() f) async {
@@ -284,6 +357,13 @@ final class FileTransfers {
   Future<UploadResult?> _upload(int id) async {
     final item = _item('upload_queue', id);
     if (item == null) return null;
+    if (item['kind'] == 'container') {
+      // SYNC-4.5-b: the files are registered by queued records; there is
+      // no single result.
+      return UploadResult.container(await _uploadContainer(id));
+    }
+    final c = item['c'] as int?;
+    if (c != null) return UploadResult.container(await _uploadContainer(c));
     final src = sources(item['asset']! as String);
     if (src == null) throw const SourceUnavailable('source is gone');
     final length = src.length;
@@ -296,12 +376,9 @@ final class FileTransfers {
     if (item['oid'] == null) {
       item['size'] = length;
       // SYNC-4.3-c: a second pass only when deduplication is possible.
-      if (_liveObjectOfSize(length)) {
-        final cid = await contentId(src.open());
-        item['cid'] = cid;
-        final live = _liveObjectByCid(cid);
-        if (live != null) return _finishDedup(id, item, live);
-      }
+      final (live, cid) = await _dedupTarget(item, src, length);
+      if (cid != null) item['cid'] = cid;
+      if (live != null) return _finishDedup(id, item, live);
       _startObject(item);
       _save('upload_queue', id, item);
     }
@@ -312,6 +389,27 @@ final class FileTransfers {
       _save('upload_queue', id, item);
       return _upload(id);
     }
+  }
+
+  /// SYNC-4.3-b, SYNC-4.3-c: the live object with the content of [src]
+  /// ([size] bytes), if any, and the content id when it was computed now.
+  /// A content id computed earlier for this item at the same source size
+  /// (`pcid`, `pcs`) is only a hint: when it names no live object the
+  /// source is not read again; when it does, the id is computed anew (the
+  /// source may have changed at the same size). The caller saves [item].
+  Future<(Uint8List?, Uint8List?)> _dedupTarget(
+    Map<String, Object?> item,
+    LocalSource src,
+    int size,
+  ) async {
+    if (!_liveObjectOfSize(size)) return (null, null);
+    final hint = item['pcs'] == size ? item['pcid'] as Uint8List? : null;
+    if (hint != null && _liveObjectByCid(hint) == null) return (null, null);
+    final cid = await contentId(src.open());
+    item
+      ..['pcid'] = cid
+      ..['pcs'] = size;
+    return (_liveObjectByCid(cid), cid);
   }
 
   Future<Uint8List> contentId(Stream<List<int>> data) =>
@@ -325,7 +423,8 @@ final class FileTransfers {
 
   Uint8List? _liveObjectByCid(Uint8List cid) =>
       engine.sql.one(
-            'SELECT object_id FROM objects WHERE state = 0 AND cid = ? '
+            'SELECT object_id FROM objects WHERE state = 0 AND type = 1 '
+            'AND cid = ? '
             'ORDER BY object_id LIMIT 1',
             [cid],
           )?['object_id']
@@ -339,6 +438,10 @@ final class FileTransfers {
         (p as Map)['m']! as int,
     ];
     if (sent.isNotEmpty) engine.queuePartDeletions(sent);
+    // A part whose send may have arrived without its message id: its
+    // document is deleted when read (SYNC-4.3-e).
+    final oid = item['oid'] as Uint8List?;
+    if (oid != null) engine.abandonOwnUpload(oid);
     item
       ..remove('inflight')
       ..remove('oid')
@@ -465,6 +568,7 @@ final class FileTransfers {
             throw const _SourceChanged();
           }
         } else {
+          engine.noteOwnUpload(objectId);
           item['inflight'] = {'p': p, 'hs': <Uint8List>[]};
           _save('upload_queue', id, item);
         }
@@ -810,6 +914,7 @@ final class FileTransfers {
     }
     final size = o['size']! as int;
     item['size'] = size;
+    if (o['container'] != null) return _downloadNested(id, item, o);
     final msgIds = (cborDecode(o['part_msg_ids']! as Uint8List)! as List)
         .cast<int>();
     final written = item['written']! as int;
@@ -869,6 +974,54 @@ final class FileTransfers {
       reader?.close();
       parts.close();
       fk.dispose();
+      await sink.close();
+    }
+  }
+
+  /// SYNC-4.5-d: a file in a container is read by a range of the
+  /// container's segments (CRYPTO-5.7-f) and checked as a nested object
+  /// (CRYPTO-5.7-d); the rest of the container is not downloaded. Small
+  /// files (SYNC-4.5-a): written at once, no resumption inside.
+  Future<bool> _downloadNested(
+    int id,
+    Map<String, Object?> item,
+    Map<String, Object?> o,
+  ) async {
+    final c = engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
+      o['container'],
+    ]);
+    if (c == null || c['state'] == 3) {
+      throw const ChannelNotFound('container is not available');
+    }
+    final msgIds = (cborDecode(c['part_msg_ids']! as Uint8List)! as List)
+        .cast<int>();
+    final size = o['size']! as int;
+    final cfk = engine.crypto.secureCopy(
+      Uint8List.fromList(c['fk']! as Uint8List),
+    );
+    final sink = await sinks(item['dest']! as String, resumeAt: 0);
+    try {
+      final file = await readContainedFile(
+        engine.crypto,
+        source: _BackendParts(backend, scheduler, msgIds),
+        containerObjectId: c['object_id']! as Uint8List,
+        containerFk: cfk,
+        containerSize: c['size']! as int,
+        off: o['container_off']! as int,
+        len: o['container_len']! as int,
+        objectId: o['object_id']! as Uint8List,
+        fk: o['fk']! as Uint8List,
+        size: size,
+      );
+      _traffic(upload: false, bytes: file.nestedBytes.length);
+      await sink.write(0, file.data);
+      await sink.finish(size);
+      item['written'] = size;
+      engine.sql.exec('DELETE FROM download_queue WHERE id = ?', [id]);
+      onProgress?.call(_info(id, false, item));
+      return true;
+    } finally {
+      cfk.dispose();
       await sink.close();
     }
   }

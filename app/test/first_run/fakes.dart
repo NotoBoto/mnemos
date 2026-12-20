@@ -91,8 +91,12 @@ class FakeSession implements TelegramSession {
 
   @override
   Future<void> retry() async {}
+
+  /// As the real session: only while the login is ready (the cast of
+  /// `_TdlibSession.userId`).
   @override
-  int get userId => 777;
+  int get userId =>
+      step is LoginReady ? 777 : throw StateError('userId outside LoginReady');
   @override
   bool get testDc => true;
 
@@ -115,27 +119,138 @@ class FakeSession implements TelegramSession {
   /// Holds [findChannels] until completed.
   Completer<void>? findGate;
 
+  /// The next [findChannels] fails so (a search cut short: В6).
+  Object? findFails;
+
   @override
   Future<List<FoundChannel>> findChannels() async {
     await findGate?.future;
+    final f = findFails;
+    findFails = null;
+    if (f != null) throw f;
     return found;
   }
 
   @override
   Future<void> deleteUnfinished(FoundChannel c) async => deleted.add(c.chatId);
+
+  /// What [checkForNewStorage] says of a channel (SYNC-13-a); absent: an
+  /// empty private one with the settings of [found].
+  final newStorageChecks = <int, NewStorageCheck?>{};
+
+  /// Channels asked by [checkForNewStorage], in order.
+  final newStorageAsked = <int>[];
+
+  @override
+  Future<NewStorageCheck?> checkForNewStorage(int chatId) async {
+    newStorageAsked.add(chatId);
+    if (newStorageChecks.containsKey(chatId)) return newStorageChecks[chatId];
+    final c = found.where((c) => c.chatId == chatId).firstOrNull;
+    if (c == null) return null;
+    return NewStorageCheck(check: c.check, isPublic: false, isEmpty: true);
+  }
+
+  /// Channels deleted by «Начать заново» or a silent recreation.
+  final deletedStorages = <int>[];
+
+  /// The next [deleteStorage] deletes the channel, but its answer is lost
+  /// (review of PR 64, minor 2).
+  bool loseDeleteAnswer = false;
+
+  /// Chats deleted in Telegram: [channel] says [ChannelNotFound].
+  final gone = <int>{};
+
+  /// The next `deleteChat` itself fails so, the channel kept (minor 2).
+  Object? deleteChatFails;
+
+  /// As `StorageFinder.isChatGone`: the chat itself, never a message.
+  @override
+  Future<bool> isChatGone(int chatId) async =>
+      gone.contains(chatId) && !channels.containsKey(chatId);
+
+  /// As `StorageFinder.deleteStorage` (review of PR 64, minor 11): the
+  /// owner only, and right before the deletion EVERY `keys.bin` copy of
+  /// the channel, pinned and in the history, readable with `pw_unset`. A
+  /// channel with messages of the user (or [keepChannel]) is kept: only
+  /// the messages of Mnemos go (owner's decision 5б), with the real
+  /// [deleteStorageMessages].
+  @override
+  Future<StorageDeletion> deleteStorage(
+    FoundChannel c, {
+    Future<void> Function()? beforeDelete,
+    bool keepChannel = false,
+  }) async {
+    if (gone.contains(c.chatId) && !channels.containsKey(c.chatId)) {
+      throw const ChannelNotFound('Chat not found');
+    }
+    if (!c.isOwner) throw StateError('not the owner');
+    final ch = channels[c.chatId];
+    final keep = ch != null && (keepChannel || await holdsUserMessages(ch));
+    final verified = ch == null ? null : await unsetKeysCopies(ch);
+    if (ch != null && verified == null) {
+      throw StateError('a keys.bin copy has a password or cannot be read');
+    }
+    await beforeDelete?.call();
+    if (keep) {
+      await deleteStorageMessages(ch, verified: verified!);
+      keptStorages.add(c.chatId);
+      return StorageDeletion.messages;
+    }
+    final f = deleteChatFails;
+    deleteChatFails = null;
+    if (f != null) throw f;
+    deletedStorages.add(c.chatId);
+    channels.remove(c.chatId);
+    gone.add(c.chatId);
+    found = [
+      for (final f in found)
+        if (f.chatId != c.chatId) f,
+    ];
+    if (loseDeleteAnswer) {
+      loseDeleteAnswer = false;
+      throw const NetworkError('the answer was lost');
+    }
+    return StorageDeletion.channel;
+  }
+
+  /// Channels whose messages of Mnemos [deleteStorage] deleted, kept.
+  final keptStorages = <int>[];
+
+  /// Calls of [finishStorageDeletion].
+  final finished = <int>[];
+
+  @override
+  Future<bool> finishStorageDeletion(int chatId) async {
+    finished.add(chatId);
+    if (gone.contains(chatId) && !channels.containsKey(chatId)) {
+      throw const ChannelNotFound('Chat not found');
+    }
+    final ch = channels[chatId];
+    if (ch == null) throw StateError('not the owner');
+    return finishMnemosDeletion(ch);
+  }
+
   @override
   Future<int> createChannel() async {
     if (restricted) throw const AccountRestricted(RestrictionKind.spam);
     created++;
-    channels[-200] = InMemoryChannelBackend(chatId: -200);
-    return -200;
+    final id = -200 - created + 1;
+    channels[id] = InMemoryChannelBackend(chatId: id);
+    return id;
   }
 
   @override
   Future<ChannelBackend> channel(int chatId) async {
     final f = failChannel;
     if (f != null) throw f;
-    return channels[chatId]!;
+    if (gone.contains(chatId) && !channels.containsKey(chatId)) {
+      throw const ChannelNotFound('Chat not found');
+    }
+    // A channel the test did not fill: an empty one.
+    return channels.putIfAbsent(
+      chatId,
+      () => InMemoryChannelBackend(chatId: chatId),
+    );
   }
 
   /// Thrown by [channel] (after [createChannel]).
@@ -144,6 +259,18 @@ class FakeSession implements TelegramSession {
   Future<void> close({bool logOut = false}) async {
     closed = true;
     loggedOut = logOut;
+  }
+
+  /// What [logOut] answers: false as Telegram unreachable.
+  bool logOutWorks = true;
+  int logOuts = 0;
+
+  @override
+  Future<bool> logOut({Duration timeout = const Duration(seconds: 10)}) async {
+    logOuts++;
+    closed = true;
+    loggedOut = logOutWorks;
+    return logOutWorks;
   }
 }
 
@@ -182,5 +309,31 @@ class FakeSessions implements TelegramSessions {
     }
     this.dir = dir;
     return session;
+  }
+}
+
+/// Telegram of a new process for [cleanupOrphans] (stage 3 review, В8):
+/// every session it starts is at [step]; its logout answers [logOutWorks].
+class OrphanSessions implements TelegramSessions {
+  OrphanSessions({this.step = const LoginReady(777), this.logOutWorks = true});
+  LoginStep step;
+  bool logOutWorks;
+
+  /// The TDLib folders started, in order.
+  final dirs = <String>[];
+  final sessions = <FakeSession>[];
+
+  /// Sessions logged out of Telegram.
+  int get loggedOut => sessions.where((s) => s.loggedOut).length;
+
+  @override
+  Future<TelegramSession> start(String dir, Uint8List dbKey) async {
+    expect(dbKey, hasLength(32));
+    dirs.add(dir);
+    final s = FakeSession({})
+      ..step = step
+      ..logOutWorks = logOutWorks;
+    sessions.add(s);
+    return s;
   }
 }

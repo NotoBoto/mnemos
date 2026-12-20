@@ -2,11 +2,9 @@
 # Format: <ID> <stage> — <why>. Every line must be removed when its stage
 # adds the test. The reviewer of each stage checks this list. An ID that
 # already has a test here is shown as "partial": the rest comes later.
+# `<ID> app — <why>` defers only the call from the app (tools/spec_trace_app.txt,
+# --require-app); the line goes when the call is there.
 CRYPTO-10-a stage 13 — app lock, strict mode and profile lock done (app/test/lock, app/test/strict_mode_test.dart); Linux without Secret Service remains
-CRYPTO-4.2-c stage 3b — partial: the old two-word check is tested; the optional check of all 24 words against wrap_rk comes with PR #64
-CRYPTO-4.1-f stage 3b — storage without a password (PR #64, first run)
-CRYPTO-4.2-e stage 3b — the recovery key is not shown at creation (PR #64)
-CRYPTO-4.3-g stage 3b — keys.bin flags pw_unset / rk_unseen (PR #64, core and web reader)
 CRYPTO-11-a stage 6a — same FK only for files shared unchanged (sharing flows)
 # SHARING_SPEC.md: IDs given 16.12.2026 before the v1 format freeze. Format rules
 # (SHARE-4-a, SHARE-4-b, SHARE-5.1-a) and the shared vectors (SHARE-9.2-b) are tested;
@@ -97,3 +95,21 @@ SYNC-14-a stage 7a — whole-storage deletion: storage.delete and the read-only 
 SYNC-14-b stage 7a — storage.undelete before the deadline
 SYNC-14-c stage 7a — execution after 7 days by Telegram time, or now
 SYNC-14-d stage 7a — other devices wipe only after they applied storage.delete
+# Withdrawn rules: the spec still names them as withdrawn, the code and tests no longer
+# carry them (no test expected). A withdrawn ID must not come back in code.
+CRYPTO-5.7-a withdrawn — "type 7 needs a newer version", replaced by the container format (CRYPTO_SPEC.md 5.7, 18.12.2026)
+# Small-file containers (decision B8, 18.12.2026, PR #95): rules written before the code;
+# the code branches stage-02-containers-* (plan/STAGE_02.md) add the tests and remove these lines.
+CRYPTO-4.5-g stage 2 (containers, session 3b) — rotation by containers (the action); done: apply of object.reencrypt with in, and the interim guard (files in containers are never rotated as stand-alone objects and keep the rotation from completing)
+CRYPTO-11-c stage 2 (containers) — small-file containers, code branch stage-02-containers
+SHARE-3-e stage 2 (containers) — small-file containers, code branch stage-02-containers
+SHARE-4-f stage 2 (containers) — small-file containers, code branch stage-02-containers
+SYNC-7.3-c stage 2 (containers, session 3b) — «Освободить место» of a nested file: check of the whole container, verified_objects valid while objects.container is the checked one; stand-alone objects are done
+SYNC-7.3-d stage 2 (containers, session 3b) — choosing and building a repack (maintenance window); apply of container.repack is done
+SYNC-7.3-e stage 2 (containers, session 3b) — repack: download the new container again from the server and compare part_hash
+SYNC-7.3-f stage 2 (containers, session 3b) — who repacks
+SYNC-7.3-g stage 2 (containers, session 3b) — at most three repack attempts per window
+SYNC-7.4-d stage 2 (containers, session 3b) — containers repacked before «Сжать историю»
+SYNC-10-e stage 2 (containers, session 3b) — integrity checks and orphan containers (never register a container none of whose entries is taken; skip entries of files deleted after the orphan and of files moved into a hidden folder, adversary #108 important 3: skipped placeholder test in test/transfer/container_writer_test.dart; re-registration of a known container whose groups were dropped, adversary #108 minor 4); done: an abandoned own container is never adopted and is deleted (own_uploads, review A #108 important 2)
+SYNC-4.5-d stage 2 (containers, session 3b) — several files of one container needed together read by one download of the whole container; done: range read of one file
+SYNC-12.6-b stage 2 (containers, session 3c) — corpus case «channel switch with a container outside the mirror»; done: the switch and state 4 (test/mirror/mirror_test.dart)

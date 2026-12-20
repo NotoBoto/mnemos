@@ -1,5 +1,13 @@
 {
   "description": "Password link wrap (CRYPTO-11-b) and link fragments (SHARE-5.1-a)",
+  "nfkc": {
+    "note": "wrapped from password_utf8 (not NFKC, leading U+FEFF); password_other_form_utf8 and nfkc_utf8 open it, without_bom_utf8 does not",
+    "password_utf8": "efbbbfefbcb3efbd88efbd81efbd92efbd8520d182d0b8d185d0b8d0b8cc8620efac81",
+    "password_other_form_utf8": "efbbbfefbcb3efbd88efbd81efbd92efbd8520d182d0b8d185d0b8d0b920efac81",
+    "nfkc_utf8": "efbbbf536861726520d182d0b8d185d0b8d0b9206669",
+    "without_bom_utf8": "efbcb3efbd88efbd81efbd92efbd8520d182d0b8d185d0b8d0b8cc8620efac81",
+    "wrapped": "4bfd86c3b58d5d082c0e3ac44866cbde9c98abd92878af00ea17df511f4cd0c4a7bb7b130b9e8ef86b44218b19deec01c2da5c4ead294b6f7cce3f45331d36858cba05216a2e5207"
+  },
   "password_utf8": "d0bfd0b0d180d0bed0bbd18c20d181d181d18bd0bbd0bad0b82032303236",
   "salt": "fd6c13d4836378f8d864cbcdb58f06a9",
   "opslimit": 2,

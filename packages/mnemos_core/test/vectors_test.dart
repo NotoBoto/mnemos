@@ -9,6 +9,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
+import 'package:sodium/sodium_sumo.dart' show SecureKey;
 import 'package:test/test.dart';
 
 import '../tool/vectors_generator.dart';
@@ -20,6 +21,13 @@ Map<String, Object?> load(String name) =>
         as Map<String, Object?>;
 
 Uint8List h(Object? s) => hexDecode(s! as String);
+
+List<int> u32be(int v) => [
+  v >> 24 & 0xff,
+  v >> 16 & 0xff,
+  v >> 8 & 0xff,
+  v & 0xff,
+];
 
 void main() {
   setUpAll(initCrypto);
@@ -101,6 +109,117 @@ void main() {
     }
   });
 
+  test('CRYPTO-4.1-a keys.bin vector from a password that is not NFKC opens '
+      'with every form of it', () {
+    final c = load('keys_bin')['v1_nfkc']! as Map<String, Object?>;
+    final file = KeysFile.parse(h(c['keys_bin']));
+    final typed = h(c['password_utf8']);
+    final nfkcForm = h(c['nfkc_utf8']);
+    expect(nfkcForm, isNot(typed), reason: 'the vector must need NFKC');
+    for (final key in [
+      'password_utf8',
+      'password_other_form_utf8',
+      'nfkc_utf8',
+    ]) {
+      final ring = fastKeys().openWithPassword(file, h(c[key]));
+      addTearDown(ring.dispose);
+      expect(hexOf(ring.master(1).extractBytes()), c['mk'], reason: key);
+    }
+  });
+
+  test('CRYPTO-4.1-a keys.bin vectors with a leading U+FEFF: kept, as in '
+      'the web reader; without it the password is wrong', () {
+    for (final name in ['v1_bom', 'v1_bom2']) {
+      final c = load('keys_bin')[name]! as Map<String, Object?>;
+      final file = KeysFile.parse(h(c['keys_bin']));
+      expect(
+        passwordBytes(passwordFromUtf8(h(c['password_utf8']))),
+        h(c['nfkc_utf8']),
+        reason: name,
+      );
+      final ring = fastKeys().openWithPassword(file, h(c['password_utf8']));
+      addTearDown(ring.dispose);
+      expect(hexOf(ring.master(1).extractBytes()), c['mk'], reason: name);
+      expect(
+        () => fastKeys().openWithPassword(file, h(c['without_bom_utf8'])),
+        throwsA(isA<WrongPasswordException>()),
+        reason: name,
+      );
+    }
+  });
+
+  test('CRYPTO-4.3-g keys.bin vectors without a password and after it', () {
+    final v = load('keys_bin');
+    final none = v['v1_no_password']! as Map<String, Object?>;
+    final file = KeysFile.parse(h(none['keys_bin']));
+    expect(file.flags, none['flags']);
+    expect(file.passwordUnset && file.recoveryKeyUnseen, isTrue);
+    final rk = RecoveryKey.fromEntropyForVectors(
+      crypto,
+      h(none['recovery_entropy']),
+    );
+    addTearDown(rk.dispose);
+    final ring = fastKeys().openWithRecoveryKey(file, rk);
+    addTearDown(ring.dispose);
+    expect(hexOf(ring.master(1).extractBytes()), none['mk']);
+    final set = v['v1_password_set']! as Map<String, Object?>;
+    final f2 = KeysFile.parse(h(set['keys_bin']));
+    expect(f2.flags, set['flags']);
+    expect(f2.passwordUnset, isFalse);
+    final ring2 = fastKeys().openWithPassword(f2, h(set['password_utf8']));
+    addTearDown(ring2.dispose);
+    expect(hexOf(ring2.master(1).extractBytes()), set['mk']);
+  });
+
+  test('CRYPTO-4.3-g review of PR 64, minor 9: pw_unset without rk_unseen '
+      'is read as it is; a flipped flag with the old keys_mac parses, opens '
+      'MK and then fails keys_mac', () {
+    final v = load('keys_bin');
+    final seen = v['v1_pw_unset_rk_seen']! as Map<String, Object?>;
+    final file = KeysFile.parse(h(seen['keys_bin']));
+    expect(file.flags, seen['flags']);
+    expect(file.passwordUnset, isTrue);
+    expect(file.recoveryKeyUnseen, isFalse);
+    final rk = RecoveryKey.fromEntropyForVectors(
+      crypto,
+      h(seen['recovery_entropy']),
+    );
+    addTearDown(rk.dispose);
+    final ring = fastKeys().openWithRecoveryKey(file, rk);
+    addTearDown(ring.dispose);
+    expect(hexOf(ring.master(1).extractBytes()), seen['mk']);
+    // No password exists: refused without Argon2id.
+    expect(
+      () => fastKeys().openWithPassword(file, Uint8List(0)),
+      throwsA(isA<WrongPasswordException>()),
+    );
+    final flips = (v['flag_flipped']! as List).cast<Map<String, Object?>>();
+    expect(flips, hasLength(2));
+    for (final f in flips) {
+      final file = KeysFile.parse(h(f['keys_bin']));
+      expect(file.flags, f['flags'], reason: '${f['note']}');
+      expect(f['expect'], 'keys_mac');
+      if (f['password_utf8'] case final String pw) {
+        expect(
+          () => fastKeys().openWithPassword(file, h(pw)),
+          throwsA(isA<IntegrityException>()),
+          reason: '${f['note']}',
+        );
+      } else {
+        final rk = RecoveryKey.fromEntropyForVectors(
+          crypto,
+          h(f['recovery_entropy']),
+        );
+        addTearDown(rk.dispose);
+        expect(
+          () => fastKeys().openWithRecoveryKey(file, rk),
+          throwsA(isA<IntegrityException>()),
+          reason: '${f['note']}',
+        );
+      }
+    }
+  });
+
   test(
     'CRYPTO-5 object vectors decrypt (incl. CRYPTO-5.6-b split tail)',
     () async {
@@ -129,6 +248,99 @@ void main() {
       }
     },
   );
+
+  test('CRYPTO-5.7-b container vector: directory, nested files, range read '
+      '(CRYPTO-5.7-c, CRYPTO-5.7-d, CRYPTO-5.7-f)', () async {
+    final list = (jsonDecode(
+      File('test/vectors/objects.json').readAsStringSync(),
+    ) as List<Object?>).cast<Map<String, Object?>>();
+    final byName = {for (final o in list) o['name']! as String: o};
+
+    /// Rebuilds a whole part from its plaintext with the vector's FK and
+    /// header (encryption with a given header is deterministic).
+    Future<Uint8List> wholePart(Map<String, Object?> o, Uint8List plain) async {
+      final fk = crypto.secureCopy(h(o['fk']));
+      try {
+        final b = BytesBuilder(copy: false);
+        await for (final c in ObjectEncryptor(crypto).encrypt(
+          fk: fk,
+          header: PartHeader.decode(h(o['part_header'])).object,
+          dataLength: plain.length,
+          data: Stream.value(plain),
+        )) {
+          b.add(c.bytes);
+        }
+        final part = b.takeBytes();
+        expect(
+          hexOf(crypto.blake2b(part)),
+          o['part_blake2b'],
+          reason: '${o['name']}',
+        );
+        return part;
+      } finally {
+        fk.dispose();
+      }
+    }
+
+    final box = byName['container (type 7)']!;
+    expect(box['type'], 7);
+    final spec = box['container']! as Map<String, Object?>;
+    final nested = <Uint8List>[];
+    final data = <Uint8List>[];
+    for (final n in (spec['nested']! as List).cast<String>()) {
+      final o = byName[n]!;
+      final d = vectorPattern(
+        o['data_length']! as int,
+        o['data_pattern_seed']! as int,
+      );
+      data.add(d);
+      nested.add(await wholePart(o, d));
+    }
+    final dir = h(spec['dir']);
+    final plain = Uint8List.fromList([
+      ...u32be(dir.length),
+      ...dir,
+      for (final n in nested) ...n,
+    ]);
+    expect(plain.length, box['data_length']);
+    final part = await wholePart(box, plain);
+    final fk = crypto.secureCopy(h(box['fk']));
+    addTearDown(fk.dispose);
+    final objectId = PartHeader.decode(part).object.objectId;
+    final c = await openContainer(
+      crypto,
+      source: MemoryPartSource([part]),
+      containerObjectId: objectId,
+      containerFk: fk,
+      containerSize: plain.length,
+      partHash: h(box['part_blake2b']),
+    );
+    final entries = (spec['entries']! as List).cast<Map<String, Object?>>();
+    expect(c.entries.length, entries.length);
+    for (var i = 0; i < entries.length; i++) {
+      final e = c.entries[i];
+      expect(e.off, entries[i]['off']);
+      expect(e.len, entries[i]['len']);
+      expect(c.nestedBytes(e), nested[i]);
+      final opened = await openContainerEntry(crypto, c, e);
+      expect(opened.data, data[i]);
+      expect(opened.nestedBytes, nested[i]);
+      final ranged = await readContainedFile(
+        crypto,
+        source: MemoryPartSource([part]),
+        containerObjectId: objectId,
+        containerFk: fk,
+        containerSize: plain.length,
+        off: e.off,
+        len: e.len,
+        objectId: e.objectId,
+        fk: e.fk,
+        size: e.size,
+      );
+      expect(ranged.nestedBytes, nested[i]);
+      expect(ranged.data, data[i]);
+    }
+  });
 
   test('CRYPTO-6 envelope vectors open', () {
     final v = load('envelopes');
@@ -250,6 +462,11 @@ void main() {
     expect(c.pathTruncated, isTrue);
     expect((t['full_path']! as String).endsWith(c.path!), isTrue);
     expect(Caption.decode(h(v['snapshot'])).fkWrapped, isNotNull);
+    // CRYPTO-7-f: a container caption.
+    final box = Caption.decode(h(v['container']));
+    expect(box.type, ObjectType.container);
+    expect(box.partCount, 1);
+    expect(box.path, isNull);
     final lim = v['mtime_limits']! as Map<String, Object?>;
     final max = lim['max_ms']! as int;
     expect(max, maxUserDateMs);
@@ -294,6 +511,42 @@ void main() {
     expect(hexOf(k.extractBytes()), v['mfk']);
     k.dispose();
   });
+
+  test(
+    'CRYPTO-11-b link password: the KDF input normalises it (NFKC, '
+    'leading U+FEFF kept); every form opens, without the BOM it is wrong',
+    () {
+      final v = load('link_wrap');
+      final c = v['nfkc']! as Map<String, Object?>;
+      final params = LinkKdfParams(
+        salt: h(v['salt']),
+        opsLimit: v['opslimit']! as int,
+        memLimitKiB: v['memlimit_kib']! as int,
+      );
+      SecureKey open(String key) => unwrapLinkKey(
+        crypto: crypto,
+        password: h(c[key]),
+        params: params,
+        invite: v['invite']! as String,
+        msgId: v['msg_id']! as int,
+        wrapped: h(c['wrapped']),
+      );
+      expect(c['nfkc_utf8'], isNot(c['password_utf8']));
+      for (final key in [
+        'password_utf8',
+        'password_other_form_utf8',
+        'nfkc_utf8',
+      ]) {
+        final k = open(key);
+        expect(hexOf(k.extractBytes()), v['mfk'], reason: key);
+        k.dispose();
+      }
+      expect(
+        () => open('without_bom_utf8'),
+        throwsA(isA<WrongPasswordException>()),
+      );
+    },
+  );
 
   test('SHARE-5.1-a link fragment vectors parse and round-trip', () {
     final v = load('link_wrap');

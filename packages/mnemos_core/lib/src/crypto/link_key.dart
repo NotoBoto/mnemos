@@ -9,6 +9,7 @@ import 'package:sodium/sodium_sumo.dart';
 
 import 'bytes.dart';
 import 'errors.dart';
+import 'password.dart';
 import 'primitives.dart';
 
 abstract final class LinkKeyFormat {
@@ -58,6 +59,31 @@ Uint8List linkWrapAd(String invite, int msgId, LinkKdfParams p) => concatBytes([
   u32(p.memLimitKiB),
 ]);
 
+/// KEK of a password link: Argon2id of the password after NFKC (CRYPTO-11-b,
+/// as CRYPTO-4.1-a): [password] is the UTF-8 the user typed.
+SecureKey _linkKek(
+  CryptoPrimitives crypto,
+  Uint8List password,
+  LinkKdfParams params,
+) {
+  final Uint8List normalized;
+  try {
+    normalized = argon2PasswordInput(password);
+  } on FormatException {
+    throw const CryptoUsageError('password bytes are not UTF-8');
+  }
+  try {
+    return crypto.argon2id(
+      password: normalized,
+      salt: params.salt,
+      opsLimit: params.opsLimit,
+      memLimitKiB: params.memLimitKiB,
+    );
+  } finally {
+    normalized.fillRange(0, normalized.length, 0);
+  }
+}
+
 /// `wrapped = nonce(24) || AEAD(KEK, MfK, AD)` with `KEK = Argon2id(password)`.
 Uint8List wrapLinkKey({
   required CryptoPrimitives crypto,
@@ -67,12 +93,7 @@ Uint8List wrapLinkKey({
   required int msgId,
   required SecureKey manifestKey,
 }) {
-  final kek = crypto.argon2id(
-    password: password,
-    salt: params.salt,
-    opsLimit: params.opsLimit,
-    memLimitKiB: params.memLimitKiB,
-  );
+  final kek = _linkKek(crypto, password, params);
   try {
     return crypto.wrapKey(
       kek: kek,
@@ -99,12 +120,7 @@ SecureKey unwrapLinkKey({
   if (wrapped.length != CryptoSizes.nonce + CryptoSizes.key + CryptoSizes.mac) {
     throw const MalformedDataException('link: wrapped key has wrong length');
   }
-  final kek = crypto.argon2id(
-    password: password,
-    salt: params.salt,
-    opsLimit: params.opsLimit,
-    memLimitKiB: params.memLimitKiB,
-  );
+  final kek = _linkKek(crypto, password, params);
   try {
     return crypto.unwrapKey(
       kek: kek,

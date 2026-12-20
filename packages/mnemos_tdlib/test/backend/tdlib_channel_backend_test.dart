@@ -332,6 +332,42 @@ void main() {
       ]);
     });
 
+    test('SYNC-13-b, SYNC-13-d: an active public name holds writes; a '
+        'disabled one or none does not', () async {
+      Map<String, dynamic> names({
+        List<String> active = const [],
+        List<String> disabled = const [],
+        List<String> collectible = const [],
+      }) => {
+        'active_usernames': active,
+        'disabled_usernames': disabled,
+        'editable_username': active.isEmpty ? '' : active.first,
+        'collectible_usernames': collectible,
+      };
+      tg.usernames = names(active: ['open']);
+      final c = await backend.checkChannel();
+      expect(c.problems, [ChannelProblem.public]);
+      expect(c.holdsWrites, isTrue);
+      // A collectible name (Fragment) counts while it is active.
+      tg.usernames = names(active: ['rare'], collectible: ['rare']);
+      expect((await backend.checkChannel()).problems, [ChannelProblem.public]);
+      // Disabled names: nobody finds the channel by them.
+      tg.usernames = names(disabled: ['old']);
+      expect((await backend.checkChannel()).problems, isEmpty);
+      tg.usernames = names();
+      expect((await backend.checkChannel()).problems, isEmpty);
+      tg.usernames = null;
+      expect((await backend.checkChannel()).problems, isEmpty);
+      // Together with other problems, in the fixed order.
+      tg
+        ..usernames = names(active: ['open'])
+        ..autoDelete = 60;
+      expect((await backend.checkChannel()).problems, [
+        ChannelProblem.autoDelete,
+        ChannelProblem.public,
+      ]);
+    });
+
     test('an administrator: every missing right; in a channel editing '
         'also pins', () async {
       tg.myStatus = FakeTelegram.adminWith({
@@ -381,6 +417,33 @@ void main() {
       tg.setMyStatus(FakeTelegram.adminWith({'can_post_messages'}));
       await settle();
       expect(seen.last.problems, contains(ChannelProblem.cannotDelete));
+      // SYNC-13-b, SYNC-13-d: a public name comes with updateSupergroup;
+      // made private again, the next check has no problem left.
+      tg.setMyStatus(
+        FakeTelegram.adminWith({
+          'can_post_messages',
+          'can_edit_messages',
+          'can_delete_messages',
+        }),
+      );
+      await settle();
+      expect(seen.last.problems, isEmpty);
+      tg.setUsernamesElsewhere({
+        'active_usernames': ['open'],
+        'disabled_usernames': <String>[],
+        'editable_username': 'open',
+        'collectible_usernames': <String>[],
+      });
+      await settle();
+      expect(seen.last.problems, [ChannelProblem.public]);
+      tg.setUsernamesElsewhere({
+        'active_usernames': <String>[],
+        'disabled_usernames': ['open'],
+        'editable_username': '',
+        'collectible_usernames': <String>[],
+      });
+      await settle();
+      expect(seen.last.problems, isEmpty);
       final n = seen.length;
       tg.push({
         '@type': 'updateChatMessageAutoDeleteTime',
@@ -394,6 +457,76 @@ void main() {
       await settle();
       expect(seen, hasLength(n));
       await sub.cancel();
+    });
+
+    group('SYNC-13-b, SYNC-13-d: public names changed in another app '
+        '(user check 19.12.2026)', () {
+      Map<String, dynamic> names(List<String> active) => {
+        'active_usernames': active,
+        'disabled_usernames': <String>[],
+        'editable_username': active.isEmpty ? '' : active.first,
+        'collectible_usernames': <String>[],
+      };
+      Future<void> settle() async {
+        for (var i = 0; i < 10; i++) {
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+
+      test(
+        'a check keeps the full info in TDLib\'s memory, without which '
+        'TDLib tells nothing; a change made before it comes after it',
+        () async {
+          final seen = <ChannelCheck>[];
+          final sub = backend.channelChecks.listen(seen.add);
+          // How TDLib 1.8.71 behaves (the fake follows it): without the full
+          // info in memory the change is not loaded, and no update comes.
+          tg.setUsernamesElsewhere(names(['open']));
+          await settle();
+          expect(tg.usernames, isNull);
+          expect(seen, isEmpty);
+          // The check still sees the cached names; asking for the full info
+          // reloads it, and the change follows as an update.
+          expect((await backend.checkChannel()).problems, isEmpty);
+          expect(
+            tg.requests.where((r) => r['@type'] == 'getSupergroupFullInfo'),
+            hasLength(1),
+          );
+          expect(tg.fullInfoLoaded && tg.chatOpen, isTrue);
+          await settle();
+          expect(seen.single.problems, [ChannelProblem.public]);
+          await sub.cancel();
+          tg.setUsernamesElsewhere(names([]));
+          // A full info that cannot be had does not fail the check.
+          tg.faults['getSupergroupFullInfo'] = [
+            {'code': 500, 'message': 'Internal'},
+          ];
+          expect((await backend.checkChannel()).problems, isEmpty);
+        },
+      );
+
+      test('the open profile stops writes at once and lifts them when '
+          'private again', () async {
+        // The host's own guard (CoreHost wraps every backend in it): it is
+        // what turns a check into ChannelCheckChanged, and an empty list
+        // after a public one into the advice of SYNC-13-e in the app.
+        final guard = AccountGuard(backend, nowMs: () => 0);
+        final changed = <List<ChannelProblem>>[];
+        guard.onChannelChanged = () => changed.add(guard.channelProblems);
+        await guard.checkChannel(); // the opening
+        expect(guard.channelHeld, isFalse);
+        tg.setUsernamesElsewhere(names(['open']));
+        await settle();
+        expect(changed, [
+          [ChannelProblem.public],
+        ]);
+        expect(guard.channelHeld, isTrue);
+        tg.setUsernamesElsewhere(names([]));
+        await settle();
+        expect(changed.last, isEmpty);
+        expect(changed, hasLength(2));
+        expect(guard.channelHeld, isFalse);
+      });
     });
 
     test('a check that fails is an error of the call; an update whose '
@@ -418,6 +551,68 @@ void main() {
       expect(seen, isEmpty);
       await sub.cancel();
     });
+  });
+
+  test('review of PR 64, В2: only the listed Telegram service messages are '
+      'service; a photo, video, voice note, poll, sticker or an unknown '
+      'type is content of the user', () {
+    ChannelEntry of(Map<String, dynamic> content) =>
+        TdlibChannelBackend.entryOf({
+          '@type': 'message',
+          'id': 1 << 20,
+          'date': 1,
+          'content': content,
+        });
+    for (final t in TdlibChannelBackend.serviceContents) {
+      final e = of({'@type': t});
+      expect(e.service, isTrue, reason: t);
+      expect((e.text, e.fileName, e.caption), (null, null, null));
+    }
+    for (final t in const [
+      'messagePhoto',
+      'messageVideo',
+      'messageVoiceNote',
+      'messageVideoNote',
+      'messageAudio',
+      'messageAnimation',
+      'messagePoll',
+      'messageSticker',
+      'messageLocation',
+      'messageContact',
+      'messageUnsupported',
+      'messageSomethingNew',
+    ]) {
+      final e = of({
+        '@type': t,
+        'caption': {'@type': 'formattedText', 'text': 'my holiday'},
+      });
+      expect(e.service, isFalse, reason: t);
+    }
+    expect(
+      of({
+        '@type': 'messageText',
+        'text': {'@type': 'formattedText', 'text': 'a post'},
+      }).service,
+      isFalse,
+    );
+    // The fresh channel itself: TDLib's "channel created".
+    expect(
+      TdlibChannelBackend.serviceContents,
+      contains('messageSupergroupChatCreate'),
+    );
+  });
+
+  test('SYNC-13-a: the closed list of Telegram service messages in the '
+      'spec is exactly TdlibChannelBackend.serviceContents', () {
+    final spec = File('../../docs/INDEX_SYNC_SPEC.md').readAsLinesSync();
+    final rule = spec.singleWhere(
+      (l) => l.startsWith('- **«Пустой» канал** (`SYNC-13-a`'),
+    );
+    final listed = {
+      for (final m in RegExp('`(message[A-Z][A-Za-z]*)`').allMatches(rule))
+        m.group(1)!,
+    };
+    expect(listed, TdlibChannelBackend.serviceContents);
   });
 
   test('missing messages are ChannelNotFound', () async {

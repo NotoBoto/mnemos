@@ -11,7 +11,7 @@ import { SqliteFile, SqlValue } from './sqlite';
 export const SYNCED_TABLES: { name: string; columns: string[]; pk: string[] }[] = [
   {
     name: 'objects',
-    columns: ['object_id', 'type', 'fk', 'size', 'cid', 'mime', 'padded', 'part_msg_ids', 'part_hashes', 'container', 'created_at', 'created_by', 'state', 'unref_since_msg'],
+    columns: ['object_id', 'type', 'fk', 'size', 'cid', 'mime', 'padded', 'part_msg_ids', 'part_hashes', 'container', 'container_off', 'container_len', 'created_at', 'created_by', 'state', 'unref_since_msg'],
     pk: ['object_id'],
   },
   {

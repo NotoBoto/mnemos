@@ -44,7 +44,6 @@ export function parsePartHeader(part: Uint8Array): PartHeader {
   if (!bytesEqual(part.subarray(0, 8), OBJ_MAGIC)) fail('obj-magic');
   if (((part[8]! << 8) | part[9]!) !== 1) fail('obj-version');
   const type = part[10]!;
-  if (type === ObjectType.Container) fail('obj-container', 'needs a newer Mnemos (CRYPTO-5.7-a)');
   if (type < 1 || type > 8) fail('obj-type');
   const flags = part[11]!;
   if (flags & 0xfe) fail('obj-flags');

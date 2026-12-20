@@ -58,9 +58,11 @@ void main() {
     OpenedStorage s, {
     InMemoryChannelBackend? on,
     DiagLog? log,
+    bool noLogin = false,
+    Database? reuse,
   }) {
-    final db = sqlite3.openInMemory();
-    dbs.add(db);
+    final db = reuse ?? sqlite3.openInMemory();
+    if (reuse == null) dbs.add(db);
     return host.openProfile(
       ProfileConfig(
         id: id,
@@ -76,10 +78,13 @@ void main() {
             sinks.putIfAbsent(k, MemorySink.new),
         batchDelay: Duration.zero,
         log: log,
-        loginKeys: AcceptedKeys(
-          hash: s.keysHash,
-          keyVersion: s.keys.currentVersion,
-        ),
+        loginKeys: noLogin
+            ? null
+            : AcceptedKeys(
+                hash: s.keysHash,
+                keyVersion: s.keys.currentVersion,
+                flags: s.flags,
+              ),
       ),
     );
   }
@@ -202,6 +207,44 @@ void main() {
     s.recoveryKey!.dispose();
   });
 
+  test('CRYPTO-4.3-f, CRYPTO-4.3-g (review of PR 64, minor 4): planted '
+      'copies with pw_unset do not use up the attempts of a password '
+      'login; ATTACK', () async {
+    final s = await create();
+    // More pinned copies than maxKeysAttempts, a higher key version each,
+    // so they come first in the order of CRYPTO-4.3-c.
+    for (var i = 0; i < maxKeysAttempts + 4; i++) {
+      final planted = KeysFile(
+        storageId: s.storageId,
+        currentKeyVersion: 2 + i,
+        opsLimit: KeysFormat.minOpsLimit,
+        memLimitKiB: KeysFormat.minMemLimitKiB,
+        salt: Uint8List(16),
+        wrapPw: Uint8List(KeysFormat.wrapSize),
+        wrapRk: Uint8List(KeysFormat.wrapSize),
+        oldKeys: const [],
+        keysMac: Uint8List(KeysFormat.macSize),
+        flags: KeysFormat.flagPwUnset,
+      ).encode();
+      final p = channel.post(null, fileName: keysFileName, bytes: planted);
+      await channel.setPinned(p, pinned: true);
+    }
+    final j = await join();
+    expect(j.keysHash, s.keysHash);
+    j.keys.dispose();
+    await expectLater(
+      openStorage(
+        crypto: crypto,
+        channel: channel,
+        password: pw('wrong password here'),
+        keysService: fastKeys(),
+      ),
+      throwsA(isA<WrongPasswordException>()),
+    );
+    s.keys.dispose();
+    s.recoveryKey!.dispose();
+  });
+
   test('SYNC-1-a, SYNC-13-a: a channel with Telegram service messages and '
       'foreign '
       'posts is empty for a new storage; one with Mnemos data is not (review '
@@ -215,7 +258,7 @@ void main() {
       (c) => c.post('μj1:AAAA'),
       (c) => c.post(storageNotice),
       (c) => c.post(null, fileName: keysFileName, bytes: Uint8List(10)),
-      (c) => c.post(null, fileName: '00.0.mnm', bytes: Uint8List(10)),
+      (c) => c.post(null, fileName: '${'00' * 16}.0.mnm', bytes: Uint8List(10)),
       (c) => c.post(null, fileName: 'x', caption: 'μ1:AAAA'),
     ]) {
       final other = InMemoryChannelBackend(random: null, chatId: -1009);
@@ -251,6 +294,25 @@ void main() {
       );
       expect(storageKindOf([e(text: 'hello')]), StorageChannelKind.other);
       expect(storageKindOf(const []), StorageChannelKind.other);
+    });
+
+    test('CRYPTO-4.2-e (review of PR 64, minor 6): without a password the '
+        'recovery key is wiped as soon as wrap_rk is made, before any '
+        'network step; the storage still opens', () async {
+      final draft = prepareStorage(crypto: crypto, keysService: fastKeys());
+      expect(
+        () => draft.recoveryKey.toWords(),
+        throwsA(isA<CryptoUsageError>()),
+      );
+      expect(draft.keysFile.recoveryKeyUnseen, isTrue);
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: draft,
+      );
+      expect(s.storageId, draft.keysFile.storageId);
+      expect(s.passwordUnset, isTrue);
+      s.keys.dispose();
     });
 
     test('the recovery key exists before the channel is touched; the '
@@ -985,6 +1047,135 @@ void main() {
     expect(a.engine.readOnlyReason, contains('no snapshot left'));
   });
 
+  group('CRYPTO-4.3-g flags of the accepted keys.bin (CRYPTO-4.1-f, '
+      'CRYPTO-4.2-e)', () {
+    test('a storage without a password: both flags until a password is set '
+        'here; the other device logs in with it and sees the recovery key '
+        'still unseen; a new recovery key clears it on both, each told '
+        'by KeysFlagsChanged', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+      );
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      expect(a.passwordUnset, isTrue, reason: 'login flags before the sync');
+      expect(a.recoveryKeyUnseen, isTrue);
+      await a.flush();
+      expect(a.engine.acceptedKeys!.passwordUnset, isTrue);
+      expect(a.passwordUnset, isTrue);
+      expect(
+        await storagePasswordState(channel: channel),
+        StoragePasswordState.unset,
+      );
+      events.clear();
+      final r = await a.changePassword(
+        pw('a long storage password'),
+        keysService: fastKeys(),
+      );
+      expect(r, KeysUpdateResult.done);
+      expect(a.passwordUnset, isFalse);
+      expect(a.recoveryKeyUnseen, isTrue);
+      expect(events.whereType<KeysFlagsChanged>(), hasLength(1));
+      expect(
+        await storagePasswordState(channel: channel),
+        StoragePasswordState.set,
+      );
+      final b = await open('B', await login('a long storage password'));
+      await b.flush();
+      expect(b.passwordUnset, isFalse);
+      expect(b.recoveryKeyUnseen, isTrue);
+      events.clear();
+      final (r2, key) = await a.newRecoveryKey(keysService: fastKeys());
+      key.dispose();
+      expect(r2, KeysUpdateResult.done);
+      expect(a.recoveryKeyUnseen, isFalse);
+      await b.flush();
+      expect(b.recoveryKeyUnseen, isFalse);
+      expect(
+        events.whereType<KeysFlagsChanged>().map((e) => e.profile).toSet(),
+        {'A', 'B'},
+      );
+    });
+
+    test('review of PR 64, Б1: neither an accepted file nor login keys '
+        '(a new storage, its journal empty): the flags are not known, never '
+        'taken as «a password is set»', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+      );
+      s.recoveryKey!.dispose();
+      final a = await open('A', s, noLogin: true);
+      await a.flush();
+      expect(a.keysAccepted, isFalse);
+      expect(a.acceptedKeysFlags, isNull);
+      expect(a.passwordUnset, isNull);
+      expect(a.recoveryKeyUnseen, isFalse);
+    });
+
+    test('login keys only: their flags until the journal is read, then those '
+        'of the accepted file', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+      );
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      expect(a.keysAccepted, isFalse);
+      expect(a.passwordUnset, isTrue);
+      await a.flush();
+      expect(a.keysAccepted, isTrue);
+      expect(a.passwordUnset, isTrue);
+    });
+
+    test('review of PR 64, Б1: login keys a record kept too long (killed '
+        'before it dropped them) are ignored once a file is accepted: no '
+        'false «keys changed», the password set since stands', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+      );
+      s.recoveryKey!.dispose();
+      final db = sqlite3.openInMemory();
+      dbs.add(db);
+      final a = await open('A', s, reuse: db);
+      await a.flush();
+      expect(
+        await a.changePassword(
+          pw('a long storage password'),
+          keysService: fastKeys(),
+        ),
+        KeysUpdateResult.done,
+      );
+      await host.closeProfile('A');
+      final again = await open('A', s, reuse: db, on: channel.reopen());
+      await again.flush();
+      expect(again.keysHeld, isFalse);
+      expect(again.passwordUnset, isFalse);
+    });
+
+    test('a rotation is refused while no password is set', () async {
+      final s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        prepared: prepareStorage(crypto: crypto, keysService: fastKeys()),
+      );
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      await a.flush();
+      await expectLater(
+        a.rotate(pw('a long storage password'), keysService: fastKeys()),
+        throwsA(anything),
+      );
+      expect(a.passwordUnset, isTrue);
+    });
+  });
+
   group('keys flows (CRYPTO-4.3-f, 4.4, 4.5; decision 6 of the stage 2 '
       'review)', () {
     const oldPw = 'correct horse battery';
@@ -1007,6 +1198,139 @@ void main() {
       expect(await a.checkPassword(pw(oldPw)), isFalse);
       expect(await a.checkPassword(pw(newPw)), isTrue);
     });
+
+    // Stage 3 review, Б3: a key change is an active task; closing the
+    // profile meanwhile (a switch, the app lock) waits for it to end.
+    for (final kind in ['password', 'recovery key', 'rotation']) {
+      test('stage 3 review Б3: a $kind change keeps the profile busy, a '
+          'close waits for it and it ends whole; no change starts on a '
+          'closing profile', () async {
+        final s = await create();
+        s.recoveryKey!.dispose();
+        final a = await open('A', s);
+        await a.flush();
+        await pumpEventQueue();
+        expect(a.isIdle, isTrue);
+        final Future<bool> change = switch (kind) {
+          'password' =>
+            a
+                .changePassword(pw(newPw), keysService: fastKeys())
+                .then((r) => r == KeysUpdateResult.done),
+          'recovery key' => a.newRecoveryKey(keysService: fastKeys()).then((r) {
+            r.$2.dispose();
+            return r.$1 == KeysUpdateResult.done;
+          }),
+          _ => a.rotate(pw(newPw), keysService: fastKeys()).then((r) {
+            r.recoveryKey?.dispose();
+            return r.won && r.verified;
+          }),
+        };
+        expect(a.isIdle, isFalse);
+        var ended = false;
+        unawaited(change.whenComplete(() => ended = true));
+        final close = host.closeProfile('A').then((_) => ended);
+        await Future<void>.delayed(Duration.zero);
+        await expectLater(
+          a.changePassword(pw('yet another password'), keysService: fastKeys()),
+          throwsStateError,
+        );
+        expect(await change, isTrue);
+        expect(await close, isTrue, reason: 'closed after the change ended');
+        // The change is in the channel: a login with the new password
+        // works (for the recovery key the old password still does).
+        final c = await openStorage(
+          crypto: crypto,
+          channel: channel.reopen(),
+          password: pw(kind == 'recovery key' ? oldPw : newPw),
+          keysService: fastKeys(),
+        );
+        expect(c.keys.currentVersion, kind == 'rotation' ? 2 : 1);
+        c.keys.dispose();
+        expect(keysCopies(), hasLength(1), reason: 'old copies deleted');
+      });
+    }
+
+    // Review of PR 102, finding 1: offline a key change never ends (TDLib
+    // holds the send). A close waits for it only a bounded time — not at
+    // all for the local data wipe — and then wipes the keys anyway.
+    for (final wait in [Duration.zero, const Duration(milliseconds: 200)]) {
+      test('review of PR 102, finding 1: a key change whose send never ends '
+          'does not hold a close (wait ${wait.inMilliseconds} ms); the '
+          'keys are wiped', () async {
+        final s = await create();
+        s.recoveryKey!.dispose();
+        final a = await open('A', s);
+        await a.flush();
+        await pumpEventQueue();
+        // Every request from now on hangs, as a send offline does.
+        channel.latency = const Duration(milliseconds: 1);
+        channel.sleep = (_) => Completer<void>().future;
+        final change = a.changePassword(pw(newPw), keysService: fastKeys());
+        unawaited(change.then((_) {}, onError: (_) {}));
+        await pumpEventQueue();
+        expect(a.isIdle, isFalse);
+        // No wall clock: a Stopwatch may read a little less than the timer
+        // the close waits on (CI, Linux: 199.6 ms for 200 ms). With a wait,
+        // the close is still pending once the event queue has run; it then
+        // ends by itself, well before the timeout.
+        var done = false;
+        final closing = host
+            .closeProfile('A', keysWait: wait)
+            .whenComplete(() => done = true);
+        await pumpEventQueue();
+        expect(done, wait == Duration.zero, reason: 'waits only with a bound');
+        await closing.timeout(const Duration(seconds: 5));
+        expect(host.profile('A'), isNull);
+        expect(
+          () => s.keys.master(1),
+          throwsA(anything),
+          reason: 'the MK is not left in memory',
+        );
+      });
+    }
+
+    // The same for an ordinary sync: offline its push never ends.
+    for (final wait in [Duration.zero, const Duration(milliseconds: 200)]) {
+      test('review of PR 102: a sync whose push never ends does not hold a '
+          'close (wait ${wait.inMilliseconds} ms); the keys are wiped, the '
+          'record stays queued in the database', () async {
+        final s = await create();
+        s.recoveryKey!.dispose();
+        final db = sqlite3.openInMemory();
+        dbs.add(db);
+        final a = await open('A', s, reuse: db);
+        await a.flush();
+        await pumpEventQueue();
+        channel.latency = const Duration(milliseconds: 1);
+        channel.sleep = (_) => Completer<void>().future;
+        a.mkdirs('офлайн');
+        unawaited(a.flush().then((_) {}, onError: (_) {}));
+        await pumpEventQueue();
+        expect(a.isIdle, isFalse);
+        // No wall clock: a Stopwatch may read a little less than the timer
+        // the close waits on (CI, Linux: 199.6 ms for 200 ms). With a wait,
+        // the close is still pending once the event queue has run; it then
+        // ends by itself, well before the timeout.
+        var done = false;
+        final closing = host
+            .closeProfile('A', keysWait: wait)
+            .whenComplete(() => done = true);
+        await pumpEventQueue();
+        expect(done, wait == Duration.zero, reason: 'waits only with a bound');
+        await closing.timeout(const Duration(seconds: 5));
+        expect(
+          () => s.keys.master(1),
+          throwsA(anything),
+          reason: 'the MK is not left in memory',
+        );
+        expect(
+          db.select('SELECT 1 FROM pending_ops'),
+          isNotEmpty,
+          reason: 'sent at the next opening',
+        );
+        await pumpEventQueue();
+      });
+    }
 
     test('CRYPTO-4.4-b: a password change is announced, read back, old '
         'copies go; the other device accepts it; the old password no longer '
@@ -1038,6 +1362,499 @@ void main() {
       expect(hexOf(a.engine.stateHash()), hexOf(b.engine.stateHash()));
     });
 
+    test('CRYPTO-4.4-a, V12: a new copy that does not open when read back '
+        'is published again with the same bytes; the bad copy goes once one '
+        'opens', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      await a.flush();
+      final first = keysCopies().toSet();
+      final spoiled = <int>{};
+      channel.onDownload = (id, b) {
+        final isKeys = channel.messages.any(
+          (m) => m.id == id && m.fileName == keysFileName,
+        );
+        // The first new copy always reads back damaged; later ones not.
+        if (isKeys && !first.contains(id) && spoiled.isEmpty) spoiled.add(id);
+        if (spoiled.contains(id)) b[b.length ~/ 2] ^= 1;
+        return b;
+      };
+      final r = await a.changePassword(pw(newPw), keysService: fastKeys());
+      channel.onDownload = null;
+      expect(r, KeysUpdateResult.done);
+      expect(keysCopies(), hasLength(1), reason: 'old and bad copies gone');
+      expect(keysCopies().single, isNot(spoiled.single));
+      expect(channel.pinned, contains(keysCopies().single));
+      final c = await login(newPw);
+      expect(hexOf(c.keysHash), hexOf(a.engine.acceptedKeys!.hash));
+      c.keys.dispose();
+    });
+
+    test('CRYPTO-4.4-a, V12: no copy opens even published again: '
+        'verifyFailed, old copies stay, the new recovery key is returned and '
+        'is the one in force', () async {
+      final s = await create();
+      final oldRk = s.recoveryKey!;
+      final a = await open('A', s);
+      await a.flush();
+      final first = keysCopies().toSet();
+      channel.onDownload = (id, b) {
+        if (!first.contains(id) &&
+            channel.messages.any(
+              (m) => m.id == id && m.fileName == keysFileName,
+            )) {
+          b[b.length ~/ 2] ^= 1;
+        }
+        return b;
+      };
+      final (r, rk) = await a.newRecoveryKey(keysService: fastKeys());
+      channel.onDownload = null;
+      expect(r, KeysUpdateResult.verifyFailed);
+      expect(
+        keysCopies().toSet().containsAll(first),
+        isTrue,
+        reason: 'old copies stay',
+      );
+      expect(keysCopies().length, first.length + 3, reason: 'two republished');
+      // The announced file opens with the new key: it must not be lost.
+      final viaNew = await openStorage(
+        crypto: crypto,
+        channel: channel,
+        recoveryKey: rk,
+        keysService: fastKeys(),
+      );
+      expect(hexOf(viaNew.keysHash), hexOf(a.engine.announcedKeysHash!));
+      viaNew.keys.dispose();
+      rk.dispose();
+      oldRk.dispose();
+    });
+
+    /// A change whose new copies all read back damaged, for good: the
+    /// copies made during it stay damaged, later ones are sound.
+    Future<
+      (OpenedStorage, Database, Set<int>, Uint8List Function(int, Uint8List))
+    >
+    unverifiedChange() async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final db = sqlite3.openInMemory();
+      dbs.add(db);
+      final a = await open('A', s, reuse: db);
+      await a.flush();
+      final first = keysCopies().toSet();
+      final bad = <int>{};
+      var damaging = true;
+      Uint8List hook(int id, Uint8List b) {
+        final isKeys = channel.messages.any(
+          (m) => m.id == id && m.fileName == keysFileName,
+        );
+        if (isKeys && !first.contains(id) && damaging) bad.add(id);
+        if (bad.contains(id)) b[b.length ~/ 2] ^= 1;
+        return b;
+      }
+
+      channel.onDownload = hook;
+      final r = await a.changePassword(pw(newPw), keysService: fastKeys());
+      // The app is closed before any later pass could republish (set
+      // before any await: a background pass may run at once).
+      channel.injectFailure(
+        const NetworkError('down'),
+        op: 'sendDocument',
+        times: 1000,
+      );
+      damaging = false;
+      expect(r, KeysUpdateResult.verifyFailed);
+      expect(a.keysCopyUnverified, isTrue, reason: 'kept for later');
+      // The MK for the next opening (a password change keeps it).
+      final s2 = await login(oldPw);
+      await host.closeProfile('A');
+      expect(keysCopies(), hasLength(first.length + 3), reason: 'unrepaired');
+      nowMs += Profile.unverifiedRetrySeconds * 1000;
+      return (s2, db, bad, hook);
+    }
+
+    List<int> copiesOn(InMemoryChannelBackend ch) => [
+      for (final m in ch.messages)
+        if (m.fileName == keysFileName) m.id,
+    ];
+
+    test('CRYPTO-4.4-a (review of PR 68, 4): no copy verified, the app '
+        'restarts: the next pass publishes the same bytes again, confirms '
+        'them, and the replaced and damaged copies go', () async {
+      final (s2, db, bad, hook) = await unverifiedChange();
+      expect(bad, hasLength(3));
+      final ch = channel.reopen()..onDownload = hook;
+      final b = await open('A', s2, reuse: db, on: ch, noLogin: true);
+      await b.flush();
+      expect(b.keysCopyUnverified, isFalse);
+      final left = copiesOn(ch);
+      expect(left, hasLength(1), reason: 'old and damaged copies gone');
+      expect(bad, isNot(contains(left.single)));
+      expect(ch.pinned, contains(left.single));
+      expect(
+        hexOf(b.engine.acceptedKeys!.hash),
+        hexOf(b.engine.announcedKeysHash!),
+      );
+      final viaNew = await openStorage(
+        crypto: crypto,
+        channel: ch,
+        password: pw(newPw),
+        keysService: fastKeys(),
+      );
+      expect(hexOf(viaNew.keysHash), hexOf(b.engine.announcedKeysHash!));
+      viaNew.keys.dispose();
+      await expectLater(
+        openStorage(
+          crypto: crypto,
+          channel: ch,
+          password: pw(oldPw),
+          keysService: fastKeys(),
+        ),
+        throwsA(isA<WrongPasswordException>()),
+        reason: 'the old password opens nothing left',
+      );
+      s2.keys.dispose();
+    });
+
+    test('CRYPTO-4.4-a (review of PR 68, 4): the repair cut at each step '
+        '(send, pin, delete, read back) goes on at the next due pass, at '
+        'most once an hour', () async {
+      final (s2, db, bad, hook) = await unverifiedChange();
+      final ch = channel.reopen()..onDownload = hook;
+      // Cut before the opening's own pass gets to it.
+      ch.injectFailure(
+        const NetworkError('cut'),
+        op: 'sendDocument',
+        times: 1000,
+      );
+      final b = await open('A', s2, reuse: db, on: ch, noLogin: true);
+      for (final op in ['sendDocument', 'pin', 'delete', 'download']) {
+        ch.injectFailure(const NetworkError('cut'), op: op, times: 1000);
+        await b.flush().catchError((_) {});
+        ch.clearFailures();
+        expect(b.keysCopyUnverified, isTrue, reason: 'cut at $op');
+        // Not again within the hour.
+        final before = ch.messages.length;
+        await b.flush();
+        expect(b.keysCopyUnverified, isTrue, reason: 'waits, $op');
+        expect(ch.messages.length, before, reason: 'nothing sent, $op');
+        nowMs += Profile.unverifiedRetrySeconds * 1000;
+      }
+      await b.flush();
+      expect(b.keysCopyUnverified, isFalse);
+      final left = copiesOn(ch);
+      expect(left, hasLength(1));
+      expect(bad, isNot(contains(left.single)));
+      expect(ch.pinned, contains(left.single));
+      s2.keys.dispose();
+    });
+
+    test('CRYPTO-4.4-a (review of PR 68, second check, Г): a change that '
+        'starts while a repair runs keeps its own record', () async {
+      final (s2, db, _, hook) = await unverifiedChange();
+      final ch = channel.reopen();
+      ch.injectFailure(const NetworkError('cut'), op: 'sendDocument');
+      final b = await open('A', s2, reuse: db, on: ch, noLogin: true);
+      expect(b.keysCopyUnverified, isTrue);
+      nowMs += Profile.unverifiedRetrySeconds * 1000;
+      // The new change writes its record while the repair reads back.
+      final mine = Uint8List.fromList(List.filled(64, 7));
+      final mineHash = keysFileHash(crypto, mine);
+      var armed = true;
+      final top = ch.messages.map((m) => m.id).reduce((x, y) => x > y ? x : y);
+      ch.onDownload = (id, bytes) {
+        // The copy the repair republished, read back.
+        if (armed && id > top) {
+          armed = false;
+          b.engine.sql.setLocal('keys_unv_bytes', mine);
+          b.engine.sql.setLocal('keys_sent_hash', mineHash);
+          // Its keys.update queued and not sent yet (offline for text).
+          ch.injectFailure(
+            const NetworkError('down'),
+            op: 'sendText',
+            times: 1000,
+          );
+          b.engine.enqueue([
+            KnownOp('keys.update', {
+              'key_version': b.engine.keyVersion,
+              'keys_hash': mineHash,
+            }),
+          ], nowMs: nowMs);
+        }
+        return hook(id, bytes);
+      };
+      await b.flush().catchError((_) {});
+      expect(armed, isFalse, reason: 'the repair ran');
+      expect(b.engine.sql.local('keys_unv_bytes'), mine);
+      // The repair finished the old file and left the new change's mark:
+      // its unannounced copy is still found and deleted later (a fake
+      // record with no keys.update is then forgotten by a later pass, as
+      // any never-announced change).
+      expect(b.engine.sql.local('keys_sent_hash'), mineHash);
+      expect(
+        hexOf(b.engine.acceptedKeys!.hash),
+        hexOf(b.engine.announcedKeysHash!),
+      );
+      s2.keys.dispose();
+    });
+
+    test('CRYPTO-4.4-a (review of PR 68, second check, М3): a clock set '
+        'back does not hold the repair', () async {
+      final (s2, db, _, hook) = await unverifiedChange();
+      final ch = channel.reopen()..onDownload = hook;
+      ch.injectFailure(const NetworkError('cut'), op: 'sendDocument');
+      final b = await open('A', s2, reuse: db, on: ch, noLogin: true);
+      expect(b.keysCopyUnverified, isTrue, reason: 'the first try cut');
+      nowMs -= 2 * Profile.unverifiedRetrySeconds * 1000;
+      await b.flush();
+      expect(b.keysCopyUnverified, isFalse);
+      s2.keys.dispose();
+    });
+
+    List<int> newCopies(InMemoryChannelBackend ch, Set<int> old) => [
+      for (final id in copiesOn(ch))
+        if (!old.contains(id)) id,
+    ];
+
+    /// [unverifiedChange], reopened with every copy of the new file
+    /// damaged for good when read back (the old copies read fine). The
+    /// first later check is made here.
+    Future<(Profile, InMemoryChannelBackend, Set<int>, OpenedStorage)>
+    stablyDamaged() async {
+      final (s2, db, bad, _) = await unverifiedChange();
+      final old = copiesOn(channel).toSet().difference(bad);
+      final ch = channel.reopen();
+      ch.onDownload = (id, b) {
+        if (!old.contains(id) && copiesOn(ch).contains(id)) {
+          b[b.length ~/ 2] ^= 1;
+        }
+        return b;
+      };
+      final b = await open('A', s2, reuse: db, on: ch, noLogin: true);
+      // The first later check: a full search (the closing pass cut a
+      // send), then a new copy that reads back damaged too.
+      await b.flush();
+      expect(b.keysCopyUnverified, isTrue);
+      expect(newCopies(ch, old), hasLength(1));
+      return (b, ch, old, s2);
+    }
+
+    test('CRYPTO-4.4-a (review of PR 68, second check, М1, М2): a repair '
+        'attempt reads only the recorded messages, never the whole history; '
+        'one damaged pinned copy at a time; after 5 failed later checks no '
+        'new copy goes out, the last one is checked once a day', () async {
+      final (b, ch, old, s2) = await stablyDamaged();
+      var checks = 1; // made by stablyDamaged
+      while (!b.keysCopyStuck) {
+        expect(checks, lessThan(Profile.unverifiedMaxChecks));
+        nowMs += Profile.unverifiedRetrySeconds * 1000;
+        final reads = ch.fullReads;
+        final sends = ch.calls['sendDocument'] ?? 0;
+        await b.flush();
+        checks++;
+        expect(ch.fullReads, reads, reason: 'no whole-history read, $checks');
+        expect(ch.calls['sendDocument'], sends + 1, reason: 'one new copy');
+        final mine = newCopies(ch, old);
+        expect(mine, hasLength(1), reason: 'the older damaged copies go');
+        expect(ch.pinned, contains(mine.single));
+      }
+      expect(checks, Profile.unverifiedMaxChecks);
+      expect(events.whereType<KeysCopyStuck>(), hasLength(1));
+      expect(
+        events.whereType<KeysCopyStuck>().single.kind,
+        KeysCopyKind.password,
+      );
+      expect(b.keysCopyStuckKind, KeysCopyKind.password);
+      final last = newCopies(ch, old).single;
+      // Past the limit: an hour later nothing; a day later only a check.
+      final sends = ch.calls['sendDocument'];
+      nowMs += Profile.unverifiedRetrySeconds * 1000;
+      // The pass reads the pinned copies anyway (_checkKeys): that many
+      // downloads are the baseline of a pass without a repair.
+      var downloads = ch.calls['download'] ?? 0;
+      await b.flush();
+      final baseline = (ch.calls['download'] ?? 0) - downloads;
+      expect(ch.calls['sendDocument'], sends, reason: 'not due');
+      nowMs += Profile.unverifiedStuckRetrySeconds * 1000;
+      final reads = ch.fullReads;
+      downloads = ch.calls['download'] ?? 0;
+      await b.flush();
+      expect(
+        ch.calls['download'],
+        downloads + baseline + 1,
+        reason: 'the last copy read back',
+      );
+      expect(ch.calls['sendDocument'], sends, reason: 'no new copy');
+      expect(ch.fullReads, reads);
+      expect(newCopies(ch, old), [last]);
+      expect(ch.pinned, contains(last));
+      expect(b.keysCopyStuck, isTrue);
+      expect(events.whereType<KeysCopyStuck>(), hasLength(1));
+      // The fault goes away: the next daily check confirms that copy.
+      ch.onDownload = null;
+      nowMs += Profile.unverifiedStuckRetrySeconds * 1000;
+      await b.flush();
+      expect(b.keysCopyUnverified, isFalse);
+      expect(b.keysCopyStuck, isFalse);
+      expect(b.keysCopyStuckKind, isNull);
+      expect(ch.calls['sendDocument'], sends);
+      expect(copiesOn(ch), [last], reason: 'old copies gone');
+      expect(
+        hexOf(b.engine.acceptedKeys!.hash),
+        hexOf(b.engine.announcedKeysHash!),
+      );
+      s2.keys.dispose();
+    });
+
+    test(
+      'CRYPTO-4.4-a (review of PR 68, fourth check, 2): a pass cut while '
+      'deleting the older damaged copies leaves them to the next one',
+      () async {
+        final (b, ch, old, s2) = await stablyDamaged();
+        nowMs += Profile.unverifiedRetrySeconds * 1000;
+        ch.injectFailure(const NetworkError('cut'), op: 'delete', times: 1000);
+        await b.flush().catchError((_) {});
+        ch.clearFailures();
+        expect(newCopies(ch, old), hasLength(2), reason: 'not deleted yet');
+        nowMs += Profile.unverifiedRetrySeconds * 1000;
+        await b.flush();
+        expect(newCopies(ch, old), hasLength(1), reason: 'picked up later');
+        expect(ch.pinned, contains(newCopies(ch, old).single));
+        s2.keys.dispose();
+      },
+    );
+
+    test('CRYPTO-4.4-a (review of PR 68, fourth check, 3): the announced '
+        'keys.bin not found is looked for at most once an hour', () async {
+      final (b, ch, old, s2) = await stablyDamaged();
+      var downloads = ch.calls['download'] ?? 0;
+      await b.flush();
+      expect(ch.calls['download'] ?? 0, downloads, reason: 'nothing due');
+      nowMs += Profile.unverifiedRetrySeconds * 1000;
+      downloads = ch.calls['download'] ?? 0;
+      await b.flush();
+      // The pinned copies looked at again, and the repair's own check.
+      expect(ch.calls['download'] ?? 0, greaterThan(downloads + 1));
+      s2.keys.dispose();
+    });
+
+    test('CRYPTO-4.4-a (review of PR 68, second check, М1): the recorded '
+        'copies deleted from the channel — the whole history is searched, '
+        'then a new copy is published', () async {
+      final (b, ch, old, s2) = await stablyDamaged();
+      for (final id in newCopies(ch, old)) {
+        ch.deleteExternally(id);
+      }
+      ch.onDownload = null;
+      nowMs += Profile.unverifiedRetrySeconds * 1000;
+      final reads = ch.fullReads;
+      final sends = ch.calls['sendDocument'] ?? 0;
+      await b.flush();
+      expect(ch.fullReads, greaterThan(reads), reason: 'a full search');
+      expect(ch.calls['sendDocument'], sends + 1);
+      expect(b.keysCopyUnverified, isFalse);
+      expect(copiesOn(ch), hasLength(1));
+      s2.keys.dispose();
+    });
+
+    test('CRYPTO-4.4-a (review of PR 68, second check, М1): killed after a '
+        'send, before its message is recorded — the next attempt searches '
+        'the whole history, finds and pins that copy, sends nothing', () async {
+      final (b, ch, old, s2) = await stablyDamaged();
+      final bytes = b.engine.sql.local('keys_unv_bytes')! as Uint8List;
+      // What a kill leaves: the mark set, the copy sent, not recorded.
+      b.engine.sql.setLocal('keys_unv_sending', 1);
+      final lost = ch.post(null, fileName: keysFileName, bytes: bytes);
+      old.add(lost); // reads back sound
+      nowMs += Profile.unverifiedRetrySeconds * 1000;
+      final reads = ch.fullReads;
+      final sends = ch.calls['sendDocument'] ?? 0;
+      await b.flush();
+      expect(ch.fullReads, greaterThan(reads), reason: 'a full search');
+      expect(ch.calls['sendDocument'] ?? 0, sends, reason: 'nothing sent');
+      expect(b.keysCopyUnverified, isFalse);
+      expect(copiesOn(ch), [lost]);
+      expect(ch.pinned, contains(lost));
+      s2.keys.dispose();
+    });
+
+    test('CRYPTO-4.4-a (review of PR 68, В): a later republished copy of '
+        'the replaced file goes with it', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      await a.flush();
+      final original = keysCopies().single;
+      // A republication of the current file, as the repair makes.
+      final dup = channel.post(
+        null,
+        fileName: keysFileName,
+        bytes: await channel.downloadDocument(original),
+      );
+      await channel.setPinned(dup, pinned: true);
+      final r = await a.changePassword(pw(newPw), keysService: fastKeys());
+      expect(r, KeysUpdateResult.done);
+      expect(keysCopies(), hasLength(1), reason: 'both copies of the old file');
+      expect(keysCopies().single, isNot(anyOf(original, dup)));
+      await expectLater(login(oldPw), throwsA(isA<WrongPasswordException>()));
+    });
+
+    test(
+      'CRYPTO-4.4-b (review of PR 64, minor 3): a change killed between '
+      'sending its keys.bin and the pin leaves a copy nobody announces; '
+      'the first pass after a restart deletes it (crash bench, '
+      'keys_crash_test.dart) — the forgotten password opens nothing',
+      () async {
+        final s = await create();
+        s.recoveryKey!.dispose();
+        final a = await open('A', s);
+        await a.flush();
+        // The pin never happens: the process is "killed" there.
+        channel.injectFailure(
+          const ChannelError(400, 'killed'),
+          op: 'pin',
+          times: 1000,
+        );
+        await expectLater(
+          a.changePassword(
+            pw('a forgotten long password'),
+            keysService: fastKeys(),
+          ),
+          throwsA(isA<ChannelException>()),
+        );
+        expect(keysCopies(), hasLength(2), reason: 'the unannounced copy');
+        expect(a.keysCopyUnverified, isTrue, reason: 'kept before the send');
+        final config = a.config;
+        await host.closeProfile('A');
+        final again = channel.reopen();
+        channel = again;
+        final ring = (await login(oldPw)).keys;
+        final a2 = await host.openProfile(
+          config.copyWith(backend: again, keys: ring),
+        );
+        await a2.flush();
+        // Review of PR 68, 4: never announced — never republished; the copy
+        // goes at once, not at the next change (it would be the newest
+        // pinned copy a new device logs in with, CRYPTO-4.3-f).
+        expect(a2.keysCopyUnverified, isFalse);
+        expect(keysCopies(), hasLength(1), reason: 'the unannounced copy gone');
+        await expectLater(
+          login('a forgotten long password'),
+          throwsA(isA<WrongPasswordException>()),
+        );
+        final r = await a2.changePassword(pw(newPw), keysService: fastKeys());
+        expect(r, KeysUpdateResult.done);
+        expect(keysCopies(), hasLength(1));
+        await expectLater(
+          login('a forgotten long password'),
+          throwsA(isA<WrongPasswordException>()),
+        );
+        final c = await login(newPw);
+        c.keys.dispose();
+      },
+    );
+
     test('CRYPTO-4.4-c: a new recovery key opens the storage, the old one '
         'does not', () async {
       final s = await create();
@@ -1064,6 +1881,32 @@ void main() {
       );
       rk.dispose();
       oldRk.dispose();
+    });
+
+    test('review of PR 64 (verifier): newRecoveryKey calls beforeSend only '
+        'when its keys.bin is about to go out — a sync failing before it '
+        'leaves nothing sent and beforeSend not called', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      await a.flush();
+      final sentBefore = channel.messages.length;
+      channel.online = false;
+      var called = 0;
+      await expectLater(
+        a.newRecoveryKey(keysService: fastKeys(), beforeSend: () => called++),
+        throwsA(isA<NetworkError>()),
+      );
+      expect(called, 0);
+      expect(channel.messages.length, sentBefore);
+      channel.online = true;
+      final (r, rk) = await a.newRecoveryKey(
+        keysService: fastKeys(),
+        beforeSend: () => called++,
+      );
+      rk.dispose();
+      expect(r, KeysUpdateResult.done);
+      expect(called, 1);
     });
 
     test(

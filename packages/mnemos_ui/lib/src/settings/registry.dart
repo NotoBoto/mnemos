@@ -318,6 +318,19 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     platforms: const {_P.desktop},
     ready: true,
   ),
+  // Requirements 8.2 «Положение экрана» (the user's decisions of
+  // 19.12.2026): off — a phone keeps the interface upright; tablets and
+  // PCs are never held, so it is not there.
+  SettingDef(
+    key: 'rotate_screen',
+    category: _C.interface,
+    kind: _K.toggle,
+    title: (l) => l.sRotateScreen,
+    description: (l) => l.dRotateScreen,
+    defaultValue: false,
+    platforms: const {_P.handset},
+    ready: true,
+  ),
 
   // 3. Photos ----------------------------------------------------------------
   SettingDef(
@@ -1008,6 +1021,16 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     kind: _K.action,
     title: (l) => l.sNewRecoveryKey,
     description: (l) => l.dNewRecoveryKey,
+  ),
+  // Checks the key typed in (requirements 8.4 «Напоминания о ключе
+  // восстановления»).
+  SettingDef(
+    key: 'verify_recovery_key',
+    ready: true,
+    category: _C.security,
+    kind: _K.action,
+    title: (l) => l.sVerifyRecoveryKey,
+    description: (l) => l.dVerifyRecoveryKey,
   ),
   SettingDef(
     key: 'rotate_main_key',

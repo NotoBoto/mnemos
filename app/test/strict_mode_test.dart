@@ -18,6 +18,7 @@ import 'package:mnemos/src/first_run/telegram_session.dart';
 import 'package:mnemos/src/lock/app_lock.dart';
 import 'package:mnemos/src/lock/lock_providers.dart';
 import 'package:mnemos/src/lock/profile_lock.dart';
+import 'package:mnemos/src/system_ui.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:sodium/sodium_sumo.dart';
@@ -227,6 +228,9 @@ void main() {
           const TelegramBuild(apiId: 1, apiHash: 'test', testDc: true),
         ),
         profileOpenerProvider.overrideWith((ref) async => opener),
+        // The start looks for an interrupted first run there
+        // (finishInterrupted): nothing is there.
+        supportDirProvider.overrideWithValue('no-support-dir'),
       ],
     );
     await settle(tester);
@@ -257,10 +261,13 @@ void main() {
   }
 
   testWidgets('a strict profile opens only with its storage password; a '
-      'wrong one counts like a wrong PIN', (tester) async {
+      'wrong one counts like a wrong PIN; its screen lets the splash go '
+      '(review A of PR 112, В1)', (tester) async {
+    SplashRelease.reset();
     final (:file, :opener, :vault, :c) = await start(tester, strict: true);
     final l = await MnemosL10n.delegate.load(const Locale('ru'));
     expect(find.byKey(const ValueKey('profile-locked')), findsOneWidget);
+    expect(SplashRelease.done, isTrue);
     expect(find.text(l.pfLockedTitle('Работа')), findsOneWidget);
     expect(opener.opened, isEmpty, reason: 'nothing opens without it');
     await enter(tester, 'wrong password!!');
@@ -449,13 +456,48 @@ void main() {
     await closeAll();
   });
 
-  testWidgets('no key rotation in strict mode: the new MK would stay in '
-      'the database until decided', (tester) async {
+  testWidgets('CRYPTO-4.5-h: no key rotation in strict mode: the new MK '
+      'would stay in the database until decided', (tester) async {
     final (:file, :opener, :vault, :c) = await start(tester, strict: true);
     await enter(tester, 'correct horse battery');
     c.read(routerProvider).go('/more/settings/rotate-key');
     await settle(tester);
     expect(find.byKey(const ValueKey('sec-rotate-strict')), findsOneWidget);
+    await closeAll();
+  });
+
+  testWidgets('CRYPTO-4.5-h: strict mode is not turned on while the '
+      'device\'s own rotation is undecided (its new MK waits in rot_mk, '
+      'CRYPTO-10-b): said before the password is asked (review of PR 102, '
+      'minor 9), nothing changes', (tester) async {
+    final (:file, :opener, :vault, :c) = await start(tester, strict: false);
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    final keys = ProfileKeyStore(vault, crypto);
+    // An own keys.rotate sent and not decided yet (CBOR 2: version 2).
+    opener.dbs.last.execute(
+      "INSERT INTO sync_state(key, value) VALUES ('rot_version', X'02')",
+    );
+    c.read(routerProvider).go('/more/settings/app-lock');
+    await settle(tester);
+    final tile = find.byKey(const ValueKey('pf-strict'));
+    await tester.scrollUntilVisible(
+      tile,
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('pf-strict-password')),
+      findsNothing,
+      reason: 'no password asked',
+    );
+    expect(find.text(l.pfStrictRotating), findsOneWidget);
+    expect((await file.read()).profiles.single.strict, isFalse);
+    final ring = await tester.runAsync(() => keys.loadMasters(record().id));
+    expect(ring, isNotNull, reason: 'the MK stays stored');
+    ring!.dispose();
+    expect(c.read(appLockProvider).value!.failures, 0, reason: 'not tried');
     await closeAll();
   });
 

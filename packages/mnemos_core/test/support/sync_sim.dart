@@ -58,6 +58,7 @@ final class SimDevice {
     Uint8List? id,
     int keyVersion = 1,
     Database? database,
+    this.nowMs = _zero,
   }) : deviceId = id ?? net.id(),
        db = database ?? sqlite3.openInMemory() {
     ring = net.ringFor(keyVersion);
@@ -73,6 +74,10 @@ final class SimDevice {
 
   final SimNet net;
   final String name;
+
+  /// Device clock for sealing records (ms); 0 unless a test sets it.
+  int Function() nowMs;
+  static int _zero() => 0;
   final Uint8List deviceId;
   final Database db;
   late final KeyRing ring;
@@ -107,7 +112,7 @@ final class SimDevice {
   /// for good before posting; [lostAfterPost]: posted, but reported failed
   /// (a duplicate appears when it is resent). Returns whether it posted.
   bool push({bool lost = false, bool lostAfterPost = false}) {
-    var out = engine.nextOutgoing(caughtUp: caughtUp, nowMs: 0);
+    var out = engine.nextOutgoing(caughtUp: caughtUp, nowMs: nowMs());
     if (out == null) return false;
     if (out.blockPlaintext != null) {
       final ref = JournalBlockRef(
@@ -120,7 +125,7 @@ final class SimDevice {
       net.blocks[hexOf(ref.objectId)] = out.blockPlaintext!;
       engine.attachBlock(out.seq, ref);
       // Only our own block document arrived since: still caught up.
-      out = engine.nextOutgoing(caughtUp: true, nowMs: 0);
+      out = engine.nextOutgoing(caughtUp: true, nowMs: nowMs());
       if (out == null) return false;
     }
     if (lost) {
@@ -288,3 +293,59 @@ Map<String, Object?>? nodeRow(Sql sql, Uint8List id) {
 int objectState(Sql sql, Uint8List id) =>
     sql.one('SELECT state FROM objects WHERE object_id = ?', [id])!['state']!
         as int;
+
+// ------------------------------------------------------------ containers
+
+/// `object.add` of a container (type 7): one part, padded, no `cid`/`media`
+/// (INDEX_SYNC_SPEC.md 4.5, SYNC-4.5-b).
+KnownOp containerAdd(SimNet net, Uint8List box, {int size = 1 << 20}) =>
+    KnownOp('object.add', {
+      'object_id': box,
+      'type': 7,
+      'fk': net.bytes(32),
+      'size': size,
+      'mime': 'application/octet-stream',
+      'padded': true,
+      'parts': [
+        {'msg_id': 1, 'part_hash': net.bytes(32)},
+      ],
+    });
+
+/// `object.add` of a file inside container [box] at [off] (SYNC-4.5-b).
+KnownOp fileIn(
+  SimNet net,
+  Uint8List obj,
+  Uint8List box, {
+  required int off,
+  int len = 200,
+  int? size,
+  Uint8List? cid,
+}) => KnownOp('object.add', {
+  'object_id': obj,
+  'type': 1,
+  'fk': net.bytes(32),
+  'size': size ?? len - 112,
+  'cid': ?cid,
+  'mime': 'text/plain',
+  'padded': false,
+  'parts': <Object?>[],
+  'in': {'o': box, 'off': off, 'len': len},
+});
+
+/// `container.repack` moving [files] (object id, off, len) from [from] to
+/// [to] (SYNC-7.3-d).
+KnownOp containerRepack(
+  Uint8List from,
+  Uint8List to,
+  List<(Uint8List, int, int)> files,
+) => KnownOp('container.repack', {
+  'old_object_id': from,
+  'new_object_id': to,
+  'entries': [
+    for (final (o, off, len) in files) {'object_id': o, 'off': off, 'len': len},
+  ],
+});
+
+/// Row of `objects` for assertions.
+Map<String, Object?> objectRow(Sql sql, Uint8List id) =>
+    Map.of(sql.one('SELECT * FROM objects WHERE object_id = ?', [id])!);

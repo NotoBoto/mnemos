@@ -60,7 +60,12 @@ final class ProfileKeyStore {
   }
 
   /// The saved ring, or null when the profile keeps no MK on the device
-  /// (strict mode, or never saved). The caller owns and disposes it.
+  /// (strict mode, or never saved) or the ring is not whole. The caller
+  /// owns and disposes it.
+  /// Stage 3 review, minor 10: every version up to the current one must
+  /// load. A ring without an old version cannot read the data written
+  /// before the rotation, so it counts as a missing key (the opener says
+  /// [ProfileKeyMissing]), never as a usable ring.
   Future<KeyRing?> loadMasters(String profile) async {
     final cur = await vault.read(_name(profile, 'mk.current'));
     if (cur == null) return null;
@@ -70,24 +75,32 @@ final class ProfileKeyStore {
     try {
       for (var v = 1; v <= current; v++) {
         final b = await vault.read(_name(profile, 'mk.$v'));
-        if (b == null) continue;
+        if (b == null) {
+          ring.dispose();
+          return null;
+        }
         try {
-          if (b.length == CryptoSizes.key) {
-            ring.addMaster(v, crypto.sodium.secureCopy(b));
+          if (b.length != CryptoSizes.key) {
+            ring.dispose();
+            return null;
           }
+          ring.addMaster(v, crypto.sodium.secureCopy(b));
         } finally {
           b.fillRange(0, b.length, 0);
         }
-      }
-      if (!ring.hasVersion(current)) {
-        ring.dispose();
-        return null;
       }
       return ring;
     } on Object {
       ring.dispose();
       rethrow;
     }
+  }
+
+  /// Whether any MK of [profile] is in the key store, even one that does
+  /// not load (a partial write): then it is never thrown away as absent.
+  Future<bool> hasAnyMaster(String profile) async {
+    final mk = _name(profile, 'mk.');
+    return (await vault.names()).any((n) => n.startsWith(mk));
   }
 
   /// Strict mode: the master keys leave the device (CRYPTO_SPEC.md 10).

@@ -29,15 +29,72 @@ final class FoundChannel {
   final ChannelCheck check;
 }
 
+/// What [StorageFinder.checkForNewStorage] found (SYNC-13-a, SYNC-13-b).
+final class NewStorageCheck {
+  const NewStorageCheck({
+    required this.check,
+    required this.isPublic,
+    required this.isEmpty,
+  });
+
+  /// SYNC-13-b now.
+  final ChannelCheck check;
+
+  /// An active public name: never a new storage (SYNC-13-d).
+  final bool isPublic;
+
+  /// Only Telegram service messages (SYNC-13-a); not read for a public one.
+  final bool isEmpty;
+
+  /// May hold a new storage: private, empty and fit for writes.
+  bool get fits => !isPublic && isEmpty && !check.holdsWrites;
+}
+
+/// The chat lists were not loaded to the end: the search cannot say that
+/// the account has no storage, so nothing is created (requirements 8.4,
+/// finding В6 of the stage 3 review). Not a dead end: TDLib keeps what it
+/// loaded, so «Повторить» goes on from there (finding В6 of the PR 64
+/// review).
+final class StorageSearchIncomplete implements Exception {
+  const StorageSearchIncomplete();
+  @override
+  String toString() => 'StorageSearchIncomplete';
+}
+
+/// What [StorageFinder.deleteStorage] deleted.
+enum StorageDeletion {
+  /// The whole channel (`deleteChat`).
+  channel,
+
+  /// Only the messages of Mnemos: the channel holds messages of the user
+  /// and stays (owner's decision 5б of 18.12.2026).
+  messages,
+}
+
 /// Finds the channels of the account (main list and archive) where it is
 /// the owner or an administrator, and what each of them holds.
 final class StorageFinder {
-  StorageFinder(this.client, {this.maxChats = 500});
+  StorageFinder(
+    this.client, {
+    this.maxLoadCalls = 1000,
+    this.maxLoadTime = const Duration(minutes: 3),
+  });
 
   final TdClient client;
 
-  /// The search stops after this many chats of each list.
-  final int maxChats;
+  /// `loadChats` calls per list and search at most: TDLib may load fewer
+  /// chats than asked (even none) per call, so the calls are not the
+  /// measure; this and [maxLoadTime] only keep a list that never ends
+  /// from running forever. There is no limit on the number of chats
+  /// (finding В6 of the PR 64 review: an account with many chats could
+  /// never get a storage); a search cut short by these is resumed by the
+  /// next one, since TDLib keeps the chats it loaded.
+  final int maxLoadCalls;
+  final Duration maxLoadTime;
+
+  /// `getChat` and `getSupergroup` asked at once while sorting the chats
+  /// (all local to TDLib after `loadChats`).
+  static const _batch = 64;
 
   Future<TdObject> _call(TdObject r) async {
     try {
@@ -48,10 +105,16 @@ final class StorageFinder {
   }
 
   /// The chat ids of [list] (`chatListMain` or `chatListArchive`): chats
-  /// are loaded until TDLib says there are no more (404) or [maxChats].
+  /// are loaded until TDLib says there are no more (404), then all of them
+  /// are read. [maxLoadCalls] calls or [maxLoadTime] spent first:
+  /// [StorageSearchIncomplete].
   Future<List<int>> _chatIds(String list) async {
     final l = {'@type': list};
-    for (var loaded = 0; loaded < maxChats; loaded += 100) {
+    final time = Stopwatch()..start();
+    for (var calls = 0; ; calls++) {
+      if (calls >= maxLoadCalls || time.elapsed > maxLoadTime) {
+        throw const StorageSearchIncomplete();
+      }
       try {
         await client.send({'@type': 'loadChats', 'chat_list': l, 'limit': 100});
       } on TdError catch (e) {
@@ -62,34 +125,58 @@ final class StorageFinder {
     final chats = await _call({
       '@type': 'getChats',
       'chat_list': l,
-      'limit': maxChats,
+      'limit': _allChats,
     });
     return (chats['chat_ids'] as List).cast<int>();
   }
 
+  /// `getChats` limit far over any real account (Telegram caps the
+  /// channels and groups of an account at a few thousand; private chats
+  /// are not capped, but not in the millions); not int32 max, so that
+  /// nothing is sized by it.
+  static const _allChats = 1 << 20;
+
+  /// [id] if it is a channel the account owns or administers: its chat and
+  /// supergroup.
+  Future<(TdObject, TdObject)?> _channel(int id) async {
+    final chat = await _call({'@type': 'getChat', 'chat_id': id});
+    final type = chat['type'] as TdObject?;
+    if (type?['@type'] != 'chatTypeSupergroup' || type?['is_channel'] != true) {
+      return null;
+    }
+    final sg = await _call({
+      '@type': 'getSupergroup',
+      'supergroup_id': type!['supergroup_id'],
+    });
+    final status = (sg['status'] as TdObject?)?['@type'];
+    if (status != 'chatMemberStatusCreator' &&
+        status != 'chatMemberStatusAdministrator') {
+      return null;
+    }
+    return (chat, sg);
+  }
+
   /// Every channel the account owns or administers, storages first.
+  /// Throws [StorageSearchIncomplete] or a channel error: never a partial
+  /// list.
   Future<List<FoundChannel>> find() async {
     final ids = <int>{
       ...await _chatIds('chatListMain'),
       ...await _chatIds('chatListArchive'),
     };
+    final channels = <(int, TdObject, TdObject)>[];
+    final all = ids.toList();
+    for (var i = 0; i < all.length; i += _batch) {
+      final part = all.sublist(i, (i + _batch).clamp(0, all.length));
+      final got = await Future.wait(part.map(_channel));
+      for (var j = 0; j < part.length; j++) {
+        if (got[j] case (final chat, final sg)) {
+          channels.add((part[j], chat, sg));
+        }
+      }
+    }
     final found = <FoundChannel>[];
-    for (final id in ids) {
-      final chat = await _call({'@type': 'getChat', 'chat_id': id});
-      final type = chat['type'] as TdObject?;
-      if (type?['@type'] != 'chatTypeSupergroup' ||
-          type?['is_channel'] != true) {
-        continue;
-      }
-      final sg = await _call({
-        '@type': 'getSupergroup',
-        'supergroup_id': type!['supergroup_id'],
-      });
-      final status = (sg['status'] as TdObject?)?['@type'];
-      if (status != 'chatMemberStatusCreator' &&
-          status != 'chatMemberStatusAdministrator') {
-        continue;
-      }
+    for (final (id, chat, sg) in channels) {
       final check = TdlibChannelBackend.channelCheckOf(chat, sg);
       var kind = await _kind(id);
       // Review of PR 2: keys.bin sent but not pinned (a crash between the
@@ -159,13 +246,60 @@ final class StorageFinder {
     }
   }
 
+  /// Whether a channel the user made may hold a new storage (SYNC-13-a,
+  /// stage 3 review В4, owner's decision of 17.12.2026), asked right
+  /// before it is offered and again before it is used: its settings as
+  /// they are now (SYNC-13-b; not those of the search, review of stage 3,
+  /// minor of «Мастер и профили»), whether it is private (no active public
+  /// name: keys.bin of a public channel is read by anyone) and empty (only
+  /// Telegram service messages, [TdlibChannelBackend.serviceContents]; the
+  /// history is read until the first other message). Null: not a channel
+  /// the account owns or administers any more.
+  Future<NewStorageCheck?> checkForNewStorage(int chatId) async {
+    final (TdObject, TdObject)? got;
+    try {
+      got = await _channel(chatId);
+    } on ChannelNotFound {
+      return null; // Deleted, or the account left it.
+    }
+    if (got == null) return null;
+    final (chat, sg) = got;
+    final public = TdlibChannelBackend.isPublicSupergroup(sg);
+    var empty = true;
+    if (!public) {
+      final b = TdlibChannelBackend(
+        client,
+        chatId: chatId,
+        tempDir: Directory.systemTemp,
+        ownsClient: false,
+      );
+      try {
+        await for (final e in readWholeChannel(b)) {
+          if (!e.service) {
+            empty = false;
+            break;
+          }
+        }
+      } finally {
+        await b.close();
+      }
+    }
+    return NewStorageCheck(
+      check: TdlibChannelBackend.channelCheckOf(chat, sg),
+      isPublic: public,
+      isEmpty: empty,
+    );
+  }
+
   /// Deletes a channel Mnemos created with this account and left
   /// unfinished (INVARIANTS.md #38: never another chat). Checked again
   /// right before `deleteChat`, not taken from [channel] (review of PR 2:
   /// a storage whose keys.bin was unpinned, or finished meanwhile by
   /// another device, must never be deleted): the account still owns it and
   /// the only messages are the notice of Mnemos and Telegram service
-  /// messages. Throws [StateError] otherwise.
+  /// messages of the known kinds ([TdlibChannelBackend.serviceContents]; a
+  /// photo, video or poll of the user stops it, review of PR 64, В2).
+  /// Throws [StateError] otherwise.
   Future<void> deleteUnfinished(FoundChannel channel) async {
     if (channel.kind != StorageChannelKind.unfinished || !channel.isOwner) {
       throw ArgumentError('only an unfinished channel of this account');
@@ -187,12 +321,177 @@ final class StorageFinder {
     for (final e in await _whole(id)) {
       if (e.text == storageNotice) {
         notice = true;
-      } else if (e.text != null || e.fileName != null || e.caption != null) {
+      } else if (!e.service) {
         throw StateError('the channel holds more than the notice');
       }
     }
     if (!notice) throw StateError('no notice of Mnemos');
     await _call({'@type': 'deleteChat', 'chat_id': id});
+  }
+
+  /// «Начать заново» (requirements 4.1) and the silent recreation
+  /// (CRYPTO_SPEC.md 10): deletes a storage of this account whose storage
+  /// nobody can open. Right before the deletion the account is checked to
+  /// own the channel, the channel to be a storage as [find] tells it
+  /// (INVARIANTS.md #38: only a channel of Mnemos) — a pinned `keys.bin`,
+  /// or the pinned notice with `keys.bin` sent but not pinned — and EVERY
+  /// `keys.bin` copy, pinned and in the whole history, of any storage, to
+  /// be readable with `pw_unset` ([allKeysCopiesUnset]; review of PR 64,
+  /// В1: «Защитить» on the first device sends its copy before it pins it,
+  /// and that copy must stop this too). Throws [StateError] otherwise:
+  /// nothing is deleted.
+  ///
+  /// A channel that holds messages of the user ([holdsUserMessages]), or
+  /// any channel with [keepChannel] (the screen promised to keep it), is
+  /// kept: only the messages of Mnemos are deleted
+  /// ([deleteStorageMessages]; owner's decision 5б of 18.12.2026). Else
+  /// the whole channel goes (`deleteChat`). [beforeDelete] is awaited
+  /// right before the first deletion (after every check): the caller may
+  /// then take a later [isChatGone], or a channel without `keys.bin`
+  /// ([finishMnemosDeletion]), as this deletion (review of PR 64, minor 2).
+  Future<StorageDeletion> deleteStorage(
+    FoundChannel channel, {
+    Future<void> Function()? beforeDelete,
+    bool keepChannel = false,
+  }) async {
+    if (channel.kind != StorageChannelKind.storage) {
+      throw ArgumentError('only a storage channel');
+    }
+    final id = channel.chatId;
+    final chat = await _call({'@type': 'getChat', 'chat_id': id});
+    final type = chat['type'] as TdObject?;
+    if (type?['@type'] != 'chatTypeSupergroup' || type?['is_channel'] != true) {
+      throw StateError('not a channel');
+    }
+    final sg = await _call({
+      '@type': 'getSupergroup',
+      'supergroup_id': type!['supergroup_id'],
+    });
+    if ((sg['status'] as TdObject?)?['@type'] != 'chatMemberStatusCreator') {
+      throw StateError('the account does not own the channel');
+    }
+    final b = TdlibChannelBackend(
+      client,
+      chatId: id,
+      tempDir: Directory.systemTemp,
+      ownsClient: false,
+    );
+    try {
+      final pinned = await _pinned(id);
+      if (!pinned.any((e) => e.fileName == keysFileName) &&
+          storageKindOf(pinned) != StorageChannelKind.unfinished) {
+        throw StateError('no keys.bin of Mnemos pinned');
+      }
+      final keep = keepChannel || await holdsUserMessages(b);
+      final verified = await unsetKeysCopies(b);
+      if (verified == null) {
+        throw StateError(
+          'no keys.bin, or a copy has a password or cannot be read',
+        );
+      }
+      await beforeDelete?.call();
+      if (keep) {
+        await deleteStorageMessages(b, verified: verified);
+        return StorageDeletion.messages;
+      }
+    } finally {
+      await b.close();
+    }
+    await _call({'@type': 'deleteChat', 'chat_id': id});
+    return StorageDeletion.channel;
+  }
+
+  /// The retry of a [deleteStorage] that kept the channel and was cut
+  /// short (a lost answer, a killed process): [finishMnemosDeletion] in
+  /// [chatId], the account checked to own it first (INVARIANTS.md #38).
+  /// False while a `keys.bin` copy is there: nothing is deleted.
+  Future<bool> finishStorageDeletion(int chatId) async {
+    final chat = await _call({'@type': 'getChat', 'chat_id': chatId});
+    final type = chat['type'] as TdObject?;
+    if (type?['@type'] != 'chatTypeSupergroup' || type?['is_channel'] != true) {
+      throw StateError('not a channel');
+    }
+    final sg = await _call({
+      '@type': 'getSupergroup',
+      'supergroup_id': type!['supergroup_id'],
+    });
+    if ((sg['status'] as TdObject?)?['@type'] != 'chatMemberStatusCreator') {
+      throw StateError('the account does not own the channel');
+    }
+    final b = TdlibChannelBackend(
+      client,
+      chatId: chatId,
+      tempDir: Directory.systemTemp,
+      ownsClient: false,
+    );
+    try {
+      return await finishMnemosDeletion(b);
+    } finally {
+      await b.close();
+    }
+  }
+
+  /// Whether the chat [chatId] itself is gone for this account: TDLib does
+  /// not know it, Telegram refuses the channel (`CHANNEL_INVALID`,
+  /// `CHANNEL_PRIVATE`), or the account is no longer in it (left or
+  /// banned: TDLib keeps a deleted channel with that status). A message
+  /// not found (404, `Message not found`, a message without its document)
+  /// never says so: those are [ChannelNotFound] too, but the chat is there
+  /// (review of PR 64, minor 2).
+  Future<bool> isChatGone(int chatId) async {
+    final TdObject chat;
+    try {
+      chat = await client.send({'@type': 'getChat', 'chat_id': chatId});
+    } on TdError catch (e) {
+      if (_chatRefused(e)) return true;
+      throw channelErrorOf(e);
+    }
+    final type = chat['type'] as TdObject?;
+    if (type?['@type'] != 'chatTypeSupergroup') return false;
+    final TdObject sg;
+    try {
+      sg = await client.send({
+        '@type': 'getSupergroup',
+        'supergroup_id': type!['supergroup_id'],
+      });
+    } on TdError catch (e) {
+      if (_chatRefused(e)) return true;
+      throw channelErrorOf(e);
+    }
+    final status = (sg['status'] as TdObject?)?['@type'];
+    return status == 'chatMemberStatusLeft' ||
+        status == 'chatMemberStatusBanned';
+  }
+
+  static bool _chatRefused(TdError e) =>
+      e.message == 'Chat not found' ||
+      e.message.contains('CHANNEL_INVALID') ||
+      e.message.contains('CHANNEL_PRIVATE');
+
+  /// Every pinned message of [chatId] (at most [maxPinned]).
+  Future<List<ChannelEntry>> _pinned(int chatId) async {
+    final seen = <ChannelEntry>[];
+    var from = 0;
+    while (seen.length < maxPinned) {
+      final r = await _call({
+        '@type': 'searchChatMessages',
+        'chat_id': chatId,
+        'query': '',
+        'from_message_id': from,
+        'offset': 0,
+        'limit': 20,
+        'filter': {'@type': 'searchMessagesFilterPinned'},
+      });
+      final page = [
+        for (final m in (r['messages'] as List).cast<TdObject>())
+          TdlibChannelBackend.entryOf(m),
+      ];
+      seen.addAll(page);
+      final next = (r['next_from_message_id'] ?? 0) as int;
+      if (page.isEmpty || next == 0 || next == from) break;
+      from = next;
+    }
+    return seen;
   }
 }
 

@@ -1,5 +1,6 @@
 /// Fuzzing of the parsers of untrusted input (CRYPTO_SPEC.md section 13):
-/// `keys.bin`, part header, CBOR and captions, envelopes, journal padding.
+/// `keys.bin`, part header, CBOR and captions, envelopes, journal padding,
+/// the directory of a container (CRYPTO-5.7-c).
 /// Random and mutated inputs must only ever raise [MnemosCryptoException]
 /// (no RangeError, TypeError, StackOverflow, hang or big allocation).
 ///
@@ -99,17 +100,35 @@ void _fuzzLoop(
 /// Two tests per parser. The fuzz test itself runs everywhere. The memory
 /// check measures the RSS of the whole process, which other test suites
 /// running in parallel also move: it is tagged `perf` and CI runs it apart,
-/// with `--concurrency=1` (`dart test -t perf --concurrency=1`).
+/// with `--concurrency=1` (`dart test -t perf --concurrency=1`). In a full
+/// local run under load it fails by design, so outside CI it is skipped
+/// unless `MNEMOS_PERF=1` (a `dart_test.yaml` exclusion cannot do this: it
+/// would also cancel the CI run `-t perf`). GitHub Actions sets `CI`.
+final String? _perfSkip =
+    Platform.environment.containsKey('CI') ||
+        Platform.environment['MNEMOS_PERF'] == '1'
+    ? null
+    : 'perf: run with MNEMOS_PERF=1 dart test -t perf --concurrency=1';
+
 void fuzz(String name, List<Uint8List> corpus, void Function(Uint8List) parse) {
   test('fuzz $name (seed $seed, $iterations runs)', () {
     _fuzzLoop(name, corpus, parse);
   });
-  test('fuzz $name: memory stays bounded', () {
-    final rssBefore = ProcessInfo.currentRss;
-    _fuzzLoop(name, corpus, parse);
-    final grown = ProcessInfo.currentRss - rssBefore;
-    expect(grown, lessThan(256 * 1024 * 1024), reason: 'memory grew by $grown');
-  }, tags: 'perf');
+  test(
+    'fuzz $name: memory stays bounded',
+    () {
+      final rssBefore = ProcessInfo.currentRss;
+      _fuzzLoop(name, corpus, parse);
+      final grown = ProcessInfo.currentRss - rssBefore;
+      expect(
+        grown,
+        lessThan(256 * 1024 * 1024),
+        reason: 'memory grew by $grown',
+      );
+    },
+    tags: 'perf',
+    skip: _perfSkip,
+  );
 }
 
 void main() async {
@@ -210,6 +229,29 @@ void main() async {
       ObjectLayout.fromParts(d.getUint32(0), d.getUint32(4));
     },
   );
+
+  // CRYPTO-5.7-c: the directory and the plaintext of a container.
+  final (_, nestedParts) = await encryptToParts(fk, patternBytes(40));
+  final nestedId = Uint8List.sublistView(nestedParts[0], 16, 32);
+  final box = ContainerPlaintext.assemble(crypto, [
+    (
+      ContainerItem(
+        objectId: Uint8List.fromList(nestedId),
+        fk: fk.extractBytes(),
+        len: nestedParts[0].length,
+        size: 40,
+        mtime: 1,
+        mime: 'text/plain',
+        path: 'a/b.txt',
+        cid: Uint8List(32),
+      ),
+      nestedParts[0],
+    ),
+  ]);
+  fuzz('container plaintext', [box.bytes], ContainerPlaintext.parse);
+  fuzz('container directory', [
+    box.directory.bytes,
+  ], (b) => ContainerDirectory.decode(b, plaintextLength: box.bytes.length));
 
   test('fuzz object reader (whole part file)', () async {
     final rnd = Random(seed);

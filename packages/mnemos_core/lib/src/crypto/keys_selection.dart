@@ -25,10 +25,25 @@ final class KeysCandidate {
 /// What the device remembers about the last accepted `keys.bin`
 /// (CRYPTO-4.3-c, item 3): its BLAKE2b-256 hash and `current_key_version`.
 final class AcceptedKeys {
-  const AcceptedKeys({required this.hash, required this.keyVersion});
+  const AcceptedKeys({
+    required this.hash,
+    required this.keyVersion,
+    this.flags = 0,
+  });
 
   final Uint8List hash;
   final int keyVersion;
+
+  /// `flags` of the accepted file (CRYPTO-4.3-g): trusted only here, on the
+  /// file this device accepted, never on a candidate. 0 for a record made
+  /// before the flags existed (every such storage had a password).
+  final int flags;
+
+  /// No storage password yet (CRYPTO-4.1-f).
+  bool get passwordUnset => flags & KeysFormat.flagPwUnset != 0;
+
+  /// Nobody has seen the recovery key (CRYPTO-4.2-e).
+  bool get recoveryKeyUnseen => flags & KeysFormat.flagRkUnseen != 0;
 }
 
 /// BLAKE2b-256 of the whole file: the `keys_hash` of `keys.update` and
@@ -135,6 +150,7 @@ KeysDecision decideKeysAcceptance({
   main: AcceptedKeys(
     hash: keysFileHash(crypto, mainBytes),
     keyVersion: main.currentKeyVersion,
+    flags: main.flags,
   ),
   accepted: accepted,
   latestAnnouncedHash: latestAnnouncedHash,

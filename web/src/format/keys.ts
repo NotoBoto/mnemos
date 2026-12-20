@@ -1,5 +1,6 @@
 // Key hierarchy (CRYPTO_SPEC.md 3) and keys.bin (4.3).
 import { bytesEqual, concat, fail, fromHex, readU16, readU32, u16, u32, utf8 } from './bytes';
+import { nfkc } from './nfkc';
 import { aeadOpen, argon2id, ctEqual, blake2b256, kdf, sha256 } from './primitives';
 
 export const CTX = {
@@ -46,7 +47,12 @@ export class KeyRing {
 }
 
 export const KEYS_MAGIC = concat(utf8('MNEMOS'), Uint8Array.of(0, 0x4b)); // "MNEMOS\0K"
-export const KEYS_BIN_MAX = 233 + 76 * 1000;
+export const KEYS_BIN_MIN = 234; // header 201, flags 1, keys_mac 32 (CRYPTO-4.3-g)
+export const KEYS_BIN_MAX = KEYS_BIN_MIN + 76 * 1000;
+/** flags bit 0: no storage password yet (CRYPTO-4.1-f). */
+export const KEYS_FLAG_PW_UNSET = 0x01;
+/** flags bit 1: the recovery key was never shown (CRYPTO-4.2-e). */
+export const KEYS_FLAG_RK_UNSEEN = 0x02;
 
 export interface KeysBin {
   raw: Uint8Array;
@@ -60,16 +66,18 @@ export interface KeysBin {
   wrapPw: Uint8Array;
   wrapRk: Uint8Array;
   oldKeys: { keyVersion: number; wrapped: Uint8Array }[];
+  /** flags (CRYPTO-4.3-g); unchecked until MK is opened. */
+  flags: number;
   mac: Uint8Array;
 }
 
 /**
  * Parses keys.bin and checks every parameter before any Argon2id (CRYPTO-4.3-b):
- * exact length 233 + 76n, magic, format_version, kdf_alg, memlimit, opslimit,
+ * exact length 234 + 76n, magic, known flag bits (CRYPTO-4.3-g), format_version, kdf_alg, memlimit, opslimit,
  * old_keys_count, distinct old versions below current_key_version.
  */
 export function parseKeysBin(raw: Uint8Array): KeysBin {
-  if (raw.length < 233 || raw.length > KEYS_BIN_MAX) fail('keys-length');
+  if (raw.length < KEYS_BIN_MIN || raw.length > KEYS_BIN_MAX) fail('keys-length');
   if (!bytesEqual(raw.subarray(0, 8), KEYS_MAGIC)) fail('keys-magic');
   const formatVersion = readU16(raw, 8);
   if (formatVersion !== 1) fail('keys-version');
@@ -83,7 +91,7 @@ export function parseKeysBin(raw: Uint8Array): KeysBin {
   if (opslimit < 2 || opslimit > 10) fail('keys-opslimit');
   const n = readU16(raw, 199);
   if (n > 1000) fail('keys-old-count');
-  if (raw.length !== 233 + 76 * n) fail('keys-length');
+  if (raw.length !== KEYS_BIN_MIN + 76 * n) fail('keys-length');
   const oldKeys: KeysBin['oldKeys'] = [];
   const seen = new Set<number>();
   for (let i = 0; i < n; i++) {
@@ -93,6 +101,8 @@ export function parseKeysBin(raw: Uint8Array): KeysBin {
     seen.add(kv);
     oldKeys.push({ keyVersion: kv, wrapped: raw.slice(o + 4, o + 76) });
   }
+  const flags = raw[201 + 76 * n]!;
+  if ((flags & ~(KEYS_FLAG_PW_UNSET | KEYS_FLAG_RK_UNSEEN)) !== 0) fail('keys-flags');
   return {
     raw,
     formatVersion,
@@ -105,7 +115,8 @@ export function parseKeysBin(raw: Uint8Array): KeysBin {
     wrapPw: raw.slice(55, 127),
     wrapRk: raw.slice(127, 199),
     oldKeys,
-    mac: raw.slice(201 + 76 * n),
+    flags,
+    mac: raw.slice(202 + 76 * n),
   };
 }
 
@@ -117,7 +128,7 @@ function unwrap72(kek: Uint8Array, w: Uint8Array, ad: Uint8Array): Uint8Array | 
   return aeadOpen(kek, w.subarray(0, 24), w.subarray(24), ad);
 }
 
-export type KeysOpenError = 'wrong-password' | 'wrong-recovery-key' | 'keys-mac' | 'keys-old-key';
+export type KeysOpenError = 'wrong-password' | 'wrong-recovery-key' | 'keys-mac' | 'keys-old-key' | 'password-not-utf8';
 
 /**
  * Opens keys.bin with the current MK found by a KEK: checks keys_mac (CRYPTO-4.3-e)
@@ -139,12 +150,34 @@ function finishOpen(k: KeysBin, mk: Uint8Array): KeyRing {
   return ring;
 }
 
-/** Password is NFKC-normalised UTF-8 (CRYPTO-4.1-a); the caller normalises. */
+// Fatal and keeping leading U+FEFF (BOM) characters: they are part of the password
+// (CRYPTO-4.1-a). The core keeps them too (passwordFromUtf8; Dart's own utf8.decode
+// would drop one).
+const passwordDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/**
+ * Argon2id input for a storage password (CRYPTO-4.1-a) and a link password (CRYPTO-11-b): the UTF-8 bytes as typed,
+ * normalised here to NFKC (pinned Unicode 15.1 tables), then UTF-8 again. Same as
+ * argon2PasswordInput in the core; bytes already in NFKC stay the same.
+ */
+export function argon2PasswordInput(passwordUtf8: Uint8Array): Uint8Array {
+  let typed: string;
+  try {
+    typed = passwordDecoder.decode(passwordUtf8);
+  } catch {
+    fail('password-not-utf8');
+  }
+  return utf8(nfkc(typed));
+}
+
+/** Password: the UTF-8 bytes as typed; normalised here (CRYPTO-4.1-a). */
 export function openKeysWithPassword(k: KeysBin, passwordUtf8: Uint8Array): KeyRing {
   // Parameters again right before Argon2id (CRYPTO-4.3-b, INVARIANTS rule 2).
   parseKeysBin(k.raw);
+  // No password exists (CRYPTO-4.1-f, CRYPTO-4.3-g): never run Argon2id.
+  if ((k.flags & KEYS_FLAG_PW_UNSET) !== 0) fail('wrong-password');
   if (k.kdfAlg !== 1 || k.memlimitKib < 65536 || k.memlimitKib > 1048576 || k.opslimit < 2 || k.opslimit > 10) fail('keys-params');
-  const kek = argon2id(passwordUtf8, k.salt, k.opslimit, k.memlimitKib);
+  const kek = argon2id(argon2PasswordInput(passwordUtf8), k.salt, k.opslimit, k.memlimitKib);
   const ad = concat(
     adPrefix(k),
     Uint8Array.of(k.kdfAlg),

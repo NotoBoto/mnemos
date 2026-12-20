@@ -30,8 +30,8 @@ const List<SyncedTable> syncedTables = [
     'objects',
     [
       'object_id', 'type', 'fk', 'size', 'cid', 'mime', 'padded', //
-      'part_msg_ids', 'part_hashes', 'container', 'created_at', 'created_by',
-      'state', 'unref_since_msg',
+      'part_msg_ids', 'part_hashes', 'container', 'container_off',
+      'container_len', 'created_at', 'created_by', 'state', 'unref_since_msg',
     ],
     ['object_id'],
   ),
@@ -154,11 +154,13 @@ CREATE TABLE objects (
   object_id BLOB PRIMARY KEY, type INTEGER NOT NULL, fk BLOB NOT NULL,
   size INTEGER NOT NULL, cid BLOB, mime TEXT,
   padded INTEGER NOT NULL DEFAULT 0, part_msg_ids BLOB NOT NULL,
-  part_hashes BLOB NOT NULL, container BLOB, created_at INTEGER NOT NULL,
+  part_hashes BLOB NOT NULL, container BLOB, container_off INTEGER,
+  container_len INTEGER, created_at INTEGER NOT NULL,
   created_by BLOB NOT NULL, state INTEGER NOT NULL DEFAULT 0,
   unref_since_msg INTEGER
 );
 CREATE INDEX objects_cid ON objects(cid);
+CREATE INDEX objects_container ON objects(container);
 CREATE TABLE nodes (
   node_id BLOB PRIMARY KEY, parent_id BLOB, kind INTEGER NOT NULL,
   name TEXT NOT NULL, name_key TEXT NOT NULL, object_id BLOB, target_id BLOB,
@@ -251,7 +253,8 @@ CREATE TABLE pending_ops (
   local_id INTEGER PRIMARY KEY AUTOINCREMENT,
   op BLOB NOT NULL,
   queued_at INTEGER NOT NULL,
-  seq INTEGER
+  seq INTEGER,
+  grp INTEGER
 );
 CREATE INDEX pending_ops_seq ON pending_ops(seq);
 CREATE TABLE pending_records (
@@ -366,6 +369,8 @@ void createSchema(CommonDatabase db) {
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
   );
   if (existing.isNotEmpty) {
+    _addContainerPlace(db);
+    _addPendingGroups(db);
     db.execute(_localDdl2c);
     db.execute(_localDdl2d);
     db.execute(_localDdl2e);
@@ -379,6 +384,7 @@ void createSchema(CommonDatabase db) {
     db.execute(_localDdl2c);
     db.execute(_localDdl2d);
     db.execute(_localDdl2e);
+    _addPendingGroups(db);
     db.execute(
       "INSERT INTO sync_state(key, value) VALUES ('schema_version', ?)",
       [schemaVersion],
@@ -389,6 +395,62 @@ void createSchema(CommonDatabase db) {
     db.execute('ROLLBACK');
     rethrow;
   }
+}
+
+/// A profile made before containers (stage 2, session 2 of 3) has
+/// `objects` without `container_off` and `container_len` (section 3.1).
+/// Idempotent; the column order of the profile table is not part of the
+/// state: hashes and snapshots name the columns (SYNC-6.6-a, SYNC-6.1-d).
+void _addContainerPlace(CommonDatabase db) {
+  final have = {
+    for (final r in db.select("SELECT name FROM pragma_table_info('objects')"))
+      r['name'],
+  };
+  for (final c in ['container_off', 'container_len']) {
+    if (!have.contains(c)) {
+      db.execute('ALTER TABLE objects ADD COLUMN $c INTEGER');
+    }
+  }
+  db.execute(
+    'CREATE INDEX IF NOT EXISTS objects_container ON objects(container)',
+  );
+}
+
+/// SYNC-4.5-h: registration records of a container are queued as groups
+/// (`pending_ops.grp`), each sealed alone into one record; `pending_groups`
+/// keeps the container and the date of its message for the 12-hour limit.
+/// Idempotent: a profile made before the writer gets the column and table.
+void _addPendingGroups(CommonDatabase db) {
+  final have = {
+    for (final r in db.select(
+      "SELECT name FROM pragma_table_info('pending_ops')",
+    ))
+      r['name'],
+  };
+  if (!have.contains('grp')) {
+    db.execute('ALTER TABLE pending_ops ADD COLUMN grp INTEGER');
+  }
+  db.execute(
+    'CREATE TABLE IF NOT EXISTS pending_groups ('
+    'grp INTEGER PRIMARY KEY AUTOINCREMENT, container BLOB NOT NULL, '
+    'msg_date INTEGER NOT NULL)',
+  );
+  final groupCols = {
+    for (final r in db.select(
+      "SELECT name FROM pragma_table_info('pending_groups')",
+    ))
+      r['name'],
+  };
+  if (!groupCols.contains('sent_local')) {
+    // SYNC-4.5-h: device time when the container send returned.
+    db.execute('ALTER TABLE pending_groups ADD COLUMN sent_local INTEGER');
+  }
+  // SYNC-4.3-e, SYNC-4.3-f: objects this device began to send, and those
+  // it abandoned (new keys after a send that may have arrived).
+  db.execute(
+    'CREATE TABLE IF NOT EXISTS own_uploads ('
+    'object_id BLOB PRIMARY KEY, abandoned INTEGER NOT NULL DEFAULT 0)',
+  );
 }
 
 /// Rows every synchronised state has from the start (SYNC-5.8-a, format

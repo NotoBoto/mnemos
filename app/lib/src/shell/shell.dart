@@ -4,16 +4,23 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../account/account_state.dart';
+import '../account/channel_notice.dart';
+import '../account/relogin_screen.dart';
 import '../core/core_providers.dart';
+import '../core/profiles.dart' show ProfileRecord;
+import '../security/recovery_key_state.dart';
+import '../core/profile_keys.dart' show ProfileKeyMissing;
 import '../core/profile_opener.dart';
 import '../first_run/first_run_providers.dart';
 import '../lock/profile_lock.dart';
 import '../lock/profile_lock_ui.dart';
 import '../lock/strict_mode_ui.dart';
 import '../providers.dart';
+import '../security/storage_unlock_screen.dart';
 import '../transfer_settings.dart';
 import 'destinations.dart';
 import 'drop.dart';
+import '../system_ui.dart';
 
 /// Narrower than this: bottom tabs (phone); otherwise a side panel
 /// (requirements 8.2, 8.3).
@@ -32,6 +39,8 @@ class AppShell extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l = MnemosL10n.of(context);
     final wide = MediaQuery.sizeOf(context).width >= compactWidth;
+    // The recovery key put off with «Позже» (requirements 4.1).
+    final dot = recoveryKeyDotLabel(context, ref);
     if (!wide) {
       return Scaffold(
         body: AccountBannerArea(child: shell),
@@ -41,8 +50,14 @@ class AppShell extends ConsumerWidget {
           destinations: [
             for (final s in Section.values)
               NavigationDestination(
-                icon: Icon(s.icon),
-                selectedIcon: Icon(s.selectedIcon),
+                icon: MarkDot(
+                  label: s == Section.more ? dot : null,
+                  child: Icon(s.icon),
+                ),
+                selectedIcon: MarkDot(
+                  label: s == Section.more ? dot : null,
+                  child: Icon(s.selectedIcon),
+                ),
                 label: s.label(l),
               ),
           ],
@@ -54,6 +69,7 @@ class AppShell extends ConsumerWidget {
       body: Row(
         children: [
           SidePanel(
+            settingsDot: dot,
             currentIndex: shell.currentIndex,
             onSection: _go,
             desktop: desktop,
@@ -83,6 +99,8 @@ class AccountBannerArea extends ConsumerWidget {
     final startup = ref.watch(startupProvider);
     // A strict profile: its password first (requirements 8.5).
     if (startup.error case final ProfileLocked locked) {
+      // The first screen that stays (review A of PR 112, В1).
+      SplashRelease.ready();
       return ProfileUnlockScreen(
         key: ValueKey('unlock-${locked.profile.id}'),
         profile: locked.profile,
@@ -97,6 +115,7 @@ class AccountBannerArea extends ConsumerWidget {
     if (record != null) {
       final state = ref.watch(profileLocksProvider);
       if (state.hasError && !state.isLoading) {
+        SplashRelease.ready();
         final l = MnemosL10n.of(context);
         return Scaffold(
           key: const ValueKey('profile-locks-error'),
@@ -117,6 +136,7 @@ class AccountBannerArea extends ConsumerWidget {
       if (state.isLoading || list?.defaultId != id) {
         return const Scaffold(key: ValueKey('profile-locks-wait'));
       }
+      SplashRelease.ready();
       final locks = state.requireValue;
       return ListenableBuilder(
         listenable: locks,
@@ -129,6 +149,13 @@ class AccountBannerArea extends ConsumerWidget {
             : _content(context, ref, startup),
       );
     }
+    // Still opening (it may take long, a network wait): the interface
+    // stays, but the splash is let go only once it is known which screen
+    // comes, so that no empty frame shows between (the user's check of
+    // 19.12.2026).
+    if (!startup.isLoading || startup.hasValue || startup.hasError) {
+      SplashRelease.ready();
+    }
     return _content(context, ref, startup);
   }
 
@@ -136,53 +163,155 @@ class AccountBannerArea extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     AsyncValue<String?> startup,
-  ) {
-    final notices = ref.watch(accountNoticesProvider);
-    if (startup.hasError && !startup.isLoading) {
-      final l = MnemosL10n.of(context);
-      final lost = startup.error is SessionLost;
-      return Column(
-        children: [
-          MaterialBanner(
-            key: const ValueKey('startup-error'),
-            content: Text(lost ? l.frSessionLost : l.frOpenFailed),
-            actions: [
-              TextButton(
-                onPressed: () => ref.invalidate(startupProvider),
-                child: Text(l.frRetry),
+  ) => BannerHost(banners: shellBanners(context, ref, startup), child: child);
+}
+
+/// The banners of the app, in their order (requirements 8.1): the profile
+/// that could not be opened; storage passwords and copies of `keys.bin`;
+/// the channel; the account; the storage without a password or the
+/// recovery key. Each screen shows them under its title ([BannerSlot]).
+List<BannerEntry> shellBanners(
+  BuildContext context,
+  WidgetRef ref,
+  AsyncValue<String?> startup,
+) {
+  final l = MnemosL10n.of(context);
+  final profiles = ref.watch(profilesProvider).value;
+  // Named when the device has several profiles (review of 3d).
+  String? nameOf(String id) => profiles != null && profiles.profiles.length > 1
+      ? profiles.byId(id)?.name
+      : null;
+  if (startup.hasError && !startup.isLoading) {
+    final lost = startup.error is SessionLost;
+    final lostId = lost ? profiles?.defaultProfile?.id : null;
+    // The MK is gone: no «введите пароль» promise — a storage without a
+    // password cannot be opened at all (CRYPTO_SPEC.md 10, honest text).
+    final keyGone = startup.error is ProfileKeyMissing;
+    return [
+      BannerEntry(
+        BannerTopic.startup,
+        SeverityBanner(
+          key: const ValueKey('startup-error'),
+          severity: Severity.error,
+          text: lost
+              ? l.frSessionLost
+              : keyGone
+              ? l.keyMissingNoPassword(profiles?.defaultProfile?.name ?? '')
+              : l.frOpenFailed,
+          actions: [
+            TextButton(
+              onPressed: () => ref.invalidate(startupProvider),
+              child: Text(l.frRetry),
+            ),
+            // Requirements 8.4: the same profile logs in again.
+            if (lostId != null)
+              FilledButton(
+                key: const ValueKey('startup-relogin'),
+                onPressed: () => openRelogin(context, lostId),
+                child: Text(l.accLoginAgain),
               ),
-            ],
+          ],
+        ),
+      ),
+    ];
+  }
+  final notices = ref.watch(accountNoticesProvider);
+  final keysNotices = ref.watch(keysNoticesProvider);
+  // Each profile that waits for its storage password (B4; review of PR
+  // 68, 8): said first, its sync stands still until then.
+  final channelNotices = ref.watch(channelNoticesProvider);
+  final channelChecked = ref.watch(channelCheckedProvider);
+  final sessions = ref.watch(sessionsProvider).value;
+  final banners = [
+    for (final MapEntry(key: id, value: notice) in keysNotices.entries)
+      BannerEntry(
+        BannerTopic.keys,
+        KeysNoticeBanner(
+          key: ValueKey('keys-notice-$id'),
+          notice: notice,
+          profileName: nameOf(id),
+          onEnter: () => openStorageUnlock(context, id),
+        ),
+      ),
+    // CRYPTO-4.4-a (review of PR 68, second check, М2).
+    for (final MapEntry(key: id, value: kind)
+        in ref.watch(keysCopyStuckProvider).entries)
+      BannerEntry(
+        BannerTopic.keys,
+        KeysNoticeBanner.copyStuck(
+          key: ValueKey('keys-copy-stuck-$id'),
+          copyStuck: kind,
+          profileName: nameOf(id),
+        ),
+      ),
+    // SYNC-13-b, SYNC-13-d: writes stopped until the channel is fixed.
+    for (final MapEntry(key: id, value: notice) in channelNotices.entries)
+      BannerEntry(
+        BannerTopic.channel,
+        ChannelNoticeBanner(
+          key: ValueKey('channel-notice-$id'),
+          notice: notice,
+          profileName: nameOf(id),
+        ),
+      ),
+    // SYNC-13-e: the channel was public: change the main key.
+    for (final r in profiles?.profiles ?? const <ProfileRecord>[])
+      if (publicAdviceShown(
+        r,
+        checked: channelChecked.contains(r.id),
+        now: channelNotices[r.id],
+        time: ref.watch(clockProvider)(),
+        keyVersion: sessions?[r.id]?.profile.engine.keyVersion,
+      ))
+        BannerEntry(
+          BannerTopic.publicAdvice,
+          PublicAdviceBanner(
+            key: ValueKey('channel-was-public-${r.id}'),
+            profileName: nameOf(r.id),
+            onLater: () => ref
+                .read(profilesProvider.notifier)
+                .updateRecord(
+                  r.id,
+                  (r) => r.copyWith(
+                    publicLaterAt:
+                        ref.read(clockProvider)().millisecondsSinceEpoch ~/
+                        1000,
+                  ),
+                ),
+            onRotate: () => openRotateKey(context, ref, r.id),
           ),
-          Expanded(child: child),
-        ],
-      );
-    }
-    if (notices.isEmpty) return child;
+        ),
+  ];
+  if (notices.isNotEmpty) {
     final MapEntry(key: profileId, value: n) = notices.entries.first;
-    // Named when the device has several profiles (review of 3d).
-    final profiles = ref.watch(profilesProvider).value;
-    final name = profiles != null && profiles.profiles.length > 1
-        ? profiles.byId(profileId)?.name
-        : null;
     final hours = restrictionRecheckOf(ref.watch(settingsStoreProvider))
         .inHours;
-    return Column(
-      children: [
+    banners.add(
+      BannerEntry(
+        BannerTopic.account,
         AccountBanner(
           kind: n.kind,
-          profileName: name,
+          profileName: nameOf(profileId),
           onDetails: () => showAccountNotice(
             context,
             kind: n.kind,
             recheckHours: hours,
             appealLink: n.appealLink,
             onOpenLink: ref.read(linkOpenerProvider),
+            onRelogin: n.kind == AccountNoticeKind.sessionEnded
+                ? () => openRelogin(context, profileId)
+                : null,
           ),
         ),
-        Expanded(child: child),
-      ],
+      ),
     );
   }
+  // The recovery key not saved or not checked (requirements 8.4): under
+  // the account banner, over everything else.
+  if (recoveryKeyBanner(context, ref) case (final topic, final banner)) {
+    banners.add(BannerEntry(topic, banner));
+  }
+  return banners;
 }
 
 /// PC and tablet navigation: sections, quick access, then transfers
@@ -193,7 +322,11 @@ class SidePanel extends StatelessWidget {
     required this.currentIndex,
     required this.onSection,
     required this.desktop,
+    this.settingsDot,
   });
+
+  /// What a screen reader says of the dot at «Настройки», or null.
+  final String? settingsDot;
 
   final int currentIndex;
   final void Function(int) onSection;
@@ -219,6 +352,7 @@ class SidePanel extends StatelessWidget {
       required bool selected,
       required VoidCallback onTap,
       Key? key,
+      String? dot,
     }) => Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
       child: ListTile(
@@ -228,15 +362,18 @@ class SidePanel extends StatelessWidget {
         selectedTileColor: theme.colorScheme.secondaryContainer,
         selectedColor: theme.colorScheme.onSecondaryContainer,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        leading: Icon(icon),
+        leading: MarkDot(label: dot, child: Icon(icon)),
         title: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
         onTap: onTap,
       ),
     );
+    // Wider with a larger font, so that the labels are not cut in the
+    // middle of a word (the user's check of 19.12.2026, landscape).
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
     return Material(
       color: theme.colorScheme.surfaceContainerLow,
       child: SizedBox(
-        width: width,
+        width: width * scale.clamp(1.0, 1.5),
         child: SafeArea(
           child: Column(
             children: [
@@ -281,6 +418,7 @@ class SidePanel extends StatelessWidget {
                 key: const ValueKey('side-settings'),
                 icon: Icons.settings_outlined,
                 label: l.navSettings,
+                dot: settingsDot,
                 selected: location.startsWith('/more/settings'),
                 onTap: () => context.go('/more/settings'),
               ),

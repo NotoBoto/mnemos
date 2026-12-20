@@ -28,7 +28,7 @@ import 'seen_ops.dart';
 import 'snapshot_file.dart';
 import 'state_hash.dart' as sh;
 import '../backend/channel_errors.dart' show ChannelNotFound;
-import '../backend/storage_channel.dart' show ChannelEntry;
+import '../backend/storage_channel.dart' show ChannelEntry, parsePartFileName;
 
 /// A message of the storage channel, as the engine needs it.
 final class ChannelMessage {
@@ -162,6 +162,13 @@ int cborItemCount(Object? v) => switch (v) {
 
 /// SYNC-6.6-a: an unchecked checkpoint is due after this many operations.
 const int checkpointEvery = 1000;
+
+/// SYNC-5.7-b: the clock may differ from a fresh message date by this much.
+const int clockToleranceSeconds = 3600;
+
+/// SYNC-4.5-h, SYNC-4.5-e: a container is registered by its writer only
+/// within 12 hours of the date of its message.
+const int containerRegistrationLimitSeconds = 12 * 3600;
 
 /// SYNC-5.5-g: a gap is reported when not closed after this many seconds.
 const int gapWarningSeconds = 600;
@@ -442,13 +449,15 @@ final class SyncEngine {
         var index = 0;
         var rulesNow = rulesVersion;
         var r = rules;
+        // One context per record: `addedInRecord` spans its operations,
+        // `rules.upgrade` included (SYNC-7.3-d).
+        final ctx = ApplyContext(
+          msgId: m.id,
+          date: m.date,
+          dev: record.dev,
+          sealedKeyVersion: kv,
+        );
         for (final op in ops.cast<KnownOp>()) {
-          final ctx = ApplyContext(
-            msgId: m.id,
-            date: m.date,
-            dev: record.dev,
-            sealedKeyVersion: kv,
-          );
           r.apply(op, ctx);
           _logAction(m, index++, op, record.dev);
           if (rulesVersion != rulesNow) {
@@ -689,10 +698,74 @@ final class SyncEngine {
 
   // ======================================================= 2c bookkeeping
 
+  /// SYNC-4.3-e, SYNC-4.3-f: a part document of an object this device
+  /// began to send is its own (`own_parts`), even when the send never
+  /// returned its message id; of an abandoned object it is deleted.
+  void _noteOwnDocument(ChannelMessage m) {
+    final name = parsePartFileName(m.fileName);
+    if (name == null) return;
+    final (hex, index) = name;
+    final oid = hexDecode(hex);
+    final own = _sql.one(
+      'SELECT abandoned FROM own_uploads WHERE object_id = ?',
+      [oid],
+    );
+    if (own == null) return;
+    // A name anyone in the channel can give: only a part whose caption
+    // opens with the storage keys and names the same object and part is
+    // taken for ours (adversary #108 recheck, N4).
+    final c = m.caption == null
+        ? null
+        : openPartCaption(
+            crypto: _crypto,
+            keys: _keys,
+            entry: ChannelEntry(
+              id: m.id,
+              date: m.date,
+              fileName: m.fileName,
+              caption: m.caption,
+            ),
+          )?.caption;
+    if (c == null || !bytesEqual(c.objectId, oid) || c.partIndex != index) {
+      return;
+    }
+    _sql.exec(
+      'INSERT OR IGNORE INTO own_parts(msg_id, object_id, part_index, '
+      'key_version) VALUES (?, ?, ?, ?)',
+      [m.id, oid, index, keyVersion],
+    );
+    if (own['abandoned'] == 1) {
+      _sql.exec('INSERT OR IGNORE INTO part_deletions(msg_id) VALUES (?)', [
+        m.id,
+      ]);
+    }
+  }
+
+  /// The writer is about to send a part of [objectId] (SYNC-4.3-e): its
+  /// documents read from the channel are own ones.
+  void noteOwnUpload(Uint8List objectId) => _sql.exec(
+    'INSERT OR IGNORE INTO own_uploads(object_id, abandoned) VALUES (?, 0)',
+    [objectId],
+  );
+
+  /// The writer gave up [objectId] for new keys (SYNC-4.3-e, SYNC-4.5-e):
+  /// every own document of it, read already or later, is deleted.
+  void abandonOwnUpload(Uint8List objectId) => _tx(() {
+    _sql.exec('UPDATE own_uploads SET abandoned = 1 WHERE object_id = ?', [
+      objectId,
+    ]);
+    _sql.exec(
+      'INSERT OR IGNORE INTO part_deletions(msg_id) '
+      'SELECT msg_id FROM own_parts WHERE object_id = ?',
+      [objectId],
+    );
+  });
+
   /// Remembers a snapshot part seen in the channel (INDEX_SYNC_SPEC.md 6.2,
   /// `channel_snapshots`). Anything that is not an authentic type-2 part
   /// caption is ignored: apply never reads documents.
   void _noteDocument(ChannelMessage m) {
+    _noteOwnDocument(m);
     if (m.caption == null) return;
     final found = openPartCaption(
       crypto: _crypto,
@@ -961,13 +1034,67 @@ final class SyncEngine {
   int? get loadedSnapshotUpto => _sql.local('snapshot_upto') as int?;
 
   /// Part messages to delete (SYNC-7.2-c, 7.4-b, 10-c), ascending.
-  List<int> pendingPartDeletions({int limit = 100}) => [
+  /// SYNC-4.3-f: a message of an own upload that is a registered part of an
+  /// object in `state` 0, 1, 2 or 4 is never deleted from this queue
+  /// (someone registered it, an adopted orphan for example): it leaves the
+  /// queue, and only garbage collection deletes it. A second document of a
+  /// registered own object (a send repeated after a crash) is queued.
+  List<int> pendingPartDeletions({int limit = 100}) {
+    _tx(() {
+      _queueOwnDuplicates();
+      for (final r in _sql.select(
+        'SELECT d.msg_id, o.part_msg_ids FROM part_deletions d '
+        'JOIN own_parts p ON p.msg_id = d.msg_id '
+        'JOIN objects o ON o.object_id = p.object_id '
+        'WHERE o.state IN (0, 1, 2, 4)',
+      )) {
+        final parts = cborDecode(r['part_msg_ids']! as Uint8List)! as List;
+        if (parts.contains(r['msg_id'])) {
+          _sql.exec('DELETE FROM part_deletions WHERE msg_id = ?', [
+            r['msg_id'],
+          ]);
+        }
+      }
+    });
+    return [
+      for (final r in _sql.select(
+        'SELECT msg_id FROM part_deletions ORDER BY msg_id LIMIT ?',
+        [limit],
+      ))
+        r['msg_id']! as int,
+    ];
+  }
+
+  /// SYNC-4.3-f: an own object registered and read up to its last part:
+  /// its other documents (a send that arrived but whose message id was
+  /// lost, then repeated) are queued for deletion, and the object is no
+  /// longer watched.
+  void _queueOwnDuplicates() {
     for (final r in _sql.select(
-      'SELECT msg_id FROM part_deletions ORDER BY msg_id LIMIT ?',
-      [limit],
-    ))
-      r['msg_id']! as int,
-  ];
+      'SELECT u.object_id, o.part_msg_ids FROM own_uploads u '
+      'JOIN objects o ON o.object_id = u.object_id WHERE u.abandoned = 0',
+    )) {
+      final parts = (cborDecode(r['part_msg_ids']! as Uint8List)! as List)
+          .cast<int>();
+      if (parts.isEmpty ||
+          parts.reduce((a, b) => a > b ? a : b) > appliedUpto) {
+        continue; // not read that far yet
+      }
+      for (final p in _sql.select(
+        'SELECT msg_id FROM own_parts WHERE object_id = ?',
+        [r['object_id']],
+      )) {
+        if (!parts.contains(p['msg_id'])) {
+          _sql.exec('INSERT OR IGNORE INTO part_deletions(msg_id) VALUES (?)', [
+            p['msg_id'],
+          ]);
+        }
+      }
+      _sql.exec('DELETE FROM own_uploads WHERE object_id = ?', [
+        r['object_id'],
+      ]);
+    }
+  }
 
   void queuePartDeletions(Iterable<int> msgIds) => _tx(() {
     for (final id in msgIds) {
@@ -1040,14 +1167,16 @@ final class SyncEngine {
   AcceptedKeys? get acceptedKeys {
     final h = _sql.local('accepted_keys_hash');
     final v = _sql.local('accepted_keys_version');
+    final f = _sql.local('accepted_keys_flags');
     return h is Uint8List && v is int
-        ? AcceptedKeys(hash: h, keyVersion: v)
+        ? AcceptedKeys(hash: h, keyVersion: v, flags: f is int ? f : 0)
         : null;
   }
 
   set acceptedKeys(AcceptedKeys? k) => _tx(() {
     _sql.setLocal('accepted_keys_hash', k?.hash);
     _sql.setLocal('accepted_keys_version', k?.keyVersion);
+    _sql.setLocal('accepted_keys_flags', k?.flags);
   });
 
   /// `keys_hash` of the last `keys.update` or winning `keys.rotate` of the
@@ -1095,7 +1224,7 @@ final class SyncEngine {
   int _prepareReconnect(KnownOp register) {
     final kept = [
       for (final r in _sql.select(
-        'SELECT op, queued_at FROM pending_ops ORDER BY local_id',
+        'SELECT op, queued_at, grp FROM pending_ops ORDER BY local_id',
       ))
         if (!reconnectDropped.contains(
           Op.fromCbor(cborDecode(r['op']! as Uint8List)).type,
@@ -1110,10 +1239,11 @@ final class SyncEngine {
       now,
     ]);
     for (final r in kept) {
-      _sql.exec('INSERT INTO pending_ops(op, queued_at) VALUES (?, ?)', [
-        r['op'],
-        r['queued_at'],
-      ]);
+      // Registration groups stay groups (SYNC-4.5-h).
+      _sql.exec(
+        'INSERT INTO pending_ops(op, queued_at, grp) VALUES (?, ?, ?)',
+        [r['op'], r['queued_at'], r['grp']],
+      );
     }
     for (final k in const ['last_seq', 'last_own_msg']) {
       _sql.setLocal(k, null);
@@ -1132,6 +1262,218 @@ final class SyncEngine {
 
   int get _lastSeq => (_sql.local('last_seq') as int?) ?? 0;
 
+  // ======================================================== clock
+
+  /// Notes a message the device has just received (its own confirmed
+  /// record or part, for example) with the device clock at that moment.
+  void noteFreshMessage({required int date, required int nowSeconds}) =>
+      _sql.setLocal('fresh_msg', [date, nowSeconds]);
+
+  /// SYNC-5.7-b: automatic deletions (and the container registration limit,
+  /// SYNC-4.5-h) trust the clock only when a message was received within
+  /// the last hour (device clock) and the clock agrees with its date within
+  /// one hour.
+  /// SYNC-4.5-h: whether the 12 hours from the container message are
+  /// over. With a trusted clock (SYNC-5.7-b) they count from the message
+  /// date; otherwise from [sentLocal], the device time when the send
+  /// returned (an offset clock still measures elapsed time), and a clock
+  /// set back before it counts as expired.
+  bool registrationExpired({
+    required int nowSeconds,
+    required int msgDate,
+    required int? sentLocal,
+  }) {
+    if (clockTrusted(nowSeconds)) {
+      return nowSeconds - msgDate >= containerRegistrationLimitSeconds;
+    }
+    if (sentLocal == null || nowSeconds < sentLocal) return true;
+    return nowSeconds - sentLocal >= containerRegistrationLimitSeconds;
+  }
+
+  bool clockTrusted(int nowSeconds) {
+    final f = _sql.local('fresh_msg') as List?;
+    if (f == null) return false;
+    final date = f[0]! as int, receivedAt = f[1]! as int;
+    if (nowSeconds < receivedAt ||
+        nowSeconds - receivedAt > clockToleranceSeconds) {
+      return false;
+    }
+    return (nowSeconds - date).abs() <= clockToleranceSeconds;
+  }
+
+  /// Operations of the next record to seal, or null when nothing is
+  /// queued. Ungrouped operations are taken in order, bounded so every
+  /// reader can decode the record (CBOR item and size limits), and never
+  /// together with a group; a group (SYNC-4.5-h) is sealed alone and whole
+  /// after [_prepareGroup].
+  List<Map<String, Object?>>? _nextUnsealed(int nowMs) {
+    // A group row lives while any operation of the group is queued (a
+    // reconnect may queue a sealed group again, SYNC-7.5-a).
+    _sql.exec(
+      'DELETE FROM pending_groups WHERE grp NOT IN '
+      '(SELECT grp FROM pending_ops WHERE grp IS NOT NULL)',
+    );
+    while (true) {
+      final candidates = _sql.select(
+        'SELECT local_id, op, grp FROM pending_ops WHERE seq IS NULL '
+        'ORDER BY local_id LIMIT ?',
+        [maxOpsPerRecord],
+      );
+      if (candidates.isEmpty) return null;
+      final grp = candidates.first['grp'] as int?;
+      if (grp != null) {
+        final ops = _prepareGroup(grp, nowMs);
+        if (ops == null) continue; // dropped: look again
+        return ops;
+      }
+      final pending = <Map<String, Object?>>[];
+      var items = 0, bytes = 0;
+      for (final r in candidates) {
+        if (r['grp'] != null) break;
+        final b = r['op']! as Uint8List;
+        final n = cborItemCount(cborDecode(b));
+        if (pending.isNotEmpty &&
+            (items + n > maxItemsPerRecord ||
+                bytes + b.length > maxOpBytesPerRecord)) {
+          break;
+        }
+        pending.add(r);
+        items += n;
+        bytes += b.length;
+      }
+      return pending;
+    }
+  }
+
+  /// SYNC-4.5-h: a registration group about to be sealed. Past the 12-hour
+  /// limit from the container message (or with a clock the device does not
+  /// trust, SYNC-5.7-b) every unsent group of that container is dropped,
+  /// without deletions: integrity checks register its files (SYNC-10-e).
+  /// Otherwise files already in `objects` (adopted, or registered by an
+  /// earlier attempt) are dropped with their node operation, and so is the
+  /// container's own `object.add` when it is known. Returns the operations
+  /// left, or null when the group was dropped or is left empty.
+  List<Map<String, Object?>>? _prepareGroup(int grp, int nowMs) {
+    final g = _sql.one(
+      'SELECT container, msg_date, sent_local FROM pending_groups WHERE grp = ?',
+      [grp],
+    );
+    void dropGroups(String where, List<Object?> args) {
+      _sql.exec(
+        'DELETE FROM pending_ops WHERE seq IS NULL AND grp IN '
+        '(SELECT grp FROM pending_groups WHERE $where)',
+        args,
+      );
+      _sql.exec('DELETE FROM pending_groups WHERE $where', args);
+    }
+
+    final now = nowMs ~/ 1000;
+    if (g == null) {
+      // A group without its row cannot be checked: not sent (writer bug).
+      _tx(() {
+        _sql.exec('DELETE FROM pending_ops WHERE seq IS NULL AND grp = ?', [
+          grp,
+        ]);
+      });
+      return null;
+    }
+    if (registrationExpired(
+      nowSeconds: now,
+      msgDate: g['msg_date']! as int,
+      sentLocal: g['sent_local'] as int?,
+    )) {
+      _tx(() => dropGroups('container = ?', [g['container']]));
+      return null;
+    }
+    final rows = _sql.select(
+      'SELECT local_id, op, grp FROM pending_ops WHERE seq IS NULL AND grp = ? '
+      'ORDER BY local_id',
+      [grp],
+    );
+    final known = <String>{};
+    bool inObjects(Object? id) =>
+        id is Uint8List &&
+        _sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id]);
+    final keep = <Map<String, Object?>>[];
+    final drop = <Object?>[];
+    var files = 0;
+    for (final r in rows) {
+      final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
+      final f = op is KnownOp ? op.fields : const <String, Object?>{};
+      final id = f['object_id'];
+      final isNode = op.type == 'node.create' || op.type == 'node.version';
+      if (op.type == 'object.add' && inObjects(id)) {
+        drop.add(r['local_id']);
+        if (f['in'] != null) known.add(hexOf(id! as Uint8List));
+      } else if (isNode && id is Uint8List && known.contains(hexOf(id))) {
+        drop.add(r['local_id']);
+      } else {
+        if (op.type == 'object.add' && f['in'] != null) files++;
+        keep.add(r);
+      }
+    }
+    _tx(() {
+      // Nothing left to register: the container's object.add alone would
+      // leave it without holders (SYNC-4.5-b), so it goes too.
+      for (final r in files == 0 ? rows : const <Map<String, Object?>>[]) {
+        _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [
+          r['local_id'],
+        ]);
+      }
+      for (final id in drop) {
+        _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [id]);
+      }
+    });
+    return files == 0 ? null : keep;
+  }
+
+  /// SYNC-4.5-b, SYNC-4.5-h: queues the registration of container
+  /// [containerId] (its message dated [msgDate], seconds) as [records]:
+  /// groups, each sealed alone and whole into one record, in this order.
+  /// The first must begin with the container's `object.add` and hold at
+  /// least one file. Each group must fit one record ([fitsOneRecord]).
+  void enqueueRegistration({
+    required Uint8List containerId,
+    required int msgDate,
+    required List<List<KnownOp>> records,
+    required int nowMs,
+    int? sentLocal,
+  }) {
+    for (final r in records) {
+      if (r.isEmpty || !fitsOneRecord(r)) {
+        throw ArgumentError('a registration record does not fit');
+      }
+    }
+    _tx(() {
+      for (final r in records) {
+        _sql.exec(
+          'INSERT INTO pending_groups(container, msg_date, sent_local) '
+          'VALUES (?, ?, ?)',
+          [containerId, msgDate, sentLocal],
+        );
+        final grp = _db.lastInsertRowId;
+        for (final op in r) {
+          _sql.exec(
+            'INSERT INTO pending_ops(op, queued_at, grp) VALUES (?, ?, ?)',
+            [cborEncode(op.toCbor()), nowMs, grp],
+          );
+        }
+      }
+    });
+  }
+
+  /// Whether [ops] fit one record (operation count, CBOR items and size).
+  static bool fitsOneRecord(List<KnownOp> ops) {
+    if (ops.length > maxOpsPerRecord) return false;
+    var items = 0, bytes = 0;
+    for (final op in ops) {
+      final c = op.toCbor();
+      items += cborItemCount(c);
+      bytes += cborEncode(c).length;
+    }
+    return items <= maxItemsPerRecord && bytes <= maxOpBytesPerRecord;
+  }
+
   /// SYNC-4.1-c: the next record to send, or null. Only one record is in
   /// flight: `seq + 1` waits until `seq` is confirmed (applied from the
   /// channel, not rejected). Nothing is sent before the channel is read to
@@ -1148,27 +1490,8 @@ final class SyncEngine {
     }
     var rec = _sql.one('SELECT * FROM pending_records ORDER BY seq LIMIT 1');
     if (rec == null) {
-      final candidates = _sql.select(
-        'SELECT local_id, op FROM pending_ops WHERE seq IS NULL '
-        'ORDER BY local_id LIMIT ?',
-        [maxOpsPerRecord],
-      );
-      if (candidates.isEmpty) return null;
-      // Bounded so every reader can decode it (CBOR item and size limits).
-      final pending = <Map<String, Object?>>[];
-      var items = 0, bytes = 0;
-      for (final r in candidates) {
-        final b = r['op']! as Uint8List;
-        final n = cborItemCount(cborDecode(b));
-        if (pending.isNotEmpty &&
-            (items + n > maxItemsPerRecord ||
-                bytes + b.length > maxOpBytesPerRecord)) {
-          break;
-        }
-        pending.add(r);
-        items += n;
-        bytes += b.length;
-      }
+      final pending = _nextUnsealed(nowMs);
+      if (pending == null) return null;
       final seq = _nextSeq();
       _tx(() {
         for (final r in pending) {
@@ -1526,6 +1849,9 @@ final class SyncEngine {
     try {
       var msg = appliedUpto;
       final rules = rulesFor(rulesVersion, _sql, _crypto);
+      // Own pending operations are shown as if in one record (a pending
+      // `container.repack` follows the `object.add` of its new container).
+      final added = <String>{}, repeated = <String>{};
       for (final op in pendingOps()) {
         try {
           rules.apply(
@@ -1535,6 +1861,8 @@ final class SyncEngine {
               date: nowSeconds,
               dev: _deviceId,
               sealedKeyVersion: keyVersion,
+              addedInRecord: added,
+              repeatedInRecord: repeated,
             ),
           );
         } on StopApply {

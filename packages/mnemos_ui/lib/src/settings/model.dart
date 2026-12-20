@@ -87,8 +87,10 @@ enum SettingKind {
   screen,
 }
 
-/// Platform marks of section 9: 📱 phone, 🤖 Android only, 💻 PC only.
-enum PlatformMark { phone, android, desktop }
+/// Platform marks of section 9: 📱 phone, 🤖 Android only, 💻 PC only;
+/// [handset]: a phone, not a tablet — its screen's short side is under
+/// 600 dp (requirements 8.2, «Положение экрана»).
+enum PlatformMark { phone, android, desktop, handset }
 
 /// The platform the app runs on, as the registry sees it.
 enum UiPlatform {
@@ -174,10 +176,12 @@ final class SettingDef {
 
   bool get synced => scope != SettingScope.device;
 
-  bool availableOn(UiPlatform p) {
+  /// [handset]: the device is a phone, not a tablet ([PlatformMark.handset]).
+  bool availableOn(UiPlatform p, {bool handset = false}) {
     if (platforms.isEmpty) return true;
-    return (platforms.contains(PlatformMark.phone) &&
-            (p == UiPlatform.android || p == UiPlatform.ios)) ||
+    final mobile = p == UiPlatform.android || p == UiPlatform.ios;
+    return (platforms.contains(PlatformMark.phone) && mobile) ||
+        (platforms.contains(PlatformMark.handset) && mobile && handset) ||
         (platforms.contains(PlatformMark.android) && p == UiPlatform.android) ||
         (platforms.contains(PlatformMark.desktop) && p.isDesktop);
   }

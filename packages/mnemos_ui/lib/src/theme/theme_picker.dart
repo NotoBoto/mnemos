@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../l10n/gen/mnemos_localizations.dart';
 import '../settings/screens.dart' show changeSetting;
 import '../settings/store.dart';
+import '../widgets/banners.dart';
 import 'build_theme.dart';
 import 'muses.dart';
 
@@ -20,75 +21,80 @@ class ThemePickerScreen extends StatelessWidget {
     final l = MnemosL10n.of(context);
     return Scaffold(
       appBar: AppBar(title: Text(l.themePickerTitle)),
-      body: ListenableBuilder(
-        listenable: store,
-        builder: (context, _) {
-          final mode = store.value('theme_mode')! as String;
-          final selected =
-              MuseTheme.byId(store.value('theme')! as String) ??
-              MuseTheme.mnemosyne;
-          final platformBrightness = MediaQuery.platformBrightnessOf(context);
-          final brightness = switch (mode) {
-            'light' => Brightness.light,
-            'dark' => Brightness.dark,
-            _ => platformBrightness,
-          };
-          final amoled = store.value('amoled') == true;
-          final amoledDef = store.definition('amoled')!;
-          final dynamicDef = store.definition('dynamic_color')!;
-          return ListView(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 8,
+      body: BannerSlot(
+        child: ListenableBuilder(
+          listenable: store,
+          builder: (context, _) {
+            final mode = store.value('theme_mode')! as String;
+            final selected =
+                MuseTheme.byId(store.value('theme')! as String) ??
+                MuseTheme.mnemosyne;
+            final platformBrightness = MediaQuery.platformBrightnessOf(context);
+            final brightness = switch (mode) {
+              'light' => Brightness.light,
+              'dark' => Brightness.dark,
+              _ => platformBrightness,
+            };
+            final amoled = store.value('amoled') == true;
+            final amoledDef = store.definition('amoled')!;
+            final dynamicDef = store.definition('dynamic_color')!;
+            return ListView(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  child: _ModeChoice(
+                    mode: mode,
+                    label: (m) => store.definition('theme_mode')!.labelOf(l, m),
+                    onChanged: (m) =>
+                        changeSetting(context, store, 'theme_mode', m),
+                  ),
                 ),
-                child: _ModeChoice(
-                  mode: mode,
-                  label: (m) => store.definition('theme_mode')!.labelOf(l, m),
-                  onChanged: (m) =>
-                      changeSetting(context, store, 'theme_mode', m),
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Wrap(
+                    spacing: 12,
+                    runSpacing: 16,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      for (final m in MuseTheme.values)
+                        MuseCard(
+                          muse: m,
+                          brightness: brightness,
+                          amoled: amoled && brightness == Brightness.dark,
+                          selected: m == selected,
+                          onTap: () =>
+                              changeSetting(context, store, 'theme', m.id),
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.all(12),
-                child: Wrap(
-                  spacing: 12,
-                  runSpacing: 16,
-                  alignment: WrapAlignment.center,
-                  children: [
-                    for (final m in MuseTheme.values)
-                      MuseCard(
-                        muse: m,
-                        brightness: brightness,
-                        amoled: amoled && brightness == Brightness.dark,
-                        selected: m == selected,
-                        onTap: () =>
-                            changeSetting(context, store, 'theme', m.id),
-                      ),
-                  ],
-                ),
-              ),
-              SwitchListTile(
-                title: Text(amoledDef.title(l)),
-                subtitle: Text(amoledDef.description!(l)),
-                value: amoled,
-                onChanged: store.isEnabled(amoledDef)
-                    ? (v) => changeSetting(context, store, 'amoled', v)
-                    : null,
-              ),
-              if (dynamicDef.availableOn(store.platform))
                 SwitchListTile(
-                  title: Text(dynamicDef.title(l)),
-                  subtitle: Text(dynamicDef.description!(l)),
-                  value: store.value('dynamic_color') == true,
-                  onChanged: (v) =>
-                      changeSetting(context, store, 'dynamic_color', v),
+                  title: Text(amoledDef.title(l)),
+                  subtitle: Text(amoledDef.description!(l)),
+                  value: amoled,
+                  onChanged: store.isEnabled(amoledDef)
+                      ? (v) => changeSetting(context, store, 'amoled', v)
+                      : null,
                 ),
-            ],
-          );
-        },
+                if (dynamicDef.availableOn(
+                  store.platform,
+                  handset: store.handset,
+                ))
+                  SwitchListTile(
+                    title: Text(dynamicDef.title(l)),
+                    subtitle: Text(dynamicDef.description!(l)),
+                    value: store.value('dynamic_color') == true,
+                    onChanged: (v) =>
+                        changeSetting(context, store, 'dynamic_color', v),
+                  ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }

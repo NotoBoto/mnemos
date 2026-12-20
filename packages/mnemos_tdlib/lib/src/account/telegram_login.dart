@@ -269,8 +269,12 @@ final class TelegramLogin {
         _set(LoginQr(state['link'] as String));
       case 'authorizationStateWaitRegistration':
         _set(const LoginNeedsRegistration());
+      // A login that wants an e-mail, or a Premium purchase first (stage 3
+      // review, minor of «Мастер и профили»: an unknown state was dropped
+      // silently and the wizard waited forever): done in the official app.
       case 'authorizationStateWaitEmailAddress' ||
-          'authorizationStateWaitEmailCode':
+          'authorizationStateWaitEmailCode' ||
+          'authorizationStateWaitPremiumPurchase':
         _set(const LoginNeedsOfficialApp());
       case 'authorizationStateReady':
         if (!_readyChecked) {
@@ -306,8 +310,16 @@ final class TelegramLogin {
       if (neverUserIds.contains(id)) {
         _set(const LoginRefused());
         await client.close();
-        final dir = Directory(dataDir);
-        if (dir.existsSync()) dir.deleteSync(recursive: true);
+        // A file still held (Windows) must not throw out of this unawaited
+        // call (stage 3 review, minor of «Мастер и профили»): the folder
+        // is the wizard's, marked unfinished, and removed at the next start
+        // (cleanupOrphans) if it stays now.
+        try {
+          final dir = Directory(dataDir);
+          if (dir.existsSync()) dir.deleteSync(recursive: true);
+        } on FileSystemException {
+          // Left for cleanupOrphans.
+        }
         return;
       }
       _set(LoginReady(id));

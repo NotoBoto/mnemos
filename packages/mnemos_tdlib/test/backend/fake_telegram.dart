@@ -113,6 +113,24 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   // Other chats of the account (StorageFinder): id → chat.
   final chats = <int, FakeChat>{};
   final deletedChats = <int>[];
+
+  /// `deleteMessages` in [chats]: the ids deleted, in order.
+  final deletedMessages = <int>[];
+
+  /// The next `deleteMessages` in [chats] deletes, then its answer is
+  /// lost (a network error).
+  bool loseDeleteMessagesAnswer = false;
+
+  /// `deleteChat` keeps the chat known, the account's status «left» (as
+  /// TDLib keeps a deleted channel); otherwise TDLib forgets it.
+  bool deletedChatsStayKnown = false;
+
+  /// `loadChats` never answers 404: the chat lists never end.
+  bool endlessChats = false;
+
+  /// `loadChats` answers `ok` (loading little or nothing) this many times
+  /// before its 404: TDLib loads fewer chats than asked per call.
+  int slowChatLoads = 0;
   var accountTtl = 180;
 
   /// `setAccountTtl` above this is refused (a server with a lower limit).
@@ -122,6 +140,9 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   var supergroupId = 4242;
   var isChannel = true;
   var isForum = false;
+
+  /// The supergroup's `usernames` (without `@type`); null: no field.
+  Map<String, dynamic>? usernames;
   var autoDelete = 0;
   var protectedContent = false;
 
@@ -149,6 +170,7 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
     'status': myStatus,
     'is_channel': isChannel,
     'is_forum': isForum,
+    if (usernames case final u?) 'usernames': {'@type': 'usernames', ...u},
   };
 
   /// The owner changes auto-delete: TDLib tells the client.
@@ -169,6 +191,39 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
       'chat_id': chatId,
       'has_protected_content': on,
     });
+  }
+
+  /// The storage chat is open (`openChat` without `closeChat`).
+  var chatOpen = false;
+
+  /// The supergroup's full info is in TDLib's memory: asked for with
+  /// `getSupergroupFullInfo` since this client started.
+  var fullInfoLoaded = false;
+
+  /// The owner gives the channel public names or takes them away in
+  /// another app (SYNC-13-d), as TDLib 1.8.71 takes it: the server sends
+  /// `updateChannel`, on which TDLib only invalidates the full info
+  /// (`ChatManager::invalidate_channel_full`). It reloads the full info,
+  /// and with it the supergroup (`updateSupergroup`), only if the full info
+  /// is in memory and the chat is open
+  /// (`DialogManager::on_dialog_info_full_invalidated`); otherwise
+  /// `getSupergroup` keeps the old names (user check 19.12.2026) until the
+  /// full info is asked for: then TDLib answers the expired one and
+  /// reloads it in the background (`ChatManager::load_channel_full`).
+  void setUsernamesElsewhere(Map<String, dynamic>? names) {
+    if (!(fullInfoLoaded && chatOpen)) {
+      _namesNotLoaded = (names,);
+      return;
+    }
+    _reloadNames(names);
+  }
+
+  /// Names changed on the server that TDLib has not loaded yet.
+  (Map<String, dynamic>?,)? _namesNotLoaded;
+
+  void _reloadNames(Map<String, dynamic>? names) {
+    usernames = names;
+    push({'@type': 'updateSupergroup', 'supergroup': _supergroup()});
   }
 
   /// The account's rights change ([status] as in [myStatus]).
@@ -423,6 +478,25 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
           'messages': page,
           'next_from_message_id': page.length < 2 ? 0 : page.last['id'],
         };
+      case 'deleteMessages' when chats.containsKey(r['chat_id']):
+        final c = chats[r['chat_id']]!;
+        final ids = (r['message_ids'] as List).cast<int>().toSet();
+        c.history.removeWhere((m) => ids.contains(m['id']));
+        if (c.pinned.any((m) => ids.contains(m['id']))) {
+          c.pinned.removeWhere((m) => ids.contains(m['id']));
+        }
+        deletedMessages.addAll(ids);
+        if (loseDeleteMessagesAnswer) {
+          loseDeleteMessagesAnswer = false;
+          throw _Err(500, 'the answer was lost');
+        }
+        return {'@type': 'ok'};
+      case 'getMessage' when chats.containsKey(r['chat_id']):
+        final m = chats[r['chat_id']]!.history
+            .where((m) => m['id'] == r['message_id'])
+            .firstOrNull;
+        if (m == null) throw _Err(404, 'Message not found');
+        return m;
       case 'getChat' when chats.containsKey(r['chat_id']):
         final c = chats[r['chat_id']]!;
         return {
@@ -454,8 +528,24 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
           'status': c.status,
           'is_channel': c.isChannel,
           'is_forum': false,
+          if (c.usernames case final u?)
+            'usernames': {'@type': 'usernames', ...u}
+          else if (c.publicName case final n?)
+            'usernames': {
+              '@type': 'usernames',
+              'active_usernames': [n],
+              'disabled_usernames': <String>[],
+              'editable_username': n,
+              'collectible_usernames': <String>[],
+            },
         };
       case 'loadChats':
+        // [endlessChats]: the lists never end (a search cut short).
+        if (endlessChats) return {'@type': 'ok'};
+        if (slowChatLoads > 0) {
+          slowChatLoads--;
+          return {'@type': 'ok'};
+        }
         throw _Err(404, 'Not Found');
       case 'getChats':
         final list = (r['chat_list'] as Map)['@type'];
@@ -467,8 +557,14 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
         return {'@type': 'chats', 'total_count': ids.length, 'chat_ids': ids};
       case 'deleteChat':
         deletedChats.add(r['chat_id'] as int);
-        chats.remove(r['chat_id']);
+        if (deletedChatsStayKnown) {
+          chats[r['chat_id']]?.status = {'@type': 'chatMemberStatusLeft'};
+        } else {
+          chats.remove(r['chat_id']);
+        }
         return {'@type': 'ok'};
+      case 'getChat' when r['chat_id'] != chatId:
+        throw _Err(400, 'Chat not found');
       case 'getAccountTtl':
         return {'@type': 'accountTtl', 'days': accountTtl};
       case 'setAccountTtl':
@@ -570,6 +666,7 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
           'invite_link': 'https://t.me/+fakeinvite',
         };
       case 'openChat' || 'closeChat':
+        if (r['chat_id'] == chatId) chatOpen = r['@type'] == 'openChat';
         return {'@type': 'ok'};
       case 'getActiveSessions':
         return {
@@ -655,6 +752,17 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
           throw _Err(400, 'Supergroup not found');
         }
         return _supergroup();
+      case 'getSupergroupFullInfo':
+        if (r['supergroup_id'] != supergroupId) {
+          throw _Err(400, 'Supergroup not found');
+        }
+        fullInfoLoaded = true;
+        if (_namesNotLoaded case (final names,)) {
+          _namesNotLoaded = null;
+          // The background reload, after the (old) answer.
+          Future(() => _reloadNames(names));
+        }
+        return {'@type': 'supergroupFullInfo', 'can_get_members': false};
     }
     throw _Err(400, 'unknown request ${r['@type']}');
   }
@@ -687,6 +795,8 @@ final class FakeChat {
     this.isChannel = true,
     this.archived = false,
     this.autoDelete = 0,
+    this.publicName,
+    this.usernames,
     Map<String, dynamic>? status,
     this.pinned = const [],
     List<Map<String, dynamic>> unpinned = const [],
@@ -703,7 +813,14 @@ final class FakeChat {
   final bool isChannel;
   final bool archived;
   final int autoDelete;
-  final Map<String, dynamic> status;
+
+  /// An active public name (`supergroup.usernames`): a public channel.
+  final String? publicName;
+
+  /// `supergroup.usernames` as given (all its lists); wins over
+  /// [publicName].
+  final Map<String, dynamic>? usernames;
+  Map<String, dynamic> status;
 
   /// Pinned messages, newest first (TDLib `message` objects).
   final List<Map<String, dynamic>> pinned;

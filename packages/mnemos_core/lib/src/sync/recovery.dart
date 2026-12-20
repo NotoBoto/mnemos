@@ -6,9 +6,15 @@ library;
 
 import 'dart:typed_data';
 
+import '../backend/channel_backend.dart';
+import '../backend/channel_errors.dart';
+import '../backend/channel_part_source.dart';
 import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
+import '../crypto/errors.dart';
+import '../crypto/object_cipher.dart';
 import '../db/sql.dart';
+import '../format/container.dart';
 import '../format/part_header.dart';
 import 'engine.dart';
 import 'names.dart';
@@ -84,6 +90,39 @@ Future<List<FoundFile>> scanFiles(SyncEngine engine, StorageChannel ch) async {
   }
   return out;
 }
+
+/// Captions of containers (`t = 7`, one part, CRYPTO-5.7-b) in the channel,
+/// newest message first (SYNC-6.5-b: a file found in several containers is
+/// taken from the one with the largest `msg_id`).
+Future<List<FoundCaption>> scanContainers(
+  SyncEngine engine,
+  StorageChannel ch,
+) async {
+  final out = <FoundCaption>[];
+  await for (final e in readWholeChannel(ch)) {
+    final c = openPartCaption(
+      crypto: engine.crypto,
+      keys: engine.keys,
+      entry: e,
+    );
+    if (c == null ||
+        c.caption.type != ObjectType.container ||
+        c.caption.partCount != 1 ||
+        c.caption.fk == null) {
+      continue;
+    }
+    out.add(c);
+  }
+  out.sort((a, b) => b.msgId.compareTo(a.msgId));
+  return out;
+}
+
+/// The one part of a container read by ranges when the channel can
+/// (`readRange`, CRYPTO-5.7-f), otherwise downloaded whole.
+Future<PartSource> containerSource(StorageChannel ch, int msgId) async =>
+    ch is ChannelBackend
+    ? ChannelPartSource(ch, [msgId])
+    : MemoryPartSource([await ch.downloadDocument(msgId)]);
 
 bool _eqOpt(Uint8List? a, Uint8List? b) =>
     a == null ? b == null : b != null && bytesEqual(a, b);
@@ -177,6 +216,62 @@ final class PathPlacer {
         }),
       );
   }
+
+  /// SYNC-6.5-b: `object.add` of container [c] (as written at upload,
+  /// SYNC-4.5-b) and, for each of its [entries], `object.add` with `in` and
+  /// `node.create` by the path `p` of the directory (`modified_at` = `m`).
+  /// A container the index already knows ([registered]) gets no second
+  /// `object.add`: only its missing files are added.
+  void addContainer(
+    FoundCaption c,
+    ContainerIndex index,
+    List<ContainerEntry> entries, {
+    bool registered = false,
+  }) {
+    final box = c.caption;
+    if (!registered) {
+      ops.add(
+        KnownOp('object.add', {
+          'object_id': box.objectId,
+          'type': ObjectType.container.code,
+          'fk': box.fk!,
+          'size': box.size,
+          'mime': box.mime,
+          'padded': true,
+          'parts': [
+            {'msg_id': c.msgId, 'part_hash': box.partHash},
+          ],
+        }),
+      );
+    }
+    for (final e in entries) {
+      final (folder, name) = place(e.path, false, e.objectId);
+      ops
+        ..add(
+          KnownOp('object.add', {
+            'object_id': e.objectId,
+            'type': ObjectType.file.code,
+            'fk': e.fk,
+            'size': e.size,
+            'cid': ?e.cid,
+            'mime': e.mime,
+            'padded': index.padded[hexOf(e.objectId)]!,
+            'parts': <Object?>[],
+            'in': {'o': box.objectId, 'off': e.off, 'len': e.len},
+          }),
+        )
+        ..add(
+          KnownOp('node.create', {
+            'node_id': _newId(),
+            'parent_id': folder,
+            'kind': 2,
+            'name': name,
+            'object_id': e.objectId,
+            'modified_at': e.mtime,
+          }),
+        );
+    }
+  }
 }
 
 /// The `padded` flag is in the part header, not in the caption: read it
@@ -195,8 +290,20 @@ final class Recovery {
   bool _known(Uint8List id) =>
       engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id]);
 
+  /// SYNC-10-b: an object this device gave up for new keys
+  /// (`own_uploads.abandoned`, SYNC-4.3-e, SYNC-4.5-e) is never registered.
+  bool _abandoned(Uint8List id) => engine.sql.exists(
+    'SELECT 1 FROM own_uploads WHERE object_id = ? AND abandoned = 1',
+    [id],
+  );
+
+  /// Messages of abandoned objects found by captions: queued for own
+  /// deletion (SYNC-10-b).
+  final List<int> _abandonedMsgs = [];
+
   /// Own uploads in progress: parts recorded but no `object.add` applied,
-  /// or `object.add` still pending (SYNC-10-b, `upload_queue`).
+  /// or `object.add` still pending (SYNC-10-b, `upload_queue`), or a send
+  /// begun (`own_uploads`).
   bool _ownUploading(Uint8List id) {
     if (engine.pendingOps().any(
       (o) => o.type == 'object.add' && bytesEqual(o.id('object_id'), id),
@@ -204,12 +311,28 @@ final class Recovery {
       return true;
     }
     return engine.sql.exists('SELECT 1 FROM own_parts WHERE object_id = ?', [
-      id,
-    ]);
+          id,
+        ]) ||
+        engine.sql.exists('SELECT 1 FROM own_uploads WHERE object_id = ?', [
+          id,
+        ]);
   }
 
+  /// Message ids of containers skipped because their directory could not be
+  /// read (SYNC-6.5-b: skipped with an integrity warning).
+  final List<int> damagedContainers = [];
+
+  /// Message ids of containers whose directory needs a newer Mnemos
+  /// (CRYPTO-13: «обновите приложение», not an integrity warning).
+  final List<int> newerContainers = [];
+
+  /// Message ids of containers the channel did not give (a network or
+  /// server error): worth another recovery later; the rest goes on.
+  final List<int> unreadContainers = [];
+
   /// SYNC-6.5-b: registers every complete file found by captions that the
-  /// index does not know. Queues the operations; returns how many files.
+  /// index does not know, and the files of containers by their directories
+  /// read by ranges. Queues the operations; returns how many files.
   Future<int> fromCaptions() => _adopt(nowSeconds: null);
 
   /// SYNC-10-b: the same for orphans, except those younger than 24 hours
@@ -218,18 +341,83 @@ final class Recovery {
 
   Future<int> _adopt({required int? nowSeconds}) async {
     final placer = PathPlacer(engine);
+    _abandonedMsgs.clear();
     var n = 0;
+    final taken = <String>{};
     for (final f in await scanFiles(engine, channel)) {
       if (_known(f.objectId)) continue;
+      if (_abandoned(f.objectId)) {
+        _abandonedMsgs.addAll(f.parts.map((p) => p.msgId));
+        continue;
+      }
       if (nowSeconds != null) {
         if (nowSeconds - f.date < orphanMinAgeSeconds) continue;
         if (_ownUploading(f.objectId)) continue;
       }
       await readPadded(channel, f);
       placer.addFile(f);
+      taken.add(hexOf(f.objectId));
       n++;
     }
+    // Orphan containers (SYNC-10-e) are adopted by their own rules, not
+    // here; this is recovery by captions only.
+    if (nowSeconds == null) n += await _containers(placer, taken);
     if (placer.ops.isNotEmpty) engine.enqueue(placer.ops, nowMs: 0);
+    if (_abandonedMsgs.isNotEmpty) engine.queuePartDeletions(_abandonedMsgs);
+    return n;
+  }
+
+  /// SYNC-6.5-b: a container's directory stands for the captions of its
+  /// files. Newest container first, so a file in several containers (a
+  /// repack whose old container is not collected yet) comes from the one
+  /// with the largest `msg_id`; a container none of whose entries is taken
+  /// is not registered; a damaged one is skipped with a warning.
+  Future<int> _containers(PathPlacer placer, Set<String> taken) async {
+    var n = 0;
+    for (final c in await scanContainers(engine, channel)) {
+      final box = c.caption;
+      // A known container is read too: files of a registration record that
+      // was lost come back from its directory. Its parts are gone in
+      // `state = 3`, so it is not read then.
+      final row = engine.sql.one(
+        'SELECT state FROM objects WHERE object_id = ?',
+        [box.objectId],
+      );
+      if (row != null && row['state'] == 3) continue;
+      if (row == null && _abandoned(box.objectId)) {
+        _abandonedMsgs.add(c.msgId);
+        continue;
+      }
+      final ContainerIndex index;
+      final fk = engine.crypto.secureCopy(Uint8List.fromList(box.fk!));
+      try {
+        index = await readContainerIndex(
+          engine.crypto,
+          source: await containerSource(channel, c.msgId),
+          containerObjectId: box.objectId,
+          containerFk: fk,
+          containerSize: box.size,
+        );
+      } on NeedsNewerVersionException {
+        newerContainers.add(c.msgId);
+        continue;
+      } on MnemosCryptoException {
+        damagedContainers.add(c.msgId);
+        continue;
+      } on ChannelException {
+        unreadContainers.add(c.msgId);
+        continue;
+      } finally {
+        fk.dispose();
+      }
+      final entries = [
+        for (final e in index.directory.entries)
+          if (!_known(e.objectId) && taken.add(hexOf(e.objectId))) e,
+      ];
+      if (entries.isEmpty) continue;
+      placer.addContainer(c, index, entries, registered: row != null);
+      n += entries.length;
+    }
     return n;
   }
 }

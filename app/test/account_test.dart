@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos/src/account/account_state.dart';
+import 'package:mnemos/src/account/relogin_screen.dart';
 import 'package:mnemos/src/app.dart';
 import 'package:mnemos/src/core/profiles.dart';
 import 'package:mnemos/src/providers.dart';
@@ -108,6 +109,37 @@ void main() {
 
     await _event(tester, const AccountStateChanged('p', AccountStatus.ok));
     expect(find.byKey(const ValueKey('account-details')), findsNothing);
+  });
+
+  testWidgets('requirements 8.4: «Сеанс завершён» has «Войти снова» right '
+      'in «Подробнее»; it opens the login of that profile; other notices '
+      'have none', (tester) async {
+    await pumpApp(tester);
+    await _event(tester, const AccountStateChanged('p', AccountStatus.spam));
+    await tester.tap(find.byKey(const ValueKey('account-details')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('account-relogin')), findsNothing);
+    await tester.tap(find.text('Закрыть').last);
+    await tester.pumpAndSettle();
+    await _event(
+      tester,
+      const AccountStateChanged('p', AccountStatus.sessionEnded),
+    );
+    await tester.tap(find.byKey(const ValueKey('account-details')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const ValueKey('account-relogin')));
+    await tester.pumpAndSettle();
+    expect(find.text('Войти снова'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('account-relogin')));
+    await tester.pumpAndSettle();
+    // The dialog closed; the login screen of the profile is open (this
+    // build has no Telegram keys, so it says the profile is not here).
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(ReloginScreen), findsOneWidget);
+    expect(
+      tester.widget<ReloginScreen>(find.byType(ReloginScreen)).profile,
+      'p',
+    );
   });
 
   testWidgets('a freeze offers the appeal link Telegram gave', (tester) async {

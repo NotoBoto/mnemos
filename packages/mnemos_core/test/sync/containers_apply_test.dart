@@ -1,0 +1,842 @@
+// Containers of small files in the index (INDEX_SYNC_SPEC.md 4.4, 4.5,
+// 7.1–7.3; CRYPTO_SPEC.md 4.5, 5.7): `object.add` and `object.reencrypt`
+// with `in`, `container.repack`, references and GC of containers.
+import 'dart:typed_data';
+
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:test/test.dart';
+
+import '../support/crypto_env.dart';
+import '../support/sync_sim.dart';
+
+void main() {
+  setUpAll(initCrypto);
+
+  late SimNet net;
+  late SimDevice a, b;
+
+  setUp(() async {
+    net = SimNet(seed: 11);
+    a = SimDevice(net, 'ПК');
+    b = SimDevice(net, 'Телефон');
+    await a.run([register(a)]);
+    await b.run([register(b)]);
+    await a.pull();
+  });
+
+  tearDown(() {
+    a.dispose();
+    b.dispose();
+  });
+
+  Future<void> both() async {
+    await a.settle();
+    await b.settle();
+    await a.settle();
+    expect(a.hash, b.hash, reason: 'replicas must converge');
+  }
+
+  int lastMsg() => net.messages.last.id;
+  int state(Uint8List id) => objectState(a.engine.sql, id);
+  Map<String, Object?> row(Uint8List id) => objectRow(a.engine.sql, id);
+
+  // Offsets of three 200-byte files after a directory of 100 bytes.
+  const o1 = 104, o2 = 304, o3 = 504, size = 704;
+
+  /// Container [box] with files [f] (and their nodes [n]) in one record.
+  Future<void> upload(Uint8List box, List<Uint8List> f, List<Uint8List> n) =>
+      a.run([
+        containerAdd(net, box, size: size),
+        for (var i = 0; i < f.length; i++) ...[
+          fileIn(net, f[i], box, off: o1 + 200 * i),
+          fileNode(n[i], null, 'f$i.txt', f[i]),
+        ],
+      ]);
+
+  /// Purges node [n] and collects its object [f] (SYNC-7.2-b; the 30 days
+  /// and `device.seen` are the sender's conditions, not apply's).
+  Future<int> purgeAndCollect(Uint8List n, Uint8List f) async {
+    await a.run([
+      op('node.purge', {'node_id': n}),
+    ]);
+    final purged = lastMsg();
+    await a.run([
+      op('object.gc', {'object_id': f}),
+    ]);
+    return purged;
+  }
+
+  group('schema (INDEX_SYNC_SPEC.md 4.4)', () {
+    Map<String, Object?> box() => containerAdd(net, net.id()).toCbor();
+    Map<String, Object?> file() =>
+        fileIn(net, net.id(), net.id(), off: 4).toCbor();
+    final part = {'msg_id': 1, 'part_hash': Uint8List(32)};
+
+    test('container: one part, padded, no cid, media, in (CRYPTO-5.7-b, '
+        'SYNC-4.5-b)', () {
+      expect(Op.fromCbor(box()), isA<KnownOp>());
+      expect(
+        Op.fromCbor({...box(), 'size': maxContainerPlaintext}),
+        isA<KnownOp>(),
+      );
+      for (final bad in [
+        {...box(), 'size': maxContainerPlaintext + 1},
+        {...box(), 'padded': false},
+        {
+          ...box(),
+          'parts': [part, part],
+        },
+        {...box(), 'parts': <Object?>[]},
+        {...box(), 'cid': Uint8List(32)},
+        {
+          ...box(),
+          'media': {'width': 1},
+        },
+        {
+          ...box(),
+          'parts': <Object?>[],
+          'in': {'o': Uint8List(16), 'off': 4, 'len': 112},
+        },
+      ]) {
+        expect(Op.fromCbor(bad), isA<UnknownOp>(), reason: '$bad');
+      }
+    });
+
+    test('in: no parts, files only, len ≥ 112, exact fields (SYNC-4.5-b)', () {
+      expect(Op.fromCbor(file()), isA<KnownOp>());
+      expect(Op.fromCbor({...file(), 'padded': true}), isA<KnownOp>());
+      final noIn = file()..remove('in');
+      for (final bad in [
+        {
+          ...file(),
+          'parts': [part],
+        },
+        noIn,
+        {...file(), 'type': 3},
+        {...file(), 'type': 7},
+        {
+          ...file(),
+          'in': {'o': Uint8List(16), 'off': 4, 'len': 111},
+        },
+        {
+          ...file(),
+          'in': {'o': Uint8List(16), 'off': 4},
+        },
+        {
+          ...file(),
+          'in': {'o': Uint8List(16), 'off': 4, 'len': 112, 'x': 1},
+        },
+        {
+          ...file(),
+          'in': {'o': Uint8List(15), 'off': 4, 'len': 112},
+        },
+      ]) {
+        expect(Op.fromCbor(bad), isA<UnknownOp>(), reason: '$bad');
+      }
+    });
+
+    test('object.reencrypt: parts xor in (SYNC-4.5-c)', () {
+      final r = {
+        't': 'object.reencrypt',
+        'old_object_id': Uint8List(16),
+        'new_object_id': Uint8List(16)..[0] = 1,
+        'fk': Uint8List(32),
+        'parts': <Object?>[],
+        'in': {'o': Uint8List(16), 'off': 4, 'len': 112},
+      };
+      expect(Op.fromCbor(r), isA<KnownOp>());
+      expect(
+        Op.fromCbor({
+          ...r,
+          'parts': [part],
+        }),
+        isA<UnknownOp>(),
+      );
+      expect(Op.fromCbor(Map.of(r)..remove('in')), isA<UnknownOp>());
+    });
+
+    test('container.repack: entries not empty and distinct, old ≠ new '
+        '(SYNC-7.3-d)', () {
+      Map<String, Object?> e(int b) => {
+        'object_id': Uint8List(16)..[0] = b,
+        'off': 4 + 112 * (b - 5),
+        'len': 112,
+      };
+      final r = {
+        't': 'container.repack',
+        'old_object_id': Uint8List(16),
+        'new_object_id': Uint8List(16)..[1] = 1,
+        'entries': [e(5), e(6)],
+      };
+      expect(Op.fromCbor(r), isA<KnownOp>());
+      // Adjacent places do not overlap.
+      expect(
+        Op.fromCbor({
+          ...r,
+          'entries': [e(6), e(5)],
+        }),
+        isA<KnownOp>(),
+      );
+      for (final bad in [
+        {...r, 'entries': <Object?>[]},
+        {
+          ...r,
+          'entries': [e(5), e(5)],
+        },
+        {...r, 'new_object_id': Uint8List(16)},
+        {
+          ...r,
+          'entries': [
+            {...e(5), 'len': 100},
+          ],
+        },
+        // Overlapping places in the new container.
+        {
+          ...r,
+          'entries': [
+            e(5),
+            {...e(6), 'off': 115},
+          ],
+        },
+      ]) {
+        expect(Op.fromCbor(bad), isA<UnknownOp>(), reason: '$bad');
+      }
+    });
+  });
+
+  group('registration (SYNC-4.5-b)', () {
+    test('container and its files in one record: rows, references', () async {
+      final box = net.id(), f1 = net.id(), f2 = net.id();
+      await upload(box, [f1, f2], [net.id(), net.id()]);
+      await both();
+      expect(state(box), 0);
+      expect(row(box)['container'], isNull);
+      for (final (f, off) in [(f1, o1), (f2, o2)]) {
+        final r = row(f);
+        expect(r['state'], 0);
+        expect(r['container'], box);
+        expect(r['container_off'], off);
+        expect(r['container_len'], 200);
+        expect(cborDecode(r['part_msg_ids']! as Uint8List), isEmpty);
+        expect(cborDecode(r['part_hashes']! as Uint8List), isEmpty);
+      }
+    });
+
+    test('a container without files waits in state 2; a file in a later '
+        'record holds it (SYNC-7.1-r)', () async {
+      final box = net.id(), f = net.id();
+      await a.run([containerAdd(net, box, size: size)]);
+      expect(state(box), 2);
+      expect(row(box)['unref_since_msg'], lastMsg());
+      await a.run([
+        fileIn(net, f, box, off: o1),
+        fileNode(net.id(), null, 'x', f),
+      ]);
+      await both();
+      expect(state(box), 0);
+      expect(row(box)['unref_since_msg'], isNull);
+    });
+
+    test('a file without a node holds its container from state 2 '
+        '(SYNC-7.1-r)', () async {
+      final box = net.id(), f = net.id();
+      await a.run([
+        containerAdd(net, box, size: size),
+        fileIn(net, f, box, off: o1),
+      ]);
+      await both();
+      expect(state(f), 2);
+      expect(state(box), 0);
+    });
+
+    for (final (label, ops) in <(String, List<KnownOp> Function(SimNet))>[
+      ('an unknown container', (n) => [fileIn(n, n.id(), n.id(), off: o1)]),
+      (
+        'a file, not a container',
+        (n) {
+          final other = n.id();
+          return [objectAdd(n, other), fileIn(n, n.id(), other, off: 0)];
+        },
+      ),
+      (
+        'a len not of the file size (CRYPTO-5.7-d)',
+        (n) {
+          final box = n.id();
+          return [
+            containerAdd(n, box, size: size),
+            fileIn(n, n.id(), box, off: o1, size: 50),
+          ];
+        },
+      ),
+      (
+        'a len of the other padding (CRYPTO-5.6-a)',
+        (n) {
+          final box = n.id();
+          final add = fileIn(n, n.id(), box, off: o1);
+          return [
+            containerAdd(n, box, size: size),
+            KnownOp('object.add', {...add.fields, 'padded': true}),
+          ];
+        },
+      ),
+      (
+        'a place beyond the container size',
+        (n) {
+          final box = n.id();
+          return [
+            containerAdd(n, box, size: size),
+            fileIn(n, n.id(), box, off: size - 199),
+          ];
+        },
+      ),
+    ]) {
+      test('in to $label: not understood, record rolled back, read-only '
+          '(SYNC-4.2-u)', () async {
+        final hash = b.hash;
+        await a.run([folder(net.id(), null, 'before'), ...ops(net)]);
+        await b.pull();
+        expect(b.stopped?.reason, StopReason.readOnly);
+        expect(b.hash, hash);
+        expect(a.engine.readOnly, isTrue);
+      });
+    }
+
+    test(
+      'a file in a collected container is registered collected; in a '
+      'container outside the mirror, outside it (SYNC-4.5-b, SYNC-7.3-b)',
+      () async {
+        final box = net.id(), f = net.id(), g = net.id();
+        await upload(box, [f], [net.id()]);
+        // State 3 and 4 are set by GC and by the channel switch; set directly.
+        a.engine.sql.exec('UPDATE objects SET state = 3 WHERE object_id = ?', [
+          box,
+        ]);
+        await a.run([
+          fileIn(net, g, box, off: o2),
+          fileNode(net.id(), null, 'late', g),
+        ]);
+        expect(state(g), 3);
+        expect(row(g)['unref_since_msg'], isNull);
+        a.engine.sql.exec('UPDATE objects SET state = 4 WHERE object_id = ?', [
+          box,
+        ]);
+        final h = net.id();
+        await a.run([
+          fileIn(net, h, box, off: o3),
+          fileNode(net.id(), null, 'mirror', h),
+        ]);
+        expect(state(h), 4);
+        expect(state(box), 4);
+      },
+    );
+
+    test('a repeated object.add with in is empty (5.2)', () async {
+      final box = net.id(), f = net.id();
+      await upload(box, [f], [net.id()]);
+      final before = row(f);
+      await a.run([fileIn(net, f, box, off: o2)]);
+      expect(row(f), before);
+    });
+  });
+
+  group('GC of files and containers (SYNC-7.1-r, SYNC-7.2-d)', () {
+    test('the container dies with its last file and is unreferenced since '
+        'the latest unref_since_msg of its files, not since the gc', () async {
+      final box = net.id(), f1 = net.id(), f2 = net.id();
+      final n1 = net.id(), n2 = net.id();
+      await upload(box, [f1, f2], [n1, n2]);
+      await purgeAndCollect(n1, f1);
+      expect(state(f1), 3);
+      expect(state(box), 0, reason: 'f2 still holds it');
+      final purged2 = await purgeAndCollect(n2, f2);
+      await both();
+      expect(state(f2), 3);
+      expect(row(f2)['unref_since_msg'], purged2, reason: 'kept after GC');
+      expect(state(box), 2);
+      expect(row(box)['unref_since_msg'], purged2);
+      expect(row(box)['unref_since_msg'], lessThan(lastMsg()));
+      await a.run([
+        op('object.gc', {'object_id': box}),
+      ]);
+      await both();
+      expect(state(box), 3);
+    });
+
+    test('a file in state 2 holds the container; a new reference brings '
+        'the file back (SYNC-7.1-r)', () async {
+      final box = net.id(), f = net.id(), n = net.id();
+      await upload(box, [f], [n]);
+      await a.run([
+        op('node.purge', {'node_id': n}),
+      ]);
+      expect(state(f), 2);
+      expect(state(box), 0);
+      await a.run([fileNode(net.id(), null, 'again', f)]);
+      await both();
+      expect(state(f), 0);
+    });
+
+    test('files without unref_since_msg: the container counts from the '
+        'gc (SYNC-7.1-r)', () async {
+      final box = net.id(), f = net.id();
+      await upload(box, [f], [net.id()]);
+      // An adopted file may have no unref_since_msg; set directly.
+      for (final d in [a, b]) {
+        await d.pull();
+        d.engine.sql.exec(
+          'UPDATE objects SET state = 2, unref_since_msg = NULL '
+          'WHERE object_id = ?',
+          [f],
+        );
+      }
+      await a.run([
+        op('object.gc', {'object_id': f}),
+      ]);
+      expect(state(box), 2);
+      expect(row(box)['unref_since_msg'], lastMsg());
+    });
+  });
+
+  group('the same container registered twice (SYNC-4.5-b)', () {
+    int nodesOf(Uint8List f) =>
+        a.engine.sql.one(
+              'SELECT COUNT(*) AS c FROM nodes WHERE object_id = ?',
+              [f],
+            )!['c']!
+            as int;
+
+    test('the writer\'s late group after an integrity check: one node per '
+        'file, the repeated object.add empties node.create and node.version '
+        'of the same record', () async {
+      final box = net.id();
+      final f = [net.id(), net.id()];
+      final n = [net.id(), net.id()];
+      // The integrity check of B adopts the container first (SYNC-10-e).
+      await b.run([
+        containerAdd(net, box, size: size),
+        for (var i = 0; i < 2; i++) ...[
+          fileIn(net, f[i], box, off: o1 + 200 * i),
+          fileNode(net.id(), null, 'adopted $i.txt', f[i]),
+        ],
+      ]);
+      // The writer's group, sealed in time, arrives later: f0 with its
+      // node.create, f1 with a node.version of an existing node.
+      final g = net.id();
+      await a.run([objectAdd(net, g), fileNode(n[1], null, 'f1.txt', g)]);
+      await a.run([
+        containerAdd(net, box, size: size),
+        fileIn(net, f[0], box, off: o1),
+        fileNode(n[0], null, 'f0.txt', f[0]),
+        fileIn(net, f[1], box, off: o1 + 200),
+        op('node.version', {
+          'node_id': n[1],
+          'object_id': f[1],
+          'base_object_id': g,
+          'modified_at': 0,
+        }),
+      ]);
+      await both();
+      expect(nodesOf(f[0]), 1);
+      expect(nodesOf(f[1]), 1);
+      expect(nodeRow(a.engine.sql, n[0]), isNull);
+      expect(nodeRow(a.engine.sql, n[1])!['object_id'], g);
+    });
+
+    test(
+      'a node in a later record and a file without in are not touched',
+      () async {
+        final box = net.id(), f0 = net.id(), plain = net.id();
+        await upload(box, [f0], [net.id()]);
+        await a.run([objectAdd(net, plain)]);
+        await a.run([fileIn(net, f0, box, off: o1), objectAdd(net, plain)]);
+        await a.run([fileNode(net.id(), null, 'again.txt', f0)]);
+        await a.run([
+          objectAdd(net, plain),
+          fileNode(net.id(), null, 'plain.txt', plain),
+        ]);
+        await both();
+        expect(nodesOf(f0), 2);
+        expect(nodesOf(plain), 1);
+      },
+    );
+  });
+
+  group('container.repack (SYNC-7.3-d)', () {
+    late Uint8List box, f1, f2, f3, n2;
+    setUp(() async {
+      box = net.id();
+      f1 = net.id();
+      f2 = net.id();
+      f3 = net.id();
+      n2 = net.id();
+      await upload(box, [f1, f2, f3], [net.id(), n2, net.id()]);
+      await purgeAndCollect(n2, f2);
+      await both();
+    });
+
+    List<KnownOp> repack(Uint8List to, List<Uint8List> files) => [
+      containerAdd(net, to, size: 4 + 100 + 200 * files.length),
+      containerRepack(box, to, [
+        for (var i = 0; i < files.length; i++) (files[i], 104 + 200 * i, 200),
+      ]),
+    ];
+
+    test('live files move with their place; the old container dies with '
+        'the repack, the new one is held', () async {
+      final to = net.id();
+      await a.run(repack(to, [f1, f3]));
+      await both();
+      final msg = lastMsg();
+      expect(row(f1)['container'], to);
+      expect(row(f3)['container'], to);
+      expect(row(f3)['container_off'], 304);
+      expect(row(f2)['container'], box, reason: 'collected file stays');
+      expect(state(box), 2);
+      expect(row(box)['unref_since_msg'], msg);
+      expect(state(to), 0);
+      expect(row(to)['unref_since_msg'], isNull);
+    });
+
+    test('entries with a file collected earlier in channel order: empty, '
+        'its container goes to GC', () async {
+      final to = net.id();
+      await a.run(repack(to, [f1, f2, f3]));
+      await both();
+      expect(row(f1)['container'], box);
+      expect(state(box), 0);
+      expect(state(to), 2);
+    });
+
+    test('entries missing a live file: empty', () async {
+      final to = net.id();
+      await a.run(repack(to, [f1]));
+      expect(row(f1)['container'], box);
+      expect(state(to), 2);
+    });
+
+    test('two devices repack at once: the first wins, the second is empty, '
+        'replicas converge', () async {
+      final x = net.id(), y = net.id();
+      a.enqueue(repack(x, [f1, f3]));
+      b.enqueue(repack(y, [f3, f1]));
+      a.push();
+      b.push();
+      await both();
+      expect(row(f1)['container'], x);
+      expect(state(x), 0);
+      expect(state(y), 2);
+      expect(state(box), 2);
+    });
+
+    test('repack of a container no longer live: empty', () async {
+      final x = net.id(), y = net.id();
+      await a.run(repack(x, [f1, f3]));
+      // x is live now, box is not: a late repack of box does nothing.
+      await a.run(repack(y, [f1, f3]));
+      expect(row(f1)['container'], x);
+      expect(state(y), 2);
+    });
+
+    for (final (label, make) in <(String, List<KnownOp> Function())>[
+      (
+        'a new container from an earlier record',
+        () {
+          final to = net.id();
+          return [
+            containerRepack(box, to, [(f1, 104, 200), (f3, 304, 200)]),
+          ];
+        },
+      ),
+      (
+        'a new object that is not a container',
+        () {
+          final to = net.id();
+          return [
+            objectAdd(net, to),
+            containerRepack(box, to, [(f1, 104, 200), (f3, 304, 200)]),
+          ];
+        },
+      ),
+      (
+        'a second repack into the same new container (adversary #105)',
+        () {
+          final other = net.id(), g = net.id(), to = net.id();
+          return [
+            containerAdd(net, other, size: size),
+            fileIn(net, g, other, off: o1),
+            fileNode(net.id(), null, 'g.txt', g),
+            containerAdd(net, to, size: size),
+            containerRepack(box, to, [(f1, 104, 200), (f3, 304, 200)]),
+            containerRepack(other, to, [(g, 504, 200)]),
+          ];
+        },
+      ),
+      (
+        'a file in the new container before the repack',
+        () {
+          final g = net.id(), to = net.id();
+          return [
+            containerAdd(net, to, size: size),
+            fileIn(net, g, to, off: 504),
+            containerRepack(box, to, [(f1, 104, 200), (f3, 304, 200)]),
+          ];
+        },
+      ),
+      (
+        'an entry with another nested length',
+        () {
+          final to = net.id();
+          return [
+            containerAdd(net, to, size: size),
+            containerRepack(box, to, [(f1, 104, 201), (f3, 305, 200)]),
+          ];
+        },
+      ),
+      (
+        'an entry beyond the new container',
+        () {
+          final to = net.id();
+          return [
+            containerAdd(net, to, size: 400),
+            containerRepack(box, to, [(f1, 104, 200), (f3, 304, 200)]),
+          ];
+        },
+      ),
+    ]) {
+      test('$label: not understood (SYNC-4.2-u)', () async {
+        final ops = make();
+        if (ops.length == 1) {
+          // Registered, but in an earlier record.
+          final to = ops.single.id('new_object_id');
+          await a.run([containerAdd(net, to, size: size)]);
+          await b.pull();
+        }
+        final hash = b.hash;
+        await a.run(ops);
+        await b.pull();
+        expect(b.stopped?.reason, StopReason.readOnly);
+        expect(b.hash, hash);
+      });
+    }
+
+    test('then the old container is collected; files of the new one keep '
+        'it alive (SYNC-7.2-d)', () async {
+      final to = net.id();
+      await a.run(repack(to, [f1, f3]));
+      await a.run([
+        op('object.gc', {'object_id': box}),
+      ]);
+      await both();
+      expect(state(box), 3);
+      expect(state(to), 0);
+      expect(state(f1), 0);
+    });
+  });
+
+  test('the new container is known across rules of one record: one '
+      'context per record, not per rules instance (rules.upgrade)', () async {
+    final box = net.id(), f = net.id(), to = net.id();
+    await upload(box, [f], [net.id()]);
+    ApplyContext ctx({Set<String>? added}) => ApplyContext(
+      msgId: net.top + 1,
+      date: net.clock,
+      dev: a.deviceId,
+      sealedKeyVersion: 1,
+      addedInRecord: added,
+    );
+    final record = ctx();
+    rulesFor(
+      1,
+      a.engine.sql,
+      crypto,
+    ).apply(containerAdd(net, to, size: 304), record);
+    final repack = containerRepack(box, to, [(f, 104, 200)]);
+    expect(
+      () => rulesFor(1, a.engine.sql, crypto).apply(repack, ctx()),
+      throwsA(isA<StopApply>()),
+      reason: 'another record',
+    );
+    expect(rulesFor(1, a.engine.sql, crypto).apply(repack, record), isTrue);
+    expect(row(f)['container'], to);
+  });
+
+  group('file operations on an object that is not a file (SYNC-4.2-u)', () {
+    late Uint8List box, f;
+    setUp(() async {
+      box = net.id();
+      f = net.id();
+      await upload(box, [f], [net.id()]);
+      await b.pull();
+    });
+
+    for (final (label, make)
+        in <(String, KnownOp Function(Uint8List, Uint8List))>[
+          (
+            'node.create of a container',
+            (box, f) => fileNode(net.id(), null, 'c', box),
+          ),
+          (
+            'node.version to a container',
+            (box, f) => op('node.version', {
+              'node_id': net.id(),
+              'object_id': box,
+              'base_object_id': f,
+              'modified_at': 1,
+            }),
+          ),
+          (
+            'node.revert to a container',
+            (box, f) =>
+                op('node.revert', {'node_id': net.id(), 'object_id': box}),
+          ),
+          (
+            'object.set_cid of a container',
+            (box, f) =>
+                op('object.set_cid', {'object_id': box, 'cid': net.bytes(32)}),
+          ),
+          (
+            'object.reencrypt of a container (CRYPTO-4.5-g)',
+            (box, f) => op('object.reencrypt', {
+              'old_object_id': box,
+              'new_object_id': net.id(),
+              'fk': net.bytes(32),
+              'parts': [
+                {'msg_id': 5, 'part_hash': net.bytes(32)},
+                {'msg_id': 6, 'part_hash': net.bytes(32)},
+              ],
+            }),
+          ),
+        ]) {
+      test('$label: not understood', () async {
+        final hash = b.hash;
+        await a.run([make(box, f)]);
+        await b.pull();
+        expect(b.stopped?.reason, StopReason.readOnly);
+        expect(b.hash, hash);
+      });
+    }
+
+    for (final type in [3, 6]) {
+      test('a node first, then object.reencrypt of a pack (type $type) into '
+          'its object_id: not understood (adversary #105, recheck)', () async {
+        final pack = net.id(), x = net.id();
+        await a.run([objectAdd(net, pack, type: type)]);
+        await b.pull();
+        final hash = b.hash;
+        await a.run([
+          fileNode(net.id(), null, 'x', x),
+          op('object.reencrypt', {
+            'old_object_id': pack,
+            'new_object_id': x,
+            'fk': net.bytes(32),
+            'parts': [
+              {'msg_id': 5, 'part_hash': net.bytes(32)},
+            ],
+          }),
+        ]);
+        await b.pull();
+        expect(b.stopped?.reason, StopReason.readOnly);
+        expect(b.hash, hash);
+      });
+    }
+
+    for (final (label, type) in [('a container', 7), ('a pack', 3)]) {
+      test('a node first, then object.add of $label under its object_id: '
+          'not understood (adversary #105, recheck)', () async {
+        final x = net.id();
+        final hash = b.hash;
+        await a.run([
+          fileNode(net.id(), null, 'x', x),
+          type == 7
+              ? containerAdd(net, x, size: size)
+              : objectAdd(net, x, type: 3),
+        ]);
+        await b.pull();
+        expect(b.stopped?.reason, StopReason.readOnly);
+        expect(b.hash, hash);
+      });
+    }
+  });
+
+  group('object.reencrypt with in (SYNC-4.5-c, CRYPTO-4.5-g)', () {
+    test('references move to the new nested object; the old file still '
+        'holds the old container until its GC', () async {
+      final box = net.id(), f = net.id(), n = net.id();
+      await upload(box, [f], [n]);
+      final box2 = net.id(), f2 = net.id();
+      await a.run([
+        containerAdd(net, box2, size: size),
+        op('object.reencrypt', {
+          'old_object_id': f,
+          'new_object_id': f2,
+          'fk': net.bytes(32),
+          'parts': <Object?>[],
+          'in': {'o': box2, 'off': o1, 'len': 200},
+        }),
+      ]);
+      final moved = lastMsg();
+      await both();
+      expect(nodeRow(a.engine.sql, n)!['object_id'], f2);
+      expect(row(f2)['container'], box2);
+      expect(row(f2)['container_off'], o1);
+      expect(row(f2)['size'], row(f)['size']);
+      expect(state(f2), 0);
+      expect(state(box2), 0);
+      expect(state(f), 2);
+      expect(state(box), 0, reason: 'held by the old file in state 2');
+      await a.run([
+        op('object.gc', {'object_id': f}),
+      ]);
+      await both();
+      expect(state(box), 2);
+      expect(
+        row(box)['unref_since_msg'],
+        moved,
+        reason: 'collected right after its files, not 30 days later',
+      );
+    });
+
+    test('a nested file re-encrypted on its own has no container', () async {
+      final box = net.id(), f = net.id(), n = net.id();
+      await upload(box, [f], [n]);
+      final g = net.id();
+      await a.run([
+        op('object.reencrypt', {
+          'old_object_id': f,
+          'new_object_id': g,
+          'fk': net.bytes(32),
+          'parts': [
+            {'msg_id': 5, 'part_hash': net.bytes(32)},
+          ],
+        }),
+      ]);
+      await both();
+      expect(row(g)['container'], isNull);
+      expect(row(g)['container_off'], isNull);
+      expect(state(box), 0);
+    });
+
+    test('in for a pack or into an unknown container: not understood '
+        '(SYNC-4.2-u)', () async {
+      final pack = net.id(), box = net.id();
+      await a.run([
+        objectAdd(net, pack, type: 3),
+        containerAdd(net, box, size: size),
+      ]);
+      await b.pull();
+      final hash = b.hash;
+      await a.run([
+        op('object.reencrypt', {
+          'old_object_id': pack,
+          'new_object_id': net.id(),
+          'fk': net.bytes(32),
+          'parts': <Object?>[],
+          'in': {'o': box, 'off': o1, 'len': 200},
+        }),
+      ]);
+      await b.pull();
+      expect(b.stopped?.reason, StopReason.readOnly);
+      expect(b.hash, hash);
+    });
+  });
+}

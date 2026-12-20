@@ -79,11 +79,16 @@ const excerptNames = [
   'chats',
   'chatTypeSupergroup',
   'supergroup',
+  // SYNC-13-d: the public names of a supergroup (review A of PR 106, 3).
+  'usernames',
   'chatMemberStatusCreator',
   'chatMemberStatusMember',
   'updateChatMessageAutoDeleteTime',
   'updateChatHasProtectedContent',
   'updateSupergroup',
+  // SYNC-13-d: asked for only to keep it in TDLib's memory (live check of
+  // a public channel, user check 19.12.2026).
+  'supergroupFullInfo',
   // Functions.
   'setTdlibParameters',
   'setAuthenticationPhoneNumber',
@@ -118,6 +123,7 @@ const excerptNames = [
   'getOption',
   'setLogVerbosityLevel',
   'getSupergroup',
+  'getSupergroupFullInfo',
   'requestQrCodeAuthentication',
   'resendAuthenticationCode',
   'getChats',
