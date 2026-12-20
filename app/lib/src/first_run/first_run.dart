@@ -132,7 +132,33 @@ enum LoginMethod { phone, qr }
 /// What the search after the login leads to.
 enum _Route { none, create, unlock }
 
-final class FirstRun extends ChangeNotifier {
+/// What the login screen ([LoginForm]) works with: the wizard, or a new
+/// login of a profile whose session ended (`Relogin`, requirements 8.4).
+/// Notifies on every step of [session].
+abstract interface class LoginFlow implements Listenable {
+  /// The session being logged in; null while it starts.
+  TelegramSession? get session;
+
+  /// The login methods in their order on this device.
+  List<LoginMethod> get loginMethods;
+
+  /// The card picked on the first login screen; null: the cards.
+  LoginMethod? get loginMethod;
+
+  /// The number is typed again over the code step («Изменить») or after
+  /// «Аккаунта нет» («Другой номер»).
+  bool get changingPhone;
+
+  /// A request runs: the buttons wait.
+  bool get busy;
+  void chooseLogin(LoginMethod? m);
+  void changePhone({bool on = true});
+
+  /// «Начать заново»: the session ends and a new login starts.
+  Future<void> restart();
+}
+
+final class FirstRun extends ChangeNotifier implements LoginFlow {
   FirstRun({
     required this.telegram,
     required this.keys,
@@ -168,23 +194,28 @@ final class FirstRun extends ChangeNotifier {
   final bool desktop;
 
   /// The login methods in their order on this device.
+  @override
   List<LoginMethod> get loginMethods => desktop
       ? const [LoginMethod.qr, LoginMethod.phone]
       : const [LoginMethod.phone, LoginMethod.qr];
 
   /// The card picked on the first login screen; null: the cards.
+  @override
   LoginMethod? loginMethod;
 
   /// The number is typed again over the code step («Изменить») or after
   /// «Аккаунта нет» («Другой номер»).
+  @override
   bool changingPhone = false;
 
+  @override
   void chooseLogin(LoginMethod? m) {
     loginMethod = m;
     changingPhone = false;
     notifyListeners();
   }
 
+  @override
   void changePhone({bool on = true}) {
     changingPhone = on;
     notifyListeners();
@@ -198,6 +229,7 @@ final class FirstRun extends ChangeNotifier {
   /// [FirstRunProblem.wait]: when Telegram takes requests again; null when
   /// it did not say.
   DateTime? waitUntil;
+  @override
   bool busy = false;
 
   TelegramSession? _session;
@@ -360,6 +392,7 @@ final class FirstRun extends ChangeNotifier {
 
   /// The session the login screen works with: a further storage's own
   /// client while it logs in.
+  @override
   TelegramSession? get session =>
       stage == FirstRunStage.extraLogin ? _extra : _session;
 
@@ -1942,6 +1975,7 @@ final class FirstRun extends ChangeNotifier {
 
   /// «Начать заново» on the login screen, «Войти другим аккаунтом»: the
   /// session is logged out and a new login starts.
+  @override
   Future<void> restart() async {
     // Closing TDLib takes seconds: a second tap is not a second session
     // (review of D4).

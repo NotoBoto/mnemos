@@ -2531,6 +2531,18 @@ abstract class MnemosL10n {
   /// **'Подробнее'**
   String get accDetails;
 
+  /// No description provided for @accLoginAgain.
+  ///
+  /// In ru, this message translates to:
+  /// **'Войти снова'**
+  String get accLoginAgain;
+
+  /// No description provided for @accOtherAccount.
+  ///
+  /// In ru, this message translates to:
+  /// **'Это другой аккаунт Telegram.'**
+  String get accOtherAccount;
+
   /// No description provided for @sMouseBackForward.
   ///
   /// In ru, this message translates to:
@@ -2542,6 +2554,18 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Переходят назад и вперёд по истории, как в браузере'**
   String get dMouseBackForward;
+
+  /// No description provided for @sRotateScreen.
+  ///
+  /// In ru, this message translates to:
+  /// **'Поворот экрана'**
+  String get sRotateScreen;
+
+  /// No description provided for @dRotateScreen.
+  ///
+  /// In ru, this message translates to:
+  /// **'Поворачивать интерфейс вместе с телефоном'**
+  String get dRotateScreen;
 
   /// No description provided for @accOpenSpamBot.
   ///
@@ -4427,11 +4451,53 @@ abstract class MnemosL10n {
   /// **'Канал был публичным: файл ключей мог скопировать кто угодно. Если пароль хранилища мог быть угадан, смените главный ключ: Безопасность → «Сменить главный ключ».'**
   String get channelWasPublicBanner;
 
-  /// No description provided for @secPasswordChannelPublic.
+  /// No description provided for @secBlockedPassword.
   ///
   /// In ru, this message translates to:
-  /// **'Пароль не сменить, пока канал публичный: новый файл ключей увидели бы все. Сделайте канал частным в его настройках в Telegram.'**
-  String get secPasswordChannelPublic;
+  /// **'Пароль не сменить, пока'**
+  String get secBlockedPassword;
+
+  /// No description provided for @secBlockedRecoveryKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Новый ключ восстановления не создать, пока'**
+  String get secBlockedRecoveryKey;
+
+  /// No description provided for @secBlockedMainKey.
+  ///
+  /// In ru, this message translates to:
+  /// **'Главный ключ не сменить, пока'**
+  String get secBlockedMainKey;
+
+  /// No description provided for @secBlockedSetPassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль не задать, пока'**
+  String get secBlockedSetPassword;
+
+  /// No description provided for @secBlockedPublic.
+  ///
+  /// In ru, this message translates to:
+  /// **'канал публичный: новый файл ключей увидели бы все. Сделайте канал частным в его настройках в Telegram.'**
+  String get secBlockedPublic;
+
+  /// No description provided for @secBlockedAutoDelete.
+  ///
+  /// In ru, this message translates to:
+  /// **'в канале включено автоудаление: Telegram стёр бы новый файл ключей. Выключите автоудаление в настройках канала в Telegram.'**
+  String get secBlockedAutoDelete;
+
+  /// No description provided for @secBlockedProtected.
+  ///
+  /// In ru, this message translates to:
+  /// **'в канале включён запрет копирования: запись в канал остановлена. Выключите «Запретить копирование» в настройках канала в Telegram.'**
+  String get secBlockedProtected;
+
+  /// No description provided for @secBlockedRights.
+  ///
+  /// In ru, this message translates to:
+  /// **'не хватает прав в канале: новый файл ключей не записать. Выдайте права публиковать, редактировать и удалять сообщения в настройках канала в Telegram.'**
+  String get secBlockedRights;
 
   /// No description provided for @keysBannerCopyStuck.
   ///
