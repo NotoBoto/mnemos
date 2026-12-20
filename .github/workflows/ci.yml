@@ -5,10 +5,12 @@
 #  - no secrets in this workflow.
 name: CI
 
+# One run per commit: a branch is checked through its pull request (open a draft to check
+# early), main after every merge. A push to stage-* no longer starts a second run of the
+# same commit; a branch without a pull request can be checked by hand (workflow_dispatch).
 on:
   push:
-    # stage-* too: a stage branch is checked before its pull request exists.
-    branches: [main, 'stage-*']
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -21,7 +23,32 @@ concurrency:
   group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# Documents-only changes (tools/ci_changes.sh decides): the jobs that build and test are
+# skipped. A skipped job counts as passed for the required checks of main, so their names
+# stay as they are. The jobs run unless "Changes" said code=false: if it fails or is
+# cancelled, everything runs. The secrets scan below and "PR rules" always run.
 jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A pull request: the merge commit and its parents; main: the commit and the one before.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Self-test of the classifier
+        run: sh tools/test/ci_changes_test.sh
+      - name: Code or documents only
+        id: detect
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: sh tools/ci_changes.sh event "$EVENT" "$BEFORE" | tee -a "$GITHUB_OUTPUT"
+
   secrets:
     name: Secrets scan (gitleaks)
     runs-on: ubuntu-24.04
@@ -42,6 +69,8 @@ jobs:
 
   dart:
     name: Format, analyze, test (Dart)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -117,6 +146,8 @@ jobs:
 
   web:
     name: Web page (TypeScript)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -139,6 +170,8 @@ jobs:
 
   android:
     name: Build Android (APK debug)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -228,6 +261,8 @@ jobs:
 
   windows:
     name: Build Windows (release)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -259,6 +294,8 @@ jobs:
 
   linux:
     name: Build Linux (release)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     # Oldest supported glibc (MNEMOS_REQUIREMENTS.md §2: Ubuntu 22.04).
     runs-on: ubuntu-22.04
     timeout-minutes: 45
@@ -282,6 +319,8 @@ jobs:
   # build time (Android jars, Windows binaries).
   lab-android:
     name: Build Mnemos Lab (Android, debug)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -315,6 +354,8 @@ jobs:
 
   lab-windows:
     name: Build Mnemos Lab (Windows, debug)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:

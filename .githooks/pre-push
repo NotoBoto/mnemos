@@ -1,5 +1,6 @@
 #!/bin/sh
-# Mnemos pre-push hook: process mechanics (plan/README.md, step 6, item 5).
+# Mnemos pre-push hook: process mechanics (plan/README.md, step 6, item 5) and
+# formatting of the changed Dart files.
 # Enable once per clone:  git config core.hooksPath .githooks
 z=0000000000000000000000000000000000000000
 rules=tools/pr_rules.sh
@@ -12,5 +13,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   sh "$rules" branch "${remote_ref#refs/heads/}" || exit 1
   if [ "$remote_sha" = "$z" ]; then range="origin/main..$local_sha"; else range="$remote_sha..$local_sha"; fi
   sh "$rules" commits "$range" || exit 1
+  # dart format on the Dart files the branch changes; warns instead of failing when
+  # it cannot run (tools/format_check.sh). stdin belongs to the loop.
+  if [ -f tools/format_check.sh ]; then
+    sh tools/format_check.sh "$local_sha" </dev/null || exit 1
+  fi
 done
 exit 0
