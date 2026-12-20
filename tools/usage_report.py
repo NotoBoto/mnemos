@@ -36,8 +36,9 @@ ROLES = [
 ]
 # Titles with these words are work on review findings, not a review.
 NOT_REVIEW = ["исправлен", "правки", "fix"]
-# Context sizes (tokens of one call) the cost is split by; 240k is 60 % of a 400k window.
-BANDS = [(100_000, "under 100k"), (240_000, "100k-240k"), (float("inf"), "over 240k")]
+# Context sizes (tokens of one call) the cost is split by; 250k is the context threshold
+# of plan/README.md, section 9 (about 60 % of a 400k window).
+BANDS = [(100_000, "under 100k"), (250_000, "100k-250k"), (float("inf"), "over 250k")]
 # What started the turn a call belongs to.
 TRIGGERS = [
     ("<cross-session-message", "session message"),
@@ -217,7 +218,7 @@ def main():
     print("Main-session cost by context size of the call: " + table(bands, total))
     print("Main-session cost by what started the turn: " + table(triggers, total))
     print(
-        "Peak context: %d of %d sessions went over 240k, %d over 350k; compactions: %d in %d sessions"
+        "Peak context: %d of %d sessions went over 250k, %d over 350k; compactions: %d in %d sessions"
         % (
             sum(s["peak"] > 240_000 for s in sessions), len(sessions), sum(s["peak"] > 350_000 for s in sessions),
             sum(s["compactions"] for s in sessions), sum(s["compactions"] > 0 for s in sessions),
