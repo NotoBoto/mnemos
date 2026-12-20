@@ -2288,14 +2288,10 @@ void main() {
       expect(b.engine.pendingPartDeletions(), isEmpty);
     });
 
-    test('a late registration record of the writer lands after the rotation '
-        'moved the first files: its files are in the old container, '
-        'registered after keys.rotate, and old by the container; the '
-        'container is back in the set and the next run moves them '
-        '(CRYPTO-4.5-g «Файл со старым FK — ещё и по контейнеру», '
-        'SYNC-4.5-h)', () async {
-      // A container of two registration records: 999 files with the
-      // container, 101 in the second group.
+    /// A registers a container of 1100 files in two records (999 files
+    /// with the container, 101 in the second group) and sends the first;
+    /// then the key changes and B, alone, enters the password.
+    Future<Uint8List> halfRegistered() async {
       const n = 1100;
       final t = transfers(a);
       final batch = t.newBatch();
@@ -2310,9 +2306,6 @@ void main() {
       await a.pull();
       final box = liveContainers(a).single;
       expect(groupSizes(a), [202]);
-
-      // The key changes and B rotates what is registered; the writer is
-      // away with its second group.
       advance(10);
       net.masters[2] = net.bytes(32);
       b.enqueue([
@@ -2322,13 +2315,31 @@ void main() {
       b.enterPassword();
       await b.settle();
       advance(10);
+      return box;
+    }
+
+    test('a container with a directory entry that has no row in the index '
+        'is not rotated: nothing is uploaded, it stays in the set; the late '
+        'registration record of the writer lands after keys.rotate, its '
+        'files are old by the container, and then the whole container moves '
+        '(CRYPTO-4.5-g «Что переносится», «Файл со старым FK — ещё и по '
+        'контейнеру», SYNC-4.5-h; adversary of PR #136, B2)', () async {
+      const n = 1100;
+      final box = await halfRegistered();
       final r = reenc(b);
+      expect(r.containerCandidates(), [box]);
       expect(r.status().remaining, 999);
-      expect(await r.run(), 999);
-      await b.settle();
-      expect(r.containerCandidates(), isEmpty);
-      expect(r.status().remaining, 0);
-      expect(object(b, box)['state'], 0, reason: 'held by the moved files');
+      // The 101 files of the second record are bytes of the old container
+      // only: a rotation would leave it without holders.
+      final documents = net.documents.length;
+      expect(await r.run(), 0);
+      expect(net.documents.length, documents, reason: 'nothing uploaded');
+      expect(b.engine.pendingOps(), isEmpty);
+      expect(repacker(b).hasJobs, isFalse);
+      expect(r.containerCandidates(), [box]);
+      expect(r.status().remaining, 999);
+      expect(r.status().complete, isFalse);
+      expect(fileObject(b, 'f0.bin')['container'], box);
 
       // The writer comes back, enters the password and sends the rest.
       advance(10);
@@ -2343,14 +2354,13 @@ void main() {
       expect(late['container'], box);
       expect(late['created_at']! as int, greaterThan(rotationDate(b)));
       expect(object(b, box)['created_at']! as int, lessThan(rotationDate(b)));
-      expect(object(b, box)['state'], 0);
       expect(r.candidates(), isEmpty);
       expect(r.containerCandidates(), [box]);
-      expect(r.status().remaining, 101);
+      expect(r.status().remaining, n);
       expect(r.status().reencrypted, isFalse);
       expect(r.status().complete, isFalse);
 
-      expect(await r.run(), 101);
+      expect(await r.run(), n);
       await both();
       expect(a.stopped ?? b.stopped, isNull);
       expect(a.hash, b.hash);
@@ -2371,6 +2381,79 @@ void main() {
         )!['n'],
         0,
       );
+    });
+
+    test('the second registration record is dropped by the 12-hour limit: '
+        'its files have no row, the container is never rotated, keeps its '
+        'holders and keeps the rotation from completing (CRYPTO-4.5-g «Что '
+        'переносится», INVARIANTS rules 16, 20; adversary of PR #136, '
+        'B2)', () async {
+      final box = await halfRegistered();
+      advance(13 * 3600);
+      await a.pull();
+      a.enterPassword();
+      await a.settle();
+      await b.settle();
+      expect(a.engine.pendingOps(), isEmpty, reason: 'dropped by the limit');
+      expect((await open(b, box)).entries, hasLength(1100));
+      final r = reenc(b);
+      for (var i = 0; i < 2; i++) {
+        expect(await r.run(), 0);
+        expect(b.engine.pendingOps(), isEmpty);
+      }
+      expect(repacker(b).hasJobs, isFalse);
+      expect(r.containerCandidates(), [box]);
+      expect(r.status().remaining, 999);
+      expect(r.status().complete, isFalse);
+      expect(object(b, box)['state'], 0);
+      expect(
+        b.engine.sql.one(
+          'SELECT count(*) AS n FROM objects WHERE container = ? AND '
+          'state = 0',
+          [box],
+        )!['n'],
+        999,
+        reason: 'the holders of the old container stay',
+      );
+    });
+
+    test('the channel was not read to its end: nothing is rotated; an '
+        'upload of the new container that fails is a failed try of that '
+        'container and the pass goes on (review of PR #136, finding 3; '
+        'adversary, M2 and M4)', () async {
+      final box = await pack(a, 2);
+      await pack(a, 2, size: 500, path: (i) => 'other');
+      await rotateKey();
+      var read = false;
+      final rep = ContainerRepacker(
+        engine: b.engine,
+        channel: net,
+        nowMs: () => clockMs,
+        readToEnd: () => read,
+      );
+      final r = Reencryptor(engine: b.engine, channel: net, containers: rep);
+      final documents = net.documents.length;
+      expect(await rep.rotate(box), 0);
+      expect(await r.run(), 0);
+      expect(net.documents.length, documents);
+      expect(b.engine.pendingOps(), isEmpty);
+      expect(rep.hasJobs, isFalse);
+      expect(r.status().remaining, 4);
+
+      read = true;
+      net.injectFailure(const NetworkError('down'), op: 'sendDocument');
+      expect(await r.run(), 2, reason: 'the second container still moves');
+      expect(net.documents.length, documents + 1);
+      await both();
+      expect(r.containerCandidates(), hasLength(1));
+      expect(await r.run(), 2);
+      await both();
+      expect(a.hash, b.hash);
+      expect(r.containerCandidates(), isEmpty);
+      rep.settle();
+      expect(rep.hasJobs, isFalse);
+      await m(b).runDeletions();
+      expect(strayDocuments(b), isEmpty);
     });
 
     test('reconnected as a new device, the groups of a rotation that were '

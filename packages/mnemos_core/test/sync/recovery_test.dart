@@ -720,6 +720,72 @@ void main() {
         expect(ra.status().remaining, 0);
       },
     );
+
+    test('an old object that is live again below the progress mark is '
+        'counted and re-encrypted: a reference queued by another device '
+        'before the rotation lands after its object.reencrypt (CRYPTO-4.5-c '
+        'items 4 and 6; adversary of PR #136, B1)', () async {
+      for (var i = 0; i < 3; i++) {
+        await a.uploadFile('h$i.bin', patternBytes(300 + i, 70 + i));
+      }
+      await a.settle();
+      await b.pull();
+      final objs = liveObjects(a);
+      final x = objs[0];
+      // B dedups a new file against X and is away with the operation.
+      final again = net.id();
+      b.enqueue([fileNode(again, null, 'again.bin', x)]);
+
+      net.masters[2] = net.bytes(32);
+      a.enqueue([
+        op('keys.rotate', {'new_version': 2, 'keys_hash': net.bytes(32)}),
+      ]);
+      expect(a.push(), isTrue);
+      await a.pull();
+      a.enterPassword();
+      await a.settle();
+      final ra = Reencryptor(engine: a.engine, channel: net);
+      expect(await ra.run(), objs.length);
+      await a.settle();
+      expect(a.engine.sql.meta('reencrypt_progress'), objs.last);
+      expect(objectState(a.engine.sql, x), 2);
+      expect(ra.status().remaining, 0);
+
+      // B comes back, enters the password and sends what it had queued.
+      await b.pull();
+      b.enterPassword();
+      await b.settle();
+      await a.settle();
+      expect(a.stopped ?? b.stopped, isNull);
+      expect(objectState(a.engine.sql, x), 0, reason: 'referenced again');
+      expect(ra.candidates(), isEmpty, reason: 'below the cursor');
+      expect(ra.candidates(fromStart: true), [x]);
+      expect(ra.status().remaining, 1);
+      expect(ra.status().reencrypted, isFalse);
+      expect(ra.status().complete, isFalse);
+      // Another device sees it the same way.
+      expect(Reencryptor(engine: b.engine, channel: net).status().remaining, 1);
+
+      expect(await ra.run(), 1);
+      await a.settle();
+      await b.pull();
+      expect(a.hash, b.hash);
+      expect(objectState(a.engine.sql, x), 2);
+      final moved =
+          a.engine.sql.one('SELECT object_id FROM nodes WHERE node_id = ?', [
+                again,
+              ])!['object_id']!
+              as Uint8List;
+      expect(moved, isNot(x));
+      expect(objectState(a.engine.sql, moved), 0);
+      expect(ra.status().remaining, 0);
+      expect(
+        a.engine.sql.meta('reencrypt_progress'),
+        objs.last,
+        reason: 'the cursor does not move back',
+      );
+      expect(await ra.run(), 0);
+    });
   });
 
   group('recovery', () {

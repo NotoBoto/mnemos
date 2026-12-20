@@ -547,8 +547,10 @@ final class ContainerRepacker {
   /// queued as groups (SYNC-4.5-b, SYNC-4.5-h). Returns how many files were
   /// queued; 0 when nothing was sent: not a live container, a repack or a
   /// rotation of it is not settled, an own `object.reencrypt` of one of its
-  /// files is queued, it did not download, no file of it opens, or the new
-  /// container did not come back as uploaded (it is deleted then).
+  /// files is queued, the channel was not read to its end, it did not
+  /// download, its directory has an entry without a row in the index, no
+  /// file of it opens, or the new container did not come back as uploaded
+  /// (it is deleted then).
   ///
   /// Heavy maintenance, as the rest of the re-encryption (INVARIANTS.md
   /// rule 33); the caller has read the channel.
@@ -563,7 +565,9 @@ final class ContainerRepacker {
   }
 
   Future<int> _rotate(Uint8List oldId) async {
-    if (engine.readOnly) return 0;
+    // A stale index would rotate a container whose records lie past the
+    // stop: a whole upload for nothing (review of PR #136, finding 3).
+    if (engine.readOnly || !readToEnd()) return 0;
     if (_jobs().any((j) => bytesEqual(j['old']! as Uint8List, oldId))) {
       return 0;
     }
@@ -589,6 +593,19 @@ final class ContainerRepacker {
     final crypto = engine.crypto;
     final plain = await _open(old);
     if (plain == null) return 0;
+    // CRYPTO-4.5-g «Что переносится»: a directory entry without a row in
+    // the index is a file whose registration has not come (yet). The
+    // rotation would leave the old container without holders and it would
+    // be collected with those bytes (INVARIANTS.md rules 16, 20): such a
+    // container is not rotated at all and stays in the set.
+    for (final e in plain.entries) {
+      if (engine.sql.one('SELECT 1 FROM objects WHERE object_id = ?', [
+            e.objectId,
+          ]) ==
+          null) {
+        return 0;
+      }
+    }
 
     // A file moves when the directory and the index agree about it and it
     // opens with the FK of the index; another one stays in the old
@@ -673,12 +690,19 @@ final class ContainerRepacker {
       // Killed from the upload on, before the groups are queued: [settle]
       // gives the new container up; everything in it is still in the old
       // one under the old ids.
-      final msgId = await _upload(
-        sealed,
-        job: {'old': oldId, 'new': sealed.id, 'hash': sealed.hash},
-        sending: () => crashPoint('rotation.sending'),
-        sent: () => crashPoint('rotation.sent'),
-      );
+      final int? msgId;
+      try {
+        msgId = await _upload(
+          sealed,
+          job: {'old': oldId, 'new': sealed.id, 'hash': sealed.hash},
+          sending: () => crashPoint('rotation.sending'),
+          sent: () => crashPoint('rotation.sent'),
+        );
+      } on ChannelException {
+        // A failed try of this container, not the end of the pass of the
+        // caller; [settle] gives the new container up.
+        return 0;
+      }
       if (msgId == null) return 0; // SYNC-7.3-e: nothing is queued
       crashPoint('rotation.verified');
 

@@ -119,6 +119,13 @@ final class Reencryptor {
   /// date, after `meta.reencrypt_progress`, by ascending `object_id`.
   /// Objects already re-encrypted by an own pending `object.reencrypt` are
   /// left out, and so are the ones skipped with a warning ([skipped]).
+  ///
+  /// The cursor only orders the walk. [fromStart] gives everything that is
+  /// left, also an object below the cursor that is live again: an operation
+  /// queued by another device before the rotation and applied after the
+  /// `object.reencrypt` of the object gives it a reference back (adversary
+  /// of PR #136, B1). [run] takes those after the pass above the cursor and
+  /// [status] counts them.
   List<Uint8List> candidates({bool fromStart = false}) {
     final rot = engine.lastRotation();
     if (rot == null) return const [];
@@ -226,7 +233,8 @@ final class Reencryptor {
     Uint8List? safe;
     var failed = false;
     var sinceProgress = 0;
-    for (final id in candidates()) {
+    final above = candidates();
+    for (final id in above) {
       if (done >= limit) break;
       final ok = await _reencryptOne(id);
       if (!ok) {
@@ -244,6 +252,14 @@ final class Reencryptor {
     }
     // The end of a run (also one cut short by [limit]) is a progress point.
     if (safe != null && sinceProgress > 0) _progress(safe);
+    // CRYPTO-4.5-c item 4: old objects below the cursor that are live again.
+    // The cursor does not move back: no `keys.reencrypt_progress` for them.
+    final walked = {for (final id in above) hexOf(id)};
+    for (final id in candidates(fromStart: true)) {
+      if (done >= limit) break;
+      if (walked.contains(hexOf(id))) continue;
+      if (await _reencryptOne(id)) done++;
+    }
     final c = containers;
     if (c != null) {
       c.settle(); // what an interrupted rotation left
@@ -422,7 +438,9 @@ final class Reencryptor {
     final rot = engine.lastRotation();
     if (rot == null) return const RotationStatus.none();
     final (msg, date) = rot;
-    final remaining = candidates().length + _filesInContainers(date);
+    // Without the cursor: it orders the walk, it does not say what is left.
+    final remaining =
+        candidates(fromStart: true).length + _filesInContainers(date);
     final skip = skipped();
     final awaiting =
         _sql.one(
