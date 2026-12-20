@@ -65,6 +65,10 @@ void main() {
 
   tearDown(() {
     net.onDownload = null;
+    // SYNC-1-b: compaction, rotation, recovery and integrity never edit a
+    // message of the channel in place (own captions after a rotation are
+    // the one exception, and they use editCaption).
+    expect(net.calls['replaceDocument'] ?? 0, 0);
     for (final d in [a, b, ...extra]) {
       d.dispose();
     }

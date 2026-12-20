@@ -31,7 +31,7 @@ OpenSSL в `tdjson` (пре-релиз `tdlib-b04fce4-r3`):
 | `sendText(text)` → `SentMessage` (id, дата сервера) | Запись журнала (`μj1:`) |
 | `sendPart(fileName, length, bytes: Stream, caption)` → `SentMessage` | Часть объекта потоком: большой файл не держится в памяти. TDLib-реализация пишет часть во временный файл своей папки и отправляет его |
 | `sendDocument`, `downloadDocument`, `editCaption`, `setPinned`, `pinnedMessages`, `getMessages`, `history`, `deleteMessages` | Из `StorageChannel` (2c) |
-| `replaceDocument(msgId, fileName, bytes, caption)` | Редактирование вложения (зарезервировано: в v1 снапшот — новое сообщение, `INDEX_SYNC_SPEC.md` 6.2) |
+| `replaceDocument(msgId, fileName, bytes, caption)` | Редактирование вложения (зарезервировано: ядро в канале хранилища его не вызывает, состояние не правится на месте — `INDEX_SYNC_SPEC.md`, `SYNC-1-b`) |
 | `readRange(msgId, offset, length)` | Чтение диапазона файла части: произвольный доступ к сегментам и стриминг |
 | `copyMessages(ids, toChat)` | Копирование (`send_copy`): шаринг, зеркало во втором аккаунте (этапы 6, 7e) |
 | `newMessages` (поток) | Новые сообщения канала, пока клиент на связи (`updateNewMessage`) |

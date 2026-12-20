@@ -44,6 +44,9 @@ void main() {
   });
 
   tearDown(() {
+    // SYNC-1-b: snapshots are always new messages, never edited in place.
+    expect(net.calls['replaceDocument'] ?? 0, 0);
+    expect(net.calls['editCaption'] ?? 0, 0);
     for (final d in [a, b, ...extra]) {
       d.dispose();
     }

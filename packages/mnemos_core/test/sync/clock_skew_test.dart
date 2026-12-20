@@ -17,7 +17,7 @@ void main() {
   setUpAll(initCrypto);
 
   for (final mode in ['last', 'ask', 'copy']) {
-    test('SYNC-5.7-a, SYNC-1: clocks years off and modified_at against the '
+    test('SYNC-5.7-a, SYNC-5.7-d: clocks years off and modified_at against the '
         'channel order change nothing (conflicts: $mode)', () async {
       final honest = await _history(mode, skew: const [0, 0, 0]);
       final skewed = await _history(
