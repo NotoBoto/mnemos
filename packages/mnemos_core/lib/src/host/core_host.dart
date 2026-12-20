@@ -548,6 +548,8 @@ final class Profile {
   /// (INVARIANTS.md #31); nothing counts while the session is dead.
   bool get hasPendingWork {
     if (guard.status.dead) return false;
+    // SYNC-13-f: during a flood pause every request would only wait.
+    if (scheduler.floodRemainingMs > 0) return false;
     if (guard.mayWrite) {
       return engine.pendingOps().isNotEmpty || transfers.list().isNotEmpty;
     }
@@ -580,6 +582,13 @@ final class Profile {
 
   void _saveAccount() => engine.sql.setLocal('account_state', guard.toMap());
 
+  /// SYNC-13-f: the flood pause outlives the process (local only). A
+  /// request still running after closing has nowhere to store it.
+  void _saveFlood() {
+    if (_closed) return;
+    engine.sql.setLocal('flood_wait', scheduler.floodToMap());
+  }
+
   void _accountChanged(AccountStatus before) {
     _saveAccount();
     final now = guard.status;
@@ -603,6 +612,10 @@ final class Profile {
   }
 
   void _start() {
+    // SYNC-13-f: a flood pause of the last process is waited out first.
+    scheduler
+      ..restoreFlood(engine.sql.local('flood_wait'))
+      ..onFlood = _saveFlood;
     // SYNC-13-c: a restriction seen before is kept (locally only); the UI
     // learns it again on every opening.
     guard
@@ -614,7 +627,8 @@ final class Profile {
       ..listen();
     // SYNC-13-b: the channel is checked on every opening and on every
     // change of its settings.
-    _spawn('channel check', guard.checkChannel);
+    // SYNC-13-f: through the scheduler, so a stored flood pause holds it.
+    _spawn('channel check', () => scheduler.request(guard.checkChannel));
     _saveAccount();
     if (guard.status != AccountStatus.ok) {
       host._emit(

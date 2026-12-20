@@ -226,6 +226,97 @@ void main() {
       expect(await comp(a).start(), isTrue);
     });
 
+    test('two real compactions at once: the first in the channel wins, both '
+        'devices take its S, the loser\'s snapshot goes, S stays pinned '
+        '(SYNC-7.4-b, SYNC-7.4-e; Tele2Drive check 1.2)', () async {
+      await allSeen([a, b]);
+      await a.snapshots.publish();
+      await a.settle();
+      await b.pull();
+      final both = await Future.wait([comp(a).start(), comp(b).start()]);
+      expect(both, [isTrue, isTrue]);
+      await a.settle(); // A's history.compact first in the channel
+      final lastOfA = net.messages.last.id;
+      await b.settle();
+      await a.pull();
+      final at = a.engine.sql.meta('history_compact_msg');
+      expect(b.engine.sql.meta('history_compact_msg'), at);
+      final sA = a.snapshots.compactionSnapshot;
+      expect(sA, isNotNull);
+      expect(b.snapshots.compactionSnapshot, sA, reason: 'both take S_A');
+      expect(at! as int, lessThanOrEqualTo(lastOfA), reason: 'A\'s won');
+      expect(
+        net.messages.where((m) => m.id > lastOfA && m.text != null),
+        isNotEmpty,
+        reason: 'B\'s history.compact went too (empty)',
+      );
+      await allSeen([a, b]);
+      // B finishes: its own S_B goes, S_A stays and stays pinned.
+      expect(await comp(b).finish(), greaterThan(0));
+      final snaps = await a.snapshots.findSnapshots(scanAll: true);
+      expect(snaps.map((c) => hexOf(c.objectId)), [hexOf(sA!)]);
+      expect(net.pinned, contains(snaps.single.msgIds.first));
+      await comp(a).finish(); // repeated: harmless
+      final c = device('C');
+      final used = await c.join();
+      expect(used!.objectId, sA);
+      expect(c.hash, a.hash);
+      expect(b.hash, a.hash);
+    });
+
+    test('SYNC-7.4-b: a snapshot built while step 4 waits, at or after '
+        'upto, is kept; SYNC-7.4-e: a device that joined from it and does '
+        'not know S never unpins S', () async {
+      final c = device('C');
+      await c.run([register(c)]);
+      await allSeen([a, b, c]);
+      await a.snapshots.publish();
+      await a.settle();
+      expect(await comp(a).start(), isTrue);
+      await a.settle();
+      final upto = a.engine.sql.meta('history_start_msg')! as int;
+      final s = a.snapshots.compactionSnapshot!;
+      // C is offline for days; meanwhile B works and A makes a snapshot T.
+      await b.run([folder(net.id(), null, 'пока C нет')]);
+      await a.pull();
+      final t = await a.snapshots.publish();
+      await a.settle();
+      await allSeen([a, b]);
+      expect(comp(a).devicesCaughtUp, isFalse);
+      await c.settle();
+      await allSeen([a, b, c]);
+      expect(await comp(a).finish(), greaterThan(0));
+      final left = {
+        for (final x in await a.snapshots.findSnapshots(scanAll: true))
+          hexOf(x.objectId),
+      };
+      expect(left, {hexOf(s), hexOf(t.objectId)});
+      expect(a.snapshots.knownPosition(t.objectId), greaterThanOrEqualTo(upto));
+      // D joins from T (the newest): it never applied history.compact and
+      // does not know S.
+      final d = device('D');
+      expect((await d.join())!.objectId, t.objectId);
+      expect(d.hash, a.hash);
+      expect(d.snapshots.compactionSnapshot, isNull);
+      final sMsg =
+          a.engine.sql.one(
+                'SELECT msg_id FROM channel_snapshots WHERE object_id = ? '
+                'AND part_index = 0',
+                [s],
+              )!['msg_id']!
+              as int;
+      expect(net.pinned, contains(sMsg));
+      await d.run([register(d)]);
+      await d.snapshots.publish();
+      await d.settle();
+      expect(net.pinned, contains(sMsg), reason: 'S stays pinned');
+      expect(net.pinned, isNot(contains(t.parts.first.msgId)));
+      // A, which knows S, keeps it pinned too.
+      await a.pull();
+      await a.snapshots.publish();
+      expect(net.pinned, contains(sMsg));
+    });
+
     test('a device behind S loads S and keeps its pending operations '
         '(SYNC-7.4-c)', () async {
       // E is restored from an old copy: it knows the storage up to here.

@@ -91,8 +91,48 @@ final class TransferScheduler {
   /// End of the account-wide flood pause (ms), 0 when none.
   int _floodUntilMs = 0;
 
+  /// The wait (s) of the answer that set [_floodUntilMs].
+  int _floodSeconds = 0;
+
+  /// 429s without a number in a row: their pause grows (SYNC-13-f).
+  int _unknownFloods = 0;
+
+  /// The longest pause a 429 without a number gets (SYNC-13-f).
+  static const maxUnknownFloodSeconds = 300;
+
   /// Flood waits seen (for the log and tests).
   int floodWaits = 0;
+
+  /// Called right after a flood answer moved the end of the pause, before
+  /// waiting: the profile stores [floodToMap] locally (SYNC-13-f).
+  void Function()? onFlood;
+
+  /// What is left of the flood pause (ms), 0 when none.
+  int get floodRemainingMs {
+    final left = _floodUntilMs - nowMs();
+    return left > 0 ? left : 0;
+  }
+
+  /// The local record of the pause (`sync_state`, SYNC-13-f): never in the
+  /// channel.
+  Map<String, Object?> floodToMap() => {'u': _floodUntilMs, 'n': _floodSeconds};
+
+  /// Restores [floodToMap] when a profile opens (SYNC-13-f). What is left
+  /// is never more than the wait itself: a clock set back does not make
+  /// the pause longer. Damaged data reads as "no pause".
+  void restoreFlood(Object? saved) {
+    if (saved is! Map) return;
+    final u = saved['u'];
+    final n = saved['n'];
+    if (u is! int || n is! int || n <= 0) return;
+    final now = nowMs();
+    final cap = now + n * 1000;
+    final until = u > cap ? cap : u;
+    if (until > _floodUntilMs) {
+      _floodUntilMs = until;
+      _floodSeconds = n;
+    }
+  }
 
   NetworkType get network => _network;
 
@@ -180,9 +220,12 @@ final class TransferScheduler {
   }
 
   /// One backend request inside a task: waits out the account-wide flood
-  /// pause first, repeats after [FloodWait] (all tasks pause) and after
-  /// [NetworkError] (growing pauses, at most [TransferPolicy.networkRetries]
-  /// times); other errors pass through.
+  /// pause first, repeats after [FloodWait] (all tasks pause, no ceiling on
+  /// the wait; a 429 without a number waits 1, 2, 4… s up to
+  /// [maxUnknownFloodSeconds]) and after [NetworkError] (growing pauses, at
+  /// most [TransferPolicy.networkRetries] times); other errors pass
+  /// through. The pause is reported through [onFlood] before the wait, so
+  /// a restarted process keeps it (SYNC-13-f).
   Future<T> request<T>(Future<T> Function() call) async {
     var networkTries = 0;
     while (true) {
@@ -190,11 +233,28 @@ final class TransferScheduler {
       if (wait > 0) await sleep(Duration(milliseconds: wait));
       if (policy.gentle) await sleep(policy.gentlePause);
       try {
-        return await call();
+        final result = await call();
+        _unknownFloods = 0;
+        return result;
       } on FloodWait catch (e) {
         floodWaits++;
-        final until = nowMs() + e.seconds * 1000;
-        if (until > _floodUntilMs) _floodUntilMs = until;
+        final int seconds;
+        if (e.exact) {
+          _unknownFloods = 0;
+          seconds = e.seconds;
+        } else {
+          final grown = 1 << _unknownFloods;
+          seconds = grown < maxUnknownFloodSeconds
+              ? grown
+              : maxUnknownFloodSeconds;
+          if (grown < maxUnknownFloodSeconds) _unknownFloods++;
+        }
+        final until = nowMs() + seconds * 1000;
+        if (until > _floodUntilMs) {
+          _floodUntilMs = until;
+          _floodSeconds = seconds;
+          onFlood?.call();
+        }
       } on NetworkError {
         if (networkTries >= policy.networkRetries) rethrow;
         await sleep(policy.retryBase * (1 << networkTries));

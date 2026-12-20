@@ -115,12 +115,10 @@ final class SnapshotService {
     final previous = await _pinnedSnapshotMessages();
     await channel.setPinned(up.parts.first.msgId, pinned: true);
     for (final id in previous) {
-      if (!_isCompactionSnapshotMsg(id)) {
-        await channel.setPinned(id, pinned: false);
-      }
+      if (!_keepPinned(id)) await channel.setPinned(id, pinned: false);
     }
     final wrapVersion = engine.keys.currentVersion;
-    _rememberOwn(up, wrapVersion);
+    _rememberOwn(up, wrapVersion, upto);
     engine.enqueue([
       KnownOp('checkpoint', {
         'upto_msg': upto,
@@ -132,9 +130,14 @@ final class SnapshotService {
     return up;
   }
 
-  void _rememberOwn(UploadedObject up, int wrapVersion) {
+  void _rememberOwn(UploadedObject up, int wrapVersion, int upto) {
     final list = _ownSnapshots();
-    list.add([up.objectId, up.parts.map((p) => p.msgId).toList(), wrapVersion]);
+    list.add([
+      up.objectId,
+      up.parts.map((p) => p.msgId).toList(),
+      wrapVersion,
+      upto, // SYNC-7.4-b: the position this device built it at
+    ]);
     engine.sql.setLocal('own_snapshots', list);
   }
 
@@ -179,6 +182,31 @@ final class SnapshotService {
     if (v == null) return null;
     final at = engine.sql.meta('history_compact_msg') as int?;
     return v[0] == at ? v[1] as Uint8List : null;
+  }
+
+  /// The position (`applied_upto_msg`) of a snapshot this device built or
+  /// opened and checked itself; null when unknown (SYNC-7.4-b).
+  int? knownPosition(Uint8List objectId) {
+    for (final e in _ownSnapshots()) {
+      if (e.length > 3 && bytesEqual(e[0]! as Uint8List, objectId)) {
+        return e[3] as int?;
+      }
+    }
+    final r = engine.sql.one(
+      'SELECT applied_upto FROM channel_snapshots '
+      'WHERE object_id = ? AND bad = 0 AND applied_upto IS NOT NULL',
+      [objectId],
+    );
+    return r?['applied_upto'] as int?;
+  }
+
+  /// SYNC-7.4-e: S stays pinned. A device that does not know S keeps every
+  /// pinned snapshot older than the last `history.compact` (S is among
+  /// them: it is published before the operation).
+  bool _keepPinned(int msgId) {
+    if (_isCompactionSnapshotMsg(msgId)) return true;
+    final at = engine.sql.meta('history_compact_msg') as int?;
+    return at != null && compactionSnapshot == null && msgId < at;
   }
 
   bool _isCompactionSnapshotMsg(int msgId) {

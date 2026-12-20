@@ -236,6 +236,74 @@ void main() {
       },
     );
 
+    test('SYNC-6.2-b, SYNC-6.6-b: two devices publish at the same time from '
+        'the same pin, with a record of the other between them: no fresh '
+        'snapshot is lost, the newer state is joined, the older checkpoint '
+        'is only unverifiable (Tele2Drive check 1.1)', () async {
+      // Four older snapshots, so retention has something to cut.
+      for (var i = 0; i < 4; i++) {
+        await a.run([folder(net.id(), null, 'old$i')]);
+        await a.snapshots.publish();
+        await a.settle();
+        await a.snapshots.enforceRetention();
+      }
+      await b.pull();
+      final p = net.pinned.single;
+      // B adds a record A has not read yet; then both publish at once.
+      await b.run([folder(net.id(), null, 'между')]);
+      final uptoA = a.engine.appliedUpto;
+      final uptoB = b.engine.appliedUpto;
+      expect(uptoB, greaterThan(uptoA));
+      final ups = await Future.wait([
+        a.snapshots.publish(),
+        b.snapshots.publish(),
+      ]);
+      final sa = ups[0], sb = ups[1];
+      await a.settle();
+      await b.settle();
+      await a.pull();
+      expect(net.pinned, isNot(contains(p)));
+      expect(net.pinned, isNotEmpty);
+      expect(
+        net.pinned.every(
+          (m) => m == sa.parts.first.msgId || m == sb.parts.first.msgId,
+        ),
+        isTrue,
+      );
+      // Retention on both keeps both fresh ones (six known, five stay).
+      expect(await a.snapshots.enforceRetention(), greaterThan(0));
+      await b.snapshots.enforceRetention();
+      final left = {
+        for (final c in await a.snapshots.findSnapshots(scanAll: true))
+          hexOf(c.objectId),
+      };
+      expect(left, containsAll([hexOf(sa.objectId), hexOf(sb.objectId)]));
+      expect(left, hasLength(5));
+
+      // A new device joins the newer state; the checkpoint of the older
+      // snapshot lies before its position: unverifiable, no mismatch.
+      final c = device('C');
+      final used = await c.join();
+      expect(hexOf(used!.objectId), hexOf(sb.objectId));
+      expect(c.engine.loadedSnapshotUpto, uptoB);
+      expect(c.stopped, isNull);
+      expect(c.engine.readOnly, isFalse);
+      expect(c.hash, a.hash);
+      expect(b.hash, a.hash);
+      // Only the pins: the same state, whichever stayed pinned.
+      final cp = device('Cp');
+      expect(await cp.join(scanAll: false), isNotNull);
+      expect(cp.hash, a.hash);
+
+      // The newer one is gone: the older one and the journal after it.
+      await net.deleteMessages(sb.parts.map((x) => x.msgId).toList());
+      final d = device('D');
+      final used2 = await d.join();
+      expect(hexOf(used2!.objectId), hexOf(sa.objectId));
+      expect(d.stopped, isNull);
+      expect(d.hash, a.hash);
+    });
+
     test('only the last five snapshots stay (SYNC-6.2-b)', () async {
       final made = <Uint8List>[];
       for (var i = 0; i < 7; i++) {

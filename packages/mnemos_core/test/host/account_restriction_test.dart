@@ -30,6 +30,7 @@ void main() {
   final events = <HostEvent>[];
   final slept = <Duration>[];
   Completer<void>? sleepGate;
+  Object? sleepThrows;
   StreamSubscription<HostEvent>? sub;
 
   setUp(() {
@@ -37,11 +38,17 @@ void main() {
     nowMs = channel.clock * 1000;
     slept.clear();
     sleepGate = null;
+    sleepThrows = null;
     host = CoreHost(
       crypto: crypto,
       nowMs: () => nowMs,
       sleep: (d) async {
         slept.add(d);
+        final e = sleepThrows;
+        if (e != null) {
+          sleepThrows = null;
+          throw e;
+        }
         await sleepGate?.future;
         nowMs += d.inMilliseconds;
       },
@@ -578,6 +585,68 @@ void main() {
     expect(r, contains('frozen'));
     expectNoBaits(r);
     log.dispose();
+  });
+
+  test('SYNC-13-f (INVARIANTS.md #23): a FLOOD_WAIT pause outlives the '
+      'process: stored before the wait, the reopened profile sends nothing '
+      'before it ends and reports no pending work meanwhile', () async {
+    final s = await create();
+    final dbA = newDb();
+    final idA = crypto.randomBytes(16);
+    final a = await open('A', s, db: dbA, deviceId: idA);
+    await a.flush();
+    // Telegram asks for an hour; the process dies inside the wait.
+    channel.injectFailure(const FloodWait(3600), op: 'sendText');
+    sleepThrows = _Crash();
+    slept.clear();
+    final t0 = nowMs;
+    a.mkdirs('x');
+    await expectLater(a.flush(), throwsA(anything));
+    expect(slept, [const Duration(seconds: 3600)]);
+    final stored = cborDecode(
+      dbA
+              .select("SELECT value FROM sync_state WHERE key = 'flood_wait'")
+              .single['value']
+          as Uint8List,
+    );
+    expect(stored, {'u': t0 + 3600 * 1000, 'n': 3600});
+    await host.closeProfile('A');
+
+    // A new process a minute later, with the same database.
+    nowMs = t0 + 60 * 1000;
+    final c2 = channel.reopen();
+    final keys2 = (await join(c2)).keys;
+    final before = Map.of(c2.calls);
+    slept.clear();
+    final gate = sleepGate = Completer<void>();
+    final a2 = await host.openProfile(
+      ProfileConfig(
+        id: 'A',
+        db: dbA,
+        sqlite: sqlite3,
+        backend: c2,
+        keys: keys2,
+        storageId: s.storageId,
+        deviceId: idA,
+        deviceName: 'A',
+        sources: (k) => files[k],
+        sinks: (k, {required resumeAt}) async =>
+            sinks.putIfAbsent(k, MemorySink.new),
+        batchDelay: Duration.zero,
+      ),
+    );
+    expect(a2.engine.pendingOps(), isNotEmpty);
+    expect(a2.hasPendingWork, isFalse); // SYNC-13-f: Telegram stays closed
+    final flushed = a2.flush();
+    await settle();
+    expect(slept, isNotEmpty);
+    expect(slept.first, const Duration(seconds: 3540));
+    expect(c2.calls, before); // not one request before the end
+    gate.complete();
+    await flushed;
+    expect(nowMs, greaterThanOrEqualTo(t0 + 3600 * 1000));
+    expect(a2.stat('x'), isNotNull);
+    expect(a2.engine.pendingOps(), isEmpty);
   });
 
   test('FLOOD_WAIT met by a download pauses the journal records of the '

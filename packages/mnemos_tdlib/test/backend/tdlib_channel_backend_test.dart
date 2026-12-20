@@ -147,6 +147,26 @@ void main() {
     expect(backend.tempDir.listSync(), isEmpty);
   });
 
+  test('SYNC-13-f: FLOOD_WAIT has no ceiling (a day stays a day); a 429 '
+      'without a number is marked inexact', () {
+    ChannelException of(int code, String m) =>
+        channelErrorOf(TdError(code, m, 'sendMessage'));
+    expect(
+      of(429, 'FLOOD_WAIT_86400'),
+      isA<FloodWait>()
+          .having((e) => e.seconds, 'seconds', 86400)
+          .having((e) => e.exact, 'exact', isTrue),
+    );
+    expect(
+      of(429, 'Too Many Requests: retry after 86400'),
+      isA<FloodWait>().having((e) => e.seconds, 'seconds', 86400),
+    );
+    expect(
+      of(429, 'Too Many Requests'),
+      isA<FloodWait>().having((e) => e.exact, 'exact', isFalse),
+    );
+  });
+
   group('SYNC-13-c: account problems (MNEMOS_REQUIREMENTS.md 3.9)', () {
     test('errors: spam restriction, freeze, gone account, ended session; '
         'checked before FLOOD_WAIT; the message keeps only the code', () {

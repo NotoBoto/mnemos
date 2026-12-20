@@ -499,6 +499,102 @@ void main() {
     expect(slept.first, const Duration(seconds: 10));
   });
 
+  test('SYNC-13-f: a pause of a day (86 400 s) is kept whole: no request '
+      'goes before it ends', () async {
+    final slept = <Duration>[];
+    final s = scheduler(slept: slept);
+    final callsAt = <int>[];
+    final start = clockMs;
+    final r = await s.request(() async {
+      callsAt.add(clockMs);
+      if (callsAt.length == 1) throw const FloodWait(86400);
+      return 'ok';
+    });
+    expect(r, 'ok');
+    expect(slept, [const Duration(seconds: 86400)]);
+    expect(callsAt, [start, start + 86400 * 1000]);
+    expect(s.floodToMap(), {'u': start + 86400 * 1000, 'n': 86400});
+  });
+
+  test('SYNC-13-f: the pause is reported before the wait and restored by a '
+      'new scheduler; the rest never exceeds the wait (a clock set back); '
+      'damaged data is no pause', () async {
+    Map<String, Object?>? stored;
+    var waitedBeforeStore = false;
+    late final TransferScheduler s2;
+    s2 = TransferScheduler(
+      nowMs: () => clockMs,
+      sleep: (d) async {
+        if (stored == null) waitedBeforeStore = true;
+        clockMs += d.inMilliseconds;
+      },
+    )..onFlood = () => stored = s2.floodToMap();
+    var calls = 0;
+    await s2.request(() async {
+      if (calls++ == 0) throw const FloodWait(3600);
+      return 0;
+    });
+    expect(waitedBeforeStore, isFalse);
+    final t0 = clockMs - 3600 * 1000;
+    expect(stored, {'u': t0 + 3600 * 1000, 'n': 3600});
+
+    // A new process 60 s after the answer: 3540 s left.
+    clockMs = t0 + 60 * 1000;
+    final fresh = scheduler()..restoreFlood(stored);
+    expect(fresh.floodRemainingMs, 3540 * 1000);
+    // The clock set back by two hours: still no more than the wait.
+    clockMs = t0 - 2 * 3600 * 1000;
+    final back = scheduler()..restoreFlood(stored);
+    expect(back.floodRemainingMs, 3600 * 1000);
+    // Over: nothing left.
+    clockMs = t0 + 3601 * 1000;
+    expect((scheduler()..restoreFlood(stored)).floodRemainingMs, 0);
+    for (final bad in <Object?>[
+      null,
+      'x',
+      {'u': 'x', 'n': 5},
+      {'u': clockMs + 5000, 'n': 0},
+      {'u': clockMs + 5000},
+    ]) {
+      expect((scheduler()..restoreFlood(bad)).floodRemainingMs, 0);
+    }
+  });
+
+  test('SYNC-13-f: a 429 without a number waits 1, 2, 4… s up to 5 minutes; '
+      'a success or a numbered answer resets the growth', () async {
+    final slept = <Duration>[];
+    final s = scheduler(slept: slept);
+    var n = 0;
+    await s.request(() async {
+      if (n++ < 12) throw const FloodWait.unknown();
+      return 0;
+    });
+    expect(slept.map((d) => d.inSeconds), [
+      1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300, 300, //
+    ]);
+    slept.clear();
+    n = 0;
+    await s.request(() async {
+      if (n++ < 1) throw const FloodWait.unknown();
+      return 0;
+    });
+    expect(slept.map((d) => d.inSeconds), [1]);
+    slept.clear();
+    n = 0;
+    await s.request(() async {
+      switch (n++) {
+        case 0 || 1:
+          throw const FloodWait.unknown();
+        case 2:
+          throw const FloodWait(3);
+        case 3:
+          throw const FloodWait.unknown();
+      }
+      return 0;
+    });
+    expect(slept.map((d) => d.inSeconds), [1, 2, 3, 1]);
+  });
+
   test('requirements 3.9: 2 parallel transfers by default, never more than '
       '4 whatever the setting; gentle mode: one', () async {
     expect(const TransferPolicy().parallel, 2);
