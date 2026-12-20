@@ -1,5 +1,6 @@
 import 'package:clock/clock.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
@@ -90,6 +91,14 @@ class _AboutScreenState extends ConsumerState<AboutScreen> {
                   child: BrandImage(BrandArt.coin, width: 64),
                 ),
               ),
+            ),
+            ListTile(
+              key: const ValueKey('about-report'),
+              leading: const Icon(Icons.bug_report_outlined),
+              title: Text(l.sReportBug),
+              subtitle: Text(l.dReportBug),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.go('/more/report'),
             ),
             ExpansionTile(
               leading: const Icon(Icons.memory_outlined),

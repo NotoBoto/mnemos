@@ -1043,6 +1043,54 @@ class MnemosL10nRu extends MnemosL10n {
   String get sOfferReportAfterCrash => 'Предлагать отчёт после сбоя';
 
   @override
+  String get reportNote =>
+      'Mnemos ничего не отправляет сам. Сохраните отчёт или скопируйте его и приложите к сообщению об ошибке на GitHub.';
+
+  @override
+  String get reportOpenIssues => 'Открыть страницу ошибок на GitHub';
+
+  @override
+  String get reportIssuesFailed =>
+      'Не удалось открыть страницу — ссылка скопирована';
+
+  @override
+  String get reportSteps => 'Что вы делали перед ошибкой';
+
+  @override
+  String get reportStepsHelp => 'Этот текст попадёт в отчёт как есть';
+
+  @override
+  String get reportContent => 'Содержимое отчёта';
+
+  @override
+  String get reportContentNote => 'Ниже — всё, что попадёт в файл.';
+
+  @override
+  String get reportSave => 'Сохранить файл';
+
+  @override
+  String get reportCopy => 'Скопировать текст';
+
+  @override
+  String get reportSaved => 'Отчёт сохранён';
+
+  @override
+  String get reportNotSaved => 'Не удалось сохранить отчёт';
+
+  @override
+  String get reportCopied => 'Отчёт скопирован';
+
+  @override
+  String get crashOfferText =>
+      'В прошлый раз в Mnemos произошла ошибка. Посмотреть отчёт?';
+
+  @override
+  String get crashOfferView => 'Посмотреть отчёт';
+
+  @override
+  String get crashOfferLater => 'Не сейчас';
+
+  @override
   String get sCheckUpdates => 'Проверять обновления';
 
   @override

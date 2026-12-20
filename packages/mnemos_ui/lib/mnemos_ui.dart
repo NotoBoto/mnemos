@@ -4,6 +4,7 @@ library;
 
 export 'l10n/gen/mnemos_localizations.dart';
 export 'src/account/account_notice.dart';
+export 'src/diag/bug_report_screen.dart';
 export 'src/first_run/qr_view.dart';
 export 'src/settings/model.dart';
 export 'src/settings/registry.dart';

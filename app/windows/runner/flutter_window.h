@@ -50,6 +50,10 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       key_printer_channel_;
 
+  // «io.github.notoboto.mnemos/diag»: setCrashFile (crash_guard.cpp).
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      diag_channel_;
+
   // A print job is open: its modal dialogs (the driver's «Save as» too)
   // let the app run, a second «Print» is ignored (review).
   bool printing_ = false;

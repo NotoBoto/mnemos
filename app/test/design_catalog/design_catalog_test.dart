@@ -21,11 +21,12 @@ import 'package:mnemos/src/app.dart';
 import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/key_vault.dart';
 import 'package:mnemos/src/core/profiles.dart';
+import 'package:mnemos/src/diag/diag_providers.dart';
 import 'package:mnemos/src/diagnostics.dart';
 import 'package:mnemos/src/providers.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
-import '../support.dart' show fakeDiagnostics;
+import '../support.dart' show fakeDiagnostics, fakeReportInfo;
 import 'catalog.dart';
 import 'gallery.dart';
 import 'scenes.dart';
@@ -432,6 +433,7 @@ Future<void> _render(
             ),
           ),
           keyVaultProvider.overrideWithValue(MemoryKeyVault()),
+          reportInfoProvider.overrideWithValue(fakeReportInfo),
         ],
         child: const MnemosApp(),
       ),

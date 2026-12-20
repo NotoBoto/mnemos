@@ -29,7 +29,12 @@ class MainActivity : FlutterFragmentActivity() {
      */
     private var splashDone = false
 
+    /** The bug report's file and the exit reasons (requirements 8.6). */
+    private val diag = DiagChannel(this)
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        // First: a crash of the start itself is recorded too.
+        CrashGuard.install(this)
         super.onCreate(savedInstanceState)
         val content = findViewById<View>(android.R.id.content)
         content.viewTreeObserver.addOnPreDrawListener(
@@ -100,6 +105,7 @@ class MainActivity : FlutterFragmentActivity() {
             .setMethodCallHandler(KeyPrinter(this))
         MethodChannel(messenger, BiometricLock.CHANNEL)
             .setMethodCallHandler(BiometricLock(this))
+        MethodChannel(messenger, DiagChannel.CHANNEL).setMethodCallHandler(diag)
         screen = MethodChannel(messenger, "io.github.notoboto.mnemos/screen")
         // FLAG_SECURE by the setting «Запретить снимки экрана»: no
         // screenshots, and a blank picture in the app switcher.

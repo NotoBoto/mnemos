@@ -46,6 +46,8 @@ void openSettingEditor(
       );
     case 'settings_reset':
       _confirmReset(context, store);
+    case 'report_bug':
+      context.go('/more/report');
     default:
       final l = MnemosL10n.of(context);
       ScaffoldMessenger.of(context)

@@ -2,17 +2,17 @@
 // #25; manual check of 20.12.2026: «Войти снова» ended in a refusal whose
 // cause was written nowhere).
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 
+import '../diag/diag_providers.dart';
 import 'profile_opener.dart';
 
-/// Where the app's diagnostic lines go. Its encrypted diagnostic log
-/// (docs/ARCHITECTURE.md, section 6) is not connected yet: until then the
-/// console, as the other places of the app do; tests take the lines.
+/// Where the app's diagnostic lines go: its encrypted diagnostic log
+/// (docs/ARCHITECTURE.md, section 6), which scrubs them when written and
+/// echoes them to the console in debug builds; tests take the lines.
 final diagLineProvider = Provider<void Function(String line)>(
-  (ref) => debugPrint,
+  (ref) => ref.watch(appDiagProvider).line,
 );
 
 /// What may be written of an error's text: a Telegram error code
