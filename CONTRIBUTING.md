@@ -26,3 +26,5 @@ You are free to fork Mnemos under the terms of the [GPL-3.0](LICENSE).
 - **Сообщения об ошибках и идеи** — в Issues. Не публикуйте ключ восстановления, пароли, коды Telegram, `api_hash`, логи с личными данными. Уязвимости — только через приватный отчёт (Security → Report a vulnerability).
 - **Pull request от посторонних не принимаются** и закрываются без рассмотрения. Форкать можно по условиям GPL-3.0.
 - **Форки и свои сборки** обязаны использовать собственные `api_id`/`api_hash` с my.telegram.org.
+
+<!-- trial: documents-only change, PR to be closed -->
