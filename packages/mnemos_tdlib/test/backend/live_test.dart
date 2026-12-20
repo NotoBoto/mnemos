@@ -105,7 +105,10 @@ void main() {
         print('after the second read: ${_flags(again)}');
         expect(again['downloaded_size'], data.length);
         // The repacker's own order: forget right after the upload, with no
-        // read in between (the upload's temporary file is gone by then).
+        // read in between. TDLib then has no copy of its own: `local` names
+        // the upload's source, which sendPart has already deleted, and
+        // deleteFile changes nothing. What matters is that no file is left
+        // at that path, so the read has to ask the server.
         final data2 = Uint8List.fromList(
           List.generate(50000, (i) => (i * 7) & 0xff),
         );
@@ -123,13 +126,26 @@ void main() {
         final dropped = await _local(client, chatId, part2.id);
         // ignore: avoid_print
         print('after forgetLocalCopy: ${_flags(dropped)}');
-        expect(dropped['is_downloading_completed'], isFalse);
-        expect(dropped['downloaded_size'], 0);
-        expect(await backend.readRange(part2.id, 0, data2.length), data2);
+        final left = dropped['path'] as String? ?? '';
+        expect(left.isEmpty || !File(left).existsSync(), isTrue);
+        var downloads = 0;
+        final sub = client.updates.listen((u) {
+          if (u['@type'] != 'updateFile') return;
+          final local = (u['file'] as Map)['local'] as Map;
+          if (local['is_downloading_active'] == true) downloads++;
+        });
+        try {
+          expect(await backend.readRange(part2.id, 0, data2.length), data2);
+        } finally {
+          await sub.cancel();
+        }
+        final fetched = await _local(client, chatId, part2.id);
         // ignore: avoid_print
-        print(
-          'after the read: ${_flags(await _local(client, chatId, part2.id))}',
-        );
+        print('after the read: ${_flags(fetched)} downloads=$downloads');
+        expect(downloads, greaterThan(0), reason: 'no download was started');
+        expect(fetched['path'], isNot(left));
+        expect(File(fetched['path'] as String).existsSync(), isTrue);
+        expect(fetched['can_be_deleted'], isTrue);
         await backend.deleteMessages([part2.id]);
         final history = await backend.history(afterId: text.id - 1);
         expect(history.map((e) => e.id), containsAll([text.id, part.id]));
@@ -178,7 +194,14 @@ String _flags(Map<String, dynamic> local) =>
     'completed=${local['is_downloading_completed']} '
     'prefix=${local['downloaded_prefix_size']} '
     'downloaded=${local['downloaded_size']} '
-    'path_set=${(local['path'] as String? ?? '').isNotEmpty}';
+    'can_be_deleted=${local['can_be_deleted']} '
+    'path_set=${(local['path'] as String? ?? '').isNotEmpty} '
+    'on_disk=${_onDisk(local)}';
+
+bool _onDisk(Map<String, dynamic> local) {
+  final path = local['path'] as String? ?? '';
+  return path.isNotEmpty && File(path).existsSync();
+}
 
 /// Sizes and flags of the document file of [msgId]; no paths, no ids
 /// beyond the run's own (INVARIANTS.md #25).

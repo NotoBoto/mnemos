@@ -698,8 +698,15 @@ final class TdlibChannelBackend
   Future<Uint8List> downloadDocument(int msgId) async =>
       readRange(msgId, 0, await documentSize(msgId));
 
-  /// SYNC-7.3-e: `deleteFile` removes the file from the TDLib file cache,
-  /// so the next `downloadFile` of it goes to the server.
+  /// SYNC-7.3-e: after this the next `downloadFile` of the document goes
+  /// to the server. `deleteFile` removes a copy TDLib downloaded. For a
+  /// document this client has just uploaded TDLib keeps no copy: `local`
+  /// names the upload's source in [tempDir], which [sendPart] has already
+  /// deleted, `can_be_deleted` is false and `deleteFile` changes nothing;
+  /// `downloadFile` then finds no file at that path and asks the server
+  /// (live check 20.12.2026, docs/LIVE_TESTS.md). So the copy counts as
+  /// gone only when no file is left at the path TDLib names: a file still
+  /// there would be read with no request, and that is an error here.
   @override
   Future<void> forgetLocalCopy(int msgId) async {
     final file = await _file(msgId);
@@ -710,6 +717,16 @@ final class TdlibChannelBackend
     } on StateError catch (e) {
       throw NetworkError(e.message);
     }
+    if (localCopyLeft(await _file(msgId))) {
+      throw const NetworkError('the local copy of the document is not dropped');
+    }
+  }
+
+  /// Whether a file is left at the path `file.local` names (SYNC-7.3-e).
+  static bool localCopyLeft(TdObject file) {
+    final local = file['local'] as TdObject?;
+    final path = local?['path'] as String? ?? '';
+    return path.isNotEmpty && File(path).existsSync();
   }
 
   @override
