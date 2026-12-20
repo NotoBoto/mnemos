@@ -131,6 +131,14 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   /// `loadChats` answers `ok` (loading little or nothing) this many times
   /// before its 404: TDLib loads fewer chats than asked per call.
   int slowChatLoads = 0;
+
+  /// A TDLib database made anew (after a session ended, TDLib wipes its
+  /// own): the storage chat is unknown — `openChat` and `getChat` answer
+  /// «Chat not found» — until `loadChats` loaded [chatListOfStorage].
+  bool freshDatabase = false;
+
+  /// The chat list the storage chat is in (`chatListArchive`: archived).
+  String chatListOfStorage = 'chatListMain';
   var accountTtl = 180;
 
   /// `setAccountTtl` above this is refused (a server with a lower limit).
@@ -382,6 +390,11 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
   }
 
   Map<String, dynamic> _handle(Map<String, dynamic> r) {
+    if (freshDatabase &&
+        r['chat_id'] == chatId &&
+        (r['@type'] == 'openChat' || r['@type'] == 'getChat')) {
+      throw _Err(400, 'Chat not found');
+    }
     switch (r['@type']) {
       case 'getOption':
         return {'@type': 'optionValueString', 'value': '1.8.71'};
@@ -544,6 +557,12 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
         if (endlessChats) return {'@type': 'ok'};
         if (slowChatLoads > 0) {
           slowChatLoads--;
+          return {'@type': 'ok'};
+        }
+        if ((r['chat_list'] as Map)['@type'] == chatListOfStorage &&
+            freshDatabase) {
+          // This call loaded the last chats, the storage chat among them.
+          freshDatabase = false;
           return {'@type': 'ok'};
         }
         throw _Err(404, 'Not Found');
