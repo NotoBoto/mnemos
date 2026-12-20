@@ -104,6 +104,7 @@ final class StrictOpener implements ProfileOpener {
   @override
   Future<ProfileConfig> config(
     ProfileRecord r, {
+    required bool unattended,
     AcceptedKeys? loginKeys,
     StrictSecret? secret,
   }) async {

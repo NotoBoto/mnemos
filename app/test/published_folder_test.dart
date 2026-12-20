@@ -38,6 +38,7 @@ final class _NoOpener implements ProfileOpener {
   @override
   Future<ProfileConfig> config(
     ProfileRecord r, {
+    required bool unattended,
     AcceptedKeys? loginKeys,
     StrictSecret? secret,
   }) => throw StateError('nothing to open');

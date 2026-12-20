@@ -248,6 +248,7 @@ final class _Opener implements ProfileOpener {
   @override
   Future<ProfileConfig> config(
     ProfileRecord r, {
+    required bool unattended,
     AcceptedKeys? loginKeys,
     StrictSecret? secret,
   }) => device.config(r, loginKeys: loginKeys);

@@ -89,6 +89,15 @@ final class ChannelCheck {
 
 /// Backends that can check their channel implement this next to
 /// `ChannelBackend` (like `AccountStatusSource`).
+/// A [ChannelCheckSource] that checks again on its own (on signals of the
+/// chat's settings or rights) lets the profile pace those checks through
+/// its scheduler, so they wait out a FLOOD_WAIT pause (SYNC-13-f).
+abstract interface class PacedChannelChecks {
+  set checkPacer(
+    Future<ChannelCheck> Function(Future<ChannelCheck> Function() check)? pacer,
+  );
+}
+
 abstract interface class ChannelCheckSource {
   /// Asks Telegram now.
   Future<ChannelCheck> checkChannel();

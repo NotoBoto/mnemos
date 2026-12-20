@@ -22,7 +22,8 @@ final class TdlibChannelBackend
         ChannelBackend,
         AccountSessions,
         AccountStatusSource,
-        ChannelCheckSource {
+        ChannelCheckSource,
+        PacedChannelChecks {
   TdlibChannelBackend(
     this.client, {
     required this.chatId,
@@ -278,13 +279,22 @@ final class TdlibChannelBackend
     return ((names?['active_usernames'] as List?) ?? const []).isNotEmpty;
   }
 
+  Future<ChannelCheck> Function(Future<ChannelCheck> Function())? _checkPacer;
+
+  @override
+  set checkPacer(
+    Future<ChannelCheck> Function(Future<ChannelCheck> Function() check)? pacer,
+  ) => _checkPacer = pacer;
+
   /// A change of the chat's settings or of the account's rights: checked
   /// again (three requests; such updates are rare).
   void _recheck() {
     if (_closed) return;
     // Only the newest of overlapping re-checks is told (review of PR 2).
     final gen = ++_recheckGen;
-    checkChannel().then(
+    // SYNC-13-f: through the profile's scheduler when it gave one.
+    final pacer = _checkPacer;
+    (pacer == null ? checkChannel() : pacer(checkChannel)).then(
       (c) {
         if (gen == _recheckGen && !_checks.isClosed) _checks.add(c);
       },

@@ -444,6 +444,40 @@ final class CoreHost {
   }
 }
 
+/// SYNC-13-f, INVARIANTS.md #31: what is left of the FLOOD_WAIT pause
+/// stored in the database of a profile that is not open (ms, 0 when none):
+/// the app asks before it opens the profile and its Telegram client. A
+/// clock set back: what is left is capped at the wait and the capped end
+/// is stored at once, as on opening, so asking again counts down instead
+/// of answering the whole wait every time (review А of PR 116, note A).
+int floodPauseLeftMs(CommonDatabase db, {required int nowMs}) {
+  Object? local(String key) {
+    final r = db.select('SELECT value FROM sync_state WHERE key = ?', [key]);
+    if (r.isEmpty) return null;
+    return cborDecode(r.single['value']! as Uint8List);
+  }
+
+  final scheduler = TransferScheduler(nowMs: () => nowMs);
+  scheduler.onFlood = () {
+    db.execute(
+      "INSERT OR REPLACE INTO sync_state(key, value) VALUES ('flood_wait', ?)",
+      [cborEncode(scheduler.floodToMap())],
+    );
+  };
+  scheduler.restoreFlood(_storedFlood(local));
+  return scheduler.floodRemainingMs;
+}
+
+/// The stored pause, or null when it does not read (SYNC-13-f: damaged
+/// data is no pause, the profile still opens).
+Object? _storedFlood(Object? Function(String key) local) {
+  try {
+    return local('flood_wait');
+  } on Object {
+    return null;
+  }
+}
+
 // =============================================================== profile
 
 final class Profile {
@@ -548,6 +582,8 @@ final class Profile {
   /// (INVARIANTS.md #31); nothing counts while the session is dead.
   bool get hasPendingWork {
     if (guard.status.dead) return false;
+    // SYNC-13-f: during a flood pause every request would only wait.
+    if (scheduler.floodRemainingMs > 0) return false;
     if (guard.mayWrite) {
       return engine.pendingOps().isNotEmpty || transfers.list().isNotEmpty;
     }
@@ -580,6 +616,16 @@ final class Profile {
 
   void _saveAccount() => engine.sql.setLocal('account_state', guard.toMap());
 
+  /// SYNC-13-f: the flood pause outlives the process (local only). An
+  /// answer that arrives while the profile closes is stored too; only a
+  /// request still running after the database is gone has nowhere to go.
+  void _saveFlood() {
+    if (_dbGone) return;
+    engine.sql.setLocal('flood_wait', scheduler.floodToMap());
+  }
+
+  bool _dbGone = false;
+
   void _accountChanged(AccountStatus before) {
     _saveAccount();
     final now = guard.status;
@@ -603,6 +649,14 @@ final class Profile {
   }
 
   void _start() {
+    // SYNC-13-f: a flood pause of the last process is waited out first.
+    scheduler
+      ..onFlood = _saveFlood
+      ..restoreFlood(_storedFlood(engine.sql.local));
+    // SYNC-13-f: re-checks the backend makes on its own are paced too.
+    if (config.backend case final PacedChannelChecks p) {
+      p.checkPacer = (check) => scheduler.request(check);
+    }
     // SYNC-13-c: a restriction seen before is kept (locally only); the UI
     // learns it again on every opening.
     guard
@@ -614,7 +668,8 @@ final class Profile {
       ..listen();
     // SYNC-13-b: the channel is checked on every opening and on every
     // change of its settings.
-    _spawn('channel check', guard.checkChannel);
+    // SYNC-13-f: through the scheduler, so a stored flood pause holds it.
+    _spawn('channel check', () => scheduler.request(guard.checkChannel));
     _saveAccount();
     if (guard.status != AccountStatus.ok) {
       host._emit(
@@ -2871,6 +2926,7 @@ final class Profile {
     // The profile owns its backend (INVARIANTS.md #31: closing the profile
     // closes the TDLib client).
     await backend.close();
+    _dbGone = true;
     engine.dispose();
     config.keys.dispose();
   }

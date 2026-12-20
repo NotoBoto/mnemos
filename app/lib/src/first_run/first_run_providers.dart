@@ -272,6 +272,9 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
     try {
       config = await opener.config(
         record,
+        // Every way here is the user's: the start of the app, a switch,
+        // «Повторить», a strict profile's password.
+        unattended: false,
         loginKeys: record.loginKeys,
         secret: secret,
       );

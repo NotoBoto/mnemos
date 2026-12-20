@@ -24,8 +24,20 @@ sealed class ChannelException implements Exception {
 /// #23).
 final class FloodWait extends ChannelException {
   const FloodWait(this.seconds, [String request = ''])
-    : super('flood wait $seconds s $request');
+    : exact = true,
+      super('flood wait $seconds s $request');
+
+  /// A 429 without the number of seconds: the scheduler waits a growing
+  /// pause instead of [seconds] (SYNC-13-f).
+  const FloodWait.unknown([String request = ''])
+    : seconds = 1,
+      exact = false,
+      super('flood wait ? s $request');
+
   final int seconds;
+
+  /// Telegram said how long to wait.
+  final bool exact;
 
   @override
   bool get retryable => true;
