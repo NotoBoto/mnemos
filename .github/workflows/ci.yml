@@ -27,6 +27,8 @@ concurrency:
 # skipped. A skipped job counts as passed for the required checks of main, so their names
 # stay as they are. The jobs run unless "Changes" said code=false: if it fails or is
 # cancelled, everything runs. The secrets scan below and "PR rules" always run.
+# A run cancelled while "Changes" is going leaves the jobs skipped: tools/merge.ps1
+# therefore also wants "Changes" itself green.
 jobs:
   changes:
     name: Changes
@@ -47,7 +49,11 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
-        run: sh tools/ci_changes.sh event "$EVENT" "$BEFORE" | tee -a "$GITHUB_OUTPUT"
+          BASE_REF: ${{ github.base_ref }}
+        # A pull request skips only when its base is main (tools/ci_changes.sh says why).
+        run: |
+          if [ "$EVENT" = pull_request ]; then arg="$BASE_REF"; else arg="$BEFORE"; fi
+          sh tools/ci_changes.sh event "$EVENT" "$arg" | tee -a "$GITHUB_OUTPUT"
 
   secrets:
     name: Secrets scan (gitleaks)

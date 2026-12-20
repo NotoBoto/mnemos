@@ -1,22 +1,28 @@
 #!/bin/sh
 # Does a change touch code, or documents only? Used by the "Changes" job of
 # .github/workflows/ci.yml: on documents only the build and test jobs are skipped.
-#   ci_changes.sh event <event name> [<before sha>]   the change of this CI run (HEAD)
+#   ci_changes.sh event pull_request <base branch>    the change of this CI run (HEAD)
+#   ci_changes.sh event push <before sha>
 #   ci_changes.sh diff <base> <head>                  the change between two commits
 #   ci_changes.sh classify                            file names on stdin, one per line
 # Prints "code=true" or "code=false" on stdout, the reason on stderr.
 # Any doubt means code=true: an unknown event, no base commit, an empty list, a git
 # error, a file name git had to quote.
+# A pull request is compared with its base, but its checks belong to its head commit
+# and stay on it when the base is changed later (CI does not run again). So only a
+# pull request into main may skip: for any other base the head can hold code that main
+# has never built.
 #
 # Documents: plan/**, docs/**, .claude/agents/** and *.md elsewhere. Not documents:
 #   docs/*_SPEC.md   read by tools/spec_trace.dart and by tests (ops_table_test.dart,
 #                    tdlib_channel_backend_test.dart);
-#   app/**, web/**   whatever lies there can end up in a build.
+#   app/**, web/**   whatever lies there can end up in a build;
+#   **/assets/**     asset folders are bundled whole (packages/mnemos_core/assets).
 set -u
 
 is_doc() {
   case "$1" in
-    docs/*_SPEC.md | app/* | web/*) return 1 ;;
+    docs/*_SPEC.md | app/* | web/* | assets/* | */assets/*) return 1 ;;
     plan/* | docs/* | .claude/agents/*) return 0 ;;
     *.md) return 0 ;;
   esac
@@ -70,7 +76,9 @@ case "${1:-}" in
     case "${2:-}" in
       pull_request)
         # HEAD is the merge of the branch into its base; the first parent is the base.
-        if git rev-parse -q --verify 'HEAD^2^{commit}' >/dev/null 2>&1; then
+        if [ "${3:-}" != main ]; then
+          all "the pull request's base is '${3:-}', not main"
+        elif git rev-parse -q --verify 'HEAD^2^{commit}' >/dev/null 2>&1; then
           from_diff 'HEAD^1' HEAD
         else
           all "HEAD is not a merge commit"
@@ -86,6 +94,6 @@ case "${1:-}" in
       *) all "event '${2:-}'" ;;
     esac ;;
   *)
-    echo "usage: ci_changes.sh event <name> [<before>] | diff <base> <head> | classify" >&2
+    echo "usage: ci_changes.sh event pull_request <base> | event push <before> | diff <base> <head> | classify" >&2
     exit 2 ;;
 esac

@@ -134,6 +134,12 @@ def share(x, total):
     return "%.0f%%" % (100 * x / total) if total else "-"
 
 
+def short(model):
+    """Model id without the vendor prefix: the report goes into pull requests,
+    whose text must not name the assistant (tools/pr_rules.sh)."""
+    return model.split("-", 1)[1] if model.count("-") >= 2 else model
+
+
 def table(counter, total):
     return ", ".join("%s %s (%s)" % (k, millions(v), share(v, total)) for k, v in counter.most_common())
 
@@ -170,8 +176,8 @@ def main():
             sub_cost += cost
             models = {c[2] for c in sub_calls if c[2] and "synthetic" not in c[2]}
             for m in models:
-                by_model_sub[m] += cost / len(models)
-                count_model_sub[m] += 1
+                by_model_sub[short(m)] += cost / len(models)
+                count_model_sub[short(m)] += 1
             for c in sub_calls:
                 by_day[c[3][:10]] += weighted(c[0])
         for c in calls:
@@ -232,7 +238,7 @@ def main():
     for s in sessions:
         for u, _, model, _ in s["calls"]:
             if model and "synthetic" not in model:
-                models[model] += weighted(u)
+                models[short(model)] += weighted(u)
     print("Main sessions by model: " + table(models, total))
     print("Subagents by model: " + ", ".join("%s %s (%d agents)" % (k, millions(v), count_model_sub[k]) for k, v in by_model_sub.most_common()))
 

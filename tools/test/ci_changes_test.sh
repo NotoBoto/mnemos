@@ -41,6 +41,8 @@ check true plans/x.dart
 check true README.md.dart
 check true pubspec.lock
 check true tools/tdlib/licenses/tdlib.txt
+check true packages/mnemos_core/assets/licenses/NOTICE.md
+check true assets/README.md
 
 # Doubt: nothing listed, a name quoted by git.
 check true ''
@@ -50,6 +52,10 @@ check true '"docs/a\nb.md"'
 [ "$(sh "$script" event schedule 2>/dev/null)" = code=true ] || { echo "FAIL: unknown event" >&2; fails=$((fails + 1)); }
 [ "$(sh "$script" event workflow_dispatch 2>/dev/null)" = code=true ] || { echo "FAIL: workflow_dispatch" >&2; fails=$((fails + 1)); }
 [ "$(sh "$script" event push 0000000000000000000000000000000000000000 2>/dev/null)" = code=true ] || { echo "FAIL: push without before" >&2; fails=$((fails + 1)); }
+# A pull request into another branch never skips: its head can hold code main has not built.
+[ "$(sh "$script" event pull_request stage-00-x 2>/dev/null)" = code=true ] || { echo "FAIL: pull request, base not main" >&2; fails=$((fails + 1)); }
+[ "$(sh "$script" event pull_request 2>/dev/null)" = code=true ] || { echo "FAIL: pull request, no base" >&2; fails=$((fails + 1)); }
+[ "$(sh "$script" event pull_request main 2>&1 >/dev/null | grep -c 'not main')" = 0 ] || { echo "FAIL: pull request into main refused as another base" >&2; fails=$((fails + 1)); }
 [ "$(sh "$script" event push 2>/dev/null)" = code=true ] || { echo "FAIL: push, empty before" >&2; fails=$((fails + 1)); }
 [ "$(sh "$script" diff no-such-commit HEAD 2>/dev/null)" = code=true ] || { echo "FAIL: missing commit" >&2; fails=$((fails + 1)); }
 
