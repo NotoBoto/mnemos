@@ -188,6 +188,14 @@ void main() {
         findsOneWidget,
       );
 
+      // System «назад» (and the mouse back button, through the router).
+      final router = ProviderScope.containerOf(
+        tester.element(find.byType(LicenseTextScreen)),
+      ).read(routerProvider);
+      router.pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(LicensesScreen), findsOneWidget);
+      await _open(tester, 'TDLib');
       await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
       expect(find.byType(LicensesScreen), findsOneWidget);
