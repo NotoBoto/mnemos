@@ -5,6 +5,7 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 
 import '../account/account_state.dart';
 import '../account/channel_notice.dart';
+import '../account/relogin_screen.dart';
 import '../core/core_providers.dart';
 import '../core/profiles.dart' show ProfileRecord;
 import '../security/recovery_key_state.dart';
@@ -182,6 +183,7 @@ List<BannerEntry> shellBanners(
       : null;
   if (startup.hasError && !startup.isLoading) {
     final lost = startup.error is SessionLost;
+    final lostId = lost ? profiles?.defaultProfile?.id : null;
     // The MK is gone: no «введите пароль» promise — a storage without a
     // password cannot be opened at all (CRYPTO_SPEC.md 10, honest text).
     final keyGone = startup.error is ProfileKeyMissing;
@@ -201,6 +203,13 @@ List<BannerEntry> shellBanners(
               onPressed: () => ref.invalidate(startupProvider),
               child: Text(l.frRetry),
             ),
+            // Requirements 8.4: the same profile logs in again.
+            if (lostId != null)
+              FilledButton(
+                key: const ValueKey('startup-relogin'),
+                onPressed: () => openRelogin(context, lostId),
+                child: Text(l.accLoginAgain),
+              ),
           ],
         ),
       ),
@@ -289,6 +298,9 @@ List<BannerEntry> shellBanners(
             recheckHours: hours,
             appealLink: n.appealLink,
             onOpenLink: ref.read(linkOpenerProvider),
+            onRelogin: n.kind == AccountNoticeKind.sessionEnded
+                ? () => openRelogin(context, profileId)
+                : null,
           ),
         ),
       ),

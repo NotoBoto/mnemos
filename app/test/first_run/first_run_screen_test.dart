@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
@@ -14,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos/src/app.dart';
 import 'package:mnemos/src/core/core_providers.dart';
+import 'package:mnemos/src/core/key_vault.dart';
 import 'package:mnemos/src/core/profile_keys.dart';
 import 'package:mnemos/src/core/profile_opener.dart';
 import 'package:mnemos/src/core/profiles.dart';
@@ -32,6 +34,7 @@ import 'package:mnemos_tdlib/mnemos_tdlib.dart'
         LoginPhone,
         LoginProblem,
         LoginProblemKind,
+        LoginReady,
         LoginRefused,
         NewStorageCheck;
 import 'package:mnemos_ui/mnemos_ui.dart';
@@ -1062,6 +1065,150 @@ void main() {
     expect(opener.calls, 2);
   });
 
+  testWidgets('requirements 8.4 «Сеанс завершён после входа»: «Войти снова» '
+      'on the line opens the login of the same profile, in its own folder; '
+      'logged in, the profile is opened again', (tester) async {
+    final record = ProfileRecord(
+      id: 'p-0000000a',
+      name: 'Mnemos',
+      chatId: -1,
+      storageId: Uint8List(16),
+      deviceId: Uint8List(16),
+      userId: 777,
+    );
+    final profiles = MemoryProfilesFile(
+      ProfileList([record], defaultId: record.id),
+    );
+    final vault = MemoryKeyVault();
+    await ProfileKeyStore(vault, crypto).tdlibKey(record.id, create: true);
+    final support = Directory.systemTemp.createTempSync('mnemos_relogin');
+    addTearDown(() => support.deleteSync(recursive: true));
+    final opener = _LostOpener();
+    final session = FakeSession({});
+    final tg = FakeSessions(session);
+    Future<void> settle() async {
+      for (var i = 0; i < 10; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(seconds: 1));
+      }
+    }
+
+    await pumpApp(
+      tester,
+      profiles: profiles,
+      vault: vault,
+      overrides: [
+        telegramBuildProvider.overrideWithValue(
+          const TelegramBuild(apiId: 1, apiHash: 'test'),
+        ),
+        telegramSessionsProvider.overrideWithValue(tg),
+        supportDirProvider.overrideWithValue(support.path),
+        cryptoProvider.overrideWith((ref) async => crypto),
+        profileOpenerProvider.overrideWith((ref) async => opener),
+      ],
+    );
+    await settle();
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    expect(find.text(l.frSessionLost), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('startup-relogin')));
+    await settle();
+    expect(find.text(l.accSessionTitle), findsOneWidget);
+    expect(tg.dir, endsWith('p-0000000a${Platform.pathSeparator}tdlib'));
+    // The wizard's login screen: the method cards first.
+    await tapKey(tester, 'fr-method-phone');
+    await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
+    await tester.pump();
+    await tapKey(tester, 'fr-next');
+    await tester.runAsync(() async {
+      await tester.enterText(find.byKey(const ValueKey('fr-field')), '22222');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await settle();
+    // The same account: the session stays, the profile is opened again.
+    expect(session.closed, isTrue);
+    expect(session.loggedOut, isFalse);
+    expect(find.text(l.accSessionTitle), findsNothing);
+    expect(opener.calls, 2);
+    expect(find.byType(FirstRunScreen), findsNothing);
+  });
+
+  testWidgets('requirements 8.4: another account is refused on the screen '
+      '(«Это другой аккаунт Telegram»), the login stays; leaving, the '
+      'profile is tried again only once the login client is closed '
+      '(review of this branch, 1, 3)', (tester) async {
+    final record = ProfileRecord(
+      id: 'p-0000000b',
+      name: 'Mnemos',
+      chatId: -1,
+      storageId: Uint8List(16),
+      deviceId: Uint8List(16),
+      userId: 777,
+    );
+    final profiles = MemoryProfilesFile(
+      ProfileList([record], defaultId: record.id),
+    );
+    final vault = MemoryKeyVault();
+    await ProfileKeyStore(vault, crypto).tdlibKey(record.id, create: true);
+    final support = Directory.systemTemp.createTempSync('mnemos_relogin');
+    addTearDown(() => support.deleteSync(recursive: true));
+    final tg = _ReloginSessions([555, 777]);
+    final opener = _CheckingOpener(tg);
+    Future<void> settle() async {
+      for (var i = 0; i < 10; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(seconds: 1));
+      }
+    }
+
+    await pumpApp(
+      tester,
+      profiles: profiles,
+      vault: vault,
+      overrides: [
+        telegramBuildProvider.overrideWithValue(
+          const TelegramBuild(apiId: 1, apiHash: 'test'),
+        ),
+        telegramSessionsProvider.overrideWithValue(tg),
+        supportDirProvider.overrideWithValue(support.path),
+        cryptoProvider.overrideWith((ref) async => crypto),
+        profileOpenerProvider.overrideWith((ref) async => opener),
+      ],
+    );
+    await settle();
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    await tester.tap(find.byKey(const ValueKey('startup-relogin')));
+    await settle();
+    await tapKey(tester, 'fr-method-phone');
+    await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
+    await tester.pump();
+    await tapKey(tester, 'fr-next');
+    await tester.runAsync(() async {
+      await tester.enterText(find.byKey(const ValueKey('fr-field')), '22222');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await settle();
+    // Refused: the words of requirements 8.4 over a new login.
+    expect(find.byKey(const ValueKey('relogin-other-account')), findsOneWidget);
+    expect(find.text(l.accOtherAccount), findsOneWidget);
+    expect(find.byType(LoginForm), findsOneWidget);
+    expect(tg.started, hasLength(2));
+    expect(tg.started.first.logOuts, 1);
+    expect(tg.started.last.closed, isFalse);
+    expect(opener.closedAtOpen, [true]);
+    // Leaving without a login: the client closes, then the profile.
+    await tester.binding.handlePopRoute();
+    await settle();
+    expect(find.text(l.accOtherAccount), findsNothing);
+    expect(tg.started.last.closed, isTrue);
+    expect(tg.started.last.loggedOut, isFalse);
+    expect(opener.closedAtOpen, [true, true]);
+    expect(find.text(l.frSessionLost), findsOneWidget);
+  });
+
   group('requirements 8.4, 4.1: after the login', () {
     late MnemosL10n l;
     setUp(() async {
@@ -1091,28 +1238,39 @@ void main() {
       await closeHost(tester, opener);
     });
 
-    testWidgets('FLOOD_WAIT after the login (stage 3 review, minor 3): a '
-        'wait with its time, not «no network»; «Повторить» goes on', (
-      tester,
-    ) async {
-      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
-      tg.findFails = const FloodWait(600, 'searchChats');
-      await logIn(tester);
-      await waitFor(tester, find.byKey(const ValueKey('fr-search-failed')));
-      final banner = tester.widget<SeverityBanner>(
-        find.byKey(const ValueKey('fr-problem')),
-      );
-      expect(banner.severity, Severity.waiting);
-      final at = RegExp.escape(l.frWaitAt('TIME'))
-          .replaceFirst('TIME', r'\d{1,2}:\d{2}.*');
-      expect(banner.text, matches(RegExp('^$at\$')));
-      expect(banner.text, isNot(l.frNetwork));
-      tg.findFails = null;
-      await tapGo(tester, find.byKey(const ValueKey('fr-retry')));
-      await appOpened(tester, opener);
-      expect((await profiles.read()).profiles.single.chatId, -200);
-      await closeHost(tester, opener);
-    });
+    // The pause ends at «now + 10 min»: with the clock fixed the text no
+    // longer depends on when the suite runs (it failed across midnight).
+    for (final (name, start, withDate) in [
+      ('the same day: only the time', DateTime(2026, 12, 20, 12, 0), false),
+      ('the next day: with the date', DateTime(2026, 12, 20, 23, 55), true),
+    ]) {
+      testWidgets('FLOOD_WAIT after the login (stage 3 review, minor 3), '
+          '$name: a wait with its time, not «no network»; «Повторить» goes '
+          'on', (tester) async {
+        await withClock(Clock.fixed(start), () async {
+          final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+          tg.findFails = const FloodWait(600, 'searchChats');
+          await logIn(tester);
+          await waitFor(tester, find.byKey(const ValueKey('fr-search-failed')));
+          final banner = tester.widget<SeverityBanner>(
+            find.byKey(const ValueKey('fr-problem')),
+          );
+          expect(banner.severity, Severity.waiting);
+          // Same day: just «HH:MM»; another day: «<date>, HH:MM».
+          final when = withDate ? r'.+, \d{1,2}:\d{2}.*' : r'\d{1,2}:\d{2}.*';
+          final text = RegExp.escape(l.frWaitAt('TIME'))
+              .replaceFirst('TIME', when);
+          expect(banner.text, matches(RegExp('^$text\$')));
+          expect(banner.text.contains(','), withDate, reason: banner.text);
+          expect(banner.text, isNot(l.frNetwork));
+          tg.findFails = null;
+          await tapGo(tester, find.byKey(const ValueKey('fr-retry')));
+          await appOpened(tester, opener);
+          expect((await profiles.read()).profiles.single.chatId, -200);
+          await closeHost(tester, opener);
+        });
+      });
+    }
 
     testWidgets('FLOOD_WAIT without a time (stage 3 review of PR 102, '
         'owner\'s text of 19.12.2026): «Telegram просит подождать», not «too '
@@ -1653,6 +1811,48 @@ final class _KeyGoneOpener implements ProfileOpener {
     AcceptedKeys? loginKeys,
     StrictSecret? secret,
   }) async => throw const ProfileKeyMissing('mk');
+}
+
+/// Each start is a new client whose code logs in as the next of [users].
+final class _ReloginSessions implements TelegramSessions {
+  _ReloginSessions(this.users);
+  final List<int> users;
+  final started = <_UserSession>[];
+
+  @override
+  Future<TelegramSession> start(String dir, Uint8List dbKey) async {
+    final s = _UserSession(users[started.length]);
+    started.add(s);
+    return s;
+  }
+}
+
+class _UserSession extends FakeSession {
+  _UserSession(this.user) : super({});
+  final int user;
+  @override
+  Future<void> submitCode(String code) async => emit(LoginReady(user));
+}
+
+/// [SessionLost] every time; notes whether every login client was closed
+/// when the profile was opened (rule 31: one client per folder).
+final class _CheckingOpener implements ProfileOpener {
+  _CheckingOpener(this.tg);
+  final _ReloginSessions tg;
+  final closedAtOpen = <bool>[];
+
+  @override
+  Future<bool> checkStrict(ProfileRecord r, Uint8List password) async => false;
+
+  @override
+  Future<ProfileConfig> config(
+    ProfileRecord r, {
+    AcceptedKeys? loginKeys,
+    StrictSecret? secret,
+  }) async {
+    closedAtOpen.add(tg.started.every((s) => s.closed));
+    throw const SessionLost('LoginPhone');
+  }
 }
 
 final class _LostOpener implements ProfileOpener {

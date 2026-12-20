@@ -80,7 +80,10 @@ class ThemePickerScreen extends StatelessWidget {
                       ? (v) => changeSetting(context, store, 'amoled', v)
                       : null,
                 ),
-                if (dynamicDef.availableOn(store.platform))
+                if (dynamicDef.availableOn(
+                  store.platform,
+                  handset: store.handset,
+                ))
                   SwitchListTile(
                     title: Text(dynamicDef.title(l)),
                     subtitle: Text(dynamicDef.description!(l)),

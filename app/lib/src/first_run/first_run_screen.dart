@@ -95,7 +95,7 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
     FirstRunStage.welcome => _Welcome(w),
     // The recovery key (shown, checked or typed) is always out of
     // captures; the code and passwords are not (requirements 8.5).
-    FirstRunStage.login => _Login(w),
+    FirstRunStage.login => LoginForm(w),
     // A further storage's own login: the same screen for its own client.
     FirstRunStage.extraLogin => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -106,7 +106,7 @@ class _FirstRunScreenState extends ConsumerState<FirstRunScreen> {
         ),
         Text(MnemosL10n.of(context).frExtraLoginText),
         const SizedBox(height: 16),
-        _Login(w, key: ValueKey('fr-extra-${w.extraTarget?.chatId}')),
+        LoginForm(w, key: ValueKey('fr-extra-${w.extraTarget?.chatId}')),
         Align(
           alignment: AlignmentDirectional.centerEnd,
           child: TextButton(
@@ -520,15 +520,18 @@ class _Welcome extends StatelessWidget {
   }
 }
 
-class _Login extends ConsumerStatefulWidget {
-  const _Login(this.w, {super.key});
-  final FirstRun w;
+/// The Telegram login (requirements 8.4): the method cards, the number,
+/// the code, the cloud password or the QR code — of the wizard, or of a
+/// profile whose session ended ([LoginFlow]).
+class LoginForm extends ConsumerStatefulWidget {
+  const LoginForm(this.w, {super.key});
+  final LoginFlow w;
 
   @override
-  ConsumerState<_Login> createState() => _LoginState();
+  ConsumerState<LoginForm> createState() => _LoginState();
 }
 
-class _LoginState extends ConsumerState<_Login> {
+class _LoginState extends ConsumerState<LoginForm> {
   final _field = TextEditingController();
   final _focus = FocusNode();
   Object? _shown;
@@ -1226,7 +1229,7 @@ String _when(BuildContext context, DateTime t) {
     TimeOfDay.fromDateTime(t),
     alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
   );
-  final now = DateTime.now();
+  final now = clock.now();
   final today = t.year == now.year && t.month == now.month && t.day == now.day;
   return today ? time : '${ml.formatMediumDate(t)}, $time';
 }

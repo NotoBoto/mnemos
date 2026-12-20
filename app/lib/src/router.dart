@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import 'about/about_screen.dart';
+import 'account/relogin_screen.dart';
 import 'lock/app_lock_screen.dart';
 import 'app_shortcuts.dart';
 import 'core/core_providers.dart';
@@ -182,6 +183,14 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
                           StorageUnlockScreen(
                             profile: s.pathParameters['profile']!,
                           ),
+                        ),
+                      ),
+                      // Requirements 8.4, «Сеанс завершён после входа».
+                      GoRoute(
+                        path: 'relogin/:profile',
+                        pageBuilder: (c, s) => page(
+                          s,
+                          ReloginScreen(profile: s.pathParameters['profile']!),
                         ),
                       ),
                       GoRoute(

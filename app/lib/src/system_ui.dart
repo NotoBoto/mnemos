@@ -7,6 +7,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mnemos_ui/mnemos_ui.dart';
 
 import 'lock/lock_screen.dart' show windowChannel;
 
@@ -88,4 +89,55 @@ class SystemBars extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Whether a device whose screen is [display] (logical pixels) on [p] is a
+/// phone, not a tablet: its short side under 600 dp (requirements 8.2). An
+/// unknown size (empty) is not a phone: nothing is held then.
+bool isHandset(UiPlatform p, Size display) =>
+    (p == UiPlatform.android || p == UiPlatform.ios) &&
+    !display.isEmpty &&
+    display.shortestSide < 600;
+
+/// The logical size of the screen the app is on; empty when not known.
+Size displaySize() {
+  final views = PlatformDispatcher.instance.views;
+  if (views.isEmpty) return Size.zero;
+  final d = views.first.display;
+  if (d.devicePixelRatio <= 0) return Size.zero;
+  return d.size / d.devicePixelRatio;
+}
+
+/// Requirements 8.2, «Положение экрана»: a phone keeps the interface
+/// upright unless «Поворот экрана» is on; tablets and PCs are never held.
+/// The full-screen photo and video viewer (stage 4) turns with the phone
+/// even when it is off (the user's decision of 20.12.2026).
+final class ScreenRotation {
+  ScreenRotation._();
+
+  /// The orientations allowed for [store]'s values; empty: any.
+  static List<DeviceOrientation> of(SettingsStore store) =>
+      store.handset && store.value('rotate_screen') != true
+      ? const [DeviceOrientation.portraitUp]
+      : const [];
+
+  static List<DeviceOrientation>? _sent;
+
+  /// Applies [store]'s values now and on every change.
+  static void follow(SettingsStore store) {
+    void apply() {
+      final o = of(store);
+      if (_sent != null && listEquals(_sent, o)) return;
+      _sent = o;
+      unawaited(
+        SystemChrome.setPreferredOrientations(o).catchError((Object _) {}),
+      );
+    }
+
+    apply();
+    store.addListener(apply);
+  }
+
+  @visibleForTesting
+  static void reset() => _sent = null;
 }

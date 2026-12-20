@@ -1339,11 +1339,23 @@ class MnemosL10nRu extends MnemosL10n {
   String get accDetails => 'Подробнее';
 
   @override
+  String get accLoginAgain => 'Войти снова';
+
+  @override
+  String get accOtherAccount => 'Это другой аккаунт Telegram.';
+
+  @override
   String get sMouseBackForward => 'Боковые кнопки мыши «назад» и «вперёд»';
 
   @override
   String get dMouseBackForward =>
       'Переходят назад и вперёд по истории, как в браузере';
+
+  @override
+  String get sRotateScreen => 'Поворот экрана';
+
+  @override
+  String get dRotateScreen => 'Поворачивать интерфейс вместе с телефоном';
 
   @override
   String get accOpenSpamBot => 'Открыть @SpamBot';
@@ -2451,8 +2463,33 @@ class MnemosL10nRu extends MnemosL10n {
       'Канал был публичным: файл ключей мог скопировать кто угодно. Если пароль хранилища мог быть угадан, смените главный ключ: Безопасность → «Сменить главный ключ».';
 
   @override
-  String get secPasswordChannelPublic =>
-      'Пароль не сменить, пока канал публичный: новый файл ключей увидели бы все. Сделайте канал частным в его настройках в Telegram.';
+  String get secBlockedPassword => 'Пароль не сменить, пока';
+
+  @override
+  String get secBlockedRecoveryKey =>
+      'Новый ключ восстановления не создать, пока';
+
+  @override
+  String get secBlockedMainKey => 'Главный ключ не сменить, пока';
+
+  @override
+  String get secBlockedSetPassword => 'Пароль не задать, пока';
+
+  @override
+  String get secBlockedPublic =>
+      'канал публичный: новый файл ключей увидели бы все. Сделайте канал частным в его настройках в Telegram.';
+
+  @override
+  String get secBlockedAutoDelete =>
+      'в канале включено автоудаление: Telegram стёр бы новый файл ключей. Выключите автоудаление в настройках канала в Telegram.';
+
+  @override
+  String get secBlockedProtected =>
+      'в канале включён запрет копирования: запись в канал остановлена. Выключите «Запретить копирование» в настройках канала в Telegram.';
+
+  @override
+  String get secBlockedRights =>
+      'не хватает прав в канале: новый файл ключей не записать. Выдайте права публиковать, редактировать и удалять сообщения в настройках канала в Telegram.';
 
   @override
   String get keysBannerCopyStuck =>

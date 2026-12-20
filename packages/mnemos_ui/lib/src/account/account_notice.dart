@@ -68,10 +68,15 @@ class AccountNotice extends StatelessWidget {
     this.recheckHours = 6,
     this.appealLink,
     this.onOpenLink,
+    this.onRelogin,
   });
 
   final AccountNoticeKind kind;
   final int recheckHours;
+
+  /// [AccountNoticeKind.sessionEnded]: «Войти снова» right here
+  /// (requirements 8.4; the user's live run of 18.12.2026).
+  final VoidCallback? onRelogin;
 
   /// From Telegram with a freeze; null: the ＠SpamBot link is offered.
   final String? appealLink;
@@ -116,6 +121,15 @@ class AccountNotice extends StatelessWidget {
         Text(t.what, style: theme.textTheme.bodyMedium),
         section(l.accWorksLabel, t.works),
         section(l.accTodoLabel, t.todo),
+        if (kind == AccountNoticeKind.sessionEnded && onRelogin != null) ...[
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            key: const ValueKey('account-relogin'),
+            icon: const Icon(Icons.login),
+            label: Text(l.accLoginAgain),
+            onPressed: onRelogin,
+          ),
+        ],
         if (link != null) ...[
           const SizedBox(height: 16),
           Wrap(
@@ -226,6 +240,7 @@ Future<void> showAccountNotice(
   int recheckHours = 6,
   String? appealLink,
   LinkOpener? onOpenLink,
+  VoidCallback? onRelogin,
 }) => showDialog<void>(
   context: context,
   builder: (context) => AlertDialog(
@@ -235,6 +250,13 @@ Future<void> showAccountNotice(
         recheckHours: recheckHours,
         appealLink: appealLink,
         onOpenLink: onOpenLink,
+        // The dialog closes, then the login opens.
+        onRelogin: onRelogin == null
+            ? null
+            : () {
+                Navigator.of(context).pop();
+                onRelogin();
+              },
       ),
     ),
     actions: [

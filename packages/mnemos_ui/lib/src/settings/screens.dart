@@ -40,7 +40,9 @@ String categoryTitle(MnemosL10n l, SettingCategory c) => switch (c) {
 Iterable<SettingDef> visibleSettings(SettingsStore store, {bool? showSoon}) {
   final soon = showSoon ?? !kReleaseMode;
   return store.definitions.where(
-    (d) => d.availableOn(store.platform) && (d.ready || soon),
+    (d) =>
+        d.availableOn(store.platform, handset: store.handset) &&
+        (d.ready || soon),
   );
 }
 
