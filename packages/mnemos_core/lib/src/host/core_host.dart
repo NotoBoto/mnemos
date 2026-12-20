@@ -614,8 +614,8 @@ final class Profile {
   void _start() {
     // SYNC-13-f: a flood pause of the last process is waited out first.
     scheduler
-      ..restoreFlood(engine.sql.local('flood_wait'))
-      ..onFlood = _saveFlood;
+      ..onFlood = _saveFlood
+      ..restoreFlood(engine.sql.local('flood_wait'));
     // SYNC-13-c: a restriction seen before is kept (locally only); the UI
     // learns it again on every opening.
     guard

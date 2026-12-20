@@ -649,6 +649,32 @@ void main() {
     expect(a2.engine.pendingOps(), isEmpty);
   });
 
+  test('SYNC-13-f (adversary #116, 4): a stored pause from a clock that ran '
+      'ahead is capped on open and stored capped at once', () async {
+    final s = await create();
+    final dbA = newDb();
+    final idA = crypto.randomBytes(16);
+    await open('A', s, db: dbA, deviceId: idA);
+    await host.closeProfile('A');
+    dbA.execute(
+      "INSERT OR REPLACE INTO sync_state(key, value) VALUES ('flood_wait', ?)",
+      [
+        cborEncode({'u': nowMs + 30 * 86400 * 1000, 'n': 3600}),
+      ],
+    );
+    sleepGate = Completer<void>(); // nothing goes out in this test
+    final a2 = await open('A', s, db: dbA, deviceId: idA);
+    final stored = cborDecode(
+      dbA
+              .select("SELECT value FROM sync_state WHERE key = 'flood_wait'")
+              .single['value']
+          as Uint8List,
+    );
+    expect(stored, {'u': nowMs + 3600 * 1000, 'n': 3600});
+    expect(a2.scheduler.floodRemainingMs, 3600 * 1000);
+    sleepGate!.complete();
+  });
+
   test('FLOOD_WAIT met by a download pauses the journal records of the '
       'account too (INVARIANTS.md #23)', () async {
     final s = await create();

@@ -321,6 +321,96 @@ void main() {
       expect(net.pinned, contains(sMsg));
     });
 
+    for (final finisher in ['A', 'B']) {
+      test('SYNC-7.4-b (adversary #116, 1): S removed by ordinary retention '
+          'before its history.compact arrives: nothing is deleted, a new '
+          'device still joins (finished by $finisher)', () async {
+        await allSeen([a, b]);
+        await a.snapshots.publish();
+        await a.settle();
+        await b.pull();
+        // A starts and cannot send for days.
+        expect(await comp(a).start(), isTrue);
+        final s = a.engine
+            .pendingOps()
+            .firstWhere((o) => o.type == 'history.compact')
+            .id('snapshot_object');
+        // B publishes a snapshot a day; S becomes the sixth and goes.
+        for (var i = 0; i < 6; i++) {
+          await b.run([folder(net.id(), null, 'день $i')]);
+          await b.snapshots.publish();
+          await b.settle();
+          await b.snapshots.enforceRetention();
+        }
+        expect(
+          (await b.snapshots.findSnapshots(scanAll: true))
+              .any((c) => hexOf(c.objectId) == hexOf(s)),
+          isFalse,
+        );
+        // A comes back: the record goes, everyone catches up.
+        await a.settle();
+        await b.pull();
+        expect(hexOf(a.snapshots.compactionSnapshot!), hexOf(s));
+        await allSeen([a, b]);
+        final before = net.messages.length;
+        expect(await comp(finisher == 'A' ? a : b).finish(), 0);
+        expect(net.messages.length, before, reason: 'nothing deleted');
+        final d = device('D');
+        await d.join();
+        await a.pull();
+        expect(d.hash, a.hash);
+        expect(d.engine.readOnly, isFalse);
+      });
+    }
+
+    test('SYNC-7.4-e (adversary #116, 2): S unpinned by a snapshot published '
+        'before its history.compact arrived is pinned again', () async {
+      await allSeen([a, b]);
+      await a.snapshots.publish();
+      await a.settle();
+      await b.pull();
+      final pinnedBefore = Set.of(net.pinned);
+      expect(await comp(a).start(), isTrue);
+      final sMsg = net.pinned.difference(pinnedBefore).single;
+      // B does not know of the compaction yet: its snapshot unpins S.
+      await b.pull();
+      await b.run([folder(net.id(), null, 'между')]);
+      await b.snapshots.publish();
+      await b.settle();
+      expect(net.pinned, isNot(contains(sMsg)));
+      await a.settle();
+      await allSeen([a, b]);
+      expect(await comp(a).finish(), greaterThan(0));
+      expect(net.pinned, contains(sMsg));
+      await a.snapshots.publish();
+      expect(net.pinned, contains(sMsg));
+    });
+
+    test('SYNC-7.4-e (adversary #116, 3): a device that knows S by its id but '
+        'never read its message keeps S pinned', () async {
+      await allSeen([a, b]);
+      await a.snapshots.publish();
+      await a.settle();
+      await b.pull();
+      final pinnedBefore = Set.of(net.pinned);
+      expect(await comp(a).start(), isTrue);
+      final sMsg = net.pinned.difference(pinnedBefore).single;
+      await b.pull();
+      await b.run([folder(net.id(), null, 'между')]);
+      final t = await b.snapshots.publish();
+      await b.settle();
+      await a.settle();
+      await net.setPinned(sMsg, pinned: true); // as if pinned again
+      // C joins from T (newer than S, before the record) and applies the
+      // compaction itself: it knows S's id, not its message.
+      final c = device('C');
+      expect((await c.join())!.objectId, t.objectId);
+      await c.run([register(c)]);
+      expect(c.snapshots.compactionSnapshot, isNotNull);
+      await c.snapshots.publish();
+      expect(net.pinned, contains(sMsg));
+    });
+
     test('a device behind S loads S and keeps its pending operations '
         '(SYNC-7.4-c)', () async {
       // E is restored from an old copy: it knows the storage up to here.

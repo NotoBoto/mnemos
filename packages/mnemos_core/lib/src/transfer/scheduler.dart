@@ -94,9 +94,6 @@ final class TransferScheduler {
   /// The wait (s) of the answer that set [_floodUntilMs].
   int _floodSeconds = 0;
 
-  /// 429s without a number in a row: their pause grows (SYNC-13-f).
-  int _unknownFloods = 0;
-
   /// The longest pause a 429 without a number gets (SYNC-13-f).
   static const maxUnknownFloodSeconds = 300;
 
@@ -107,10 +104,22 @@ final class TransferScheduler {
   /// waiting: the profile stores [floodToMap] locally (SYNC-13-f).
   void Function()? onFlood;
 
-  /// What is left of the flood pause (ms), 0 when none.
-  int get floodRemainingMs {
-    final left = _floodUntilMs - nowMs();
-    return left > 0 ? left : 0;
+  /// What is left of the flood pause (ms), 0 when none. Never more than
+  /// the wait itself: a clock set back moves the end to now + the wait,
+  /// and the new end is reported ([onFlood]) so it is stored (SYNC-13-f).
+  int get floodRemainingMs => _floodLeftMs();
+
+  int _floodLeftMs() {
+    final now = nowMs();
+    final left = _floodUntilMs - now;
+    if (left <= 0) return 0;
+    final cap = _floodSeconds * 1000;
+    if (left > cap) {
+      _floodUntilMs = now + cap;
+      onFlood?.call();
+      return cap;
+    }
+    return left;
   }
 
   /// The local record of the pause (`sync_state`, SYNC-13-f): never in the
@@ -119,19 +128,19 @@ final class TransferScheduler {
 
   /// Restores [floodToMap] when a profile opens (SYNC-13-f). What is left
   /// is never more than the wait itself: a clock set back does not make
-  /// the pause longer. Damaged data reads as "no pause".
+  /// the pause longer, and the capped end is reported ([onFlood]) at once,
+  /// so restarts count down instead of starting the whole wait again.
+  /// Damaged data reads as "no pause".
   void restoreFlood(Object? saved) {
     if (saved is! Map) return;
     final u = saved['u'];
     final n = saved['n'];
     if (u is! int || n is! int || n <= 0) return;
-    final now = nowMs();
-    final cap = now + n * 1000;
-    final until = u > cap ? cap : u;
-    if (until > _floodUntilMs) {
-      _floodUntilMs = until;
+    if (u > _floodUntilMs) {
+      _floodUntilMs = u;
       _floodSeconds = n;
     }
+    _floodLeftMs(); // caps and stores the end when the clock went back
   }
 
   NetworkType get network => _network;
@@ -221,33 +230,34 @@ final class TransferScheduler {
 
   /// One backend request inside a task: waits out the account-wide flood
   /// pause first, repeats after [FloodWait] (all tasks pause, no ceiling on
-  /// the wait; a 429 without a number waits 1, 2, 4… s up to
-  /// [maxUnknownFloodSeconds]) and after [NetworkError] (growing pauses, at
+  /// the wait; a 429 without a number or with 0 waits 1, 2, 4… s up to
+  /// [maxUnknownFloodSeconds], growing per request: only its own success
+  /// resets it) and after [NetworkError] (growing pauses, at
   /// most [TransferPolicy.networkRetries] times); other errors pass
   /// through. The pause is reported through [onFlood] before the wait, so
   /// a restarted process keeps it (SYNC-13-f).
   Future<T> request<T>(Future<T> Function() call) async {
     var networkTries = 0;
+    var unknownFloods = 0; // SYNC-13-f: per request
     while (true) {
-      final wait = _floodUntilMs - nowMs();
+      final wait = floodRemainingMs;
       if (wait > 0) await sleep(Duration(milliseconds: wait));
       if (policy.gentle) await sleep(policy.gentlePause);
       try {
-        final result = await call();
-        _unknownFloods = 0;
-        return result;
+        return await call();
       } on FloodWait catch (e) {
         floodWaits++;
         final int seconds;
-        if (e.exact) {
-          _unknownFloods = 0;
+        if (e.exact && e.seconds > 0) {
+          unknownFloods = 0;
           seconds = e.seconds;
         } else {
-          final grown = 1 << _unknownFloods;
+          // No number, or FLOOD_WAIT_0: never a retry without a pause.
+          final grown = 1 << unknownFloods;
           seconds = grown < maxUnknownFloodSeconds
               ? grown
               : maxUnknownFloodSeconds;
-          if (grown < maxUnknownFloodSeconds) _unknownFloods++;
+          if (grown < maxUnknownFloodSeconds) unknownFloods++;
         }
         final until = nowMs() + seconds * 1000;
         if (until > _floodUntilMs) {

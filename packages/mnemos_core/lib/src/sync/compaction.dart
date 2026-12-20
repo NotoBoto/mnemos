@@ -155,6 +155,10 @@ final class CompactionService {
     final upto = engine.sql.meta('history_start_msg') as int?;
     if (at == null || upto == null || !devicesCaughtUp) return 0;
     final s = snapshots.compactionSnapshot;
+    // SYNC-7.4-b: nothing is deleted unless S is in the channel and opens
+    // at upto (ordinary retention elsewhere may have removed it before the
+    // history.compact arrived); S is pinned again if needed (7.4-e).
+    if (!await snapshots.confirmCompactionSnapshot(upto)) return 0;
     // SYNC-7.4-b (review C4): blocks referenced by records at or after upto
     // stay. They are read from the channel itself: a device that joined
     // from a snapshot does not know the blocks of records before it.

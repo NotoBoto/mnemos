@@ -595,6 +595,95 @@ void main() {
     expect(slept.map((d) => d.inSeconds), [1, 2, 3, 1]);
   });
 
+  test('SYNC-13-f (adversary #116, 4): a capped end is stored at once, so '
+      'restarts count down: in sum never more than the wait', () async {
+    Map<String, Object?>? stored;
+    TransferScheduler start() {
+      late final TransferScheduler t;
+      t = scheduler()..onFlood = () => stored = t.floodToMap();
+      return t..restoreFlood(stored);
+    }
+
+    // The clock ran a month ahead when Telegram asked for an hour.
+    stored = {'u': clockMs + 30 * 86400 * 1000 + 3600 * 1000, 'n': 3600};
+    expect(start().floodRemainingMs, 3600 * 1000);
+    var waited = 0;
+    for (var i = 0; i < 6; i++) {
+      clockMs += 50 * 60 * 1000; // a new process every 50 minutes
+      waited += 50 * 60 * 1000;
+      final left = start().floodRemainingMs;
+      expect(
+        left + (waited < 3600 * 1000 ? waited : 3600 * 1000),
+        lessThanOrEqualTo(3600 * 1000),
+      );
+    }
+    expect(start().floodRemainingMs, 0);
+  });
+
+  test('SYNC-13-f (adversary #116, 5): a clock set back inside a running '
+      'process never makes a wait longer than Telegram asked', () async {
+    final slept = <Duration>[];
+    final s = scheduler(slept: slept);
+    var n = 0;
+    await s.request(() async {
+      if (n++ == 0) {
+        throw const FloodWait(30);
+      }
+      return 0;
+    });
+    // Another flood, then the clock goes back by 30 days.
+    slept.clear();
+    n = 0;
+    final f = s.request(() async {
+      if (n++ == 0) {
+        clockMs -= 30 * 86400 * 1000;
+        throw const FloodWait(30);
+      }
+      return 0;
+    });
+    await f;
+    expect(slept, isNotEmpty);
+    expect(slept.every((d) => d <= const Duration(seconds: 30)), isTrue);
+    clockMs -= 30 * 86400 * 1000;
+    expect(s.floodRemainingMs, lessThanOrEqualTo(30 * 1000));
+  });
+
+  test(
+    'SYNC-13-f (adversary #116, 6): the growth of a 429 without a number '
+    'belongs to the request: successes of other requests do not reset it',
+    () async {
+      final slept = <Duration>[];
+      late final TransferScheduler s;
+      s = TransferScheduler(
+        nowMs: () => clockMs,
+        sleep: (d) async {
+          slept.add(d);
+          clockMs += d.inMilliseconds;
+          // Another transfer of the profile succeeds between the attempts.
+          await s.request(() async => 0);
+        },
+      );
+      var n = 0;
+      await s.request(() async {
+        if (n++ < 6) throw const FloodWait.unknown();
+        return 0;
+      });
+      expect(slept.map((d) => d.inSeconds), [1, 2, 4, 8, 16, 32]);
+    },
+  );
+
+  test('INVARIANTS.md #23 (adversary #116, 7): FLOOD_WAIT_0 is never a '
+      'retry without a pause', () async {
+    final slept = <Duration>[];
+    final s = scheduler(slept: slept);
+    var n = 0;
+    await s.request(() async {
+      if (n++ < 3) throw const FloodWait(0);
+      return 0;
+    });
+    expect(slept.map((d) => d.inSeconds), [1, 2, 4]);
+  });
+
   test('requirements 3.9: 2 parallel transfers by default, never more than '
       '4 whatever the setting; gentle mode: one', () async {
     expect(const TransferPolicy().parallel, 2);
