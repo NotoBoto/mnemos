@@ -1079,6 +1079,8 @@ void main() {
     );
     final vault = MemoryKeyVault();
     await ProfileKeyStore(vault, crypto).tdlibKey(record.id, create: true);
+    final support = Directory.systemTemp.createTempSync('mnemos_relogin');
+    addTearDown(() => support.deleteSync(recursive: true));
     final opener = _LostOpener();
     final session = FakeSession({});
     final tg = FakeSessions(session);
@@ -1100,6 +1102,7 @@ void main() {
           const TelegramBuild(apiId: 1, apiHash: 'test'),
         ),
         telegramSessionsProvider.overrideWithValue(tg),
+        supportDirProvider.overrideWithValue(support.path),
         cryptoProvider.overrideWith((ref) async => crypto),
         profileOpenerProvider.overrideWith((ref) async => opener),
       ],
@@ -1112,13 +1115,14 @@ void main() {
     expect(find.text(l.accSessionTitle), findsOneWidget);
     expect(tg.dir, endsWith('p-0000000a${Platform.pathSeparator}tdlib'));
     // The wizard's login screen: the method cards first.
-    await tester.tap(find.text(l.frMethodPhone));
-    await settle();
+    await tapKey(tester, 'fr-method-phone');
     await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
-    await tester.tap(find.text(l.frNext));
-    await settle();
-    await tester.enterText(find.byKey(const ValueKey('fr-field')), '22222');
-    await tester.tap(find.text(l.frNext));
+    await tester.pump();
+    await tapKey(tester, 'fr-next');
+    await tester.runAsync(() async {
+      await tester.enterText(find.byKey(const ValueKey('fr-field')), '22222');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
     await settle();
     // The same account: the session stays, the profile is opened again.
     expect(session.closed, isTrue);

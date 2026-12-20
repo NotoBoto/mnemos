@@ -1754,11 +1754,7 @@ void main() {
     );
     expect(
       find.text(
-        channelBlocksText(
-          l,
-          KeyAction.mainKey,
-          ChannelNotice.protectedContent,
-        ),
+        channelBlocksText(l, KeyAction.mainKey, ChannelNotice.protectedContent),
       ),
       findsOneWidget,
     );

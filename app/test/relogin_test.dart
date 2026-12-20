@@ -73,14 +73,13 @@ void main() {
     tdKey = await keys.tdlibKey(record.id, create: true);
   });
 
-  Relogin make(_Sessions tg, {Future<void> Function()? beforeStart}) =>
-      Relogin(
-        record: record,
-        telegram: tg,
-        keys: keys,
-        supportDir: 'S',
-        beforeStart: beforeStart,
-      );
+  Relogin make(_Sessions tg, {Future<void> Function()? beforeStart}) => Relogin(
+    record: record,
+    telegram: tg,
+    keys: keys,
+    supportDir: 'S',
+    beforeStart: beforeStart,
+  );
 
   Future<void> login(Relogin r) async {
     await r.session!.submitPhone('+99966');
@@ -89,33 +88,36 @@ void main() {
     await pumpEventQueue();
   }
 
-  test('the same account: the profile closes first, the login runs in its '
-      'own folder with its own key, the session stays for the profile', () async {
-    final tg = _Sessions([777]);
-    final order = <String>[];
-    final r = make(
-      tg,
-      beforeStart: () async {
-        order.add('closed');
-        expect(tg.started, isEmpty);
-      },
-    );
-    await r.start();
-    expect(order, ['closed']);
-    expect(r.stage, ReloginStage.login);
-    expect(tg.dirs, ['S${sep}profiles${sep}p1${sep}tdlib']);
-    // Its own TDLib key, not a new one: the profile's data stay.
-    expect(tg.keys.single, tdKey);
-    expect(r.loginMethods.first, LoginMethod.phone);
-    await login(r);
-    expect(r.stage, ReloginStage.done);
-    expect(r.otherAccount, isFalse);
-    final s = tg.started.single;
-    expect(s.closed, isTrue);
-    expect(s.loggedOut, isFalse);
-    expect(s.logOuts, 0);
-    r.dispose();
-  });
+  test(
+    'the same account: the profile closes first, the login runs in its '
+    'own folder with its own key, the session stays for the profile',
+    () async {
+      final tg = _Sessions([777]);
+      final order = <String>[];
+      final r = make(
+        tg,
+        beforeStart: () async {
+          order.add('closed');
+          expect(tg.started, isEmpty);
+        },
+      );
+      await r.start();
+      expect(order, ['closed']);
+      expect(r.stage, ReloginStage.login);
+      expect(tg.dirs, ['S${sep}profiles${sep}p1${sep}tdlib']);
+      // Its own TDLib key, not a new one: the profile's data stay.
+      expect(tg.keys.single, tdKey);
+      expect(r.loginMethods.first, LoginMethod.phone);
+      await login(r);
+      expect(r.stage, ReloginStage.done);
+      expect(r.otherAccount, isFalse);
+      final s = tg.started.single;
+      expect(s.closed, isTrue);
+      expect(s.loggedOut, isFalse);
+      expect(s.logOuts, 0);
+      r.dispose();
+    },
+  );
 
   test('another account: «Это другой аккаунт Telegram», its session logs '
       'out, the login starts again; then the right one', () async {
@@ -161,7 +163,10 @@ void main() {
     await r.start();
     expect(r.failed, isTrue);
     expect(tg.started, isEmpty);
-    expect(await bare.vault.read('${ProfileKeyStore.prefix('p1')}tdlib'), isNull);
+    expect(
+      await bare.vault.read('${ProfileKeyStore.prefix('p1')}tdlib'),
+      isNull,
+    );
     r.dispose();
   });
 
