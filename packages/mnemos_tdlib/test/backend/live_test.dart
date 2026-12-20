@@ -33,7 +33,7 @@ void main() {
       : false;
 
   test(
-    'send, read back, page history, pin, delete',
+    'send, read back, forget the local copy, page history, pin, delete',
     () async {
       final config = devSessionConfig(account!);
       final td = TdJson.open();
@@ -80,6 +80,73 @@ void main() {
           await _printFileState(client, chatId, part.id);
           rethrow;
         }
+        // SYNC-7.3-e: after forgetLocalCopy the document is read from the
+        // server again, not from a copy TDLib keeps of what this client
+        // uploaded or downloaded.
+        expect(await backend.readRange(part.id, 0, data.length), data);
+        final before = await _local(client, chatId, part.id);
+        // ignore: avoid_print
+        print('before forgetLocalCopy: ${_flags(before)}');
+        expect(before['is_downloading_completed'], isTrue);
+        final path = before['path'] as String;
+        expect(File(path).existsSync(), isTrue);
+        await backend.forgetLocalCopy(part.id);
+        final after = await _local(client, chatId, part.id);
+        // ignore: avoid_print
+        print('after forgetLocalCopy: ${_flags(after)}');
+        expect(after['is_downloading_completed'], isFalse);
+        expect(after['downloaded_size'], 0);
+        expect(after['downloaded_prefix_size'], 0);
+        expect(after['path'], isEmpty);
+        expect(File(path).existsSync(), isFalse);
+        expect(await backend.readRange(part.id, 0, data.length), data);
+        final again = await _local(client, chatId, part.id);
+        // ignore: avoid_print
+        print('after the second read: ${_flags(again)}');
+        expect(again['downloaded_size'], data.length);
+        // The repacker's own order: forget right after the upload, with no
+        // read in between. TDLib then has no copy of its own: `local` names
+        // the upload's source, which sendPart has already deleted, and
+        // deleteFile changes nothing. What matters is that no file is left
+        // at that path, so the read has to ask the server.
+        final data2 = Uint8List.fromList(
+          List.generate(50000, (i) => (i * 7) & 0xff),
+        );
+        final part2 = await backend.sendPart(
+          'live.1.mnm',
+          data2.length,
+          Stream.value(data2),
+          caption: () async => 'μ1:live2',
+        );
+        // ignore: avoid_print
+        print(
+          'after the upload: ${_flags(await _local(client, chatId, part2.id))}',
+        );
+        await backend.forgetLocalCopy(part2.id);
+        final dropped = await _local(client, chatId, part2.id);
+        // ignore: avoid_print
+        print('after forgetLocalCopy: ${_flags(dropped)}');
+        final left = dropped['path'] as String? ?? '';
+        expect(left.isEmpty || !File(left).existsSync(), isTrue);
+        var downloads = 0;
+        final sub = client.updates.listen((u) {
+          if (u['@type'] != 'updateFile') return;
+          final local = (u['file'] as Map)['local'] as Map;
+          if (local['is_downloading_active'] == true) downloads++;
+        });
+        try {
+          expect(await backend.readRange(part2.id, 0, data2.length), data2);
+        } finally {
+          await sub.cancel();
+        }
+        final fetched = await _local(client, chatId, part2.id);
+        // ignore: avoid_print
+        print('after the read: ${_flags(fetched)} downloads=$downloads');
+        expect(downloads, greaterThan(0), reason: 'no download was started');
+        expect(fetched['path'], isNot(left));
+        expect(File(fetched['path'] as String).existsSync(), isTrue);
+        expect(fetched['can_be_deleted'], isTrue);
+        await backend.deleteMessages([part2.id]);
         final history = await backend.history(afterId: text.id - 1);
         expect(history.map((e) => e.id), containsAll([text.id, part.id]));
         await backend.setPinned(part.id, pinned: true);
@@ -105,6 +172,35 @@ void main() {
     skip: skip,
     timeout: const Timeout(Duration(minutes: 3)),
   );
+}
+
+/// `file.local` of the document of [msgId].
+Future<Map<String, dynamic>> _local(
+  TdClient client,
+  int chatId,
+  int msgId,
+) async {
+  final m = await client.send({
+    '@type': 'getMessage',
+    'chat_id': chatId,
+    'message_id': msgId,
+  });
+  final file = ((m['content'] as Map)['document'] as Map)['document'] as Map;
+  return (file['local'] as Map).cast<String, dynamic>();
+}
+
+/// Sizes and flags only, no path (INVARIANTS.md #25).
+String _flags(Map<String, dynamic> local) =>
+    'completed=${local['is_downloading_completed']} '
+    'prefix=${local['downloaded_prefix_size']} '
+    'downloaded=${local['downloaded_size']} '
+    'can_be_deleted=${local['can_be_deleted']} '
+    'path_set=${(local['path'] as String? ?? '').isNotEmpty} '
+    'on_disk=${_onDisk(local)}';
+
+bool _onDisk(Map<String, dynamic> local) {
+  final path = local['path'] as String? ?? '';
+  return path.isNotEmpty && File(path).existsSync();
 }
 
 /// Sizes and flags of the document file of [msgId]; no paths, no ids

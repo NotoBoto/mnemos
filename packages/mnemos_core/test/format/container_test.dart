@@ -1002,5 +1002,136 @@ void main() {
         throwsA(isA<IntegrityException>()),
       );
     });
+
+    // Review A of PR #128, finding 6: the parameter the repack of a
+    // container passes (SYNC-7.3-d). `false` skips one check only, `k`
+    // against the `key_commit` of the nested header (CRYPTO-5.7-d).
+    test('checkKeys: false accepts a k that does not open the file and '
+        'nothing else (CRYPTO-5.7-d, CRYPTO-5.7-g)', () async {
+      ContainerItem itemOf(ContainerEntry e, {Uint8List? fk, int? mtime}) =>
+          ContainerItem(
+            objectId: e.objectId,
+            fk: fk ?? e.fk,
+            len: e.len,
+            size: e.size,
+            mtime: mtime ?? e.mtime,
+            mime: e.mime,
+            path: e.path,
+            cid: e.cid,
+          );
+      // An old container whose first file has a wrong `k` in the directory.
+      final d = dirMap(box.plain);
+      final wrongK = crypto.randomBytes(32);
+      ((d['e']! as List<Object?>)[0]! as Map<Object, Object?>)['k'] = wrongK;
+      final old = ContainerPlaintext.parse(withDir(box.plain, d));
+      final e0 = old.entries[0];
+      final e1 = old.entries[1];
+      expect(e0.fk, wrongK);
+      final asIs = [
+        (itemOf(e0), old.nestedBytes(e0)),
+        (itemOf(e1), old.nestedBytes(e1)),
+      ];
+
+      // assemble: `true` (the default) refuses the wrong k, `false` takes it
+      // and copies the bytes and the k as they are.
+      expect(
+        () => ContainerPlaintext.assemble(crypto, asIs),
+        throwsA(isA<CryptoUsageError>()),
+      );
+      expect(
+        () => ContainerPlaintext.assemble(crypto, asIs, checkKeys: true),
+        throwsA(isA<CryptoUsageError>()),
+      );
+      final moved = ContainerPlaintext.assemble(crypto, asIs, checkKeys: false);
+      expect(moved.entries[0].fk, wrongK);
+      expect(moved.nestedBytes(moved.entries[0]), old.nestedBytes(e0));
+      expect(moved.nestedBytes(moved.entries[1]), old.nestedBytes(e1));
+
+      // assemble with `false` still checks the shape of a nested object:
+      // another object_id, another type, another length.
+      final asContainer = await seal(
+        patternBytes(7),
+        type: ObjectType.container,
+      );
+      for (final (why, bad) in [
+        (
+          'object_id',
+          (
+            ContainerItem(
+              objectId: crypto.randomBytes(e1.objectId.length),
+              fk: e1.fk,
+              len: e1.len,
+              size: e1.size,
+              mtime: e1.mtime,
+              mime: e1.mime,
+            ),
+            old.nestedBytes(e1),
+          ),
+        ),
+        ('type', (asContainer.item(), asContainer.bytes)),
+        (
+          'length',
+          (itemOf(e1), Uint8List.fromList([...old.nestedBytes(e1), 0])),
+        ),
+      ]) {
+        expect(
+          () => ContainerPlaintext.assemble(crypto, [
+            asIs[0],
+            bad,
+          ], checkKeys: false),
+          throwsA(isA<CryptoUsageError>()),
+          reason: why,
+        );
+      }
+
+      // verifyRepackedCopies: `true` refuses the copy with the wrong k,
+      // `false` passes it.
+      expect(
+        () => verifyRepackedCopies(crypto, sources: [old], repacked: moved),
+        throwsA(isA<IntegrityException>()),
+      );
+      expect(
+        () => verifyRepackedCopies(
+          crypto,
+          sources: [old],
+          repacked: moved,
+          checkKeys: true,
+        ),
+        throwsA(isA<IntegrityException>()),
+      );
+      verifyRepackedCopies(
+        crypto,
+        sources: [old],
+        repacked: moved,
+        checkKeys: false,
+      );
+
+      // With `false` it still refuses other bytes, another FK, another
+      // field and a file no source has.
+      final otherBytes = Uint8List.fromList(old.nestedBytes(e0));
+      otherBytes[otherBytes.length - 1] ^= 1;
+      final unknown = await seal(patternBytes(5));
+      for (final (why, first) in [
+        ('bytes', (itemOf(e0), otherBytes)),
+        ('k', (itemOf(e0, fk: crypto.randomBytes(32)), old.nestedBytes(e0))),
+        ('m', (itemOf(e0, mtime: e0.mtime + 1), old.nestedBytes(e0))),
+        ('unknown', (unknown.item(), unknown.bytes)),
+      ]) {
+        final c = ContainerPlaintext.assemble(crypto, [
+          first,
+          asIs[1],
+        ], checkKeys: false);
+        expect(
+          () => verifyRepackedCopies(
+            crypto,
+            sources: [old],
+            repacked: c,
+            checkKeys: false,
+          ),
+          throwsA(isA<IntegrityException>()),
+          reason: why,
+        );
+      }
+    });
   });
 }

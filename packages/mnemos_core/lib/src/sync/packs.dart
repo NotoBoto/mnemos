@@ -100,37 +100,39 @@ final class RepackPlan {
   final List<PackEntry> keepHidden;
 }
 
+/// The object has a node (also a tombstone or a version) that is hidden or
+/// lies under a hidden folder (SYNC-7.3-a, SYNC-7.3-d).
+bool objectIsHidden(SyncEngine engine, Uint8List objectId) {
+  final nodes = [
+    for (final r in engine.sql.select(
+      'SELECT node_id FROM nodes WHERE object_id = ? UNION '
+      'SELECT node_id FROM versions WHERE object_id = ?',
+      [objectId, objectId],
+    ))
+      r['node_id']! as Uint8List,
+  ];
+  for (final start in nodes) {
+    Uint8List? id = start;
+    for (var depth = 0; id != null && depth < 10000; depth++) {
+      final n = engine.sql.one(
+        'SELECT parent_id, hidden FROM nodes WHERE node_id = ?',
+        [id],
+      );
+      if (n == null) break;
+      if (n['hidden'] == 1) return true;
+      id = n['parent_id'] as Uint8List?;
+    }
+  }
+  return false;
+}
+
 final class PackService {
   PackService({required this.engine, required this.channel});
 
   final SyncEngine engine;
   final StorageChannel channel;
 
-  /// The object has a node (also a tombstone or a version) that is hidden
-  /// or lies under a hidden folder.
-  bool _hidden(Uint8List objectId) {
-    final nodes = [
-      for (final r in engine.sql.select(
-        'SELECT node_id FROM nodes WHERE object_id = ? UNION '
-        'SELECT node_id FROM versions WHERE object_id = ?',
-        [objectId, objectId],
-      ))
-        r['node_id']! as Uint8List,
-    ];
-    for (final start in nodes) {
-      Uint8List? id = start;
-      for (var depth = 0; id != null && depth < 10000; depth++) {
-        final n = engine.sql.one(
-          'SELECT parent_id, hidden FROM nodes WHERE node_id = ?',
-          [id],
-        );
-        if (n == null) break;
-        if (n['hidden'] == 1) return true;
-        id = n['parent_id'] as Uint8List?;
-      }
-    }
-    return false;
-  }
+  bool _hidden(Uint8List objectId) => objectIsHidden(engine, objectId);
 
   /// SYNC-7.3-a: packs (not collected themselves) with more than 10% of
   /// entries belonging to collected objects (`state = 3`), or mixing

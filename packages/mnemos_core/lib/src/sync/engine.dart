@@ -1351,7 +1351,9 @@ final class SyncEngine {
   /// without deletions: integrity checks register its files (SYNC-10-e).
   /// Otherwise files already in `objects` (adopted, or registered by an
   /// earlier attempt) are dropped with their node operation, and so is the
-  /// container's own `object.add` when it is known. Returns the operations
+  /// container's own `object.add` when it is known. A repack group
+  /// (SYNC-7.3-d: `object.add` of the new container + `container.repack`)
+  /// goes whole or, when its container is known, not at all. Returns the operations
   /// left, or null when the group was dropped or is left empty.
   List<Map<String, Object?>>? _prepareGroup(int grp, int nowMs) {
     final g = _sql.one(
@@ -1407,8 +1409,15 @@ final class SyncEngine {
         if (f['in'] != null) known.add(hexOf(id! as Uint8List));
       } else if (isNode && id is Uint8List && known.contains(hexOf(id))) {
         drop.add(r['local_id']);
+      } else if (op.type == 'container.repack' &&
+          inObjects(f['new_object_id'])) {
+        // SYNC-7.3-d: the record was applied already (queued again after a
+        // reconnect): the repack without the `object.add` of its container
+        // would not be understood.
+        drop.add(r['local_id']);
       } else {
         if (op.type == 'object.add' && f['in'] != null) files++;
+        if (op.type == 'container.repack') files++;
         keep.add(r);
       }
     }
@@ -1834,6 +1843,12 @@ final class SyncEngine {
       'integrity_cursor',
       'last_checkpoint_ok',
       'skip_checkpoints',
+      // SYNC-7.3-c: a repack job carries the check of SYNC-7.3-e made on a
+      // document of the old channel (and the id of that document's object);
+      // recorded after the move it would let «Освободить место» delete an
+      // original whose copy in the new channel nobody read (rule 17).
+      'container_repack_jobs',
+      'compact_containers_left',
     ]) {
       _sql.setLocal(k, null);
     }

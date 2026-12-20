@@ -11,6 +11,7 @@ import '../crypto/keys_selection.dart';
 import '../crypto/primitives.dart' show wipe;
 import '../format/cbor.dart';
 import '../format/part_header.dart';
+import 'container_repack.dart';
 import 'engine.dart';
 import 'object_io.dart';
 import 'ops.dart';
@@ -35,14 +36,71 @@ enum CompactionStep {
 }
 
 final class CompactionService {
-  CompactionService({required this.engine, required this.snapshots});
+  CompactionService({
+    required this.engine,
+    required this.snapshots,
+    this.repacker,
+  });
 
   final SyncEngine engine;
   final SnapshotService snapshots;
 
+  /// SYNC-7.4-d: repacks containers before S is built; null in tests of
+  /// the other steps.
+  final ContainerRepacker? repacker;
+
+  /// SYNC-7.4-d: the last [start] returned false only because repacks of
+  /// containers are queued or were just made; send, read and call again.
+  bool repackPending = false;
+
+  /// Rounds of repacking used by this compaction (SYNC-7.4-d). In memory,
+  /// as the attempts of the repacker (SYNC-7.3-g): a compaction that was
+  /// interrupted leaves nothing for the next one.
+  int _repackRounds = 0;
+
+  /// A new «Сжать историю» begins (a user action or the scheduled one), not
+  /// the continuation of one that waits for its repacks: the rounds count
+  /// from zero (SYNC-7.3-g, «Окно и попытки»).
+  void beginWindow() {
+    _repackRounds = 0;
+    repackPending = false;
+  }
+
+  /// SYNC-7.4-d: the last compaction began although containers with
+  /// collected files were left after three rounds of repacking («Часть
+  /// удалённых файлов останется в Telegram до следующего обслуживания»).
+  bool get containersLeft => engine.sql.local('compact_containers_left') == 1;
+
+  /// SYNC-7.4-d: every live container with a collected file (`state = 3`)
+  /// is repacked first, whatever its share and whoever created it. When a
+  /// round changed nothing that can be waited for, the next one follows at
+  /// once; after [maxRepackAttempts] rounds the compaction goes on.
+  /// Returns whether S may be built now.
+  Future<bool> _containersReady() async {
+    final r = repacker;
+    if (r == null) return true;
+    while (true) {
+      r.settle();
+      final left = r.candidates(0, beforeCompaction: true);
+      if (r.hasJobs) return false; // queued, not applied yet
+      if (left.isEmpty) {
+        engine.sql.setLocal('compact_containers_left', null);
+        return true;
+      }
+      final rounds = _repackRounds;
+      if (rounds >= maxRepackAttempts) {
+        engine.sql.setLocal('compact_containers_left', 1);
+        return true;
+      }
+      _repackRounds = rounds + 1;
+      if (rounds == 0) r.beginWindow();
+      if (await r.run(0, beforeCompaction: true) > 0) return false;
+    }
+  }
+
   StorageChannel get channel => snapshots.channel;
 
-  /// Steps 1–3: builds and uploads S, downloads it again and checks it
+  /// Containers first (SYNC-7.4-d, [repackPending]). Steps 1–3: builds and uploads S, downloads it again and checks it
   /// (SYNC-7.4-a), then queues `checkpoint` + `history.compact` in one
   /// record. Returns false (nothing queued, S deleted again) if the check
   /// fails or a record was applied while S was being made; call again.
@@ -59,6 +117,8 @@ final class CompactionService {
       }
       return false;
     }
+    repackPending = !await _containersReady();
+    if (repackPending) return false;
     final upto = engine.appliedUpto;
     final own = engine.stateHash();
     final gz = engine.buildSnapshot(
@@ -117,6 +177,7 @@ final class CompactionService {
         'state_hash': own,
       }),
     ], nowMs: 0);
+    _repackRounds = 0;
     engine.noteSnapshotMade();
     return true;
   }

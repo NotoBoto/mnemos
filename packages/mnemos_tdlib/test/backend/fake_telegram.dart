@@ -729,6 +729,12 @@ final class FakeTelegram implements TdJsonApi, TdEventSource {
             file.sublist(offset, (offset + count).clamp(0, file.length)),
           ),
         };
+      case 'deleteFile':
+        // The local copy only: the file stays on the server.
+        if (!files.containsKey(r['file_id'])) {
+          throw _Err(400, 'FILE_ID_INVALID');
+        }
+        return {'@type': 'ok'};
       case 'forwardMessages':
         final out = <Map<String, dynamic>?>[];
         for (final id in (r['message_ids'] as List)) {

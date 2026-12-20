@@ -606,6 +606,40 @@ void main() {
     expect(b.engine.stateHash(), a.engine.stateHash());
   });
 
+  // Verification of PR #128, N1: `sync()` returns without an error when
+  // the apply stopped; a repack job without a queued record (a database
+  // from an old copy) would then give up a live new container.
+  test('a read that stopped at an unavailable journal block is not «read '
+      'to the end»: the maintenance and «Сжать историю» go neither to the '
+      'repack nor to deletions (SYNC-7.3-d «Свой новый контейнер без '
+      'записи», SYNC-4.4-b)', () async {
+    final s = await create();
+    final a = await open('A', s);
+    final b = await open('B', await join());
+    await b.flush();
+    expect(b.repacker.readToEnd(), isTrue);
+    channel.liveEvents = false; // B misses the live stream
+    for (var i = 0; i < 150; i++) {
+      a.mkdirs(hexOf(crypto.randomBytes(24)));
+    }
+    await a.flush();
+    final part =
+        a.engine.sql.one('SELECT part_msg FROM journal_blocks')!['part_msg']!
+            as int;
+    channel.deleteExternally(part);
+    channel.liveEvents = true;
+    final again = b;
+    await again.sync();
+    expect(again.list(''), isEmpty, reason: 'the block was not applied');
+    expect(again.repacker.readToEnd(), isFalse);
+    final deleted = channel.deleted.length;
+    final sent = channel.messages.length;
+    expect(await again.runMaintenance(unmeteredOrPc: true), isEmpty);
+    expect(await again.compactNow(), isFalse);
+    expect(channel.deleted, hasLength(deleted));
+    expect(channel.messages, hasLength(sent));
+  });
+
   group('fresh messages and the clock (SYNC-5.7-c, SYNC-5.7-b)', () {
     test('history alone does not trust the clock; a live message and an '
         'own confirmed send do', () async {
@@ -643,6 +677,22 @@ void main() {
       // An hour later without news the clock is not trusted any more.
       nowMs += 2 * 3600 * 1000;
       expect(b.maintenance.clockTrusted(nowMs ~/ 1000), isFalse);
+    });
+
+    test('forgetLocalCopy of the profile reaches the backend through the '
+        'scheduler and the account guard (SYNC-7.3-e)', () async {
+      final s = await create();
+      final a = await open('A', s);
+      expect(identical(a.repacker.channel, a.maintenance.channel), isTrue);
+      channel.forgotten.clear();
+      await a.repacker.channel.forgetLocalCopy(7);
+      expect(channel.forgotten, [7]);
+      channel.injectFailure(const ChannelError(400, 'NOPE'), op: 'forget');
+      await expectLater(
+        a.maintenance.channel.forgetLocalCopy(8),
+        throwsA(isA<ChannelException>()),
+      );
+      expect(channel.forgotten, [7]);
     });
 
     test('the trash is emptied by its term only with fresh messages', () async {

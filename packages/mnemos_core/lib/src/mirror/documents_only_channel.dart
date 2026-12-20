@@ -29,6 +29,8 @@ abstract base class DocumentsOnlyChannel implements StorageChannel {
   @override
   Future<Uint8List> downloadDocument(int msgId) => _unsupported();
   @override
+  Future<void> forgetLocalCopy(int msgId) => _unsupported();
+  @override
   Future<void> editCaption(int msgId, String caption) => _unsupported();
   @override
   Future<void> setPinned(int msgId, {required bool pinned}) => _unsupported();

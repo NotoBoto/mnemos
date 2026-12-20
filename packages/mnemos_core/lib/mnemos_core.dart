@@ -58,6 +58,7 @@ export 'src/sync/snapshot_file.dart';
 export 'src/sync/compaction.dart';
 export 'src/sync/ids.dart';
 export 'src/sync/integrity.dart';
+export 'src/sync/container_repack.dart';
 export 'src/sync/maintenance.dart';
 export 'src/sync/packs.dart';
 export 'src/sync/recovery.dart';

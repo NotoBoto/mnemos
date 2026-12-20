@@ -321,6 +321,16 @@ class InMemoryChannelBackend
   }
 
   @override
+  Future<void> forgetLocalCopy(int msgId) async {
+    await _request('forget');
+    forgotten.add(msgId);
+  }
+
+  /// Messages whose local copy was dropped ([forgetLocalCopy]), in order:
+  /// this backend keeps no local copies, tests read the calls here.
+  final List<int> forgotten = [];
+
+  @override
   Future<Uint8List> downloadDocument(int msgId) async {
     await _request('download');
     final b = _document(msgId);

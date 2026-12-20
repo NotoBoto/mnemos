@@ -1,0 +1,1795 @@
+// Repacking of small-file containers by a device (INDEX_SYNC_SPEC.md 7.3:
+// SYNC-7.3-d … SYNC-7.3-g), the check of a nested file for «Освободить
+// место» (SYNC-7.3-c) and containers before «Сжать историю» (SYNC-7.4-d).
+// The apply of `container.repack` itself: containers_apply_test.dart and
+// containers_convergence_test.dart.
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_core/testing.dart';
+import 'package:sqlite3/sqlite3.dart';
+import 'package:test/test.dart';
+
+import '../support/crypto_env.dart';
+import '../support/sync_sim.dart';
+
+const day = 24 * 3600;
+
+void main() {
+  setUpAll(initCrypto);
+
+  late SimNet net;
+  late SimDevice a, b;
+  late Map<String, LocalSource> files;
+  var clockMs = 0;
+
+  Future<void> world() async {
+    net = SimNet(seed: 11);
+    clockMs = net.clock * 1000;
+    a = SimDevice(net, 'A', nowMs: () => clockMs);
+    b = SimDevice(net, 'B', nowMs: () => clockMs);
+    await a.run([register(a)]);
+    await b.run([register(b)]);
+    await a.pull();
+    files = {};
+  }
+
+  setUp(world);
+
+  tearDown(() {
+    a.dispose();
+    b.dispose();
+  });
+
+  FileTransfers transfers(SimDevice d) => FileTransfers(
+    engine: d.engine,
+    backend: net,
+    scheduler: TransferScheduler(
+      policy: const TransferPolicy(),
+      nowMs: () => clockMs,
+      sleep: (d) async => clockMs += d.inMilliseconds,
+    ),
+    sources: (k) => files[k],
+    sinks: (k, {required resumeAt}) async => MemorySink(),
+    nowMs: () => clockMs,
+  );
+
+  ContainerRepacker repacker(SimDevice d, {DiagLog? log}) => ContainerRepacker(
+    engine: d.engine,
+    channel: net,
+    nowMs: () => clockMs,
+    log: log,
+  );
+
+  Maintenance m(SimDevice d) => Maintenance(engine: d.engine, channel: net);
+
+  int now() => clockMs ~/ 1000;
+
+  void advance(int seconds) {
+    clockMs += seconds * 1000;
+    net.clock += seconds;
+  }
+
+  void fresh(SimDevice d) =>
+      d.engine.noteFreshMessage(date: net.clock, nowSeconds: now());
+
+  /// Device [d] uploads [n] files `f0.bin`… of [size] bytes as one
+  /// container; returns the container's `object_id`.
+  Future<Uint8List> pack(
+    SimDevice d,
+    int n, {
+    int size = 1000,
+    String Function(int i)? path,
+  }) async {
+    final t = transfers(d);
+    final batch = t.newBatch();
+    for (var i = 0; i < n; i++) {
+      files['f$i'] = MemorySource(patternBytes(size, 1 + i));
+      t.enqueueUpload(
+        assetKey: 'f$i',
+        name: 'f$i.bin',
+        path: path?.call(i),
+        batch: batch,
+      );
+    }
+    await t.runAll();
+    await d.settle();
+    return d.engine.sql.one(
+          'SELECT object_id FROM objects WHERE type = 7 ORDER BY created_at '
+          'DESC, object_id LIMIT 1',
+        )!['object_id']!
+        as Uint8List;
+  }
+
+  Map<String, Object?> node(SimDevice d, String name) =>
+      d.engine.sql.one('SELECT * FROM nodes WHERE name = ?', [name])!;
+
+  Map<String, Object?> object(SimDevice d, Uint8List id) =>
+      d.engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [id])!;
+
+  Map<String, Object?> fileObject(SimDevice d, String name) =>
+      object(d, node(d, name)['object_id']! as Uint8List);
+
+  /// The file is deleted for good and collected (`state = 3`).
+  Future<void> kill(SimDevice d, String name) async {
+    final n = node(d, name);
+    await d.run([
+      op('node.purge', {'node_id': n['node_id']}),
+    ]);
+    await d.run([
+      op('object.gc', {'object_id': n['object_id']}),
+    ]);
+  }
+
+  int partOf(SimDevice d, Uint8List id) =>
+      (cborDecode(object(d, id)['part_msg_ids']! as Uint8List)! as List).single
+          as int;
+
+  Future<ContainerPlaintext> open(SimDevice d, Uint8List id) async {
+    final o = object(d, id);
+    final fk = crypto.secureCopy(Uint8List.fromList(o['fk']! as Uint8List));
+    try {
+      return await openContainer(
+        crypto,
+        source: MemoryPartSource([net.documents[partOf(d, id)]!]),
+        containerObjectId: id,
+        containerFk: fk,
+        containerSize: o['size']! as int,
+        partHash:
+            (cborDecode(o['part_hashes']! as Uint8List)! as List).single
+                as Uint8List,
+      );
+    } finally {
+      fk.dispose();
+    }
+  }
+
+  List<Uint8List> liveContainers(SimDevice d) => [
+    for (final r in d.engine.sql.select(
+      'SELECT object_id FROM objects WHERE type = 7 AND state = 0 '
+      'ORDER BY object_id',
+    ))
+      r['object_id']! as Uint8List,
+  ];
+
+  /// Channel documents that are not a part of any object of the index.
+  List<int> strayDocuments(SimDevice d) {
+    final parts = <int>{
+      for (final r in d.engine.sql.select('SELECT part_msg_ids FROM objects'))
+        ...(cborDecode(r['part_msg_ids']! as Uint8List)! as List).cast<int>(),
+    };
+    return [
+      for (final id in net.documents.keys)
+        if (!parts.contains(id)) id,
+    ]..sort();
+  }
+
+  group('which containers (SYNC-7.3-d)', () {
+    test('a quarter of the plaintext collected makes a candidate; a '
+        'collected hidden file does without the threshold; before «Сжать '
+        'историю» any collected file does (SYNC-7.4-d)', () async {
+      final box = await pack(a, 5);
+      final r = repacker(a);
+      expect(r.candidates(now()), isEmpty, reason: 'nothing collected');
+      await kill(a, 'f0.bin');
+      expect(r.candidates(now()), isEmpty, reason: 'a fifth');
+      expect(r.candidates(now(), beforeCompaction: true), [box]);
+      await kill(a, 'f1.bin');
+      expect(r.candidates(now()), [box], reason: 'two fifths');
+    });
+
+    test('a collected file that was hidden: no threshold', () async {
+      final box = await pack(a, 5);
+      await a.run([
+        op('node.set', {
+          'node_id': node(a, 'f0.bin')['node_id'],
+          'hidden': true,
+        }),
+      ]);
+      await kill(a, 'f0.bin');
+      expect(repacker(a).candidates(now()), [box]);
+    });
+
+    test('a container not in state 0 is no candidate', () async {
+      await pack(a, 2);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      expect(liveContainers(a), isEmpty);
+      expect(repacker(a).candidates(now(), beforeCompaction: true), isEmpty);
+    });
+  });
+
+  group('who repacks (SYNC-7.3-f)', () {
+    test('the creator; another device only when the creator was not seen '
+        'for 7 days by a trusted clock (SYNC-5.7-b), before its own '
+        'compaction, or when the creator is retired', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      await b.settle();
+      expect(repacker(a).candidates(now()), [box]);
+      fresh(b);
+      expect(repacker(b).candidates(now()), isEmpty, reason: 'owner active');
+      expect(repacker(b).candidates(now(), beforeCompaction: true), [box]);
+
+      advance(7 * day + 60);
+      expect(repacker(b).candidates(now()), isEmpty, reason: 'clock unsure');
+      fresh(b);
+      expect(repacker(b).candidates(now()), [box], reason: 'owner absent');
+
+      // The owner shows up: not absent any more.
+      await m(a).run(now(), forceSeen: true);
+      await a.settle();
+      await b.settle();
+      fresh(b);
+      expect(repacker(b).candidates(now()), isEmpty);
+
+      // Retired owner: the active device with the least device_id.
+      final c = SimDevice(net, 'C', nowMs: () => clockMs);
+      addTearDown(c.dispose);
+      await c.run([register(c)]);
+      await b.run([
+        op('device.retire', {'device_id': a.deviceId}),
+      ]);
+      await c.settle();
+      await b.settle();
+      final least = hexOf(b.deviceId).compareTo(hexOf(c.deviceId)) < 0 ? b : c;
+      final other = identical(least, b) ? c : b;
+      expect(repacker(least).candidates(now()), [box]);
+      expect(repacker(other).candidates(now()), isEmpty);
+    });
+  });
+
+  group('how (SYNC-7.3-d, SYNC-7.3-e)', () {
+    test('the live files move byte for byte into a new container that was '
+        'read back from the server; one record; the old one loses its '
+        'holders; the check is recorded for the new container '
+        '(SYNC-7.3-c, CRYPTO-5.7-g)', () async {
+      final box = await pack(a, 5, path: (i) => 'Docs/f$i.bin');
+      // A rename must not reach the new directory (`p` stays).
+      await a.run([
+        op('node.rename', {
+          'node_id': node(a, 'f3.bin')['node_id'],
+          'name': 'renamed.bin',
+        }),
+      ]);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      final before = {
+        for (final n in ['f2.bin', 'renamed.bin', 'f4.bin'])
+          n: fileObject(a, n),
+      };
+      final oldPlain = await open(a, box);
+      final records = net.messages.length;
+
+      final r = repacker(a);
+      final downloads = <int>[];
+      net.onDownload = (id, bytes) {
+        downloads.add(id);
+        return bytes;
+      };
+      expect(await r.run(now()), 1);
+      net.onDownload = null;
+      // SYNC-7.3-e: the local copy is dropped, then the new container is
+      // downloaded again.
+      final sentMsg = net.documents.keys.reduce((x, y) => x > y ? x : y);
+      expect(net.forgotten, [sentMsg]);
+      expect(downloads, [partOf(a, box), sentMsg]);
+      expect(r.hasJobs, isTrue);
+
+      await a.settle();
+      expect(net.messages.length, records + 2, reason: 'container + 1 record');
+      r.settle();
+      expect(r.hasJobs, isFalse);
+      await b.settle();
+      expect(a.hash, b.hash);
+
+      final fresh = liveContainers(b).single;
+      expect(fresh, isNot(box));
+      expect(object(b, box)['state'], 2);
+      expect(partOf(b, fresh), sentMsg);
+      final plain = await open(b, fresh);
+      expect(plain.entries, hasLength(3));
+      for (final (i, n) in [(2, 'f2.bin'), (3, 'renamed.bin'), (4, 'f4.bin')]) {
+        final f = fileObject(b, n);
+        // CRYPTO-4.5-g: the same FK and created_at, so an unfinished
+        // rotation finds the file in the new container.
+        expect(f['fk'], before[n]!['fk']);
+        expect(f['created_at'], before[n]!['created_at']);
+        expect(f['state'], 0);
+        expect(f['container'], fresh);
+        final e = plain.entries.singleWhere(
+          (e) => hexOf(e.objectId) == hexOf(f['object_id']! as Uint8List),
+        );
+        expect(e.off, f['container_off']);
+        expect(e.path, 'Docs/f$i.bin', reason: 'p of the old directory');
+        final was = oldPlain.entries.singleWhere(
+          (o) => hexOf(o.objectId) == hexOf(e.objectId),
+        );
+        expect(plain.nestedBytes(e), oldPlain.nestedBytes(was));
+        expect(
+          (await openContainerEntry(crypto, plain, e)).data,
+          patternBytes(1000, 1 + i),
+        );
+        final v = a.engine.sql.one(
+          'SELECT * FROM verified_objects WHERE object_id = ?',
+          [f['object_id']],
+        )!;
+        expect(v['container'], fresh);
+        expect(v['cid_ok'], 1);
+      }
+      expect(repacker(a).candidates(now(), beforeCompaction: true), isEmpty);
+      expect(a.engine.readOnly, isFalse);
+    });
+
+    test('the new container differs on the server: no record, it goes to '
+        'own deletions, the old one stays; three attempts a window '
+        '(SYNC-7.3-e, SYNC-7.3-g)', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      final oldMsg = partOf(a, box);
+      net.onDownload = (id, bytes) => id == oldMsg
+          ? bytes
+          : (Uint8List.fromList(bytes)..[bytes.length ~/ 2] ^= 1);
+      final r = repacker(a)..beginWindow();
+      final sent = <int>[];
+      for (var i = 0; i < 3; i++) {
+        expect(await r.repack(box), RepackResult.failed, reason: 'attempt $i');
+        sent.add(net.documents.keys.reduce((x, y) => x > y ? x : y));
+      }
+      expect(sent.toSet(), hasLength(3));
+      expect(await r.repack(box), RepackResult.skipped, reason: 'SYNC-7.3-g');
+      expect(await r.run(now()), 0);
+      expect(a.engine.pendingOps(), isEmpty);
+      expect(r.hasJobs, isFalse);
+      expect(a.engine.pendingPartDeletions(), sent);
+      await m(a).runDeletions();
+      await a.settle();
+      expect(strayDocuments(a), isEmpty);
+      expect(liveContainers(a), [box]);
+      expect(fileObject(a, 'f2.bin')['container'], box);
+
+      // The next window tries again.
+      net.onDownload = null;
+      r.beginWindow();
+      expect(await r.run(now()), 1);
+      await a.settle();
+      expect(liveContainers(a).single, isNot(box));
+    });
+
+    test('the local copy cannot be dropped: not verified, no record '
+        '(SYNC-7.3-e)', () async {
+      final box = await pack(a, 3);
+      await kill(a, 'f0.bin');
+      net.injectFailure(const NetworkError(), op: 'forget');
+      expect(await repacker(a).repack(box), RepackResult.failed);
+      expect(net.forgotten, isEmpty);
+      expect(a.engine.pendingOps(), isEmpty);
+      expect(a.engine.pendingPartDeletions(), hasLength(1));
+      // The same for the check of a nested file (SYNC-7.3-c).
+      final f1 = fileObject(a, 'f1.bin')['object_id']! as Uint8List;
+      net.injectFailure(const NetworkError(), op: 'forget');
+      expect(await m(a).verifyForFreeSpace(f1), isFalse);
+      expect(a.engine.sql.select('SELECT 1 FROM verified_objects'), isEmpty);
+    });
+
+    test('the new container is gone from the server: the same', () async {
+      final box = await pack(a, 3);
+      await kill(a, 'f0.bin');
+      final oldMsg = partOf(a, box);
+      net.onDownload = (id, bytes) {
+        if (id != oldMsg) throw const ChannelNotFound();
+        return bytes;
+      };
+      expect(await repacker(a).repack(box), RepackResult.failed);
+      expect(a.engine.pendingOps(), isEmpty);
+      expect(a.engine.pendingPartDeletions(), hasLength(1));
+    });
+
+    test('the old container does not pass its part_hash: an attempt is '
+        'spent, nothing is sent (CRYPTO-5.3-c)', () async {
+      final box = await pack(a, 3);
+      await kill(a, 'f0.bin');
+      final docs = net.documents.length;
+      net.documents[partOf(a, box)]![300] ^= 1;
+      expect(await repacker(a).repack(box), RepackResult.failed);
+      expect(net.documents.length, docs);
+    });
+  });
+
+  group('directory and index (SYNC-7.3-d, SYNC-7.3-g)', () {
+    /// The directory entry of file [name] in container [box].
+    Future<ContainerEntry> entryOf(
+      SimDevice d,
+      Uint8List box,
+      String name,
+    ) async {
+      final id = fileObject(d, name)['object_id']! as Uint8List;
+      return (await open(
+        d,
+        box,
+      )).entries.singleWhere((e) => hexOf(e.objectId) == hexOf(id));
+    }
+
+    DiagLog newLog(MemoryDiagStore store) => DiagLog(
+      crypto: crypto,
+      key: crypto.randomKey(),
+      store: store,
+      nowMs: () => clockMs,
+    );
+
+    /// Replaces container [box] of [d] (document and index) by one whose
+    /// directory is made by [tweak] from the old entries: the nested bytes
+    /// stay, so a changed `k` or a dropped `c` is a file the old writer
+    /// made wrongly. Only the index of [d] follows; returns the new id.
+    Future<Uint8List> forge(
+      SimDevice d,
+      Uint8List box,
+      ContainerItem Function(ContainerEntry e) tweak, {
+      void Function(ContainerPlaintext plain, Uint8List bytes)? spoil,
+    }) async {
+      final was = await open(d, box);
+      var forged = ContainerPlaintext.assemble(crypto, [
+        for (final e in was.entries) (tweak(e), was.nestedBytes(e)),
+      ], checkKeys: false);
+      if (spoil != null) {
+        // Bytes a writer would refuse: changed after the assembly.
+        final bytes = Uint8List.fromList(forged.bytes);
+        spoil(forged, bytes);
+        forged = ContainerPlaintext.parse(bytes);
+      }
+      final fk = crypto.randomKey();
+      final enc = ObjectEncryptor(crypto);
+      final header = enc.newHeader(
+        fk: fk,
+        type: ObjectType.container,
+        padded: true,
+      );
+      final b = BytesBuilder(copy: false);
+      await for (final piece in enc.encrypt(
+        fk: fk,
+        header: header,
+        dataLength: forged.bytes.length,
+        data: Stream.value(forged.bytes),
+      )) {
+        b.add(piece.bytes);
+      }
+      final part = b.takeBytes();
+      final rawFk = fk.extractBytes();
+      fk.dispose();
+      net.documents[partOf(d, box)] = part;
+      final sql = d.engine.sql;
+      sql.exec('PRAGMA foreign_keys = OFF');
+      sql.exec(
+        'UPDATE objects SET object_id = ?, fk = ?, size = ?, part_hashes = ? '
+        'WHERE object_id = ?',
+        [
+          header.objectId,
+          rawFk,
+          forged.bytes.length,
+          cborEncode([partHash(crypto, part)]),
+          box,
+        ],
+      );
+      sql.exec('UPDATE objects SET container = ? WHERE container = ?', [
+        header.objectId,
+        box,
+      ]);
+      for (final e in forged.entries) {
+        sql.exec('UPDATE objects SET container_off = ? WHERE object_id = ?', [
+          e.off,
+          e.objectId,
+        ]);
+      }
+      return header.objectId;
+    }
+
+    ContainerItem same(ContainerEntry e, {Uint8List? fk, bool noCid = false}) =>
+        ContainerItem(
+          objectId: e.objectId,
+          fk: fk ?? e.fk,
+          len: e.len,
+          size: e.size,
+          mtime: e.mtime,
+          mime: e.mime,
+          path: e.path,
+          cid: noCid ? null : e.cid,
+        );
+
+    /// A container with f0, f1 (collected), f2, f3, known to both devices.
+    Future<Uint8List> packed() async {
+      await pack(a, 4, path: (i) => 'Docs/f$i.bin');
+      await b.settle();
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      await b.settle();
+      return fileObject(a, 'f3.bin')['container']! as Uint8List;
+    }
+
+    /// Another container (files g0, g1) uploaded first.
+    Future<Uint8List> packOther() async {
+      await pack(a, 2, size: 900);
+      for (var i = 0; i < 2; i++) {
+        await a.run([
+          op('node.rename', {
+            'node_id': node(a, 'f$i.bin')['node_id'],
+            'name': 'g$i.bin',
+          }),
+        ]);
+      }
+      await b.settle();
+      return fileObject(a, 'g0.bin')['container']! as Uint8List;
+    }
+
+    test('a directory entry without a row in the index is carried over as '
+        'it is (same bytes, same record, new offset), is not in entries '
+        'and not opened; a late registration into the old container makes '
+        'the file readable there (SYNC-7.3-d item 5, SYNC-4.5-h)', () async {
+      final box = await pack(a, 4, path: (i) => 'Docs/f$i.bin');
+      await b.settle();
+      final f3 = fileObject(a, 'f3.bin');
+      final f3id = f3['object_id']! as Uint8List;
+      final was3 = await entryOf(a, box, 'f3.bin');
+      for (final d in [a, b]) {
+        d.engine.sql.exec('DELETE FROM objects WHERE object_id = ?', [f3id]);
+      }
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      await b.settle();
+      final oldPlain = await open(a, box);
+      final dead = [
+        for (final n in ['f0.bin', 'f1.bin']) fileObject(a, n)['object_id'],
+      ];
+
+      final r = repacker(a);
+      expect(await r.repack(box), RepackResult.queued);
+      final repack = a.engine.pendingOps().last.fields;
+      expect(
+        [for (final e in repack['entries']! as List) (e as Map)['object_id']],
+        [fileObject(a, 'f2.bin')['object_id']],
+        reason: 'the carried file is not in entries',
+      );
+      await a.settle();
+      r.settle();
+      await b.settle();
+      expect(a.hash, b.hash);
+      final fresh = liveContainers(b).single;
+      final plain = await open(b, fresh);
+      expect(plain.entries, hasLength(2), reason: 'f2 and f3, not f0, f1');
+      final e3 = plain.entries.singleWhere(
+        (e) => hexOf(e.objectId) == hexOf(f3id),
+      );
+      expect(plain.nestedBytes(e3), oldPlain.nestedBytes(was3));
+      expect(e3.fk, was3.fk);
+      expect(e3.path, was3.path);
+      expect(e3.size, was3.size);
+      expect(e3.mtime, was3.mtime);
+      expect(e3.cid, was3.cid);
+      expect(e3.off, isNot(was3.off));
+      expect(
+        plain.entries.any(
+          (e) => dead.any((o) => hexOf(e.objectId) == hexOf(o! as Uint8List)),
+        ),
+        isFalse,
+      );
+      expect(
+        b.engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [
+          f3id,
+        ]),
+        isFalse,
+        reason: 'the repack registers nothing',
+      );
+      expect(
+        a.engine.sql.select(
+          'SELECT object_id FROM verified_objects WHERE container = ?',
+          [fresh],
+        ),
+        hasLength(1),
+        reason: 'only f2 was opened',
+      );
+
+      // The late write into the old container (its second registration
+      // record): the old container is held again and the file reads there.
+      expect(object(b, box)['state'], 2);
+      await b.run([
+        op('object.add', {
+          'object_id': f3id,
+          'type': 1,
+          'fk': f3['fk'],
+          'size': f3['size'],
+          'mime': f3['mime'],
+          'padded': false,
+          'parts': const <Object?>[],
+          'in': {'o': box, 'off': was3.off, 'len': was3.len},
+        }),
+      ]);
+      await a.settle();
+      expect(a.hash, b.hash);
+      for (final d in [a, b]) {
+        expect(object(d, box)['state'], 0, reason: 'SYNC-7.1-r');
+        expect(object(d, f3id)['container'], box);
+        final again = (await open(
+          d,
+          box,
+        )).entries.singleWhere((e) => hexOf(e.objectId) == hexOf(f3id));
+        expect(
+          (await openContainerEntry(crypto, await open(d, box), again)).data,
+          patternBytes(1000, 4),
+        );
+        expect(d.engine.readOnly, isFalse);
+      }
+    });
+
+    test('an entry whose object is registered in another container is '
+        'dropped (SYNC-7.3-d item 2, INVARIANTS.md rule 20)', () async {
+      final other = await packOther();
+      final box = await packed();
+      // f3 was moved to the other container by an applied repack.
+      final f3 = fileObject(a, 'f3.bin')['object_id']! as Uint8List;
+      for (final d in [a, b]) {
+        d.engine.sql.exec(
+          'UPDATE objects SET container = ?, container_off = 0 '
+          'WHERE object_id = ?',
+          [other, f3],
+        );
+      }
+      final r = repacker(a);
+      expect(await r.repack(box), RepackResult.queued);
+      await a.settle();
+      r.settle();
+      await b.settle();
+      expect(a.hash, b.hash);
+      final fresh = liveContainers(b)
+          .where((c) => hexOf(c) != hexOf(other))
+          .single;
+      final plain = await open(b, fresh);
+      expect(plain.entries, hasLength(1), reason: 'f2 only');
+      expect(plain.entries.any((e) => hexOf(e.objectId) == hexOf(f3)), isFalse);
+      expect(object(b, f3)['container'], other);
+    });
+
+    test('the index contradicts the directory: not repacked, a line in the '
+        'log without names, paths or ids; the attempt is spent '
+        '(SYNC-7.3-d item 3, SYNC-7.3-g)', () async {
+      final box = await packed();
+      final f3 = fileObject(a, 'f3.bin')['object_id'];
+      a.engine.sql.exec(
+        'UPDATE objects SET container_off = container_off + 1 '
+        'WHERE object_id = ?',
+        [f3],
+      );
+      final store = MemoryDiagStore();
+      final log = newLog(store);
+      final r = repacker(a, log: log)..beginWindow();
+      final docs = net.documents.length;
+      expect(await r.repack(box), RepackResult.skipped);
+      expect(net.documents.length, docs);
+      expect(a.engine.pendingOps(), isEmpty);
+      final line = log.entries().single;
+      expect(line.event, 'repack.refused');
+      expect(line.fields, {'reason': 'offLen'});
+      expect(line.toString(), isNot(contains('f3')));
+      expect(line.toString(), isNot(contains('Docs')));
+      for (var i = 0; i < 2; i++) {
+        expect(await r.repack(box), RepackResult.skipped);
+      }
+      expect(r.hasJobs, isFalse);
+      // Three attempts are spent: a fourth does not even look.
+      final lines = log.entries().length;
+      expect(await r.repack(box), RepackResult.skipped);
+      expect(log.entries(), hasLength(lines));
+    });
+
+    // Adversary of PR #128, finding 6: before, the attempt ended silently
+    // when the new container was assembled.
+    test('a nested object of a wrong shape (another object_id than its '
+        'entry): not repacked, a line in the log with the reason only, '
+        'whether the entry moves or is carried over '
+        '(SYNC-7.3-d item 6, CRYPTO-5.7-d)', () async {
+      for (final registered in [true, false]) {
+        if (!registered) {
+          a.dispose();
+          b.dispose();
+          await world();
+        }
+        final box = await packed();
+        final f3 = fileObject(a, 'f3.bin')['object_id']! as Uint8List;
+        // One byte of the object_id inside the nested header of f3.
+        final forged = await forge(
+          a,
+          box,
+          (e) => same(e),
+          spoil: (plain, bytes) {
+            final e = plain.entries.singleWhere(
+              (e) => hexOf(e.objectId) == hexOf(f3),
+            );
+            var at = -1;
+            for (var i = e.off; at < 0 && i + f3.length <= e.off + e.len; i++) {
+              if (hexOf(Uint8List.sublistView(bytes, i, i + f3.length)) ==
+                  hexOf(f3)) {
+                at = i;
+              }
+            }
+            expect(at, isNonNegative, reason: 'object_id in the header');
+            bytes[at] ^= 1;
+          },
+        );
+        final plain = await open(a, forged);
+        final e3 = plain.entries.singleWhere(
+          (e) => hexOf(e.objectId) == hexOf(f3),
+        );
+        expect(nestedShapeOk(plain, e3), isFalse);
+        expect(plain.entries.where((e) => nestedShapeOk(plain, e)), isNotEmpty);
+        if (!registered) {
+          // Item 5: the entry has no row, it would be carried over.
+          final sql = a.engine.sql;
+          sql.exec('PRAGMA foreign_keys = OFF');
+          sql.exec('DELETE FROM objects WHERE object_id = ?', [f3]);
+        }
+        final log = newLog(MemoryDiagStore());
+        final r = repacker(a, log: log)..beginWindow();
+        final docs = net.documents.length;
+        expect(await r.repack(forged), RepackResult.skipped);
+        expect(net.documents.length, docs);
+        expect(a.engine.pendingOps(), isEmpty);
+        expect(r.hasJobs, isFalse);
+        final line = log.entries().single;
+        expect(line.event, 'repack.refused');
+        expect(line.fields, {'reason': 'shape'}, reason: '$registered');
+        expect(line.toString(), isNot(contains('f3')));
+      }
+    });
+
+    test(
+      'a live row of the index with this container that the directory '
+      'does not list, or another size, mime or cid: not repacked, a line '
+      'in the log each time (SYNC-7.3-d item 3, «Поля оглавления»)',
+      () async {
+        final other = await packOther();
+        final box = await packed();
+        final log = newLog(MemoryDiagStore());
+        final r = repacker(a, log: log);
+        final f2 = fileObject(a, 'f2.bin')['object_id']! as Uint8List;
+        void update(String set, List<Object?> args) => a.engine.sql.exec(
+          'UPDATE objects SET $set WHERE object_id = ?',
+          args,
+        );
+
+        // A file of the other container claims this one: unlisted.
+        final extra = fileObject(a, 'g0.bin')['object_id'];
+        update('container = ?', [box, extra]);
+        expect(await r.repack(box), RepackResult.skipped);
+        update('container = ?', [other, extra]);
+
+        final was = object(a, f2);
+        for (final (set, args) in <(String, List<Object?>)>[
+          ('size = size + 1', []),
+          ("mime = 'text/plain'", []),
+          ('cid = ?', [Uint8List(32)]),
+        ]) {
+          update(set, [...args, f2]);
+          r.beginWindow();
+          expect(await r.repack(box), RepackResult.skipped, reason: set);
+          update('size = ?, mime = ?, cid = ?', [
+            was['size'],
+            was['mime'],
+            was['cid'],
+            f2,
+          ]);
+        }
+        expect(
+          [for (final e in log.entries()) e.fields['reason']],
+          ['unlisted', 'fields', 'fields', 'fields'],
+        );
+        r.beginWindow();
+        expect(
+          await r.repack(box),
+          RepackResult.queued,
+          reason: 'all in order',
+        );
+      },
+    );
+
+    test('a row for an object of the directory that is not in a container: '
+        'not repacked, a line in the log (SYNC-7.3-d item 4)', () async {
+      final box = await packed();
+      final f3 = fileObject(a, 'f3.bin')['object_id'];
+      a.engine.sql.exec(
+        'UPDATE objects SET container = NULL, container_off = NULL, '
+        'container_len = NULL WHERE object_id = ?',
+        [f3],
+      );
+      final log = newLog(MemoryDiagStore());
+      final docs = net.documents.length;
+      expect(await repacker(a, log: log).repack(box), RepackResult.skipped);
+      expect(net.documents.length, docs);
+      expect(log.entries().single.fields, {'reason': 'notInContainer'});
+    });
+
+    test('c missing in the directory while the index has a cid, and a cid '
+        'missing in the index while the directory has c: the file moves '
+        'all the same (SYNC-7.3-d «Поля оглавления»)', () async {
+      final box = await packed();
+      final f2 = fileObject(a, 'f2.bin')['object_id'];
+      final f3 = fileObject(a, 'f3.bin')['object_id'];
+      expect(fileObject(a, 'f2.bin')['cid'], isNotNull);
+      // f2: the directory has no `c`. f3: the index has no `cid`.
+      final forged = await forge(
+        a,
+        box,
+        (e) => same(e, noCid: hexOf(e.objectId) == hexOf(f2! as Uint8List)),
+      );
+      a.engine.sql.exec('UPDATE objects SET cid = NULL WHERE object_id = ?', [
+        f3,
+      ]);
+      final r = repacker(a);
+      expect(await r.repack(forged), RepackResult.queued);
+      await a.settle();
+      r.settle();
+      final fresh = liveContainers(a).single;
+      expect(fresh, isNot(forged));
+      final plain = await open(a, fresh);
+      expect(plain.entries, hasLength(2));
+      expect(
+        plain.entries
+            .singleWhere((e) => hexOf(e.objectId) == hexOf(f2! as Uint8List))
+            .cid,
+        isNull,
+        reason: 'moved as it was: without c',
+      );
+      expect(object(a, f2! as Uint8List)['container'], fresh);
+      expect(object(a, f3! as Uint8List)['container'], fresh);
+    });
+
+    test('a file that does not open with its k (key_commit) moves all the '
+        'same, without a record of the check; the others are verified '
+        '(SYNC-7.3-d «Открытие вложенных объектов», SYNC-7.3-c)', () async {
+      final box = await packed();
+      final f2 = fileObject(a, 'f2.bin')['object_id']! as Uint8List;
+      final f3 = fileObject(a, 'f3.bin')['object_id']! as Uint8List;
+      final forged = await forge(
+        a,
+        box,
+        (e) =>
+            same(e, fk: hexOf(e.objectId) == hexOf(f3) ? net.bytes(32) : null),
+      );
+      final old = await open(a, forged);
+      final r = repacker(a);
+      expect(await r.repack(forged), RepackResult.queued);
+      await a.settle();
+      r.settle();
+      final fresh = liveContainers(a).single;
+      expect(object(a, f3)['container'], fresh, reason: 'moved, not dropped');
+      expect(object(a, f2)['container'], fresh);
+      expect(
+        [
+          for (final v in a.engine.sql.select(
+            'SELECT object_id FROM verified_objects WHERE container = ?',
+            [fresh],
+          ))
+            hexOf(v['object_id']! as Uint8List),
+        ],
+        [hexOf(f2)],
+      );
+      final plain = await open(a, fresh);
+      final e3 = plain.entries.singleWhere(
+        (e) => hexOf(e.objectId) == hexOf(f3),
+      );
+      final was3 = old.entries.singleWhere(
+        (e) => hexOf(e.objectId) == hexOf(f3),
+      );
+      expect(
+        plain.nestedBytes(e3),
+        old.nestedBytes(was3),
+        reason: 'same bytes',
+      );
+    });
+    test('a file whose k opens it but is not the FK of the index moves all '
+        'the same, without a record of the check: a reader opens it with '
+        'objects.fk (SYNC-7.3-d «Открытие вложенных объектов», SYNC-7.3-c, '
+        'INVARIANTS rule 17)', () async {
+      final box = await packed();
+      final f2 = fileObject(a, 'f2.bin')['object_id']! as Uint8List;
+      final f3 = fileObject(a, 'f3.bin')['object_id']! as Uint8List;
+      // The index of this device names another key for f3; the directory
+      // and the bytes are untouched and open with their own k.
+      a.engine.sql.exec('UPDATE objects SET fk = ? WHERE object_id = ?', [
+        net.bytes(32),
+        f3,
+      ]);
+      final r = repacker(a);
+      expect(await r.repack(box), RepackResult.queued);
+      await a.settle();
+      r.settle();
+      final fresh = liveContainers(a).single;
+      expect(fresh, isNot(box));
+      expect(object(a, f3)['container'], fresh, reason: 'moved, not dropped');
+      expect(
+        [
+          for (final v in a.engine.sql.select(
+            'SELECT object_id FROM verified_objects WHERE container = ?',
+            [fresh],
+          ))
+            hexOf(v['object_id']! as Uint8List),
+        ],
+        [hexOf(f2)],
+      );
+    });
+  });
+
+  group('races (SYNC-7.3-d, apply)', () {
+    test('a file collected after the repack was built: the operation is '
+        'empty, its container goes to GC, the sender repacks again by the '
+        'new state (SYNC-7.3-g)', () async {
+      final box = await pack(a, 5);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      await b.settle();
+      final r = repacker(a)..beginWindow();
+      expect(await r.repack(box), RepackResult.queued);
+      await kill(b, 'f2.bin'); // reaches the channel first
+      await a.settle();
+      await b.settle();
+      expect(a.hash, b.hash);
+      expect(liveContainers(a), [box], reason: 'empty repack');
+      expect(fileObject(a, 'f3.bin')['container'], box);
+      final empty = a.engine.sql.one(
+        'SELECT object_id, state FROM objects WHERE type = 7 '
+        'AND object_id != ?',
+        [box],
+      )!;
+      expect(empty['state'], 2);
+      expect(
+        a.engine.sql.select('SELECT 1 FROM verified_objects'),
+        isEmpty,
+        reason: 'nothing moved, nothing verified',
+      );
+
+      expect(await r.run(now()), 1);
+      await a.settle();
+      await b.settle();
+      expect(a.hash, b.hash);
+      final fresh = liveContainers(b).single;
+      expect(fresh, isNot(box));
+      expect((await open(b, fresh)).entries, hasLength(2));
+      expect(fileObject(b, 'f3.bin')['container'], fresh);
+      expect(fileObject(b, 'f4.bin')['container'], fresh);
+    });
+
+    test('two devices repack the same container at once: the first '
+        'applies, the second is empty, both converge', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      await b.settle();
+      final ra = repacker(a), rb = repacker(b);
+      expect(await ra.repack(box), RepackResult.queued);
+      expect(await rb.repack(box), RepackResult.queued);
+      await b.settle();
+      await a.settle();
+      await b.settle();
+      expect(a.hash, b.hash);
+      ra.settle();
+      rb.settle();
+      expect(ra.hasJobs || rb.hasJobs, isFalse);
+      final live = liveContainers(a).single;
+      expect(live, isNot(box));
+      expect(fileObject(a, 'f2.bin')['container'], live);
+      // Only the winner recorded the check of its files.
+      expect(
+        b.engine.sql.select('SELECT 1 FROM verified_objects'),
+        hasLength(2),
+      );
+      expect(a.engine.sql.select('SELECT 1 FROM verified_objects'), isEmpty);
+      expect(a.engine.readOnly || b.engine.readOnly, isFalse);
+    });
+
+    test('a file added to the old container while it is repacked stays '
+        'readable: the repack is empty', () async {
+      final box = await pack(a, 3);
+      await kill(a, 'f0.bin');
+      await b.settle();
+      final r = repacker(a);
+      expect(await r.repack(box), RepackResult.queued);
+      // B restores a version: f1 gets a second holder — and a new file
+      // `in` the old container is registered (as an orphan adoption does).
+      final f0 = b.engine.sql.one(
+        'SELECT * FROM objects WHERE container = ? AND state = 3',
+        [box],
+      )!;
+      final again = net.id();
+      await b.run([
+        op('object.add', {
+          'object_id': again,
+          'type': 1,
+          'fk': net.bytes(32),
+          'size': f0['size'],
+          'mime': 'application/octet-stream',
+          'padded': false,
+          'parts': const <Object?>[],
+          'in': {
+            'o': box,
+            'off': f0['container_off'],
+            'len': f0['container_len'],
+          },
+        }),
+        fileNode(net.id(), null, 'late.bin', again),
+      ]);
+      await a.settle();
+      await b.settle();
+      expect(a.hash, b.hash);
+      expect(liveContainers(a), [box]);
+      expect(object(a, again)['container'], box);
+      expect(a.engine.readOnly, isFalse);
+    });
+
+    test(
+      'a repack group queued again after it was applied is not sent '
+      'without its object.add (SYNC-4.2-u would stop every reader)',
+      () async {
+        final box = await pack(a, 3);
+        await kill(a, 'f0.bin');
+        final r = repacker(a);
+        expect(await r.repack(box), RepackResult.queued);
+        final group = a.engine.pendingOps();
+        await a.settle();
+        final fresh = liveContainers(a).single;
+        final count = net.messages.length;
+        a.engine.enqueueRegistration(
+          containerId: fresh,
+          msgDate: now(),
+          records: [group],
+          nowMs: clockMs,
+        );
+        await a.settle();
+        await b.settle();
+        expect(net.messages.length, count);
+        expect(a.engine.pendingOps(), isEmpty);
+        expect(a.engine.readOnly || b.engine.readOnly, isFalse);
+        expect(a.hash, b.hash);
+      },
+    );
+
+    test('the record was sent but its confirmation is lost (restart before '
+        'it): the job is not given up, the channel is read, the new '
+        'container is registered, its document stays and the group is not '
+        'sent again (SYNC-7.3-d «Свой новый контейнер без записи», '
+        'SYNC-4.3-e, SYNC-4.5-h)', () async {
+      final box = await pack(a, 3);
+      await kill(a, 'f0.bin');
+      final r = repacker(a);
+      expect(await r.repack(box), RepackResult.queued);
+      final sentMsg = net.documents.keys.reduce((x, y) => x > y ? x : y);
+      await a.pull(); // the document of the new container
+      expect(a.push(lostAfterPost: true), isTrue);
+      expect(a.engine.pendingOps(), hasLength(2), reason: 'still unconfirmed');
+
+      // The restarted app settles before it has read the channel again.
+      final restarted = repacker(a)..beginWindow();
+      restarted.settle();
+      expect(restarted.hasJobs, isTrue);
+      expect(a.engine.pendingPartDeletions(), isEmpty);
+      await restarted.run(now());
+      expect(a.engine.pendingPartDeletions(), isEmpty);
+
+      await a.pull();
+      restarted.settle();
+      expect(restarted.hasJobs, isFalse);
+      final fresh = liveContainers(a).single;
+      expect(fresh, isNot(box));
+      expect(partOf(a, fresh), sentMsg);
+      expect(a.engine.pendingPartDeletions(), isEmpty);
+      final records = net.messages.length;
+      await a.settle();
+      await b.settle();
+      expect(net.messages.length, records, reason: 'the group is not resent');
+      expect(net.documents.containsKey(sentMsg), isTrue);
+      expect(a.hash, b.hash);
+      expect(
+        a.engine.sql.select(
+          'SELECT 1 FROM verified_objects WHERE container = ?',
+          [fresh],
+        ),
+        hasLength(2),
+      );
+    });
+
+    // Review A of PR #128, finding 7 (plan/REVIEW_CHECKLIST.md, mandatory
+    // scenario «база из старой копии»). The host reads the channel before
+    // both entries of the repacker (`sync()` at the top of `runMaintenance`
+    // and before «Сжать историю»); here the same order by hand.
+    test('the database is restored from a copy taken right after the upload '
+        'of the new container (repack.sent: a job, nothing pending), while '
+        'the record is already in the channel: the channel is read, then '
+        'the maintenance — the new container is not given up, its document '
+        'stays (SYNC-7.3-d «Свой новый контейнер без записи», '
+        'SYNC-5.5-o)', () async {
+      final box = await pack(a, 3);
+      await kill(a, 'f0.bin');
+      Database? copy;
+      var copyLast = 0;
+      setCrashHook((point) {
+        if (point == 'repack.sent') {
+          copy = sqlite3.copyIntoMemory(a.db);
+          copyLast = a.lastId;
+        }
+      });
+      addTearDown(() => setCrashHook(null));
+      expect(await repacker(a).repack(box), RepackResult.queued);
+      setCrashHook(null);
+      final sentMsg = net.documents.keys.reduce((x, y) => x > y ? x : y);
+      await a.settle();
+      await b.settle();
+      final fresh = liveContainers(b).single;
+      expect(fresh, isNot(box));
+      expect(partOf(b, fresh), sentMsg);
+      final records = net.messages.length;
+
+      // The device comes back from the copy, same device id.
+      final old = SimDevice(
+        net,
+        'A',
+        id: a.deviceId,
+        database: copy,
+        nowMs: () => clockMs,
+      )..lastId = copyLast;
+      addTearDown(old.dispose);
+      var read = false;
+      final r = ContainerRepacker(
+        engine: old.engine,
+        channel: net,
+        nowMs: () => clockMs,
+        readToEnd: () => read,
+      )..beginWindow();
+      expect(r.hasJobs, isTrue);
+      expect(old.engine.pendingOps(), isEmpty);
+      expect(
+        old.engine.sql.select('SELECT 1 FROM objects WHERE object_id = ?', [
+          fresh,
+        ]),
+        isEmpty,
+        reason: 'the copy does not know the new container',
+      );
+
+      // Verification of PR #128, N1: while the last read of the channel
+      // did not reach its end (here: nothing is read yet) the own record
+      // may lie ahead: nothing is given up, repacked or deleted.
+      expect(await r.run(now()), 0);
+      r.settle();
+      expect(r.hasJobs, isTrue);
+      expect(old.engine.pendingPartDeletions(), isEmpty);
+      await m(old).runDeletions();
+      expect(net.documents.containsKey(sentMsg), isTrue);
+
+      await old.settle(); // sync()
+      read = true;
+      await r.run(now()); // runMaintenance: the repacker, then deletions
+      await m(old).runDeletions();
+      await old.settle();
+      await b.settle();
+      expect(r.hasJobs, isFalse);
+      expect(old.engine.pendingPartDeletions(), isEmpty);
+      expect(net.documents.containsKey(sentMsg), isTrue);
+      expect(liveContainers(old).single, fresh);
+      expect(partOf(old, fresh), sentMsg);
+      expect(net.messages.length, records, reason: 'nothing is sent again');
+      expect(old.hash, b.hash);
+    });
+
+    test('reconnected as a new device, a repack group that was not sent is '
+        'sent again whole and applied (SYNC-7.5-a)', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      final r = repacker(a);
+      expect(await r.repack(box), RepackResult.queued);
+      expect(a.engine.pendingOps().map((o) => o.type), [
+        'object.add',
+        'container.repack',
+      ]);
+      final a2 = SimDevice(net, 'A2', database: a.db, nowMs: () => clockMs)
+        ..lastId = a.lastId;
+      addTearDown(() {
+        a2.engine.dispose();
+      });
+      expect(a2.engine.prepareReconnect(register(a2)), 2);
+      expect(a2.engine.pendingOps().map((o) => o.type), [
+        'device.register',
+        'object.add',
+        'container.repack',
+      ]);
+      final records = net.messages.length;
+      await a2.settle();
+      expect(net.messages.length, records + 2, reason: 'register + one group');
+      await b.settle();
+      expect(a2.hash, b.hash);
+      final fresh = liveContainers(b).single;
+      expect(fresh, isNot(box));
+      expect((await open(b, fresh)).entries, hasLength(2));
+      expect(object(b, box)['state'], 2);
+      expect(fileObject(b, 'f2.bin')['container'], fresh);
+    });
+
+    test('a repack group older than 12 hours when it is sealed is dropped: '
+        'the new container goes to own deletions, the old one is not '
+        'touched (SYNC-4.5-h, SYNC-7.3-d «Одна запись»)', () async {
+      final box = await pack(a, 3);
+      await kill(a, 'f0.bin');
+      final r = repacker(a);
+      expect(await r.repack(box), RepackResult.queued);
+      final sentMsg = net.documents.keys.reduce((x, y) => x > y ? x : y);
+      advance(12 * 3600 + 60);
+      await a.settle();
+      expect(a.engine.pendingOps(), isEmpty, reason: 'the group was dropped');
+      expect(r.hasJobs, isTrue);
+      r.settle();
+      expect(r.hasJobs, isFalse);
+      expect(a.engine.pendingPartDeletions(), [sentMsg]);
+      expect(liveContainers(a), [box]);
+      expect(fileObject(a, 'f1.bin')['container'], box);
+      await m(a).runDeletions();
+      await a.settle();
+      expect(strayDocuments(a), isEmpty);
+    });
+
+    /// B starts a rotation to version 2 and its `keys.rotate` lands.
+    Future<void> rotateOnB() async {
+      await b.pull();
+      net.masters[2] = net.bytes(32);
+      b.enqueue([
+        op('keys.rotate', {'new_version': 2, 'keys_hash': net.bytes(32)}),
+      ]);
+      expect(b.push(), isTrue);
+      await b.pull();
+      expect(b.engine.keyVersion, 2, reason: 'rotation won');
+      b.enterPassword();
+    }
+
+    Map<String, (String, Object?)> keysOf(SimDevice d, List<String> names) => {
+      for (final n in names)
+        n: (
+          hexOf(fileObject(d, n)['fk']! as Uint8List),
+          fileObject(d, n)['created_at'],
+        ),
+    };
+
+    test('a key rotation lands between the upload of the new container and '
+        'its record: the record is sent again under the new key and '
+        'applied, the files keep FK and created_at (CRYPTO-4.5-g, '
+        'SYNC-4.1-e)', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      await b.settle();
+      const live = ['f2.bin', 'f3.bin'];
+      final before = keysOf(a, live);
+      final r = repacker(a);
+      expect(await r.repack(box), RepackResult.queued);
+      await rotateOnB();
+
+      await a.settle();
+      // The record waits for the new key (SYNC-4.1-e).
+      expect(a.engine.needsPassword, isTrue);
+      expect(a.engine.pendingOps(), hasLength(2));
+      a.enterPassword();
+      await a.settle();
+      r.settle();
+      await b.settle();
+      expect(a.engine.pendingOps(), isEmpty);
+      expect(r.hasJobs, isFalse);
+      expect(a.engine.readOnly || b.engine.readOnly, isFalse);
+      expect(a.hash, b.hash);
+
+      final fresh = liveContainers(b).single;
+      expect(fresh, isNot(box));
+      expect(object(b, box)['state'], 2);
+      expect(strayDocuments(a), isEmpty, reason: 'nothing abandoned');
+      for (final d in [a, b]) {
+        expect(keysOf(d, live), before);
+        for (final n in live) {
+          expect(fileObject(d, n)['container'], fresh);
+        }
+      }
+      // The check of the new container counts (SYNC-7.3-c).
+      expect(
+        a.engine.sql.select(
+          'SELECT 1 FROM verified_objects WHERE container = ?',
+          [fresh],
+        ),
+        hasLength(live.length),
+      );
+    });
+
+    test('a repack started while a rotation is not finished moves the files '
+        'with their old FK and created_at (CRYPTO-4.5-g)', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      await b.settle();
+      const live = ['f2.bin', 'f3.bin'];
+      final before = keysOf(a, live);
+      await rotateOnB();
+      await a.settle();
+      a.enterPassword();
+      await a.settle();
+      expect(a.engine.keyVersion, 2);
+
+      final r = repacker(a);
+      expect(await r.run(now()), 1);
+      await a.settle();
+      r.settle();
+      await b.settle();
+      expect(a.hash, b.hash);
+      final fresh = liveContainers(b).single;
+      expect(fresh, isNot(box));
+      for (final d in [a, b]) {
+        expect(keysOf(d, live), before);
+        for (final n in live) {
+          expect(fileObject(d, n)['container'], fresh);
+        }
+      }
+    });
+  });
+
+  test('crash bench of the repack: killed at any point, the restart ends '
+      'with one live container holding every live file, no stray document '
+      'and no operation left (SYNC-7.3-d, SYNC-7.3-e)', () async {
+    final points = await checkCrashPoints<SimDevice>(
+      operations: ['repack'],
+      sources: [
+        for (final f in Directory('lib').listSync(recursive: true))
+          if (f is File && f.path.endsWith('.dart')) f.readAsStringSync(),
+      ],
+      setUp: () async {
+        a.dispose();
+        b.dispose();
+        await world();
+        await pack(a, 4);
+        await kill(a, 'f0.bin');
+        await kill(a, 'f1.bin');
+      },
+      run: (_) async {
+        await repacker(a).run(now());
+        await a.settle();
+      },
+      // In memory: a killed process leaves its database as it is.
+      capture: () => a,
+      check: (d, point) async {
+        final r = repacker(d); // the restarted app, a new window
+        for (var i = 0; i < 2; i++) {
+          await r.run(now());
+          await d.settle();
+        }
+        r.settle();
+        await m(d).runDeletions();
+        await d.settle();
+        expect(r.hasJobs, isFalse, reason: '$point');
+        expect(d.engine.pendingOps(), isEmpty, reason: '$point');
+        expect(d.engine.readOnly, isFalse, reason: '$point');
+        final live = liveContainers(d).single;
+        expect((await open(d, live)).entries, hasLength(2), reason: '$point');
+        for (final n in ['f2.bin', 'f3.bin']) {
+          final f = fileObject(d, n);
+          expect(f['state'], 0, reason: '$point $n');
+          expect(f['container'], live, reason: '$point $n');
+          expect(
+            d.engine.sql.one(
+              'SELECT container FROM verified_objects WHERE object_id = ?',
+              [f['object_id']],
+            )?['container'],
+            live,
+            reason: '$point $n',
+          );
+        }
+        expect(strayDocuments(d), isEmpty, reason: '$point');
+        expect(d.engine.pendingPartDeletions(), isEmpty, reason: '$point');
+      },
+    );
+    expect(points, ['repack.sending', 'repack.sent', 'repack.verified']);
+  });
+
+  group('«Освободить место» of a file in a container (SYNC-7.3-c)', () {
+    test('the whole container is read from the server and the file opens '
+        'with its cid; the check counts only for the container it was '
+        'made in', () async {
+      final box = await pack(a, 4);
+      await b.settle();
+      final f2 = fileObject(b, 'f2.bin')['object_id']! as Uint8List;
+      final mt = m(b);
+      expect(mt.canFreeSpace(f2), isFalse);
+      expect(await mt.verifyForFreeSpace(f2), isTrue);
+      expect(net.forgotten, [partOf(b, box)]);
+      expect(mt.canFreeSpace(f2), isFalse, reason: 'no snapshot yet');
+      await b.snapshots.publish();
+      await b.settle();
+      expect(await b.snapshots.confirmLatest(), isNotNull);
+      expect(mt.canFreeSpace(f2), isTrue);
+
+      // A repacks: the check of B was made in the old container.
+      await a.settle();
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      expect(await repacker(a).run(now()), 1);
+      await a.settle();
+      await b.settle();
+      expect(mt.canFreeSpace(f2), isFalse, reason: 'another container');
+      expect(await mt.verifyForFreeSpace(f2), isTrue);
+      await b.snapshots.publish();
+      await b.settle();
+      expect(await b.snapshots.confirmLatest(), isNotNull);
+      expect(mt.canFreeSpace(f2), isTrue);
+
+      // A mark on the container blocks it (SYNC-10-a).
+      final fresh = liveContainers(b).single;
+      b.engine.sql.exec(
+        'INSERT INTO integrity_marks(object_id, missing_parts, noticed_at) '
+        'VALUES (?, ?, 0)',
+        [
+          fresh,
+          cborEncode([0]),
+        ],
+      );
+      expect(mt.canFreeSpace(f2), isFalse);
+    });
+
+    test('a damaged container, a file with another cid or a lost '
+        'container fail the check', () async {
+      final box = await pack(a, 3);
+      final f1 = fileObject(a, 'f1.bin')['object_id']! as Uint8List;
+      final mt = m(a);
+      final msg = partOf(a, box);
+      net.onDownload = (id, bytes) =>
+          Uint8List.fromList(bytes)..[bytes.length - 20] ^= 1;
+      expect(await mt.verifyForFreeSpace(f1), isFalse, reason: 'part_hash');
+      net.onDownload = null;
+      a.engine.sql.exec('UPDATE objects SET cid = ? WHERE object_id = ?', [
+        net.bytes(32),
+        f1,
+      ]);
+      expect(await mt.verifyForFreeSpace(f1), isFalse, reason: 'cid');
+      final f2 = fileObject(a, 'f2.bin')['object_id']! as Uint8List;
+      expect(await mt.verifyForFreeSpace(f2), isTrue);
+      net.deleteExternally(msg);
+      expect(await mt.verifyForFreeSpace(f2), isFalse, reason: 'gone');
+      expect(
+        a.engine.sql.select('SELECT 1 FROM verified_objects'),
+        hasLength(1),
+      );
+    });
+  });
+
+  group('review of PR #128, pass 1', () {
+    test('the old container does not download for another reason than '
+        '«gone» (network, flood): a spent attempt, and the run goes on to '
+        'the next container (SYNC-7.3-g)', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      final oldMsg = partOf(a, box);
+      var tries = 0;
+      net.onDownload = (id, bytes) {
+        if (id == oldMsg) {
+          tries++;
+          throw const ChannelError(500, 'no network');
+        }
+        return bytes;
+      };
+      final r = repacker(a);
+      expect(await r.repack(box), RepackResult.failed);
+      expect(await r.run(now()), 0, reason: 'does not throw');
+      expect(await r.run(now()), 0);
+      expect(await r.run(now()), 0, reason: 'out of attempts');
+      expect(tries, maxRepackAttempts);
+      net.onDownload = null;
+      expect(r.hasJobs, isFalse);
+    });
+
+    test('two attempts for one container at once on the same repacker (the '
+        'maintenance window and «Сжать историю»): one upload, one record '
+        '(SYNC-7.3-g)', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      final docs = net.documents.length;
+      final r = repacker(a);
+      final results = await Future.wait([r.repack(box), r.repack(box)]);
+      expect(
+        results,
+        unorderedEquals([RepackResult.queued, RepackResult.skipped]),
+      );
+      expect(net.documents.length, docs + 1);
+      // The guard is not left behind.
+      await a.settle();
+      r.settle();
+      expect(await r.repack(box), RepackResult.skipped, reason: 'state 2');
+    });
+
+    test('a row of the new container that is not the registration this '
+        'device made (another creator, another message or part_hash) gives '
+        'no record of the check (SYNC-7.3-c)', () async {
+      for (final spoil in [
+        'UPDATE objects SET created_by = x\'00\' WHERE type = 7 AND state = 0',
+        'UPDATE objects SET part_hashes = (SELECT part_hashes FROM objects '
+            'WHERE type = 7 AND state = 2) WHERE type = 7 AND state = 0',
+        'UPDATE objects SET part_msg_ids = (SELECT part_msg_ids FROM objects '
+            'WHERE type = 7 AND state = 2) WHERE type = 7 AND state = 0',
+      ]) {
+        a.dispose();
+        b.dispose();
+        await world();
+        await pack(a, 4);
+        await kill(a, 'f0.bin');
+        await kill(a, 'f1.bin');
+        final r = repacker(a);
+        expect(await r.run(now()), 1);
+        await a.settle();
+        a.engine.sql.exec(spoil);
+        r.settle();
+        expect(r.hasJobs, isFalse);
+        expect(
+          a.engine.sql.select('SELECT 1 FROM verified_objects'),
+          isEmpty,
+          reason: spoil,
+        );
+      }
+    });
+
+    test('a file registered in the new container at another offset than the '
+        'directory that was read back gets no record; the others do '
+        '(SYNC-7.3-c)', () async {
+      await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      final r = repacker(a);
+      expect(await r.run(now()), 1);
+      await a.settle();
+      final f2 = fileObject(a, 'f2.bin')['object_id']! as Uint8List;
+      final f3 = fileObject(a, 'f3.bin')['object_id']! as Uint8List;
+      a.engine.sql.exec(
+        'UPDATE objects SET container_off = container_off + 1 '
+        'WHERE object_id = ?',
+        [f2],
+      );
+      r.settle();
+      expect(
+        [
+          for (final v in a.engine.sql.select(
+            'SELECT object_id FROM verified_objects',
+          ))
+            hexOf(v['object_id']! as Uint8List),
+        ],
+        [hexOf(f3)],
+      );
+    });
+  });
+
+  group('a move to another channel (SYNC-12.6-e)', () {
+    test('a repack applied before the move leaves no job behind: the check '
+        'of SYNC-7.3-e made in the old channel is not recorded for the new '
+        'one (SYNC-7.3-c, INVARIANTS.md rule 17)', () async {
+      await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      final r = repacker(a);
+      expect(await r.run(now()), 1);
+      await a.settle();
+      expect(r.hasJobs, isTrue, reason: 'applied, not settled yet');
+      a.engine.sql.setLocal('compact_containers_left', 1);
+
+      // What `relocate` and the channel switch do to the local state
+      // (relocation.dart, channel_switch.dart).
+      a.engine.forgetChannelPositions();
+      resetUploadsForNewChannel(a.engine.sql);
+
+      r.settle();
+      expect(a.engine.sql.select('SELECT 1 FROM verified_objects'), isEmpty);
+      expect(r.hasJobs, isFalse);
+      final f2 = fileObject(a, 'f2.bin')['object_id']! as Uint8List;
+      expect(m(a).canFreeSpace(f2), isFalse);
+      expect(a.engine.sql.local('compact_containers_left'), isNull);
+    });
+
+    test('a repack not applied before the move: its job is gone and the '
+        'next settle deletes nothing in the new channel', () async {
+      await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      final r = repacker(a);
+      expect(await r.run(now()), 1);
+      a.engine.forgetChannelPositions();
+      resetUploadsForNewChannel(a.engine.sql);
+      expect(r.hasJobs, isFalse);
+      r.settle();
+      expect(a.engine.sql.select('SELECT 1 FROM part_deletions'), isEmpty);
+      expect(a.engine.sql.select('SELECT 1 FROM verified_objects'), isEmpty);
+    });
+  });
+
+  group('before «Сжать историю» (SYNC-7.4-d)', () {
+    CompactionService comp(SimDevice d) => CompactionService(
+      engine: d.engine,
+      snapshots: d.snapshots,
+      repacker: repacker(d),
+    );
+
+    Future<bool> compact(CompactionService c, SimDevice d) async {
+      for (var i = 0; i < 8; i++) {
+        if (await c.start()) return true;
+        await d.settle();
+      }
+      return false;
+    }
+
+    test('every live container with a collected file is repacked first, '
+        'below the threshold and by a device that did not create it; S is '
+        'built without such containers', () async {
+      final box = await pack(a, 5);
+      await kill(a, 'f0.bin');
+      await b.settle();
+      expect(repacker(b).candidates(now()), isEmpty);
+      final c = comp(b);
+      var sawPending = false;
+      for (var i = 0; i < 8; i++) {
+        if (await c.start()) break;
+        sawPending |= c.repackPending;
+        if (c.repackPending) {
+          expect(
+            b.engine.pendingOps().any((o) => o.type == 'history.compact'),
+            isFalse,
+          );
+        }
+        await b.settle();
+      }
+      expect(sawPending, isTrue);
+      await b.settle();
+      await a.settle();
+      expect(a.hash, b.hash);
+      expect(b.engine.sql.meta('history_compact_msg'), isNotNull);
+      expect(c.containersLeft, isFalse);
+      final live = liveContainers(b).single;
+      expect(live, isNot(box));
+      expect(repacker(b).candidates(now(), beforeCompaction: true), isEmpty);
+      // The repack was applied before the position S stands at.
+      final repackAt = b.engine.sql.one(
+        'SELECT created_at FROM objects WHERE object_id = ?',
+        [live],
+      );
+      expect(repackAt, isNotNull);
+    });
+
+    test('the own repack record is in the channel but not read back when '
+        '«Сжать историю» starts (its confirmation was lost, the app '
+        'restarted): the new container is not given up, its document stays, '
+        'and once the channel is read the compaction goes on with it '
+        '(SYNC-7.3-d «Свой новый контейнер без записи», SYNC-7.4-d, '
+        'SYNC-4.3-e)', () async {
+      final box = await pack(a, 3);
+      await kill(a, 'f0.bin');
+      expect(await repacker(a).repack(box), RepackResult.queued);
+      final sentMsg = net.documents.keys.reduce((x, y) => x > y ? x : y);
+      await a.pull(); // the document of the new container
+      expect(a.push(lostAfterPost: true), isTrue);
+      // The restarted app starts the compaction before the channel was read
+      // again: nothing is given up and nothing is repacked a second time.
+      final c = comp(a);
+      expect(await c.start(), isFalse);
+      repacker(a).settle();
+      expect(repacker(a).hasJobs, isTrue);
+      expect(a.engine.pendingPartDeletions(), isEmpty);
+      expect(
+        a.engine.pendingOps().where((o) => o.type == 'container.repack'),
+        hasLength(1),
+        reason: 'no second repack of the same container',
+      );
+      expect(
+        a.engine.pendingOps().any((o) => o.type == 'history.compact'),
+        isFalse,
+      );
+
+      expect(await compact(c, a), isTrue);
+      await a.settle();
+      await b.settle();
+      expect(a.hash, b.hash);
+      final fresh = liveContainers(a).single;
+      expect(fresh, isNot(box));
+      expect(partOf(a, fresh), sentMsg);
+      expect(net.documents.containsKey(sentMsg), isTrue);
+      expect(a.engine.pendingPartDeletions(), isEmpty);
+      expect(a.engine.sql.meta('history_compact_msg'), isNotNull);
+    });
+
+    test('a repack of another device and the compaction at once: one '
+        'repack applies, the compaction goes on', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      await b.settle();
+      expect(await repacker(a).repack(box), RepackResult.queued);
+      final c = comp(b);
+      expect(await c.start(), isFalse);
+      await b.settle();
+      await a.settle(); // the repack of A arrives too: one of them is empty
+      expect(await compact(c, b), isTrue);
+      await b.settle();
+      await a.settle();
+      expect(a.hash, b.hash);
+      expect(liveContainers(a), hasLength(1));
+      expect(liveContainers(a).single, isNot(box));
+      expect(b.engine.sql.meta('history_compact_msg'), isNotNull);
+      expect(a.engine.readOnly || b.engine.readOnly, isFalse);
+    });
+
+    test('a compaction interrupted after some rounds leaves no count '
+        'behind: the next one, after a restart or in the same process, '
+        'repacks from the first round (SYNC-7.3-g, SYNC-7.4-d)', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      net.documents[partOf(a, box)]![300] ^= 1; // never opens
+      final oldMsg = partOf(a, box);
+      var tries = 0;
+      var dieAt = 2;
+      net.onDownload = (id, bytes) {
+        if (id == oldMsg && ++tries == dieAt) {
+          throw StateError('the app is closed');
+        }
+        return bytes;
+      };
+      // Interrupted in the second round.
+      final c = comp(a);
+      Object? error;
+      try {
+        for (var i = 0; i < 8 && !await c.start(); i++) {
+          await a.settle();
+        }
+      } on StateError catch (e) {
+        error = e;
+      }
+      expect(error, isNotNull);
+      expect(a.engine.sql.local('compact_repack_rounds'), isNull);
+
+      // The same process, a new «Сжать историю» (the host begins a window).
+      tries = 0;
+      dieAt = 3;
+      c.beginWindow();
+      try {
+        for (var i = 0; i < 8 && !await c.start(); i++) {
+          await a.settle();
+        }
+        fail('not interrupted');
+      } on StateError {
+        expect(tries, 3, reason: 'two rounds were not carried over');
+      }
+
+      // After a restart: all three rounds again.
+      tries = 0;
+      dieAt = -1;
+      final again = comp(a);
+      expect(await compact(again, a), isTrue);
+      expect(tries, maxRepackAttempts);
+      expect(again.containersLeft, isTrue);
+    });
+
+    test('containers that cannot be repacked in three rounds do not stop '
+        'the compaction: it goes on and says so', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      net.documents[partOf(a, box)]![300] ^= 1; // never opens
+      final oldMsg = partOf(a, box);
+      var tries = 0;
+      net.onDownload = (id, bytes) {
+        if (id == oldMsg) tries++;
+        return bytes;
+      };
+      final c = comp(a);
+      expect(await compact(c, a), isTrue);
+      expect(tries, maxRepackAttempts, reason: 'SYNC-7.3-g: one window');
+      await a.settle();
+      expect(a.engine.sql.meta('history_compact_msg'), isNotNull);
+      expect(c.containersLeft, isTrue);
+      expect(liveContainers(a), [box]);
+      expect(a.engine.sql.local('compact_repack_rounds'), isNull);
+    });
+  });
+}

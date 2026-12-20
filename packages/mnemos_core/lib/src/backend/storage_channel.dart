@@ -57,6 +57,12 @@ abstract interface class StorageChannel {
   /// Whole content of a document message.
   Future<Uint8List> downloadDocument(int msgId);
 
+  /// Drops the copy of the document of [msgId] kept on this device (the
+  /// file cache of TDLib, `deleteFile`), so the next [downloadDocument]
+  /// asks the server (SYNC-7.3-e, SYNC-7.3-c). Nothing in the channel
+  /// changes; no copy is not an error.
+  Future<void> forgetLocalCopy(int msgId);
+
   /// Replaces the caption of a document (re-sealing, SYNC-4.1-e).
   Future<void> editCaption(int msgId, String caption);
 

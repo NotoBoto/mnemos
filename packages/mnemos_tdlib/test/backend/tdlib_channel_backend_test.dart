@@ -984,6 +984,57 @@ void main() {
     );
   });
 
+  test('SYNC-7.3-e: forgetLocalCopy deletes the file of a fresh message '
+      'from the TDLib cache and leaves the message', () async {
+    final id = await backend.sendDocument('f.bin', bytes(100));
+    tg.requests.clear();
+    await backend.forgetLocalCopy(id);
+    expect(tg.requests.map((r) => r['@type']), [
+      'getMessage',
+      'deleteFile',
+      'getMessage',
+    ]);
+    expect(await backend.downloadDocument(id), bytes(100));
+    await expectLater(
+      backend.forgetLocalCopy(4242),
+      throwsA(isA<ChannelNotFound>()),
+    );
+  });
+
+  test(
+    'SYNC-7.3-e: a local copy is left only while a file is at the path '
+    'TDLib names (the source of an upload, already deleted, is not one)',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('mnemos-forget');
+      addTearDown(() => dir.delete(recursive: true));
+      final left = File('${dir.path}${Platform.pathSeparator}f.bin');
+      await left.writeAsBytes(bytes(100));
+      // What TDLib answers after an upload: deleteFile changes nothing.
+      final file = <String, dynamic>{
+        '@type': 'file',
+        'id': 1,
+        'local': <String, dynamic>{
+          '@type': 'localFile',
+          'path': left.path,
+          'can_be_deleted': false,
+          'is_downloading_completed': true,
+          'downloaded_size': 100,
+        },
+      };
+      expect(TdlibChannelBackend.localCopyLeft(file), isTrue);
+      await left.delete();
+      expect(TdlibChannelBackend.localCopyLeft(file), isFalse);
+      expect(
+        TdlibChannelBackend.localCopyLeft({
+          '@type': 'file',
+          'local': <String, dynamic>{'@type': 'localFile', 'path': ''},
+        }),
+        isFalse,
+      );
+      expect(TdlibChannelBackend.localCopyLeft({'@type': 'file'}), isFalse);
+    },
+  );
+
   test('a read takes the file from a fresh message and retries once on '
       'FILE_REFERENCE_EXPIRED', () async {
     final id = await backend.sendDocument('f.bin', bytes(100));

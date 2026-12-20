@@ -465,6 +465,10 @@ final class AccountGuard implements ChannelBackend {
       _read(() => inner.downloadDocument(msgId));
 
   @override
+  Future<void> forgetLocalCopy(int msgId) =>
+      _read(() => inner.forgetLocalCopy(msgId));
+
+  @override
   Future<List<int>> pinnedMessages() => _read(inner.pinnedMessages);
 
   @override

@@ -445,6 +445,17 @@ void _addPendingGroups(CommonDatabase db) {
     // SYNC-4.5-h: device time when the container send returned.
     db.execute('ALTER TABLE pending_groups ADD COLUMN sent_local INTEGER');
   }
+  // SYNC-7.3-c: the container a nested file was checked in; the check
+  // counts only while it is the file's `objects.container`.
+  final verifiedCols = {
+    for (final r in db.select(
+      "SELECT name FROM pragma_table_info('verified_objects')",
+    ))
+      r['name'],
+  };
+  if (!verifiedCols.contains('container')) {
+    db.execute('ALTER TABLE verified_objects ADD COLUMN container BLOB');
+  }
   // SYNC-4.3-e, SYNC-4.3-f: objects this device began to send, and those
   // it abandoned (new keys after a send that may have arrived).
   db.execute(
