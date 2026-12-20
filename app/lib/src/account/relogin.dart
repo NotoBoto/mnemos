@@ -84,6 +84,7 @@ final class Relogin extends ChangeNotifier implements LoginFlow {
 
   @override
   void chooseLogin(LoginMethod? m) {
+    if (busy) return;
     loginMethod = m;
     changingPhone = false;
     otherAccount = false;
@@ -92,6 +93,7 @@ final class Relogin extends ChangeNotifier implements LoginFlow {
 
   @override
   void changePhone({bool on = true}) {
+    if (busy) return;
     changingPhone = on;
     notifyListeners();
   }
@@ -110,8 +112,17 @@ final class Relogin extends ChangeNotifier implements LoginFlow {
   /// «Повторить» after [failed].
   Future<void> retry() => start();
 
-  Future<void> _guarded(Future<void> Function() f) async {
-    if (busy) return;
+  /// The start, restart or check that runs now; [shutdown] waits for it.
+  Future<void>? _work;
+
+  Future<void> _guarded(Future<void> Function() f) {
+    if (busy || _disposed) return Future.value();
+    final w = _run(f);
+    _work = w;
+    return w;
+  }
+
+  Future<void> _run(Future<void> Function() f) async {
     busy = true;
     failed = false;
     notifyListeners();
@@ -158,7 +169,13 @@ final class Relogin extends ChangeNotifier implements LoginFlow {
     notifyListeners();
   }
 
-  Future<void> _loggedIn(LoginReady r) async {
+  Future<void> _loggedIn(LoginReady r) {
+    final w = _checkLogin(r);
+    _work = w;
+    return w;
+  }
+
+  Future<void> _checkLogin(LoginReady r) async {
     final s = _session;
     if (s == null || stage != ReloginStage.login) return;
     stage = ReloginStage.working;
@@ -176,7 +193,13 @@ final class Relogin extends ChangeNotifier implements LoginFlow {
       } else {
         // Requirements 8.4: «Это другой аккаунт Telegram» — its session
         // ends, the profile is not changed; the login starts again.
-        await s.logOut();
+        try {
+          await s.logOut();
+        } on Object {
+          // Its client never stays open (rule 31).
+          await s.close().catchError((Object _) {});
+          rethrow;
+        }
         otherAccount = true;
         await _begin();
       }
@@ -204,15 +227,31 @@ final class Relogin extends ChangeNotifier implements LoginFlow {
     if (!_disposed) super.notifyListeners();
   }
 
-  /// Leaving the screen: an unfinished login ends without a logout (no
-  /// account was logged in on it).
-  @override
-  void dispose() {
+  Future<void>? _shutdown;
+
+  /// Leaving the screen: the work in flight ends, then an unfinished login
+  /// closes without a logout (no account was logged in on it). Done once
+  /// its client is closed: only then may the profile open in the folder
+  /// again (rule 31; review of this branch, 1).
+  Future<void> shutdown() => _shutdown ??= _close();
+
+  Future<void> _close() async {
     _disposed = true;
-    unawaited(_steps?.cancel());
+    await _steps?.cancel();
+    _steps = null;
+    try {
+      await _work;
+    } on Object {
+      // Said already.
+    }
     final s = _session;
     _session = null;
-    if (s != null) unawaited(s.close().catchError((Object _) {}));
+    if (s != null) await s.close().catchError((Object _) {});
+  }
+
+  @override
+  void dispose() {
+    unawaited(shutdown());
     super.dispose();
   }
 }

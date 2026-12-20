@@ -31,6 +31,15 @@ class _ReloginScreenState extends ConsumerState<ReloginScreen> {
   bool _missing = false;
   bool _left = false;
 
+  /// Kept for [dispose], where `ref` may not be used.
+  ProviderContainer? _container;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _container = ProviderScope.containerOf(context, listen: false);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -76,8 +85,17 @@ class _ReloginScreenState extends ConsumerState<ReloginScreen> {
 
   @override
   void dispose() {
-    _relogin?.removeListener(_changed);
-    _relogin?.dispose();
+    final r = _relogin;
+    r?.removeListener(_changed);
+    final c = _container;
+    // Left without a login: once the login's client is closed (one client
+    // per folder, rule 31), the profile is tried again and its banner says
+    // the session ended.
+    if (!_left && c != null) {
+      final closed = r?.shutdown() ?? Future<void>.value();
+      unawaited(closed.whenComplete(() => c.invalidate(startupProvider)));
+    }
+    r?.dispose();
     super.dispose();
   }
 
@@ -85,32 +103,22 @@ class _ReloginScreenState extends ConsumerState<ReloginScreen> {
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
     final r = _relogin;
-    return PopScope(
-      onPopInvokedWithResult: (didPop, _) {
-        // Left without a login: the profile is tried again, and its banner
-        // says the session ended.
-        if (didPop && !_left) {
-          _left = true;
-          ref.invalidate(startupProvider);
-        }
-      },
-      child: Scaffold(
-        appBar: AppBar(title: Text(l.accSessionTitle)),
-        body: SafeArea(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
-              child: r == null
-                  ? Center(
-                      child: _missing
-                          ? Text(l.secNoProfile)
-                          : const CircularProgressIndicator(),
-                    )
-                  : ListenableBuilder(
-                      listenable: r,
-                      builder: (context, _) => _body(context, l, r),
-                    ),
-            ),
+    return Scaffold(
+      appBar: AppBar(title: Text(l.accSessionTitle)),
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: r == null
+                ? Center(
+                    child: _missing
+                        ? Text(l.secNoProfile)
+                        : const CircularProgressIndicator(),
+                  )
+                : ListenableBuilder(
+                    listenable: r,
+                    builder: (context, _) => _body(context, l, r),
+                  ),
           ),
         ),
       ),
