@@ -498,6 +498,20 @@
   "aboutComponents": "Компоненты",
   "aboutLicenses": "Лицензии",
   "aboutLicense": "Лицензия Mnemos: GPL-3.0",
+  "licensesMnemos": "Свободная программа: её можно запускать, изучать, менять и распространять на условиях GNU GPL версии 3",
+  "licensesNative": "Встроенные библиотеки",
+  "licensesData": "Данные и шрифты",
+  "licensesPackages": "Пакеты Dart и Flutter",
+  "licensesCount": "{count, plural, one{{count} текст лицензии} few{{count} текста лицензии} other{{count} текстов лицензии}}",
+  "@licensesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "licensesLoading": "Загрузка лицензий…",
+  "licensesError": "Не удалось прочитать лицензии",
   "aboutTapsLeft": "Ещё {count}…",
   "@aboutTapsLeft": {
     "placeholders": {

@@ -4,7 +4,6 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
-import '../brand/brand.dart';
 import '../diagnostics.dart';
 import '../providers.dart';
 import '../version.dart';
@@ -78,19 +77,12 @@ class _AboutScreenState extends ConsumerState<AboutScreen> {
               subtitle: Text(l.aboutNotOfficial),
             ),
             ListTile(
+              key: const ValueKey('about-licenses'),
               leading: const Icon(Icons.gavel_outlined),
               title: Text(l.aboutLicenses),
               subtitle: Text(l.aboutLicense),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => showLicensePage(
-                context: context,
-                applicationName: 'Mnemos',
-                applicationVersion: appVersion,
-                applicationIcon: const Padding(
-                  padding: EdgeInsets.all(8),
-                  child: BrandImage(BrandArt.coin, width: 64),
-                ),
-              ),
+              onTap: () => context.go('/more/about/licenses'),
             ),
             ListTile(
               key: const ValueKey('about-report'),

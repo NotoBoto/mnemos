@@ -57,11 +57,12 @@ void registerBrandLicenses() {
   _registered = true;
   LicenseRegistry.addLicense(() async* {
     final text = await rootBundle.loadString(brandFontLicense);
-    yield LicenseEntryWithLineBreaks(const [
-      'Cormorant SC (Mnemos logo)',
-    ], text);
+    yield LicenseEntryWithLineBreaks(const [brandFontPackage], text);
   });
 }
 
 const brandFontLicense = 'assets/brand/licenses/CormorantSC-OFL.txt';
+
+/// The name the font's licence is registered under.
+const brandFontPackage = 'Cormorant SC (Mnemos logo)';
 var _registered = false;
