@@ -7,6 +7,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_core/src/sync/relocation.dart'
+    show resetUploadsForNewChannel;
 import 'package:mnemos_core/testing.dart';
 import 'package:test/test.dart';
 
@@ -1307,6 +1309,48 @@ void main() {
         a.engine.sql.select('SELECT 1 FROM verified_objects'),
         hasLength(1),
       );
+    });
+  });
+
+  group('a move to another channel (SYNC-12.6-e)', () {
+    test('a repack applied before the move leaves no job behind: the check '
+        'of SYNC-7.3-e made in the old channel is not recorded for the new '
+        'one (SYNC-7.3-c, INVARIANTS.md rule 17)', () async {
+      await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      final r = repacker(a);
+      expect(await r.run(now()), 1);
+      await a.settle();
+      expect(r.hasJobs, isTrue, reason: 'applied, not settled yet');
+      a.engine.sql.setLocal('compact_containers_left', 1);
+
+      // What `relocate` and the channel switch do to the local state
+      // (relocation.dart, channel_switch.dart).
+      a.engine.forgetChannelPositions();
+      resetUploadsForNewChannel(a.engine.sql);
+
+      r.settle();
+      expect(a.engine.sql.select('SELECT 1 FROM verified_objects'), isEmpty);
+      expect(r.hasJobs, isFalse);
+      final f2 = fileObject(a, 'f2.bin')['object_id']! as Uint8List;
+      expect(m(a).canFreeSpace(f2), isFalse);
+      expect(a.engine.sql.local('compact_containers_left'), isNull);
+    });
+
+    test('a repack not applied before the move: its job is gone and the '
+        'next settle deletes nothing in the new channel', () async {
+      await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      final r = repacker(a);
+      expect(await r.run(now()), 1);
+      a.engine.forgetChannelPositions();
+      resetUploadsForNewChannel(a.engine.sql);
+      expect(r.hasJobs, isFalse);
+      r.settle();
+      expect(a.engine.sql.select('SELECT 1 FROM part_deletions'), isEmpty);
+      expect(a.engine.sql.select('SELECT 1 FROM verified_objects'), isEmpty);
     });
   });
 

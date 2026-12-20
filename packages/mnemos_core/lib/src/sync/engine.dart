@@ -1843,6 +1843,13 @@ final class SyncEngine {
       'integrity_cursor',
       'last_checkpoint_ok',
       'skip_checkpoints',
+      // SYNC-7.3-c: a repack job carries the check of SYNC-7.3-e made on a
+      // document of the old channel (and the id of that document's object);
+      // recorded after the move it would let «Освободить место» delete an
+      // original whose copy in the new channel nobody read (rule 17).
+      'container_repack_jobs',
+      'compact_repack_rounds',
+      'compact_containers_left',
     ]) {
       _sql.setLocal(k, null);
     }
