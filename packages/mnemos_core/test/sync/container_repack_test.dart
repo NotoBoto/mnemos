@@ -2288,6 +2288,91 @@ void main() {
       expect(b.engine.pendingPartDeletions(), isEmpty);
     });
 
+    test('a late registration record of the writer lands after the rotation '
+        'moved the first files: its files are in the old container, '
+        'registered after keys.rotate, and old by the container; the '
+        'container is back in the set and the next run moves them '
+        '(CRYPTO-4.5-g «Файл со старым FK — ещё и по контейнеру», '
+        'SYNC-4.5-h)', () async {
+      // A container of two registration records: 999 files with the
+      // container, 101 in the second group.
+      const n = 1100;
+      final t = transfers(a);
+      final batch = t.newBatch();
+      for (var i = 0; i < n; i++) {
+        files['f$i'] = MemorySource(patternBytes(16, 1 + i));
+        t.enqueueUpload(assetKey: 'f$i', name: 'f$i.bin', batch: batch);
+      }
+      await t.runAll();
+      expect(groupSizes(a), [1999, 202]);
+      await a.pull();
+      expect(a.push(), isTrue);
+      await a.pull();
+      final box = liveContainers(a).single;
+      expect(groupSizes(a), [202]);
+
+      // The key changes and B rotates what is registered; the writer is
+      // away with its second group.
+      advance(10);
+      net.masters[2] = net.bytes(32);
+      b.enqueue([
+        op('keys.rotate', {'new_version': 2, 'keys_hash': net.bytes(32)}),
+      ]);
+      await b.settle();
+      b.enterPassword();
+      await b.settle();
+      advance(10);
+      final r = reenc(b);
+      expect(r.status().remaining, 999);
+      expect(await r.run(), 999);
+      await b.settle();
+      expect(r.containerCandidates(), isEmpty);
+      expect(r.status().remaining, 0);
+      expect(object(b, box)['state'], 0, reason: 'held by the moved files');
+
+      // The writer comes back, enters the password and sends the rest.
+      advance(10);
+      await a.pull();
+      a.enterPassword();
+      await a.settle();
+      await b.settle();
+      expect(a.stopped ?? b.stopped, isNull);
+      expect(a.hash, b.hash);
+      final late = fileObject(b, 'f${n - 1}.bin');
+      expect(late['state'], 0);
+      expect(late['container'], box);
+      expect(late['created_at']! as int, greaterThan(rotationDate(b)));
+      expect(object(b, box)['created_at']! as int, lessThan(rotationDate(b)));
+      expect(object(b, box)['state'], 0);
+      expect(r.candidates(), isEmpty);
+      expect(r.containerCandidates(), [box]);
+      expect(r.status().remaining, 101);
+      expect(r.status().reencrypted, isFalse);
+      expect(r.status().complete, isFalse);
+
+      expect(await r.run(), 101);
+      await both();
+      expect(a.stopped ?? b.stopped, isNull);
+      expect(a.hash, b.hash);
+      expect(r.containerCandidates(), isEmpty);
+      expect(r.status().remaining, 0);
+      final moved = fileObject(a, 'f${n - 1}.bin');
+      expect(moved['object_id'], isNot(late['object_id']));
+      expect(moved['fk'], isNot(late['fk']));
+      expect(moved['container'], isNot(box));
+      expect(object(a, late['object_id']! as Uint8List)['state'], 2);
+      expect(await content(a, 'f${n - 1}.bin'), patternBytes(16, n));
+      expect(await content(a, 'f0.bin'), patternBytes(16, 1));
+      expect(
+        a.engine.sql.one(
+          'SELECT count(*) AS n FROM objects WHERE container = ? AND '
+          'state = 0',
+          [box],
+        )!['n'],
+        0,
+      );
+    });
+
     test('reconnected as a new device, the groups of a rotation that were '
         'not sent are sent again as groups and applied (CRYPTO-4.5-g, '
         'SYNC-7.5-a)', () async {
