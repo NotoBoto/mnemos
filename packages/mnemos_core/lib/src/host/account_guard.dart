@@ -227,6 +227,10 @@ final class AccountGuard implements ChannelBackend {
     final src = _source;
     if (src == null) return;
     _checks ??= src.channelChecks.listen((c) {
+      // A result by an update reads what the client remembers, without
+      // asking the server: it is no answered check (SYNC-13-b; review A of
+      // PR 125, N1). The check that asks reads the same memory after it.
+      if (_unchecked) return;
       _gen++;
       _setCheck(c);
     }, onError: (Object _) {});

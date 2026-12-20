@@ -630,6 +630,54 @@ void main() {
     expect(a.engine.pendingOps(), isEmpty);
   });
 
+  test('SYNC-13-b (review A of PR 125, N1): a result by an update that '
+      'comes before the check of the opening answers is no answered check: '
+      'the restored banner stays, nothing is confirmed and no write goes '
+      'out', () async {
+    const public = ChannelCheck(isPublic: true);
+    channel.setCheck(public, signal: false);
+    // The last opening saw it public.
+    final last = AccountGuard(channel.reopen(), nowMs: () => nowMs);
+    await last.checkChannel();
+    final saved = last.checkToMap();
+    await last.close();
+    final gate = Completer<void>();
+    channel.checkGate = gate.future;
+    final guard = AccountGuard(channel, nowMs: () => nowMs);
+    var changed = 0, confirmed = 0, answered = 0;
+    guard
+      ..onChannelChanged = (() => changed++)
+      ..onChannelConfirmed = (() => confirmed++)
+      ..onChannelAnswered = () => answered++;
+    expect(guard.restoreCheck(saved), isTrue);
+    final opening = guard.checkChannel(); // as Profile._start does
+    await settle();
+    // An update of the chat arrives first; what the client remembers
+    // still says «private». The server's answer will say «public».
+    channel.setCheck(ChannelCheck.fine);
+    channel.check = public;
+    await settle();
+    expect(guard.channelChecked, isFalse);
+    expect(guard.channelProblems, [ChannelProblem.public]);
+    expect([changed, confirmed, answered], [0, 0, 0]);
+    final write = guard.sendText('μj1:queued');
+    await settle();
+    expect(writes(channel), 0);
+    gate.complete();
+    await opening;
+    await expectLater(write, throwsA(isA<ChannelUnfit>()));
+    expect(writes(channel), 0);
+    expect(guard.channelChecked, isTrue);
+    expect(guard.channelProblems, [ChannelProblem.public]);
+    expect([changed, confirmed], [1, 0]);
+    // Once checked, updates count at once.
+    channel.setCheck(ChannelCheck.fine);
+    await settle();
+    expect(guard.channelProblems, isEmpty);
+    expect(changed, 2);
+    await guard.close();
+  });
+
   test('SYNC-13-b: a write before the first check answers waits for it '
       'and is held if the channel is unfit (review of PR 2: records left '
       'from the last session)', () async {
