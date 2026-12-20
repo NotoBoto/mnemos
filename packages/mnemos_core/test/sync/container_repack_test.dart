@@ -2456,6 +2456,127 @@ void main() {
       expect(strayDocuments(b), isEmpty);
     });
 
+    for (final change in [
+      'container_len = container_len + 1',
+      'size = size + 1',
+      'fk = randomblob(32)',
+    ]) {
+      test('a file the index and the directory disagree about ($change) '
+          'stays, a deleted file that is not collected is not carried '
+          '(CRYPTO-4.5-g «Что переносится»; review of PR #136, '
+          'finding 5)', () async {
+        final box = await pack(a, 3);
+        await a.run([
+          op('node.purge', {'node_id': node(a, 'f2.bin')['node_id']}),
+        ]);
+        await rotateKey();
+        final f1 = fileObject(b, 'f1.bin')['object_id']! as Uint8List;
+        final f2 = b.engine.sql.one(
+          'SELECT object_id FROM objects WHERE container = ? AND state = 2',
+          [box],
+        )!['object_id']!;
+        b.engine.sql.exec('UPDATE objects SET $change WHERE object_id = ?', [
+          f1,
+        ]);
+        final r = reenc(b);
+        expect(await r.run(), 1);
+        await b.settle();
+        final live = fileObject(b, 'f0.bin')['container']! as Uint8List;
+        expect(live, isNot(box));
+        expect((await open(b, live)).entries, hasLength(1));
+        expect(fileObject(b, 'f1.bin')['object_id'], f1);
+        expect(fileObject(b, 'f1.bin')['container'], box);
+        expect(object(b, f2 as Uint8List)['container'], box);
+        expect(r.containerCandidates(), [box]);
+        expect(r.status().complete, isFalse);
+      });
+    }
+
+    test('a nested file without parts (state 4) that is old by its date is '
+        'in the skipped list and keeps the rotation from completing '
+        '(CRYPTO-4.5-g «Пропавшее»; review of PR #136, finding 8)', () async {
+      await pack(a, 2);
+      await rotateKey();
+      final f1 = fileObject(b, 'f1.bin')['object_id']! as Uint8List;
+      b.engine.sql.exec('UPDATE objects SET state = 4 WHERE object_id = ?', [
+        f1,
+      ]);
+      final r = reenc(b);
+      expect(r.skipped(), [f1]);
+      expect(await r.run(), 1);
+      await b.settle();
+      expect(r.skipped(), [f1]);
+      expect(r.status().remaining, 0);
+      expect(r.status().complete, isFalse);
+    });
+
+    test('a container with an own unsettled repack or rotation is not '
+        'taken; the new directory keeps m, p and c and the order of the old '
+        'one, every FK is new and its own, and no verification record is '
+        'made (CRYPTO-4.5-g «Новый контейнер», «Одновременно с другим», '
+        'INVARIANTS rule 5; review of PR #136, findings 6–8)', () async {
+      final box = await pack(a, 4, path: (i) => 'dir$i/f$i.bin');
+      await kill(a, 'f0.bin');
+      await rotateKey();
+      final rep = repacker(b);
+      expect(await rep.repack(box), RepackResult.queued);
+      var documents = net.documents.length;
+      expect(await rep.rotate(box), 0, reason: 'an own repack job');
+      expect(net.documents.length, documents);
+      await both();
+      rep.settle();
+      expect(rep.hasJobs, isFalse);
+      final packed = fileObject(b, 'f1.bin')['container']! as Uint8List;
+      expect(packed, isNot(box));
+      final old = await open(b, packed);
+      final oldBoxFk = object(b, packed)['fk']! as Uint8List;
+
+      expect(await rep.rotate(packed), 3);
+      documents = net.documents.length;
+      expect(await rep.rotate(packed), 0, reason: 'own records are queued');
+      expect(await repacker(b).rotate(packed), 0);
+      expect(net.documents.length, documents);
+      await both();
+      expect(a.hash, b.hash);
+      final live = fileObject(b, 'f1.bin')['container']! as Uint8List;
+      expect(live, isNot(packed));
+      final neu = await open(b, live);
+      expect(neu.entries.map((e) => e.path), old.entries.map((e) => e.path));
+      expect(neu.entries.map((e) => e.path), [
+        for (var i = 1; i < 4; i++) 'dir$i/f$i.bin',
+      ]);
+      expect(neu.entries.map((e) => e.mtime), old.entries.map((e) => e.mtime));
+      expect(neu.entries.map((e) => e.size), old.entries.map((e) => e.size));
+      expect(neu.entries.map((e) => e.mime), old.entries.map((e) => e.mime));
+      for (var i = 0; i < 3; i++) {
+        expect(neu.entries[i].cid, isNotNull);
+        expect(neu.entries[i].cid, old.entries[i].cid);
+        if (i > 0) {
+          expect(neu.entries[i].off, greaterThan(neu.entries[i - 1].off));
+        }
+      }
+      final fks = {
+        for (final e in neu.entries) hexOf(e.fk),
+        hexOf(object(b, live)['fk']! as Uint8List),
+      };
+      expect(fks, hasLength(4), reason: 'a key of its own for each');
+      for (final k in [for (final e in old.entries) e.fk, oldBoxFk]) {
+        expect(fks, isNot(contains(hexOf(k))));
+      }
+      expect(
+        {for (final e in neu.entries) hexOf(e.objectId)}
+            .intersection({for (final e in old.entries) hexOf(e.objectId)}),
+        isEmpty,
+      );
+      expect(
+        b.engine.sql.select(
+          'SELECT 1 FROM verified_objects WHERE container = ?',
+          [live],
+        ),
+        isEmpty,
+      );
+    });
+
     test('reconnected as a new device, the groups of a rotation that were '
         'not sent are sent again as groups and applied (CRYPTO-4.5-g, '
         'SYNC-7.5-a)', () async {
