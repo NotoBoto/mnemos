@@ -100,7 +100,6 @@ SYNC-14-d stage 7a — other devices wipe only after they applied storage.delete
 CRYPTO-5.7-a withdrawn — "type 7 needs a newer version", replaced by the container format (CRYPTO_SPEC.md 5.7, 18.12.2026)
 # Small-file containers (decision B8, 18.12.2026, PR #95): rules written before the code;
 # the code branches stage-02-containers-* (plan/STAGE_02.md) add the tests and remove these lines.
-CRYPTO-4.5-g stage 2 (containers, session 3b) — rotation by containers (the action); done: apply of object.reencrypt with in, and the interim guard (files in containers are never rotated as stand-alone objects and keep the rotation from completing)
 CRYPTO-11-c stage 2 (containers) — small-file containers, code branch stage-02-containers
 SHARE-3-e stage 2 (containers) — small-file containers, code branch stage-02-containers
 SHARE-4-f stage 2 (containers) — small-file containers, code branch stage-02-containers

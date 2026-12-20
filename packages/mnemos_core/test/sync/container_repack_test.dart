@@ -1792,4 +1792,350 @@ void main() {
       expect(a.engine.sql.local('compact_repack_rounds'), isNull);
     });
   });
+
+  group('rotation by containers (CRYPTO-4.5-g)', () {
+    Reencryptor reenc(SimDevice d, {bool containers = true}) => Reencryptor(
+      engine: d.engine,
+      channel: net,
+      containers: containers ? repacker(d) : null,
+    );
+
+    Future<void> both() async {
+      for (var i = 0; i < 3; i++) {
+        await a.settle();
+        await b.settle();
+      }
+    }
+
+    /// B starts a rotation to version 2, it wins, both enter the password.
+    Future<void> rotateKey() async {
+      await both();
+      advance(10);
+      net.masters[2] = net.bytes(32);
+      b.enqueue([
+        op('keys.rotate', {'new_version': 2, 'keys_hash': net.bytes(32)}),
+      ]);
+      expect(b.push(), isTrue);
+      await b.pull();
+      b.enterPassword();
+      await a.pull();
+      a.enterPassword();
+      await both();
+      expect(a.engine.keyVersion, 2);
+      advance(10);
+    }
+
+    int rotationDate(SimDevice d) => d.engine.lastRotation()!.$2;
+
+    Uint8List flip(Uint8List bytes) =>
+        Uint8List.fromList(bytes)..[bytes.length ~/ 2] ^= 1;
+
+    /// The file as a reader gets it: by the index, from its container.
+    Future<Uint8List> content(SimDevice d, String name) async {
+      final f = fileObject(d, name);
+      final plain = await open(d, f['container']! as Uint8List);
+      final e = plain.entries.firstWhere(
+        (e) => hexOf(e.objectId) == hexOf(f['object_id']! as Uint8List),
+      );
+      expect(e.fk, f['fk']);
+      expect(e.off, f['container_off']);
+      return (await openContainerEntry(crypto, plain, e)).data;
+    }
+
+    test(
+      'a container with one file that has an old FK moves as a unit: '
+      'every live file gets a new FK and object_id in one new container, '
+      'a collected file stays behind, upto_object is not written, and the '
+      'rotation is not complete before that (CRYPTO-4.5-g, SYNC-4.5-c)',
+      () async {
+        final box = await pack(a, 4);
+        await kill(a, 'f0.bin');
+        await rotateKey();
+        // The container and f3 as if registered after the rotation (a repack
+        // and a late record give that): f1 and f2 alone make it a unit.
+        for (final d in [a, b]) {
+          d.engine.sql.exec(
+            'UPDATE objects SET created_at = ? WHERE object_id IN (?, ?)',
+            [rotationDate(d) + 5, box, fileObject(d, 'f3.bin')['object_id']],
+          );
+        }
+        const names = ['f1.bin', 'f2.bin', 'f3.bin'];
+        final before = {for (final n in names) n: fileObject(b, n)};
+        final r = reenc(b);
+        expect(r.containerCandidates(), [box]);
+        expect(r.candidates(), isEmpty, reason: 'never as stand-alone objects');
+        expect(r.status().remaining, 2);
+        // Without the rotation by containers nothing moves and nothing is
+        // complete.
+        expect(await reenc(b, containers: false).run(), 0);
+        expect(r.status().reencrypted, isFalse);
+        expect(r.status().complete, isFalse);
+
+        expect(await r.run(), 3);
+        expect(b.engine.pendingOps().map((o) => o.type), [
+          'object.add',
+          'object.reencrypt',
+          'object.reencrypt',
+          'object.reencrypt',
+        ]);
+        await both();
+        expect(a.hash, b.hash);
+        for (final d in [a, b]) {
+          final live = fileObject(d, 'f1.bin')['container']! as Uint8List;
+          expect(live, isNot(box));
+          expect((await open(d, live)).entries, hasLength(3));
+          for (final n in names) {
+            final f = fileObject(d, n), old = before[n]!;
+            expect(f['state'], 0, reason: n);
+            expect(f['container'], live, reason: n);
+            expect(f['object_id'], isNot(old['object_id']), reason: n);
+            expect(f['fk'], isNot(old['fk']), reason: n);
+            expect(f['cid'], old['cid'], reason: n);
+            expect(f['size'], old['size'], reason: n);
+            expect(
+              object(d, old['object_id']! as Uint8List)['state'],
+              2,
+              reason: n,
+            );
+          }
+        }
+        expect(await content(a, 'f1.bin'), patternBytes(1000, 2));
+        expect(await content(a, 'f3.bin'), patternBytes(1000, 4));
+        expect(b.engine.sql.meta('reencrypt_progress'), isNull);
+        expect(r.containerCandidates(), isEmpty);
+        expect(r.status().remaining, 0);
+        expect(r.status().reencrypted, isTrue);
+        expect(await r.run(), 0);
+        expect(repacker(b).hasJobs, isFalse);
+        expect(strayDocuments(b), isEmpty);
+      },
+    );
+
+    test('a file registered after the rotation in a container registered '
+        'before it has an old FK too; a file the index and the directory '
+        'disagree about stays, the others move, and the rotation does not '
+        'complete while the set is not empty (CRYPTO-4.5-g)', () async {
+      final box = await pack(a, 2);
+      await rotateKey();
+      final f1 = fileObject(b, 'f1.bin')['object_id']! as Uint8List;
+      b.engine.sql.exec(
+        'UPDATE objects SET created_at = ?, container_off = container_off + 1 '
+        'WHERE object_id = ?',
+        [rotationDate(b) + 5, f1],
+      );
+      final r = reenc(b);
+      expect(r.status().remaining, 2, reason: 'the container is old');
+      expect(await r.run(), 1);
+      await b.settle();
+      expect(fileObject(b, 'f0.bin')['container'], isNot(box));
+      expect(fileObject(b, 'f1.bin')['object_id'], f1);
+      expect(fileObject(b, 'f1.bin')['container'], box);
+      expect(r.containerCandidates(), [box]);
+      expect(r.status().remaining, 1);
+      expect(r.status().complete, isFalse);
+      // One try a run, and nothing is uploaded for nothing.
+      final documents = net.documents.length;
+      expect(await r.run(), 0);
+      expect(net.documents.length, documents);
+      expect(b.engine.pendingOps(), isEmpty);
+    });
+
+    test('the new container differs on the server, or the old one does not '
+        'download: nothing is queued, the new one goes to own deletions and '
+        'the container stays in the set (CRYPTO-4.5-g, SYNC-7.3-e)', () async {
+      final box = await pack(a, 3);
+      await rotateKey();
+      final oldMsg = partOf(b, box);
+      net.onDownload = (id, bytes) => id == oldMsg ? bytes : flip(bytes);
+      final r = reenc(b);
+      expect(await r.run(), 0);
+      expect(b.engine.pendingOps(), isEmpty);
+      expect(repacker(b).hasJobs, isFalse);
+      expect(b.engine.pendingPartDeletions(), hasLength(1));
+      net.onDownload = (id, bytes) => flip(bytes);
+      expect(await r.run(), 0);
+      expect(b.engine.pendingPartDeletions(), hasLength(1));
+      expect(r.containerCandidates(), [box]);
+      expect(r.status().reencrypted, isFalse);
+
+      net.onDownload = null;
+      await m(b).runDeletions();
+      expect(await r.run(), 3);
+      await both();
+      expect(a.hash, b.hash);
+      expect(fileObject(a, 'f0.bin')['container'], isNot(box));
+      expect(strayDocuments(b), isEmpty);
+    });
+
+    test('object.gc of a file lands before the records of the rotation: its '
+        'new object has no holder and goes to garbage collection, the other '
+        'files move, the devices agree (CRYPTO-4.5-g, SYNC-4.5-c)', () async {
+      await pack(a, 3);
+      await rotateKey();
+      expect(await reenc(b).run(), 3);
+      await kill(a, 'f0.bin');
+      await both();
+      expect(b.stopped, isNull);
+      expect(a.hash, b.hash);
+      final live = fileObject(a, 'f1.bin')['container']! as Uint8List;
+      expect(
+        a.engine.sql
+            .select(
+              'SELECT state FROM objects WHERE container = ? ORDER BY state',
+              [live],
+            )
+            .map((r) => r['state']),
+        [0, 0, 2],
+      );
+      expect(await content(a, 'f2.bin'), patternBytes(1000, 3));
+      expect(reenc(b).containerCandidates(), isEmpty);
+    });
+
+    test('a repack by another device lands before the records of the '
+        'rotation: the files move from where the repack put them '
+        '(CRYPTO-4.5-g, SYNC-7.3-d)', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      await rotateKey();
+      expect(await reenc(b).run(), 2);
+      final mine = b.engine.pendingOps().first.id('object_id');
+      // A rotation of this container is not settled: no repack of it here.
+      expect(await repacker(b).repack(box), RepackResult.skipped);
+      expect(await repacker(a).run(now()), 1);
+      await both();
+      expect(b.stopped, isNull);
+      expect(a.hash, b.hash);
+      expect(liveContainers(a).map(hexOf), contains(hexOf(mine)));
+      for (final n in ['f2.bin', 'f3.bin']) {
+        expect(fileObject(a, n)['state'], 0, reason: n);
+        expect(fileObject(a, n)['container'], mine, reason: n);
+      }
+      expect(await content(a, 'f3.bin'), patternBytes(1000, 4));
+      repacker(b).settle();
+      expect(repacker(b).hasJobs, isFalse);
+      expect(reenc(b).containerCandidates(), isEmpty);
+    });
+
+    test('two devices rotate one container at once: the first records win, '
+        'the objects of the second have no holders and its container goes '
+        'to garbage collection (CRYPTO-4.5-g, SYNC-4.5-c)', () async {
+      final box = await pack(a, 3);
+      await rotateKey();
+      expect(await reenc(b).run(), 3);
+      expect(await reenc(a).run(), 3);
+      await both();
+      expect(a.stopped, isNull);
+      expect(a.hash, b.hash);
+      final live = fileObject(a, 'f1.bin')['container']! as Uint8List;
+      expect(live, isNot(box));
+      for (var i = 0; i < 3; i++) {
+        expect(fileObject(a, 'f$i.bin')['container'], live);
+        expect(await content(b, 'f$i.bin'), patternBytes(1000, 1 + i));
+      }
+      expect(
+        a.engine.sql.one(
+          'SELECT count(*) AS n FROM objects WHERE type = 1 AND state = 2',
+        )!['n'],
+        6,
+        reason: 'the old files and the objects of the second rotation',
+      );
+      expect(reenc(a).containerCandidates(), isEmpty);
+      expect(reenc(b).status().remaining, 0);
+    });
+
+    test(
+      'a group queued again after it was applied is not sent; groups '
+      'past the 12-hour limit are dropped, the new container is given up '
+      'and the container is rotated again (CRYPTO-4.5-g, SYNC-4.5-h)',
+      () async {
+        final box = await pack(a, 2);
+        final box2 = await pack(a, 2, size: 500, path: (i) => 'other');
+        await rotateKey();
+        final r = reenc(b);
+        expect(r.containerCandidates(), unorderedEquals([box, box2]));
+        expect(await repacker(b).rotate(box), 2);
+        final ops = b.engine.pendingOps();
+        await both();
+        b.engine.enqueueRegistration(
+          containerId: ops.first.id('object_id'),
+          msgDate: now(),
+          records: [ops],
+          nowMs: clockMs,
+          sentLocal: now(),
+        );
+        expect(b.push(), isFalse);
+        expect(b.engine.pendingOps(), isEmpty);
+
+        expect(await repacker(b).rotate(box2), 2);
+        advance(13 * 3600);
+        await b.pull();
+        expect(b.push(), isFalse);
+        expect(b.engine.pendingOps(), isEmpty);
+        expect(r.containerCandidates(), [box2]);
+        expect(await r.run(), 2, reason: 'settled, then rotated again');
+        expect(b.engine.pendingPartDeletions(), hasLength(1));
+        await m(b).runDeletions();
+        await both();
+        expect(a.hash, b.hash);
+        expect(r.containerCandidates(), isEmpty);
+        expect(strayDocuments(b), isEmpty);
+      },
+    );
+
+    test('crash bench of the rotation of a container: killed at any point, '
+        'the restart ends with every file re-encrypted in one live '
+        'container, no stray document and no operation left '
+        '(CRYPTO-4.5-g, SYNC-7.3-e)', () async {
+      final points = await checkCrashPoints<SimDevice>(
+        operations: ['rotation'],
+        sources: [
+          for (final f in Directory('lib').listSync(recursive: true))
+            if (f is File && f.path.endsWith('.dart')) f.readAsStringSync(),
+        ],
+        setUp: () async {
+          a.dispose();
+          b.dispose();
+          await world();
+          await pack(a, 3);
+          await rotateKey();
+        },
+        run: (_) async {
+          await reenc(b).run();
+          await b.settle();
+        },
+        capture: () => b,
+        check: (d, point) async {
+          for (var i = 0; i < 2; i++) {
+            await reenc(d).run();
+            await d.settle();
+          }
+          await m(d).runDeletions();
+          await d.settle();
+          expect(repacker(d).hasJobs, isFalse, reason: '$point');
+          expect(d.engine.pendingOps(), isEmpty, reason: '$point');
+          expect(d.engine.readOnly, isFalse, reason: '$point');
+          final live = fileObject(d, 'f1.bin')['container']! as Uint8List;
+          for (var i = 0; i < 3; i++) {
+            final f = fileObject(d, 'f$i.bin');
+            expect(f['state'], 0, reason: '$point f$i');
+            expect(f['container'], live, reason: '$point f$i');
+            expect(
+              await content(d, 'f$i.bin'),
+              patternBytes(1000, 1 + i),
+              reason: '$point f$i',
+            );
+          }
+          expect(reenc(d).containerCandidates(), isEmpty, reason: '$point');
+          expect(strayDocuments(d), isEmpty, reason: '$point');
+          expect(d.engine.pendingPartDeletions(), isEmpty, reason: '$point');
+        },
+      );
+      expect(points, [
+        'rotation.sending',
+        'rotation.sent',
+        'rotation.verified',
+      ]);
+    });
+  });
 }

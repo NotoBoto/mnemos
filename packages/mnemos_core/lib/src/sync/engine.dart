@@ -1353,7 +1353,9 @@ final class SyncEngine {
   /// earlier attempt) are dropped with their node operation, and so is the
   /// container's own `object.add` when it is known. A repack group
   /// (SYNC-7.3-d: `object.add` of the new container + `container.repack`)
-  /// goes whole or, when its container is known, not at all. Returns the operations
+  /// goes whole or, when its container is known, not at all. A group of a
+  /// rotation by containers (CRYPTO-4.5-g: `object.reencrypt` with `in`)
+  /// loses the operations whose new object is known. Returns the operations
   /// left, or null when the group was dropped or is left empty.
   List<Map<String, Object?>>? _prepareGroup(int grp, int nowMs) {
     final g = _sql.one(
@@ -1415,9 +1417,15 @@ final class SyncEngine {
         // reconnect): the repack without the `object.add` of its container
         // would not be understood.
         drop.add(r['local_id']);
+      } else if (op.type == 'object.reencrypt' &&
+          f['in'] != null &&
+          inObjects(f['new_object_id'])) {
+        // CRYPTO-4.5-g: applied already (the confirmation was lost).
+        drop.add(r['local_id']);
       } else {
         if (op.type == 'object.add' && f['in'] != null) files++;
         if (op.type == 'container.repack') files++;
+        if (op.type == 'object.reencrypt' && f['in'] != null) files++;
         keep.add(r);
       }
     }

@@ -16,6 +16,7 @@ import '../crypto/object_cipher.dart';
 import '../db/sql.dart';
 import '../format/cbor.dart';
 import '../format/part_header.dart';
+import 'container_repack.dart';
 import 'engine.dart';
 import 'object_io.dart';
 import 'ops.dart';
@@ -101,7 +102,12 @@ final class RotationStatus {
 }
 
 final class Reencryptor {
-  Reencryptor({required this.engine, required this.channel});
+  Reencryptor({required this.engine, required this.channel, this.containers});
+
+  /// Does the rotation by containers (CRYPTO-4.5-g); without it [run]
+  /// re-encrypts stand-alone objects only and files in containers keep the
+  /// rotation from completing.
+  final ContainerRepacker? containers;
 
   final SyncEngine engine;
   final StorageChannel channel;
@@ -143,10 +149,35 @@ final class Reencryptor {
     ];
   }
 
+  /// CRYPTO-4.5-g: files in containers that have an old FK — live files of
+  /// a live container registered no later than the winning rotation, or
+  /// lying in a container registered no later than it (its directory holds
+  /// their FK). Counted from the state every time: an applied
+  /// `object.reencrypt` takes a file out.
+  static const _oldInContainers =
+      'FROM objects f JOIN objects k ON k.object_id = f.container '
+      'WHERE f.type = 1 AND f.state = 0 AND k.type = 7 AND k.state = 0 '
+      'AND (f.created_at <= ?1 OR k.created_at <= ?1)';
+
+  /// CRYPTO-4.5-g: the unit of rotation is a container with such a file;
+  /// the rotation does not complete while this set is not empty.
+  List<Uint8List> containerCandidates() {
+    final rot = engine.lastRotation();
+    if (rot == null) return const [];
+    return [
+      for (final r in _sql.select(
+        'SELECT DISTINCT f.container AS c $_oldInContainers ORDER BY c',
+        [rot.$2],
+      ))
+        r['c']! as Uint8List,
+    ];
+  }
+
+  int _filesInContainers(int date) =>
+      _sql.one('SELECT count(*) AS n $_oldInContainers', [date])!['n']! as int;
+
   /// Objects the re-encryption cannot handle (warning; the rotation does
-  /// not complete with them). Files in containers with the old FK are
-  /// among them until rotation by containers (CRYPTO-4.5-g) is written:
-  /// the rotation must not complete while they are left.
+  /// not complete with them).
   List<Uint8List> skipped() {
     final rot = engine.lastRotation();
     if (rot == null) return const [];
@@ -155,7 +186,7 @@ final class Reencryptor {
       for (final r in _sql.select(
         'SELECT object_id FROM objects WHERE type IN (1, 3, 6) AND '
         'created_at <= ? AND (state = 4 OR (state = 0 AND (object_id IN '
-        '(SELECT object_id FROM integrity_marks) OR container IS NOT NULL))) '
+        '(SELECT object_id FROM integrity_marks)))) '
         'ORDER BY object_id',
         [date],
       ))
@@ -167,7 +198,10 @@ final class Reencryptor {
   /// each gets a new FK, `object_id` and `nonce_prefix`, is uploaded with
   /// captions of the current version and an `object.reencrypt` is queued;
   /// every [reencryptProgressEvery] objects (and after the last one) a
-  /// `keys.reencrypt_progress` follows. Returns the number done.
+  /// `keys.reencrypt_progress` follows. Then the containers with a file
+  /// that has an old FK, each as one unit (CRYPTO-4.5-g): `upto_object`
+  /// does not cover them, the set is taken from the state. Returns the
+  /// number of objects done (files of containers among them).
   Future<int> run({int limit = 1 << 30}) async {
     if (engine.needsPassword || engine.readOnly) return 0;
     if (engine.keys.currentVersion != engine.keyVersion) return 0;
@@ -196,6 +230,14 @@ final class Reencryptor {
     }
     // The end of a run (also one cut short by [limit]) is a progress point.
     if (safe != null && sinceProgress > 0) _progress(safe);
+    final c = containers;
+    if (c != null) {
+      c.settle(); // what an interrupted rotation left
+      for (final id in containerCandidates()) {
+        if (done >= limit) break;
+        done += await c.rotate(id);
+      }
+    }
     return done;
   }
 
@@ -366,7 +408,7 @@ final class Reencryptor {
     final rot = engine.lastRotation();
     if (rot == null) return const RotationStatus.none();
     final (msg, date) = rot;
-    final remaining = candidates().length;
+    final remaining = candidates().length + _filesInContainers(date);
     final skip = skipped();
     final awaiting =
         _sql.one(

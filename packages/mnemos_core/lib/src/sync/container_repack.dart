@@ -341,36 +341,11 @@ final class ContainerRepacker {
     _attempts[key] = (_attempts[key] ?? 0) + 1;
 
     // Step 1: the whole old container, checked against its part_hash
-    // (CRYPTO-5.3-c).
-    final ContainerPlaintext plain;
-    final oldFk = crypto.secureCopy(
-      Uint8List.fromList(old['fk']! as Uint8List),
-    );
-    try {
-      final msg =
-          (cborDecode(old['part_msg_ids']! as Uint8List)! as List).single
-              as int;
-      final part = await channel.downloadDocument(msg);
-      plain = await openContainer(
-        crypto,
-        source: MemoryPartSource([part]),
-        containerObjectId: oldId,
-        containerFk: oldFk,
-        containerSize: old['size']! as int,
-        partHash:
-            (cborDecode(old['part_hashes']! as Uint8List)! as List).single
-                as Uint8List,
-      );
-    } on MnemosCryptoException {
-      return RepackResult.failed;
-    } on ChannelException {
-      // SYNC-7.3-g: a download that failed for any reason (gone, network,
-      // flood) is a spent attempt, as in step 3; it must not end the
-      // maintenance window of the caller.
-      return RepackResult.failed;
-    } finally {
-      oldFk.dispose();
-    }
+    // (CRYPTO-5.3-c). SYNC-7.3-g: a download that failed for any reason
+    // (gone, network, flood) is a spent attempt, as in step 3; it must not
+    // end the maintenance window of the caller.
+    final plain = await _open(old);
+    if (plain == null) return RepackResult.failed;
 
     // Step 2: what stays (SYNC-7.3-d, «Записи оглавления и индекс»). Every
     // directory entry is matched with the index row of its object_id:
@@ -498,110 +473,39 @@ final class ContainerRepacker {
     }
 
     // A new FK and object_id for the container (INVARIANTS.md rule 5).
-    final Uint8List part, rawFk, newId;
-    final fk = crypto.randomKey();
-    try {
-      final enc = ObjectEncryptor(crypto);
-      final header = enc.newHeader(
-        fk: fk,
-        type: ObjectType.container,
-        padded: true,
-      );
-      final b = BytesBuilder(copy: false);
-      await for (final piece in enc.encrypt(
-        fk: fk,
-        header: header,
-        dataLength: repacked.bytes.length,
-        data: Stream.value(repacked.bytes),
-      )) {
-        if (piece.partIndex != 0) {
-          throw StateError('a container of several parts');
-        }
-        b.add(piece.bytes);
-      }
-      part = b.takeBytes();
-      rawFk = fk.extractBytes();
-      newId = header.objectId;
-    } finally {
-      fk.dispose();
-    }
-    final hash = partHash(crypto, part);
-
+    final sealed = await _seal(repacked);
+    final newId = sealed.id;
     final flight = hexOf(newId);
     _inFlight.add(flight);
     try {
-      engine.transaction(() {
-        engine.noteOwnUpload(newId);
-        _saveJobs([
-          ..._jobs(),
-          {
-            'old': oldId,
-            'new': newId,
-            'ok': ok,
-            // What [settle] compares the registration with (SYNC-7.3-c).
-            'ok_off': [
-              for (final id in ok)
-                repacked.entries
-                    .firstWhere((e) => bytesEqual(e.objectId, id))
-                    .off,
-            ],
-            'hash': hash,
-          },
-        ]);
-      });
-      // Killed from here on, before the record is queued: [settle] gives
-      // the new container up and its document is deleted when read.
-      crashPoint('repack.sending');
-
-      // Step 3: upload, then read back from the server.
-      final sent = await sendObjectParts(
-        crypto: crypto,
-        keys: engine.keys,
-        channel: channel,
-        objectId: newId,
-        type: ObjectType.container,
-        files: [part],
-        size: repacked.bytes.length,
-        mtimeMs: clampUserDateMs(nowMs()),
-        mime: ContainerFormat.captionMime,
-        fk: rawFk,
+      // Step 3: upload, then read back from the server. Killed from the
+      // upload on, before the record is queued: [settle] gives the new
+      // container up and its document is deleted when read.
+      final msgId = await _upload(
+        sealed,
+        job: {
+          'old': oldId,
+          'new': newId,
+          'ok': ok,
+          // What [settle] compares the registration with (SYNC-7.3-c).
+          'ok_off': [
+            for (final id in ok)
+              repacked.entries
+                  .firstWhere((e) => bytesEqual(e.objectId, id))
+                  .off,
+          ],
+          'hash': sealed.hash,
+        },
+        sending: () => crashPoint('repack.sending'),
+        sent: () => crashPoint('repack.sent'),
       );
-      final msgId = sent.single.msgId;
-      engine.transaction(() {
-        engine.recordOwnPart(newId, 0, msgId, sent.single.keyVersion);
-        _saveJobs([
-          for (final j in _jobs())
-            if (bytesEqual(j['new']! as Uint8List, newId))
-              {...j, 'msg': msgId}
-            else
-              j,
-        ]);
-      });
-      crashPoint('repack.sent');
-
-      if (!await _sameOnServer(msgId, hash)) {
-        // SYNC-7.3-e: no record; the new container goes to own deletions.
-        engine.transaction(() {
-          engine.abandonOwnUpload(newId);
-          _dropJob(newId);
-        });
-        return RepackResult.failed;
-      }
+      // SYNC-7.3-e: no record; the new container went to own deletions.
+      if (msgId == null) return RepackResult.failed;
       crashPoint('repack.verified');
 
       // Step 4: one record (a group is sealed alone and whole).
       final ops = [
-        KnownOp('object.add', {
-          'object_id': newId,
-          'type': ObjectType.container.code,
-          'fk': rawFk,
-          'size': repacked.bytes.length,
-          'mime': ContainerFormat.captionMime,
-          'padded': true,
-          'parts': [
-            {'msg_id': msgId, 'part_hash': hash},
-          ],
-        }),
+        _containerAdd(sealed, msgId),
         KnownOp('container.repack', {
           'old_object_id': oldId,
           'new_object_id': newId,
@@ -633,6 +537,330 @@ final class ContainerRepacker {
     }
   }
 
+  // ============================================================ rotation
+
+  /// CRYPTO-4.5-g: one container of a master key rotation. Every file of
+  /// [oldId] in `state = 0` is decrypted and encrypted with a new FK,
+  /// `object_id` and `nonce_prefix` into a new container, which is uploaded
+  /// and read back from the server (SYNC-7.3-e); then the `object.add` of
+  /// the new container and one `object.reencrypt` with `in` per file are
+  /// queued as groups (SYNC-4.5-b, SYNC-4.5-h). Returns how many files were
+  /// queued; 0 when nothing was sent: not a live container, a repack or a
+  /// rotation of it is not settled, an own `object.reencrypt` of one of its
+  /// files is queued, it did not download, no file of it opens, or the new
+  /// container did not come back as uploaded (it is deleted then).
+  ///
+  /// Heavy maintenance, as the rest of the re-encryption (INVARIANTS.md
+  /// rule 33); the caller has read the channel.
+  Future<int> rotate(Uint8List oldId) async {
+    final key = hexOf(oldId);
+    if (!_working.add(key)) return 0;
+    try {
+      return await _rotate(oldId);
+    } finally {
+      _working.remove(key);
+    }
+  }
+
+  Future<int> _rotate(Uint8List oldId) async {
+    if (engine.readOnly) return 0;
+    if (_jobs().any((j) => bytesEqual(j['old']! as Uint8List, oldId))) {
+      return 0;
+    }
+    final old = engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
+      oldId,
+    ]);
+    if (old == null || old['type'] != 7 || old['state'] != 0) return 0;
+    // All live files move, not only the ones with an old FK (CRYPTO-4.5-g).
+    final rows = engine.sql.select(
+      'SELECT object_id, fk, size, cid, mime, padded, container_off, '
+      'container_len FROM objects WHERE container = ? AND type = 1 AND '
+      'state = 0 ORDER BY container_off',
+      [oldId],
+    );
+    final queued = {
+      for (final op in engine.pendingOps())
+        if (op.type == 'object.reencrypt') hexOf(op.id('old_object_id')),
+    };
+    if (rows.isEmpty ||
+        rows.any((r) => queued.contains(hexOf(r['object_id']! as Uint8List)))) {
+      return 0;
+    }
+    final crypto = engine.crypto;
+    final plain = await _open(old);
+    if (plain == null) return 0;
+
+    // A file moves when the directory and the index agree about it and it
+    // opens with the FK of the index; another one stays in the old
+    // container and keeps the rotation from completing.
+    final byId = {for (final e in plain.entries) hexOf(e.objectId): e};
+    final enc = ObjectEncryptor(crypto);
+    final items = <(ContainerItem, Uint8List)>[];
+    final moved = <(Uint8List, Uint8List, Uint8List)>[]; // old, new, new FK
+    for (final r in rows) {
+      final id = r['object_id']! as Uint8List;
+      final e = byId[hexOf(id)];
+      final indexFk = r['fk'] as Uint8List?;
+      if (e == null ||
+          e.off != r['container_off'] ||
+          e.len != r['container_len'] ||
+          e.size != r['size'] ||
+          indexFk == null ||
+          !bytesEqual(indexFk, e.fk)) {
+        continue;
+      }
+      final Uint8List data;
+      try {
+        data = (await openContainerEntry(crypto, plain, e)).data;
+      } on MnemosCryptoException {
+        continue;
+      }
+      // INVARIANTS.md rule 5: a new random FK, object_id and nonce_prefix.
+      final fk = crypto.randomKey();
+      try {
+        final header = enc.newHeader(
+          fk: fk,
+          type: ObjectType.file,
+          padded: r['padded'] == 1,
+        );
+        final b = BytesBuilder(copy: false);
+        await for (final piece in enc.encrypt(
+          fk: fk,
+          header: header,
+          dataLength: data.length,
+          data: Stream.value(data),
+        )) {
+          if (piece.partIndex != 0) {
+            throw StateError('a nested object of several parts');
+          }
+          b.add(piece.bytes);
+        }
+        final bytes = b.takeBytes();
+        final rawFk = fk.extractBytes();
+        // `s`, `mi`, `c` as the index has them; `m` and `p` from the old
+        // directory, never the current path (as a repack, SYNC-7.3-d).
+        items.add((
+          ContainerItem(
+            objectId: header.objectId,
+            fk: rawFk,
+            len: bytes.length,
+            size: data.length,
+            mtime: e.mtime,
+            mime: (r['mime'] as String?) ?? e.mime,
+            path: e.path,
+            cid: (r['cid'] as Uint8List?) ?? e.cid,
+          ),
+          bytes,
+        ));
+        moved.add((id, header.objectId, rawFk));
+      } finally {
+        fk.dispose();
+      }
+    }
+    if (items.isEmpty) return 0;
+    final ContainerPlaintext built;
+    try {
+      built = ContainerPlaintext.assemble(crypto, items);
+    } on MnemosCryptoException {
+      return 0;
+    }
+    items.clear(); // memory: the nested objects are in [built] now
+
+    final sealed = await _seal(built);
+    final flight = hexOf(sealed.id);
+    _inFlight.add(flight);
+    try {
+      // Killed from the upload on, before the groups are queued: [settle]
+      // gives the new container up; everything in it is still in the old
+      // one under the old ids.
+      final msgId = await _upload(
+        sealed,
+        job: {'old': oldId, 'new': sealed.id, 'hash': sealed.hash},
+        sending: () => crashPoint('rotation.sending'),
+        sent: () => crashPoint('rotation.sent'),
+      );
+      if (msgId == null) return 0; // SYNC-7.3-e: nothing is queued
+      crashPoint('rotation.verified');
+
+      // The first record begins with the container; a container of
+      // thousands of files takes several records (SYNC-4.5-b).
+      final place = {for (final e in built.entries) hexOf(e.objectId): e};
+      final records = <List<KnownOp>>[];
+      var current = <KnownOp>[_containerAdd(sealed, msgId)];
+      var (items0, bytes0) = _cost(current.single);
+      for (final (from, to, fk) in moved) {
+        final e = place[hexOf(to)]!;
+        final op = KnownOp('object.reencrypt', {
+          'old_object_id': from,
+          'new_object_id': to,
+          'fk': fk,
+          'parts': const <Object?>[],
+          'in': {'o': sealed.id, 'off': e.off, 'len': e.len},
+        });
+        final (i, b) = _cost(op);
+        if (current.length > 1 &&
+            (current.length + 1 > maxOpsPerRecord ||
+                items0 + i > maxItemsPerRecord ||
+                bytes0 + b > maxOpBytesPerRecord)) {
+          records.add(current);
+          current = [];
+          items0 = bytes0 = 0;
+        }
+        current.add(op);
+        items0 += i;
+        bytes0 += b;
+      }
+      records.add(current);
+      final now = nowMs();
+      engine.enqueueRegistration(
+        containerId: sealed.id,
+        msgDate: now ~/ 1000,
+        records: records,
+        nowMs: now,
+        sentLocal: now ~/ 1000,
+      );
+      return moved.length;
+    } finally {
+      _inFlight.remove(flight);
+    }
+  }
+
+  static (int, int) _cost(KnownOp op) {
+    final c = op.toCbor();
+    return (cborItemCount(c), cborEncode(c).length);
+  }
+
+  // ======================================================== shared steps
+
+  /// The whole container of row [old], checked against its `part_hash`
+  /// (CRYPTO-5.3-c) and opened; null when it does not download or open.
+  Future<ContainerPlaintext?> _open(Map<String, Object?> old) async {
+    final crypto = engine.crypto;
+    final oldFk = crypto.secureCopy(
+      Uint8List.fromList(old['fk']! as Uint8List),
+    );
+    try {
+      final msg =
+          (cborDecode(old['part_msg_ids']! as Uint8List)! as List).single
+              as int;
+      final part = await channel.downloadDocument(msg);
+      return await openContainer(
+        crypto,
+        source: MemoryPartSource([part]),
+        containerObjectId: old['object_id']! as Uint8List,
+        containerFk: oldFk,
+        containerSize: old['size']! as int,
+        partHash:
+            (cborDecode(old['part_hashes']! as Uint8List)! as List).single
+                as Uint8List,
+      );
+    } on MnemosCryptoException {
+      return null;
+    } on ChannelException {
+      return null;
+    } finally {
+      oldFk.dispose();
+    }
+  }
+
+  /// Encrypts [plain] as a new container: a new FK and `object_id`
+  /// (INVARIANTS.md rule 5).
+  Future<_Sealed> _seal(ContainerPlaintext plain) async {
+    final crypto = engine.crypto;
+    final fk = crypto.randomKey();
+    try {
+      final enc = ObjectEncryptor(crypto);
+      final header = enc.newHeader(
+        fk: fk,
+        type: ObjectType.container,
+        padded: true,
+      );
+      final b = BytesBuilder(copy: false);
+      await for (final piece in enc.encrypt(
+        fk: fk,
+        header: header,
+        dataLength: plain.bytes.length,
+        data: Stream.value(plain.bytes),
+      )) {
+        if (piece.partIndex != 0) {
+          throw StateError('a container of several parts');
+        }
+        b.add(piece.bytes);
+      }
+      final part = b.takeBytes();
+      return _Sealed(
+        header.objectId,
+        fk.extractBytes(),
+        part,
+        partHash(crypto, part),
+        plain.bytes.length,
+      );
+    } finally {
+      fk.dispose();
+    }
+  }
+
+  /// Saves [job] with the own upload, sends the new container and reads it
+  /// back from the server (SYNC-7.3-e). Returns its message, or null when
+  /// it did not come back as uploaded: the container is then given up and
+  /// its job dropped.
+  Future<int?> _upload(
+    _Sealed s, {
+    required Map<String, Object?> job,
+    required void Function() sending,
+    required void Function() sent,
+  }) async {
+    engine.transaction(() {
+      engine.noteOwnUpload(s.id);
+      _saveJobs([..._jobs(), job]);
+    });
+    sending();
+    final parts = await sendObjectParts(
+      crypto: engine.crypto,
+      keys: engine.keys,
+      channel: channel,
+      objectId: s.id,
+      type: ObjectType.container,
+      files: [s.part],
+      size: s.size,
+      mtimeMs: clampUserDateMs(nowMs()),
+      mime: ContainerFormat.captionMime,
+      fk: s.fk,
+    );
+    final msgId = parts.single.msgId;
+    engine.transaction(() {
+      engine.recordOwnPart(s.id, 0, msgId, parts.single.keyVersion);
+      _saveJobs([
+        for (final j in _jobs())
+          if (bytesEqual(j['new']! as Uint8List, s.id))
+            {...j, 'msg': msgId}
+          else
+            j,
+      ]);
+    });
+    sent();
+    if (!await _sameOnServer(msgId, s.hash)) {
+      engine.transaction(() {
+        engine.abandonOwnUpload(s.id);
+        _dropJob(s.id);
+      });
+      return null;
+    }
+    return msgId;
+  }
+
+  KnownOp _containerAdd(_Sealed s, int msgId) => KnownOp('object.add', {
+    'object_id': s.id,
+    'type': ObjectType.container.code,
+    'fk': s.fk,
+    'size': s.size,
+    'mime': ContainerFormat.captionMime,
+    'padded': true,
+    'parts': [
+      {'msg_id': msgId, 'part_hash': s.hash},
+    ],
+  });
+
   /// SYNC-7.3-e: the document of [msgId] as the server has it equals what
   /// was uploaded. The local copy is dropped first: a download would
   /// otherwise return it without asking the server.
@@ -652,4 +880,19 @@ final class ContainerRepacker {
       return false;
     }
   }
+}
+
+/// A new container ready to upload.
+final class _Sealed {
+  _Sealed(this.id, this.fk, this.part, this.hash, this.size);
+
+  final Uint8List id;
+  final Uint8List fk;
+
+  /// The one part file.
+  final Uint8List part;
+  final Uint8List hash;
+
+  /// Plaintext length without padding (`objects.size`).
+  final int size;
 }

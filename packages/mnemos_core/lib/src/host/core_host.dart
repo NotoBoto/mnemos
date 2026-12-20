@@ -2171,7 +2171,11 @@ final class Profile {
   Future<int> reencrypt({int limit = 1 << 30}) async {
     await sync();
     if (engine.writesBlocked) return 0;
-    final r = Reencryptor(engine: engine, channel: _Paced(backend, scheduler));
+    final r = Reencryptor(
+      engine: engine,
+      channel: _Paced(backend, scheduler),
+      containers: repacker,
+    );
     final n = await r.run(limit: limit);
     await r.resealCaptions();
     await flush();
