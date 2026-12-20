@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos/src/app.dart';
 import 'package:mnemos/src/core/core_providers.dart';
+import 'package:mnemos/src/core/key_vault.dart';
 import 'package:mnemos/src/core/profile_keys.dart';
 import 'package:mnemos/src/core/profile_opener.dart';
 import 'package:mnemos/src/core/profiles.dart';
@@ -1060,6 +1061,71 @@ void main() {
       await tester.pump();
     }
     expect(opener.calls, 2);
+  });
+
+  testWidgets('requirements 8.4 «Сеанс завершён после входа»: «Войти снова» '
+      'on the line opens the login of the same profile, in its own folder; '
+      'logged in, the profile is opened again', (tester) async {
+    final record = ProfileRecord(
+      id: 'p-0000000a',
+      name: 'Mnemos',
+      chatId: -1,
+      storageId: Uint8List(16),
+      deviceId: Uint8List(16),
+      userId: 777,
+    );
+    final profiles = MemoryProfilesFile(
+      ProfileList([record], defaultId: record.id),
+    );
+    final vault = MemoryKeyVault();
+    await ProfileKeyStore(vault, crypto).tdlibKey(record.id, create: true);
+    final opener = _LostOpener();
+    final session = FakeSession({});
+    final tg = FakeSessions(session);
+    Future<void> settle() async {
+      for (var i = 0; i < 10; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(seconds: 1));
+      }
+    }
+
+    await pumpApp(
+      tester,
+      profiles: profiles,
+      vault: vault,
+      overrides: [
+        telegramBuildProvider.overrideWithValue(
+          const TelegramBuild(apiId: 1, apiHash: 'test'),
+        ),
+        telegramSessionsProvider.overrideWithValue(tg),
+        cryptoProvider.overrideWith((ref) async => crypto),
+        profileOpenerProvider.overrideWith((ref) async => opener),
+      ],
+    );
+    await settle();
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    expect(find.text(l.frSessionLost), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('startup-relogin')));
+    await settle();
+    expect(find.text(l.accSessionTitle), findsOneWidget);
+    expect(tg.dir, endsWith('p-0000000a${Platform.pathSeparator}tdlib'));
+    // The wizard's login screen: the method cards first.
+    await tester.tap(find.text(l.frMethodPhone));
+    await settle();
+    await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
+    await tester.tap(find.text(l.frNext));
+    await settle();
+    await tester.enterText(find.byKey(const ValueKey('fr-field')), '22222');
+    await tester.tap(find.text(l.frNext));
+    await settle();
+    // The same account: the session stays, the profile is opened again.
+    expect(session.closed, isTrue);
+    expect(session.loggedOut, isFalse);
+    expect(find.text(l.accSessionTitle), findsNothing);
+    expect(opener.calls, 2);
+    expect(find.byType(FirstRunScreen), findsNothing);
   });
 
   group('requirements 8.4, 4.1: after the login', () {
