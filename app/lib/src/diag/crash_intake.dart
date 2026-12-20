@@ -141,6 +141,11 @@ final class CrashIntake {
     return found;
   }
 
+  /// [run] once the log is open ([AppDiag.open] has run). Not open
+  /// (libsodium did not load): nothing is taken and the marks stay for
+  /// the next start, false.
+  Future<bool> runIfLogOpen() async => diag.opened && await run();
+
   /// Windows: names the mark's file to the native crash filter, which
   /// writes nothing until then. Called first thing; a mark of the last
   /// run stays where it is until [run] (a new crash writes over it).

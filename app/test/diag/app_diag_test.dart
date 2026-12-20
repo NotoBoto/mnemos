@@ -3,6 +3,7 @@
 // store, entries that wait until the log is open, and the wipe of the
 // local data, which takes the key with it.
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -206,6 +207,28 @@ void main() {
     expect(d.entries().last.event, 'after');
   });
 
+  test('the setting changes while the log is being opened: the file and '
+      'the log take the same limit', () async {
+    final gate = Completer<void>();
+    final d = AppDiag(echo: false);
+    addTearDown(d.dispose);
+    final opening = d.open(
+      vault: _SlowVault(gate.future),
+      crypto: crypto,
+      dir: dir,
+      limitKib: 1024,
+    );
+    await d.setLimitKib(16);
+    gate.complete();
+    await opening;
+    expect(d.onDisk, isTrue);
+    final text = SafeText('word ' * 100);
+    for (var i = 0; i < 200; i++) {
+      d.event(DiagLevel.info, 'event', {'i': i, 'text': text});
+    }
+    expect(logFile().lengthSync(), lessThanOrEqualTo(16 * 1024));
+  });
+
   group('the wipe of the local data (LocalDataWiper, unchanged)', () {
     Future<void> wipe(KeyVault vault) => LocalDataWiper(
       supportDir: tmp.path,
@@ -255,4 +278,26 @@ final class _BrokenVault implements KeyVault {
   Future<void> deletePrefix(String prefix) async {}
   @override
   Future<List<String>> names() async => const [];
+}
+
+/// A key store that answers only after [gate].
+final class _SlowVault implements KeyVault {
+  _SlowVault(this.gate);
+  final Future<void> gate;
+  final _inner = MemoryKeyVault();
+
+  @override
+  Future<Uint8List?> read(String name) async {
+    await gate;
+    return _inner.read(name);
+  }
+
+  @override
+  Future<void> write(String name, Uint8List value) => _inner.write(name, value);
+  @override
+  Future<void> delete(String name) => _inner.delete(name);
+  @override
+  Future<void> deletePrefix(String prefix) => _inner.deletePrefix(prefix);
+  @override
+  Future<List<String>> names() => _inner.names();
 }

@@ -300,6 +300,39 @@ void main() {
       expect(await intake(next).run(), isFalse);
     });
 
+    test(
+      'the log was never opened: the marks stay for the next start',
+      () async {
+        Directory(dir).createSync(recursive: true);
+        marker(CrashCapture.markerName).writeAsStringSync('');
+        marker(CrashIntake.nativeMarkerName).writeAsStringSync(
+          'mnemos-crash 1 java\nex java.lang.IllegalStateException\n',
+        );
+        final diag = AppDiag(echo: false);
+        expect(diag.opened, isFalse);
+        expect(await intake(diag).runIfLogOpen(), isFalse);
+        expect(diag.entries(), isEmpty);
+        expect(marker(CrashCapture.markerName).existsSync(), isTrue);
+        expect(marker(CrashIntake.nativeMarkerName).existsSync(), isTrue);
+
+        // The key store failed: the log is open in memory, the marks go in.
+        await diag.open(
+          vault: MemoryKeyVault(),
+          crypto: crypto,
+          dir: dir,
+          limitKib: 256,
+        );
+        addTearDown(diag.dispose);
+        expect(diag.opened, isTrue);
+        expect(await intake(diag).runIfLogOpen(), isTrue);
+        expect(diag.entries().map((e) => e.event), [
+          'last run: dart error',
+          'last run: native crash',
+        ]);
+        expect(marker(CrashIntake.nativeMarkerName).existsSync(), isFalse);
+      },
+    );
+
     test('Android: the mark of an uncaught exception — class names and '
         'frames; any other line is left out', () async {
       Directory(dir).createSync(recursive: true);

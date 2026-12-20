@@ -46,6 +46,10 @@ final class AppDiag {
   int _limitKib = 0;
   int? _stamp;
 
+  /// [open] has run: entries go to the log (its file or, after a failure,
+  /// its memory) and no longer wait.
+  bool get opened => _log != null;
+
   /// The log writes to its file (not only to memory).
   bool get onDisk => _store != null;
 
@@ -99,6 +103,8 @@ final class AppDiag {
     if (_log != null) return;
     _vault = vault;
     _crypto = crypto;
+    // The setting may change while the key store is awaited
+    // (setLimitKib): the file and the log both take the value of then.
     _limitKib = limitKib;
     String? failure;
     try {
@@ -115,7 +121,8 @@ final class AppDiag {
           await vault.write(keyName, key);
         }
         if (_log != null) return; // a second open() won meanwhile
-        final store = AppDiagStore(file, maxFileBytes: limitKib * 1024)..read();
+        final store = AppDiagStore(file, maxFileBytes: _limitKib * 1024)
+          ..read();
         _store = store;
         _log = _newLog(crypto, key, store);
       }

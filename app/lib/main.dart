@@ -93,9 +93,12 @@ Future<void> _startDiagnostics(
       limitKib: limit(),
     );
   } on Object {
-    // libsodium did not load: the entries stay in memory.
+    // libsodium did not load: the entries stay in memory, and the marks
+    // of the last run stay on disk for the next start.
   }
-  if (await intake.run()) container.read(crashOfferProvider.notifier).found();
+  if (await intake.runIfLogOpen()) {
+    container.read(crashOfferProvider.notifier).found();
+  }
   store.addListener(() => unawaited(diag.setLimitKib(limit())));
 }
 
