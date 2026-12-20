@@ -400,17 +400,21 @@ final class ContainerPlaintext {
   /// Each of [nested] is checked against its item: one part of type 1 with
   /// that `object_id`, `len` bytes long, and `key_commit` matching the FK
   /// of the item (CRYPTO-5.7-d); a mismatch is a writer bug
-  /// ([CryptoUsageError]).
+  /// ([CryptoUsageError]). The repack of a container (SYNC-7.3-d) passes
+  /// `checkKeys: false`: it copies bytes that were written long ago, and a
+  /// file whose `k` does not open it moves all the same (never dropped,
+  /// INVARIANTS.md rules 16, 20), as `«Открытие вложенных объектов»` says.
   factory ContainerPlaintext.assemble(
     CryptoPrimitives crypto,
-    List<(ContainerItem, Uint8List)> nested,
-  ) {
+    List<(ContainerItem, Uint8List)> nested, {
+    bool checkKeys = true,
+  }) {
     final dir = ContainerDirectory.build([for (final (it, _) in nested) it]);
     for (final (it, bytes) in nested) {
       _checkNestedShape(bytes, it.objectId, it.len, writer: true);
       // The FK of the row opens the nested object: a wrong FK would lose
       // the file for good (adversary of PR #103, item 2).
-      if (!_keyCommitMatches(crypto, bytes, it.fk)) {
+      if (checkKeys && !_keyCommitMatches(crypto, bytes, it.fk)) {
         throw const CryptoUsageError('nested object: FK does not match');
       }
     }
@@ -779,7 +783,9 @@ Future<ContainedFile> readContainedFile(
 /// that each entry of [repacked] comes from one of [sources] with the same
 /// `object_id`, the same FK, the same BLAKE2b-256 of its bytes and the same
 /// other fields of its row (all but `off`), and the FK of the row opens it
-/// (`key_commit`). [sources] must come from [openContainer], that is,
+/// (`key_commit`; not with `checkKeys: false`, used by the repack of a
+/// container, where a file that does not open still moves, SYNC-7.3-d).
+/// [sources] must come from [openContainer], that is,
 /// checked against their `part_hash` (CRYPTO-5.3-c): sources parsed from
 /// the same buffers as [repacked] would make the check say nothing. A file
 /// found in several sources must be the same in all. Throws
@@ -789,6 +795,7 @@ void verifyRepackedCopies(
   CryptoPrimitives crypto, {
   required Iterable<ContainerPlaintext> sources,
   required ContainerPlaintext repacked,
+  bool checkKeys = true,
 }) {
   final old = <String, (ContainerEntry, Uint8List)>{};
   for (final c in sources) {
@@ -815,7 +822,7 @@ void verifyRepackedCopies(
         !crypto.constantTimeEquals(was.$1.fk, e.fk) ||
         !crypto.constantTimeEquals(was.$2, crypto.blake2b(bytes)) ||
         !_sameEntryFields(was.$1, e) ||
-        !_keyCommitMatches(crypto, bytes, e.fk)) {
+        (checkKeys && !_keyCommitMatches(crypto, bytes, e.fk))) {
       throw const IntegrityException('repacked nested object differs');
     }
   }

@@ -15,6 +15,7 @@ import '../crypto/bytes.dart';
 import '../crypto/dedup.dart';
 import '../crypto/errors.dart';
 import '../crypto/object_cipher.dart';
+import '../diag/diag_log.dart';
 import '../format/cbor.dart';
 import '../format/container.dart';
 import '../format/part_header.dart';
@@ -36,6 +37,27 @@ const int maxRepackAttempts = 3;
 /// when the owner was last seen longer ago than this.
 const int repackOwnerAbsentSeconds = 7 * 24 * 3600;
 
+/// Why a container is not repacked although it is a candidate: the index
+/// and the directory of the container contradict each other (SYNC-7.3-d,
+/// «Записи оглавления и индекс», «Поля оглавления»). Only the code goes to
+/// the diagnostic log: no names, paths or ids (INVARIANTS.md rule 25).
+enum RepackRefusal {
+  /// A row with `container = K` but another offset or length.
+  offLen,
+
+  /// A live row with `container = K` that the directory does not list.
+  unlisted,
+
+  /// A row with `container = K` in a state other than 0, 2 or 3.
+  state,
+
+  /// `s`, `mi` or `c` of the directory differ from the index.
+  fields,
+
+  /// A row for an object of the directory that is not in a container.
+  notInContainer,
+}
+
 /// What one call of [ContainerRepacker.repack] did.
 enum RepackResult {
   /// `object.add` + `container.repack` are queued as one record.
@@ -56,11 +78,20 @@ final class ContainerRepacker {
     required this.engine,
     required this.channel,
     required this.nowMs,
+    this.log,
   });
 
   final SyncEngine engine;
   final StorageChannel channel;
   final int Function() nowMs;
+
+  /// Diagnostic log for [RepackRefusal]s; null in tests that do not look.
+  final DiagLog? log;
+
+  RepackResult _refuse(RepackRefusal why) {
+    log?.warning('repack.refused', {'reason': why});
+    return RepackResult.skipped;
+  }
 
   /// New containers being built by this process: [settle] leaves them
   /// alone (a crashed run leaves none here, its job is abandoned).
@@ -114,8 +145,11 @@ final class ContainerRepacker {
       if (engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [
         newId,
       ])) {
-        final bad = {
-          for (final b in (j['bad'] as List?) ?? const [])
+        // Files that opened and matched their cid (SYNC-7.3-c); a carried
+        // file (item 5) that was registered in the new container later is
+        // not among them.
+        final ok = {
+          for (final b in (j['ok'] as List?) ?? const [])
             hexOf(b! as Uint8List),
         };
         engine.transaction(() {
@@ -124,7 +158,7 @@ final class ContainerRepacker {
             [newId],
           )) {
             final id = r['object_id']! as Uint8List;
-            if (bad.contains(hexOf(id))) continue;
+            if (!ok.contains(hexOf(id))) continue;
             engine.sql.exec(
               'INSERT OR REPLACE INTO verified_objects'
               '(object_id, at_msg, cid_ok, container) VALUES (?, ?, 1, ?)',
@@ -272,63 +306,92 @@ final class ContainerRepacker {
       oldFk.dispose();
     }
 
-    // Step 2: what stays. Every file of the directory must be known to the
-    // index at the same place: the bytes of a file not registered yet are
-    // not collected and must not be dropped (INVARIANTS.md rules 16, 20).
-    final rows = {
-      for (final r in engine.sql.select(
-        'SELECT object_id, state, size, cid, mime, container_off, '
-        'container_len FROM objects WHERE container = ?',
-        [oldId],
-      ))
-        hexOf(r['object_id']! as Uint8List): r,
-    };
-    if (rows.length != plain.entries.length) return RepackResult.skipped;
-    final keep = <ContainerEntry>[];
-    final bad = <Uint8List>[];
+    // Step 2: what stays (SYNC-7.3-d, «Записи оглавления и индекс»). Every
+    // directory entry is matched with the index row of its object_id:
+    final byId = <String, Map<String, Object?>>{};
     for (final e in plain.entries) {
-      final r = rows[hexOf(e.objectId)];
-      if (r == null ||
-          r['container_off'] != e.off ||
-          r['container_len'] != e.len) {
-        return RepackResult.skipped;
+      final r = engine.sql.one(
+        'SELECT state, size, cid, mime, container, container_off, '
+        'container_len FROM objects WHERE object_id = ?',
+        [e.objectId],
+      );
+      if (r != null) byId[hexOf(e.objectId)] = r;
+    }
+    // A live file of the index that the directory does not list: the index
+    // contradicts it, nothing is repacked.
+    final listed = {for (final e in plain.entries) hexOf(e.objectId)};
+    for (final r in engine.sql.select(
+      'SELECT object_id FROM objects WHERE container = ? AND state != 3',
+      [oldId],
+    )) {
+      if (!listed.contains(hexOf(r['object_id']! as Uint8List))) {
+        return _refuse(RepackRefusal.unlisted);
+      }
+    }
+    final keep = <ContainerEntry>[]; // in the order of the old offsets
+    final moving = <String>{}; // keep, minus carried ones (item 5)
+    final ok = <Uint8List>[]; // moving files that opened and match their cid
+    var dropped = 0;
+    for (final e in plain.entries) {
+      final r = byId[hexOf(e.objectId)];
+      if (r == null) {
+        // Item 5: not registered (yet): the bytes are not collected and
+        // must not be dropped (INVARIANTS.md rules 16, 20). Carried as they
+        // are with the same directory record, not opened, not in `entries`.
+        keep.add(e);
+        continue;
+      }
+      if (r['container'] == null) {
+        return _refuse(RepackRefusal.notInContainer); // item 4
+      }
+      if (!bytesEqual(r['container']! as Uint8List, oldId)) {
+        dropped++; // item 2: the registered bytes are in another container
+        continue;
+      }
+      if (r['container_off'] != e.off || r['container_len'] != e.len) {
+        return _refuse(RepackRefusal.offLen); // item 3
       }
       final state = r['state'];
-      if (state == 3) continue;
-      if (state != 0 && state != 2) return RepackResult.skipped;
-      // `s`, `mi`, `c` of the index are those of the old directory: the
-      // copy is byte for byte and its row does not change (CRYPTO-5.7-g).
+      if (state == 3) {
+        dropped++;
+        continue;
+      }
+      if (state != 0 && state != 2) return _refuse(RepackRefusal.state);
+      // `s`, `mi` and, when both have it, `c` of the index are those of the
+      // old directory: the copy is byte for byte and its row does not
+      // change (CRYPTO-5.7-g). The FK is the `k` of the directory; the
+      // index is not asked.
       final cid = r['cid'] as Uint8List?;
       if (r['size'] != e.size ||
           r['mime'] != e.mime ||
-          (cid == null) != (e.cid == null) ||
-          (cid != null && !bytesEqual(cid, e.cid!))) {
-        return RepackResult.skipped;
+          (cid != null && e.cid != null && !bytesEqual(cid, e.cid!))) {
+        return _refuse(RepackRefusal.fields);
       }
-      // SYNC-7.3-c: the file opens and has its `cid`; otherwise it moves
-      // all the same (never dropped) but is not recorded as verified.
+      // SYNC-7.3-c: the file opens (also by its key_commit) and has its
+      // `cid`; otherwise it moves all the same (never dropped) but is not
+      // recorded as verified.
+      var opened = false;
       try {
         final f = await openContainerEntry(crypto, plain, e);
-        if (e.size < freeSpaceCidLimit &&
-            cid != null &&
-            !bytesEqual(
+        opened =
+            e.size >= freeSpaceCidLimit ||
+            cid == null ||
+            bytesEqual(
               await contentId(crypto, engine.keys, Stream.value(f.data)),
               cid,
-            )) {
-          bad.add(e.objectId);
-        }
-      } on WrongKeyException {
-        return RepackResult.skipped; // the FK of the row does not open it
+            );
       } on MnemosCryptoException {
-        bad.add(e.objectId);
+        opened = false;
       }
+      if (opened) ok.add(e.objectId);
+      moving.add(hexOf(e.objectId));
       keep.add(e);
     }
-    if (keep.isEmpty || keep.length == plain.entries.length) {
-      return RepackResult.skipped;
-    }
+    if (moving.isEmpty || dropped == 0) return RepackResult.skipped;
+    keep.sort((x, y) => x.off.compareTo(y.off));
 
-    // The same bytes in the order of the old offsets; `p` from the old
+    // The same bytes in the order of the old offsets (the keys of the items
+    // are not checked: a file that did not open still moves); `p` from the old
     // directory, never the current path (SYNC-7.3-d, item 2).
     final ContainerPlaintext repacked;
     try {
@@ -347,8 +410,13 @@ final class ContainerRepacker {
             ),
             plain.nestedBytes(e),
           ),
-      ]);
-      verifyRepackedCopies(crypto, sources: [plain], repacked: repacked);
+      ], checkKeys: false);
+      verifyRepackedCopies(
+        crypto,
+        sources: [plain],
+        repacked: repacked,
+        checkKeys: false,
+      );
     } on MnemosCryptoException {
       return RepackResult.skipped;
     }
@@ -390,7 +458,7 @@ final class ContainerRepacker {
         engine.noteOwnUpload(newId);
         _saveJobs([
           ..._jobs(),
-          {'old': oldId, 'new': newId, 'bad': bad},
+          {'old': oldId, 'new': newId, 'ok': ok},
         ]);
       });
       // Killed from here on, before the record is queued: [settle] gives
@@ -442,7 +510,8 @@ final class ContainerRepacker {
           'new_object_id': newId,
           'entries': [
             for (final e in repacked.entries)
-              {'object_id': e.objectId, 'off': e.off, 'len': e.len},
+              if (moving.contains(hexOf(e.objectId)))
+                {'object_id': e.objectId, 'off': e.off, 'len': e.len},
           ],
         }),
       ];

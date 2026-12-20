@@ -556,6 +556,7 @@ final class Profile {
     engine: engine,
     channel: maintenance.channel,
     nowMs: () => host.nowMs(),
+    log: log,
   );
   late final CompactionService compaction = CompactionService(
     engine: engine,
