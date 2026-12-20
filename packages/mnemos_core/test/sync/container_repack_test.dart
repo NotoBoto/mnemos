@@ -1331,6 +1331,47 @@ void main() {
       expect(repackAt, isNotNull);
     });
 
+    test('the own repack record is in the channel but not read back when '
+        '«Сжать историю» starts (its confirmation was lost, the app '
+        'restarted): the new container is not given up, its document stays, '
+        'and once the channel is read the compaction goes on with it '
+        '(SYNC-7.3-d «Свой новый контейнер без записи», SYNC-7.4-d, '
+        'SYNC-4.3-e)', () async {
+      final box = await pack(a, 3);
+      await kill(a, 'f0.bin');
+      expect(await repacker(a).repack(box), RepackResult.queued);
+      final sentMsg = net.documents.keys.reduce((x, y) => x > y ? x : y);
+      await a.pull(); // the document of the new container
+      expect(a.push(lostAfterPost: true), isTrue);
+      // The restarted app starts the compaction before the channel was read
+      // again: nothing is given up and nothing is repacked a second time.
+      final c = comp(a);
+      expect(await c.start(), isFalse);
+      repacker(a).settle();
+      expect(repacker(a).hasJobs, isTrue);
+      expect(a.engine.pendingPartDeletions(), isEmpty);
+      expect(
+        a.engine.pendingOps().where((o) => o.type == 'container.repack'),
+        hasLength(1),
+        reason: 'no second repack of the same container',
+      );
+      expect(
+        a.engine.pendingOps().any((o) => o.type == 'history.compact'),
+        isFalse,
+      );
+
+      expect(await compact(c, a), isTrue);
+      await a.settle();
+      await b.settle();
+      expect(a.hash, b.hash);
+      final fresh = liveContainers(a).single;
+      expect(fresh, isNot(box));
+      expect(partOf(a, fresh), sentMsg);
+      expect(net.documents.containsKey(sentMsg), isTrue);
+      expect(a.engine.pendingPartDeletions(), isEmpty);
+      expect(a.engine.sql.meta('history_compact_msg'), isNotNull);
+    });
+
     test('a repack of another device and the compaction at once: one '
         'repack applies, the compaction goes on', () async {
       final box = await pack(a, 4);
