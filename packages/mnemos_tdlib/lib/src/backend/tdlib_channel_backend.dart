@@ -69,9 +69,66 @@ final class TdlibChannelBackend
       tempDir: tempDir,
       ownsClient: ownsClient,
     );
-    await b._call({'@type': 'openChat', 'chat_id': chatId});
+    try {
+      try {
+        await client.send({'@type': 'openChat', 'chat_id': chatId});
+      } on TdError catch (e) {
+        if (!_unknownChat(e)) throw channelErrorOf(e);
+        // A TDLib database made anew does not know the chat yet: after a
+        // session ended TDLib wipes its own, and the login that follows
+        // starts with no chats (manual check of 20.12.2026: «Войти снова»
+        // ended in a refusal). The chat lists bring it back.
+        if (!await b._loadUntilKnown()) throw channelErrorOf(e);
+        await b._call({'@type': 'openChat', 'chat_id': chatId});
+      }
+    } on Object {
+      await b._updates.cancel();
+      rethrow;
+    }
     b._opened = true;
     return b;
+  }
+
+  static bool _unknownChat(TdError e) => e.message == 'Chat not found';
+
+  /// `loadChats` calls per list and time spent at most, as in
+  /// `StorageFinder`: only so that a list that never ends does not run
+  /// forever.
+  static const _maxLoadCalls = 1000;
+  static const _maxLoadTime = Duration(minutes: 3);
+
+  /// Loads the chat lists (the main one, then the archive) until TDLib
+  /// knows [chatId]; false: all chats are loaded and it is not among them
+  /// (the channel is gone, or the account left it). Stops as soon as the
+  /// chat is known: an account with many chats does not load them all.
+  Future<bool> _loadUntilKnown() async {
+    final time = Stopwatch()..start();
+    for (final list in const ['chatListMain', 'chatListArchive']) {
+      for (var calls = 0; ; calls++) {
+        if (calls >= _maxLoadCalls || time.elapsed > _maxLoadTime) {
+          return false;
+        }
+        var ended = false;
+        try {
+          await client.send({
+            '@type': 'loadChats',
+            'chat_list': {'@type': list},
+            'limit': 100,
+          });
+        } on TdError catch (e) {
+          if (e.code != 404) throw channelErrorOf(e);
+          ended = true; // all chats of the list are known
+        }
+        try {
+          await client.send({'@type': 'getChat', 'chat_id': chatId});
+          return true;
+        } on TdError catch (e) {
+          if (!_unknownChat(e)) throw channelErrorOf(e);
+        }
+        if (ended) break;
+      }
+    }
+    return false;
   }
 
   var _opened = false;

@@ -615,6 +615,76 @@ void main() {
     expect(listed, TdlibChannelBackend.serviceContents);
   });
 
+  group('a TDLib database made anew (after a session ended TDLib wipes its '
+      'own; manual check of 20.12.2026, «Войти снова»)', () {
+    Future<TdlibChannelBackend> openFresh(FakeTelegram tg2) async {
+      final td2 = TdJson.custom(tg2, () async => tg2);
+      addTearDown(() async {
+        await td2.dispose();
+        expect(tg2.schemaErrors, isEmpty);
+      });
+      final c = await td2.createClient();
+      // A refused open leaves the client to its owner.
+      addTearDown(() async {
+        if (!c.isClosed) await c.close();
+      });
+      final b = await TdlibChannelBackend.open(
+        c,
+        chatId: tg2.chatId,
+        tempDir: Directory('${temp.path}${Platform.pathSeparator}fresh-tmp'),
+      );
+      addTearDown(b.close);
+      return b;
+    }
+
+    List<String> lists(FakeTelegram tg2) => [
+      for (final r in tg2.requests)
+        if (r['@type'] == 'loadChats')
+          (r['chat_list'] as Map)['@type'] as String,
+    ];
+
+    test('the channel is not known until the chat lists are loaded: open '
+        'loads them and opens it', () async {
+      final tg2 = FakeTelegram()
+        ..freshDatabase = true
+        ..slowChatLoads = 2;
+      await openFresh(tg2);
+      expect(tg2.chatOpen, isTrue);
+      // Stopped as soon as the chat was known: the archive was not read.
+      expect(lists(tg2), ['chatListMain', 'chatListMain', 'chatListMain']);
+    });
+
+    test('an archived channel is found in the archive', () async {
+      final tg2 = FakeTelegram()
+        ..freshDatabase = true
+        ..chatListOfStorage = 'chatListArchive';
+      await openFresh(tg2);
+      expect(tg2.chatOpen, isTrue);
+      expect(lists(tg2).last, 'chatListArchive');
+    });
+
+    test('a channel in no list stays ChannelNotFound, and a known one '
+        'loads no lists', () async {
+      final tg2 = FakeTelegram()
+        ..freshDatabase = true
+        ..chatListOfStorage = 'none';
+      await expectLater(openFresh(tg2), throwsA(isA<ChannelNotFound>()));
+      expect(tg2.chatOpen, isFalse);
+      expect(lists(tg2), contains('chatListArchive'));
+      // setUp opened a known chat.
+      expect(lists(tg), isEmpty);
+    });
+
+    test('a flood wait while loading is told as it is', () async {
+      final tg2 = FakeTelegram()
+        ..freshDatabase = true
+        ..faults['loadChats'] = [
+          {'code': 429, 'message': 'FLOOD_WAIT_7'},
+        ];
+      await expectLater(openFresh(tg2), throwsA(isA<FloodWait>()));
+    });
+  });
+
   test('missing messages are ChannelNotFound', () async {
     await expectLater(
       backend.documentSize(42),

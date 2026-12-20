@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 
 import '../core/core_providers.dart';
+import '../core/open_refusal.dart';
 import '../core/profile_opener.dart';
 import '../core/profiles.dart';
 import '../core/strict_mode.dart';
@@ -278,9 +279,12 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
       throw ProfileLocked(record, wrong: true);
     } on WrongRecoveryKeyException {
       throw ProfileLocked(record, wrong: true);
-    } on SessionLost {
+    } on SessionLost catch (e) {
+      ref.read(diagLineProvider)(openRefusalLine(e));
       rethrow;
     } on Object catch (e) {
+      // The cause itself: the screen only says that it did not open.
+      ref.read(diagLineProvider)(openRefusalLine(e));
       if (!record.strict) rethrow;
       // Strict: still locked; its screen says why (no network…).
       throw ProfileLocked(record, cause: e);
