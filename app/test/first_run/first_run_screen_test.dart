@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
@@ -1091,28 +1092,39 @@ void main() {
       await closeHost(tester, opener);
     });
 
-    testWidgets('FLOOD_WAIT after the login (stage 3 review, minor 3): a '
-        'wait with its time, not «no network»; «Повторить» goes on', (
-      tester,
-    ) async {
-      final (:tg, :opener, :profiles, :support) = await startWizard(tester);
-      tg.findFails = const FloodWait(600, 'searchChats');
-      await logIn(tester);
-      await waitFor(tester, find.byKey(const ValueKey('fr-search-failed')));
-      final banner = tester.widget<SeverityBanner>(
-        find.byKey(const ValueKey('fr-problem')),
-      );
-      expect(banner.severity, Severity.waiting);
-      final at = RegExp.escape(l.frWaitAt('TIME'))
-          .replaceFirst('TIME', r'\d{1,2}:\d{2}.*');
-      expect(banner.text, matches(RegExp('^$at\$')));
-      expect(banner.text, isNot(l.frNetwork));
-      tg.findFails = null;
-      await tapGo(tester, find.byKey(const ValueKey('fr-retry')));
-      await appOpened(tester, opener);
-      expect((await profiles.read()).profiles.single.chatId, -200);
-      await closeHost(tester, opener);
-    });
+    // The pause ends at «now + 10 min»: with the clock fixed the text no
+    // longer depends on when the suite runs (it failed across midnight).
+    for (final (name, start, withDate) in [
+      ('the same day: only the time', DateTime(2026, 12, 20, 12, 0), false),
+      ('the next day: with the date', DateTime(2026, 12, 20, 23, 55), true),
+    ]) {
+      testWidgets('FLOOD_WAIT after the login (stage 3 review, minor 3), '
+          '$name: a wait with its time, not «no network»; «Повторить» goes '
+          'on', (tester) async {
+        await withClock(Clock.fixed(start), () async {
+          final (:tg, :opener, :profiles, :support) = await startWizard(tester);
+          tg.findFails = const FloodWait(600, 'searchChats');
+          await logIn(tester);
+          await waitFor(tester, find.byKey(const ValueKey('fr-search-failed')));
+          final banner = tester.widget<SeverityBanner>(
+            find.byKey(const ValueKey('fr-problem')),
+          );
+          expect(banner.severity, Severity.waiting);
+          // Same day: just «HH:MM»; another day: «<date>, HH:MM».
+          final when = withDate ? r'.+, \d{1,2}:\d{2}.*' : r'\d{1,2}:\d{2}.*';
+          final text = RegExp.escape(l.frWaitAt('TIME'))
+              .replaceFirst('TIME', when);
+          expect(banner.text, matches(RegExp('^$text\$')));
+          expect(banner.text.contains(','), withDate, reason: banner.text);
+          expect(banner.text, isNot(l.frNetwork));
+          tg.findFails = null;
+          await tapGo(tester, find.byKey(const ValueKey('fr-retry')));
+          await appOpened(tester, opener);
+          expect((await profiles.read()).profiles.single.chatId, -200);
+          await closeHost(tester, opener);
+        });
+      });
+    }
 
     testWidgets('FLOOD_WAIT without a time (stage 3 review of PR 102, '
         'owner\'s text of 19.12.2026): «Telegram просит подождать», not «too '

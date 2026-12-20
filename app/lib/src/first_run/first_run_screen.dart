@@ -1226,7 +1226,7 @@ String _when(BuildContext context, DateTime t) {
     TimeOfDay.fromDateTime(t),
     alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
   );
-  final now = DateTime.now();
+  final now = clock.now();
   final today = t.year == now.year && t.month == now.month && t.day == now.day;
   return today ? time : '${ml.formatMediumDate(t)}, $time';
 }
