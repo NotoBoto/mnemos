@@ -818,6 +818,37 @@ void main() {
         reason: 'same bytes',
       );
     });
+    test('a file whose k opens it but is not the FK of the index moves all '
+        'the same, without a record of the check: a reader opens it with '
+        'objects.fk (SYNC-7.3-d «Открытие вложенных объектов», SYNC-7.3-c, '
+        'INVARIANTS rule 17)', () async {
+      final box = await packed();
+      final f2 = fileObject(a, 'f2.bin')['object_id']! as Uint8List;
+      final f3 = fileObject(a, 'f3.bin')['object_id']! as Uint8List;
+      // The index of this device names another key for f3; the directory
+      // and the bytes are untouched and open with their own k.
+      a.engine.sql.exec('UPDATE objects SET fk = ? WHERE object_id = ?', [
+        net.bytes(32),
+        f3,
+      ]);
+      final r = repacker(a);
+      expect(await r.repack(box), RepackResult.queued);
+      await a.settle();
+      r.settle();
+      final fresh = liveContainers(a).single;
+      expect(fresh, isNot(box));
+      expect(object(a, f3)['container'], fresh, reason: 'moved, not dropped');
+      expect(
+        [
+          for (final v in a.engine.sql.select(
+            'SELECT object_id FROM verified_objects WHERE container = ?',
+            [fresh],
+          ))
+            hexOf(v['object_id']! as Uint8List),
+        ],
+        [hexOf(f2)],
+      );
+    });
   });
 
   group('races (SYNC-7.3-d, apply)', () {

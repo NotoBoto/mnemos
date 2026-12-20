@@ -311,7 +311,7 @@ final class ContainerRepacker {
     final byId = <String, Map<String, Object?>>{};
     for (final e in plain.entries) {
       final r = engine.sql.one(
-        'SELECT state, size, cid, mime, container, container_off, '
+        'SELECT state, size, cid, mime, fk, container, container_off, '
         'container_len FROM objects WHERE object_id = ?',
         [e.objectId],
       );
@@ -359,8 +359,8 @@ final class ContainerRepacker {
       if (state != 0 && state != 2) return _refuse(RepackRefusal.state);
       // `s`, `mi` and, when both have it, `c` of the index are those of the
       // old directory: the copy is byte for byte and its row does not
-      // change (CRYPTO-5.7-g). The FK is the `k` of the directory; the
-      // index is not asked.
+      // change (CRYPTO-5.7-g). The FK is the `k` of the directory; a `k`
+      // that is not the FK of the index does not stop the move.
       final cid = r['cid'] as Uint8List?;
       if (r['size'] != e.size ||
           r['mime'] != e.mime ||
@@ -369,19 +369,24 @@ final class ContainerRepacker {
       }
       // SYNC-7.3-c: the file opens (also by its key_commit) and has its
       // `cid`; otherwise it moves all the same (never dropped) but is not
-      // recorded as verified.
+      // recorded as verified. Nor is it when its `k` is not the FK of the
+      // index: a reader opens the file with `objects.fk`, so a check made
+      // with another key says nothing (INVARIANTS.md rule 17).
+      final indexFk = r['fk'] as Uint8List?;
       var opened = false;
-      try {
-        final f = await openContainerEntry(crypto, plain, e);
-        opened =
-            e.size >= freeSpaceCidLimit ||
-            cid == null ||
-            bytesEqual(
-              await contentId(crypto, engine.keys, Stream.value(f.data)),
-              cid,
-            );
-      } on MnemosCryptoException {
-        opened = false;
+      if (indexFk != null && bytesEqual(indexFk, e.fk)) {
+        try {
+          final f = await openContainerEntry(crypto, plain, e);
+          opened =
+              e.size >= freeSpaceCidLimit ||
+              cid == null ||
+              bytesEqual(
+                await contentId(crypto, engine.keys, Stream.value(f.data)),
+                cid,
+              );
+        } on MnemosCryptoException {
+          opened = false;
+        }
       }
       if (opened) ok.add(e.objectId);
       moving.add(hexOf(e.objectId));
