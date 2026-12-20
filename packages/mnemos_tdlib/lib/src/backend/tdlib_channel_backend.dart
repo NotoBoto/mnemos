@@ -62,6 +62,8 @@ final class TdlibChannelBackend
     required int chatId,
     required Directory tempDir,
     bool ownsClient = true,
+    int maxLoadCalls = 1000,
+    Duration maxLoadTime = const Duration(minutes: 3),
   }) async {
     final b = TdlibChannelBackend(
       client,
@@ -78,11 +80,18 @@ final class TdlibChannelBackend
         // session ended TDLib wipes its own, and the login that follows
         // starts with no chats (manual check of 20.12.2026: «Войти снова»
         // ended in a refusal). The chat lists bring it back.
-        if (!await b._loadUntilKnown()) throw channelErrorOf(e);
+        if (!await b._loadUntilKnown(maxLoadCalls, maxLoadTime)) {
+          throw channelErrorOf(e);
+        }
         await b._call({'@type': 'openChat', 'chat_id': chatId});
       }
     } on Object {
+      // Refused: nothing of the backend stays; the client is its owner's.
+      b._closed = true;
       await b._updates.cancel();
+      await b._new.close();
+      await b._signals.close();
+      await b._checks.close();
       rethrow;
     }
     b._opened = true;
@@ -91,22 +100,21 @@ final class TdlibChannelBackend
 
   static bool _unknownChat(TdError e) => e.message == 'Chat not found';
 
-  /// `loadChats` calls per list and time spent at most, as in
-  /// `StorageFinder`: only so that a list that never ends does not run
-  /// forever.
-  static const _maxLoadCalls = 1000;
-  static const _maxLoadTime = Duration(minutes: 3);
-
   /// Loads the chat lists (the main one, then the archive) until TDLib
   /// knows [chatId]; false: all chats are loaded and it is not among them
   /// (the channel is gone, or the account left it). Stops as soon as the
   /// chat is known: an account with many chats does not load them all.
-  Future<bool> _loadUntilKnown() async {
+  ///
+  /// [maxCalls] `loadChats` calls per list and [maxTime] in all at most,
+  /// as in `StorageFinder`: only so that a list that never ends does not
+  /// run forever. Cut short by them: a [NetworkError] (not «the channel is
+  /// gone»); TDLib keeps what it loaded, the next try goes on from there.
+  Future<bool> _loadUntilKnown(int maxCalls, Duration maxTime) async {
     final time = Stopwatch()..start();
     for (final list in const ['chatListMain', 'chatListArchive']) {
       for (var calls = 0; ; calls++) {
-        if (calls >= _maxLoadCalls || time.elapsed > _maxLoadTime) {
-          return false;
+        if (calls >= maxCalls || time.elapsed > maxTime) {
+          throw const NetworkError('chat lists not loaded');
         }
         var ended = false;
         try {

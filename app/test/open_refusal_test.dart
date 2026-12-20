@@ -91,6 +91,11 @@ void main() {
       r'C:\Users\me\photo.jpg',
       'file holiday.jpg',
       "can't open 'x'",
+      // (review) Plain words: a name or a file without digits and signs.
+      'Family',
+      'holiday',
+      'FAMILY',
+      'Family photos',
     ];
     for (final b in baits) {
       for (final e in <Object>[

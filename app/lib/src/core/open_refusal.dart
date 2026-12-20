@@ -15,13 +15,28 @@ final diagLineProvider = Provider<void Function(String line)>(
   (ref) => debugPrint,
 );
 
-/// Telegram error codes and TDLib's fixed texts («Chat not found»,
-/// `CHANNEL_PRIVATE`): letters, `_` and spaces only. A text with a digit
-/// or any other sign may carry a number, a chat id, a link or a path and
-/// is left out whole.
-final _fixedText = RegExp(r'^[A-Za-z_ ]{1,48}$');
+/// What may be written of an error's text: a Telegram error code
+/// (`CHANNEL_PRIVATE`: capitals joined by `_`), a login step's type name,
+/// or one of the fixed texts below. Anything else is left out whole: a
+/// number, a chat id, a link, a path — and a plain word, which could be a
+/// name (review: letters alone prove nothing).
+final _code = RegExp(r'^[A-Z]{2,}(_[A-Z]+)+$');
+final _step = RegExp(r'^Login[A-Z][A-Za-z]{1,30}$');
+const _fixedTexts = {
+  'Chat not found',
+  'Message not found',
+  'not found',
+  'network',
+  'chat lists not loaded',
+  'session ended',
+  'account gone',
+};
 
-String _text(String s) => _fixedText.hasMatch(s) ? ' ($s)' : '';
+String _text(String s) =>
+    s.length <= 48 &&
+        (_fixedTexts.contains(s) || _code.hasMatch(s) || _step.hasMatch(s))
+    ? ' ($s)'
+    : '';
 
 /// The cause [e] of a refused opening: its type, the Telegram error code
 /// and TDLib's fixed text — never a number, a name or a channel id.

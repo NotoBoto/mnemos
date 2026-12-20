@@ -158,6 +158,10 @@ final class TdClient {
   /// Updates (`update*`) and other objects without a waiting request.
   Stream<TdObject> get updates => _updates.stream;
 
+  /// Someone listens to [updates] (tests: a backend that was refused or
+  /// closed left no subscription).
+  bool get hasUpdateListeners => _updates.hasListener;
+
   /// Last `authorizationState` from `updateAuthorizationState`.
   TdObject? authorizationState;
 
