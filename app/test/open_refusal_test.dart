@@ -32,6 +32,7 @@ final class _RefusingOpener implements ProfileOpener {
     ProfileRecord r, {
     AcceptedKeys? loginKeys,
     StrictSecret? secret,
+    required bool unattended,
   }) async {
     secret?.wipe();
     throw error;
