@@ -27,6 +27,9 @@ enum BannerTopic {
 
   /// The recovery key is not saved (4.1).
   recoveryKey,
+
+  /// The last run ended with an error: the report is offered (8.6).
+  crashReport,
 }
 
 /// One banner of [BannerHost].

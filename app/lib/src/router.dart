@@ -9,6 +9,7 @@ import 'lock/app_lock_screen.dart';
 import 'app_shortcuts.dart';
 import 'core/core_providers.dart';
 import 'core/profiles.dart';
+import 'diag/report_screen.dart';
 import 'first_run/first_run_providers.dart';
 import 'first_run/first_run_screen.dart';
 import 'providers.dart';
@@ -226,6 +227,10 @@ GoRouter buildRouter(Ref ref, {String? initialLocation}) {
                   GoRoute(
                     path: 'about',
                     pageBuilder: (c, s) => page(s, const AboutScreen()),
+                  ),
+                  GoRoute(
+                    path: 'report',
+                    pageBuilder: (c, s) => page(s, const ReportScreen()),
                   ),
                   GoRoute(
                     path: ':extra',

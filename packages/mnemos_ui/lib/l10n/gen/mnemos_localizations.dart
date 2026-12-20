@@ -1997,6 +1997,96 @@ abstract class MnemosL10n {
   /// **'Предлагать отчёт после сбоя'**
   String get sOfferReportAfterCrash;
 
+  /// No description provided for @reportNote.
+  ///
+  /// In ru, this message translates to:
+  /// **'Mnemos ничего не отправляет сам. Сохраните отчёт или скопируйте его и приложите к сообщению об ошибке на GitHub.'**
+  String get reportNote;
+
+  /// No description provided for @reportOpenIssues.
+  ///
+  /// In ru, this message translates to:
+  /// **'Открыть страницу ошибок на GitHub'**
+  String get reportOpenIssues;
+
+  /// No description provided for @reportIssuesFailed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не удалось открыть страницу — ссылка скопирована'**
+  String get reportIssuesFailed;
+
+  /// No description provided for @reportSteps.
+  ///
+  /// In ru, this message translates to:
+  /// **'Что вы делали перед ошибкой'**
+  String get reportSteps;
+
+  /// No description provided for @reportStepsHelp.
+  ///
+  /// In ru, this message translates to:
+  /// **'Этот текст попадёт в отчёт как есть'**
+  String get reportStepsHelp;
+
+  /// No description provided for @reportContent.
+  ///
+  /// In ru, this message translates to:
+  /// **'Содержимое отчёта'**
+  String get reportContent;
+
+  /// No description provided for @reportContentNote.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ниже — всё, что попадёт в файл.'**
+  String get reportContentNote;
+
+  /// No description provided for @reportSave.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сохранить файл'**
+  String get reportSave;
+
+  /// No description provided for @reportCopy.
+  ///
+  /// In ru, this message translates to:
+  /// **'Скопировать текст'**
+  String get reportCopy;
+
+  /// No description provided for @reportSaved.
+  ///
+  /// In ru, this message translates to:
+  /// **'Отчёт сохранён'**
+  String get reportSaved;
+
+  /// No description provided for @reportNotSaved.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не удалось сохранить отчёт'**
+  String get reportNotSaved;
+
+  /// No description provided for @reportCopied.
+  ///
+  /// In ru, this message translates to:
+  /// **'Отчёт скопирован'**
+  String get reportCopied;
+
+  /// No description provided for @crashOfferText.
+  ///
+  /// In ru, this message translates to:
+  /// **'В прошлый раз в Mnemos произошла ошибка. Посмотреть отчёт?'**
+  String get crashOfferText;
+
+  /// No description provided for @crashOfferView.
+  ///
+  /// In ru, this message translates to:
+  /// **'Посмотреть отчёт'**
+  String get crashOfferView;
+
+  /// No description provided for @crashOfferLater.
+  ///
+  /// In ru, this message translates to:
+  /// **'Не сейчас'**
+  String get crashOfferLater;
+
   /// No description provided for @sCheckUpdates.
   ///
   /// In ru, this message translates to:

@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 
+#include "crash_guard.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "key_printer.h"
 
@@ -166,6 +167,25 @@ bool FlutterWindow::OnCreate() {
         result->Success(flutter::EncodableValue(ok));
       });
 
+  // Requirements 8.6: Dart names the file for a mark of a native crash.
+  diag_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "io.github.notoboto.mnemos/diag",
+          &flutter::StandardMethodCodec::GetInstance());
+  diag_channel_->SetMethodCallHandler(
+      [](const flutter::MethodCall<flutter::EncodableValue>& call,
+         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+             result) {
+        if (call.method_name() != "setCrashFile") {
+          result->NotImplemented();
+          return;
+        }
+        const auto* path = std::get_if<std::string>(call.arguments());
+        result->Success(
+            flutter::EncodableValue(path != nullptr && SetCrashFile(*path)));
+      });
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -237,6 +257,7 @@ void FlutterWindow::OnDestroy() {
     WTSUnRegisterSessionNotification(GetHandle());
     session_notifications_ = false;
   }
+  diag_channel_ = nullptr;
   key_printer_channel_ = nullptr;
   screen_channel_ = nullptr;
   window_channel_ = nullptr;

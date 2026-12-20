@@ -6,6 +6,8 @@ import 'package:mnemos/src/app.dart';
 import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/key_vault.dart';
 import 'package:mnemos/src/core/profiles.dart';
+import 'package:mnemos/src/diag/diag_providers.dart';
+import 'package:mnemos/src/diag/report.dart';
 import 'package:mnemos/src/diagnostics.dart';
 import 'package:mnemos/src/providers.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
@@ -20,6 +22,15 @@ const fakeDiagnostics = Diagnostics(
   sqlcipherVersion: '4.10.0 community',
   tdlibVersion: '1.8.71 (b04fce4)',
   tdlibClientError: null,
+);
+
+/// What «Сообщить об ошибке» says of the device in tests (not the host's).
+const fakeReportInfo = ReportInfo(
+  appVersion: '0.0.1',
+  tdlibVersion: '1.8.71 (b04fce4)',
+  os: 'android',
+  osVersion: '16',
+  platform: 'android_arm64',
 );
 
 Future<SettingsStore> newStore({
@@ -62,6 +73,7 @@ Future<SettingsStore> pumpApp(
           profiles ?? MemoryProfilesFile(),
         ),
         keyVaultProvider.overrideWithValue(vault ?? MemoryKeyVault()),
+        reportInfoProvider.overrideWithValue(fakeReportInfo),
         ...overrides,
       ],
       child: const MnemosApp(),

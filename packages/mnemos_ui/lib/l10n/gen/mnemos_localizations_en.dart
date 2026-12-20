@@ -1036,6 +1036,55 @@ class MnemosL10nEn extends MnemosL10n {
   String get sOfferReportAfterCrash => 'Offer a report after a crash';
 
   @override
+  String get reportNote =>
+      'Mnemos sends nothing by itself. Save the report or copy it and attach it to your issue on GitHub.';
+
+  @override
+  String get reportOpenIssues => 'Open the issues page on GitHub';
+
+  @override
+  String get reportIssuesFailed =>
+      'Couldn\'t open the page, so the link was copied';
+
+  @override
+  String get reportSteps => 'What you did before the error';
+
+  @override
+  String get reportStepsHelp => 'This text goes into the report as it is';
+
+  @override
+  String get reportContent => 'Report contents';
+
+  @override
+  String get reportContentNote =>
+      'Below is everything that goes into the file.';
+
+  @override
+  String get reportSave => 'Save file';
+
+  @override
+  String get reportCopy => 'Copy text';
+
+  @override
+  String get reportSaved => 'Report saved';
+
+  @override
+  String get reportNotSaved => 'Couldn\'t save the report';
+
+  @override
+  String get reportCopied => 'Report copied';
+
+  @override
+  String get crashOfferText =>
+      'Last time Mnemos ran into an error. Look at the report?';
+
+  @override
+  String get crashOfferView => 'View report';
+
+  @override
+  String get crashOfferLater => 'Not now';
+
+  @override
   String get sCheckUpdates => 'Check for updates';
 
   @override

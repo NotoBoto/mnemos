@@ -1470,6 +1470,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     defaultValue: 1024,
     options: const [256, 1024, 4096],
     optionLabel: _kib,
+    ready: true,
   ),
   SettingDef(
     key: 'report_bug',
@@ -1477,6 +1478,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     kind: _K.action,
     title: (l) => l.sReportBug,
     description: (l) => l.dReportBug,
+    ready: true,
   ),
   SettingDef(
     key: 'offer_report_after_crash',
@@ -1484,6 +1486,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     kind: _K.toggle,
     title: (l) => l.sOfferReportAfterCrash,
     defaultValue: true,
+    ready: true,
   ),
   SettingDef(
     key: 'check_updates',
