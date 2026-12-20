@@ -557,6 +557,7 @@ final class Profile {
     channel: maintenance.channel,
     nowMs: () => host.nowMs(),
     log: log,
+    readToEnd: () => _readToEnd,
   );
   late final CompactionService compaction = CompactionService(
     engine: engine,
@@ -575,6 +576,12 @@ final class Profile {
   Future<(Object, StackTrace)?>? _syncing;
   bool _resetSends = true;
   bool _again = false;
+
+  /// Whether the last [sync] applied the channel up to its last message:
+  /// false while it stopped (SYNC-4.4-b and the like), did not bind the
+  /// channel or the profile is closed. Without it nothing is repacked,
+  /// given up or deleted (SYNC-7.3-d, «Свой новый контейнер без записи»).
+  bool _readToEnd = false;
   Timer? _flushTimer;
   bool _closed = false;
   int _lastWarnings = 0;
@@ -845,7 +852,7 @@ final class Profile {
     _activeTasks++;
     try {
       await sync();
-      if (_outdated || engine.behindEpoch) return false;
+      if (_outdated || engine.behindEpoch || !_readToEnd) return false;
       if (guard.writesHeld) return false; // SYNC-13-b, SYNC-13-c
       compaction.beginWindow(); // SYNC-7.3-g: one window per run
       var ok = await _withoutLive(compaction.start);
@@ -854,6 +861,7 @@ final class Profile {
       // back the compaction goes on (at most three rounds of them).
       for (var i = 0; !ok && compaction.repackPending && i < 4; i++) {
         await sync();
+        if (!_readToEnd) return false;
         ok = await _withoutLive(compaction.start);
         await flush();
       }
@@ -955,6 +963,7 @@ final class Profile {
   }
 
   Future<void> _syncOnce() async {
+    _readToEnd = false;
     if (!await _bindChannel()) return;
     if (engine.appliedUpto == 0 && engine.loadedSnapshotUpto == null) {
       // A new device: the newest usable snapshot first (6.4).
@@ -996,6 +1005,7 @@ final class Profile {
       }
       if (!await _pushOne()) break;
     }
+    _readToEnd = !_closed;
     // SYNC-4.3-b: a file deduplicated onto an object that a concurrent GC
     // collected is uploaded again as soon as the device applies that, not
     // only in the maintenance window (its local original may be gone).
@@ -2740,7 +2750,8 @@ final class Profile {
       if (_outdated ||
           engine.behindEpoch ||
           engine.writesBlocked ||
-          guard.writesHeld) {
+          guard.writesHeld ||
+          !_readToEnd) {
         return const [];
       }
       final ops = await maintenance.run(_nowSeconds);

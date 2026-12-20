@@ -1136,7 +1136,13 @@ void main() {
         nowMs: () => clockMs,
       )..lastId = copyLast;
       addTearDown(old.dispose);
-      final r = repacker(old)..beginWindow();
+      var read = false;
+      final r = ContainerRepacker(
+        engine: old.engine,
+        channel: net,
+        nowMs: () => clockMs,
+        readToEnd: () => read,
+      )..beginWindow();
       expect(r.hasJobs, isTrue);
       expect(old.engine.pendingOps(), isEmpty);
       expect(
@@ -1147,7 +1153,18 @@ void main() {
         reason: 'the copy does not know the new container',
       );
 
+      // Verification of PR #128, N1: while the last read of the channel
+      // did not reach its end (here: nothing is read yet) the own record
+      // may lie ahead: nothing is given up, repacked or deleted.
+      expect(await r.run(now()), 0);
+      r.settle();
+      expect(r.hasJobs, isTrue);
+      expect(old.engine.pendingPartDeletions(), isEmpty);
+      await m(old).runDeletions();
+      expect(net.documents.containsKey(sentMsg), isTrue);
+
       await old.settle(); // sync()
+      read = true;
       await r.run(now()); // runMaintenance: the repacker, then deletions
       await m(old).runDeletions();
       await old.settle();

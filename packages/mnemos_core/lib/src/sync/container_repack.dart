@@ -83,11 +83,22 @@ final class ContainerRepacker {
     required this.channel,
     required this.nowMs,
     this.log,
+    this.readToEnd = _always,
   });
+
+  static bool _always() => true;
+
+  /// Whether the last read of the channel applied everything up to its
+  /// last message (SYNC-7.3-d, «Свой новый контейнер без записи»). While
+  /// it did not (an unavailable journal block, SYNC-4.4-b; a rebuild; a
+  /// password wanted), an own record may lie past the stop: nothing is
+  /// given up and nothing is repacked. The host tells; tests of the
+  /// repacker alone read the channel themselves.
 
   final SyncEngine engine;
   final StorageChannel channel;
   final int Function() nowMs;
+  final bool Function() readToEnd;
 
   /// Diagnostic log for [RepackRefusal]s; null in tests that do not look.
   final DiagLog? log;
@@ -202,7 +213,7 @@ final class ContainerRepacker {
           }
           _dropJob(newId);
         });
-      } else if (!_inUse(newId)) {
+      } else if (readToEnd() && !_inUse(newId)) {
         engine.transaction(() {
           engine.abandonOwnUpload(newId);
           _dropJob(newId);
@@ -279,7 +290,7 @@ final class ContainerRepacker {
   /// [settle], then one attempt for every candidate. Returns how many
   /// repacks were queued.
   Future<int> run(int nowSeconds, {bool beforeCompaction = false}) async {
-    if (engine.readOnly) return 0;
+    if (engine.readOnly || !readToEnd()) return 0;
     settle();
     var queued = 0;
     for (final id in candidates(

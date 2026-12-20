@@ -440,10 +440,6 @@ final class ContainerPlaintext {
       Uint8List.sublistView(bytes, entry.off, entry.off + entry.len);
 }
 
-/// Shape of a nested object, before any key is used: the part header passes
-/// CRYPTO-5.3-b, the type is 1 (a container inside a container or any other
-/// type is rejected), one part, the `object_id` of the entry, and [len]
-/// bytes (CRYPTO-5.7-d).
 /// Whether the nested object of [entry] has the shape a writer may put into
 /// a container (CRYPTO-5.7-d, before any key is used). The repack of a
 /// container asks before it assembles the new one: a container with such an
@@ -457,6 +453,10 @@ bool nestedShapeOk(ContainerPlaintext plain, ContainerEntry entry) {
   }
 }
 
+/// Shape of a nested object, before any key is used: the part header passes
+/// CRYPTO-5.3-b, the type is 1 (a container inside a container or any other
+/// type is rejected), one part, the `object_id` of the entry, and [len]
+/// bytes (CRYPTO-5.7-d).
 void _checkNestedShape(
   Uint8List bytes,
   Uint8List objectId,
