@@ -416,6 +416,25 @@ void main() {
       expect(c.holdsWrites, isTrue);
     });
 
+    test('SYNC-13-f (review А #116, 5): re-checks on updates go through the '
+        'pacer the profile gives (its scheduler)', () async {
+      await backend.checkChannel(); // learns the supergroup id
+      var paced = 0;
+      backend.checkPacer = (check) {
+        paced++;
+        return check();
+      };
+      final seen = <ChannelCheck>[];
+      final sub = backend.channelChecks.listen(seen.add);
+      tg.setProtectedContent(true);
+      for (var i = 0; i < 10; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(paced, 1);
+      expect(seen.last.problems, [ChannelProblem.protectedContent]);
+      await sub.cancel();
+    });
+
     test('updates of this chat check again; other chats do not', () async {
       final seen = <ChannelCheck>[];
       final sub = backend.channelChecks.listen(seen.add);

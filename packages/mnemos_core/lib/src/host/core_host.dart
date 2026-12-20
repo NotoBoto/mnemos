@@ -444,6 +444,31 @@ final class CoreHost {
   }
 }
 
+/// SYNC-13-f, INVARIANTS.md #31: what is left of the FLOOD_WAIT pause
+/// stored in the database of a profile that is not open (ms, 0 when none):
+/// the app asks before it opens the profile and its Telegram client.
+int floodPauseLeftMs(CommonDatabase db, {required int nowMs}) {
+  Object? local(String key) {
+    final r = db.select('SELECT value FROM sync_state WHERE key = ?', [key]);
+    if (r.isEmpty) return null;
+    return cborDecode(r.single['value']! as Uint8List);
+  }
+
+  return (TransferScheduler(
+    nowMs: () => nowMs,
+  )..restoreFlood(_storedFlood(local))).floodRemainingMs;
+}
+
+/// The stored pause, or null when it does not read (SYNC-13-f: damaged
+/// data is no pause, the profile still opens).
+Object? _storedFlood(Object? Function(String key) local) {
+  try {
+    return local('flood_wait');
+  } on Object {
+    return null;
+  }
+}
+
 // =============================================================== profile
 
 final class Profile {
@@ -582,12 +607,15 @@ final class Profile {
 
   void _saveAccount() => engine.sql.setLocal('account_state', guard.toMap());
 
-  /// SYNC-13-f: the flood pause outlives the process (local only). A
-  /// request still running after closing has nowhere to store it.
+  /// SYNC-13-f: the flood pause outlives the process (local only). An
+  /// answer that arrives while the profile closes is stored too; only a
+  /// request still running after the database is gone has nowhere to go.
   void _saveFlood() {
-    if (_closed) return;
+    if (_dbGone) return;
     engine.sql.setLocal('flood_wait', scheduler.floodToMap());
   }
+
+  bool _dbGone = false;
 
   void _accountChanged(AccountStatus before) {
     _saveAccount();
@@ -615,7 +643,11 @@ final class Profile {
     // SYNC-13-f: a flood pause of the last process is waited out first.
     scheduler
       ..onFlood = _saveFlood
-      ..restoreFlood(engine.sql.local('flood_wait'));
+      ..restoreFlood(_storedFlood(engine.sql.local));
+    // SYNC-13-f: re-checks the backend makes on its own are paced too.
+    if (config.backend case final PacedChannelChecks p) {
+      p.checkPacer = (check) => scheduler.request(check);
+    }
     // SYNC-13-c: a restriction seen before is kept (locally only); the UI
     // learns it again on every opening.
     guard
@@ -2885,6 +2917,7 @@ final class Profile {
     // The profile owns its backend (INVARIANTS.md #31: closing the profile
     // closes the TDLib client).
     await backend.close();
+    _dbGone = true;
     engine.dispose();
     config.keys.dispose();
   }

@@ -675,6 +675,88 @@ void main() {
     sleepGate!.complete();
   });
 
+  test('SYNC-13-f (review А #116, 3): FLOOD_WAIT on the channel check at '
+      'opening reaches the scheduler: it waits and asks again', () async {
+    final s = await create();
+    channel.injectFailure(const FloodWait(50), op: 'checkChannel');
+    slept.clear();
+    await open('A', s);
+    await settle();
+    expect(slept, contains(const Duration(seconds: 50)));
+    expect(channel.calls['checkChannel'], 2);
+  });
+
+  test('SYNC-13-f (review А #116, 4): a FLOOD_WAIT that arrives while the '
+      'profile closes is stored', () async {
+    final s = await create();
+    final dbA = newDb();
+    final a = await open('A', s, db: dbA);
+    await a.flush();
+    final net = Completer<void>();
+    channel
+      ..latency = const Duration(milliseconds: 1)
+      ..sleep = ((_) => net.future)
+      ..injectFailure(const FloodWait(600), op: 'sendText');
+    sleepThrows = _Crash();
+    final t0 = nowMs;
+    a.mkdirs('x');
+    final flushed = a.flush().then((_) {}, onError: (Object _) {});
+    await settle();
+    final closing = host.closeProfile('A');
+    await settle();
+    net.complete(); // the answer comes inside the close
+    await closing;
+    await flushed;
+    final stored = cborDecode(
+      dbA
+              .select("SELECT value FROM sync_state WHERE key = 'flood_wait'")
+              .single['value']
+          as Uint8List,
+    );
+    expect(stored, {'u': t0 + 600 * 1000, 'n': 600});
+  });
+
+  test('SYNC-13-f (review А #116, 6, 8): the app reads the pause before '
+      'opening (floodPauseLeftMs); damaged bytes are no pause and the '
+      'profile opens', () async {
+    final s = await create();
+    final dbA = newDb();
+    final idA = crypto.randomBytes(16);
+    await open('A', s, db: dbA, deviceId: idA);
+    await host.closeProfile('A');
+    expect(floodPauseLeftMs(dbA, nowMs: nowMs), 0);
+    dbA.execute(
+      "INSERT OR REPLACE INTO sync_state(key, value) VALUES ('flood_wait', ?)",
+      [
+        cborEncode({'u': nowMs + 90 * 1000, 'n': 90}),
+      ],
+    );
+    expect(floodPauseLeftMs(dbA, nowMs: nowMs), 90 * 1000);
+    dbA.execute("UPDATE sync_state SET value = ? WHERE key = 'flood_wait'", [
+      Uint8List.fromList([0xff, 0x00, 0x13]),
+    ]);
+    expect(floodPauseLeftMs(dbA, nowMs: nowMs), 0);
+    final a2 = await open('A', s, db: dbA, deviceId: idA);
+    expect(a2.scheduler.floodRemainingMs, 0);
+  });
+
+  test('SYNC-13-f (review А #116, 5): a backend that re-checks on its own '
+      'gets the scheduler as its pacer', () async {
+    final s = await create();
+    final paced = _PacedChecks(channel);
+    final a = await open('A', s, on: paced);
+    expect(paced.pacer, isNotNull);
+    // During a pause the paced check waits.
+    channel.injectFailure(const FloodWait(70), op: 'sendText');
+    a.mkdirs('y');
+    slept.clear();
+    await a.flush();
+    slept.clear();
+    nowMs -= 10 * 1000; // inside the pause again
+    await paced.pacer!(() async => ChannelCheck.fine);
+    expect(slept, isNotEmpty);
+  });
+
   test('FLOOD_WAIT met by a download pauses the journal records of the '
       'account too (INVARIANTS.md #23)', () async {
     final s = await create();
@@ -784,4 +866,15 @@ final class _CrashOnWrite extends InMemoryChannelBackend {
   Stream<ChannelEntry> get newMessages => inner.newMessages;
   @override
   Stream<AccountSignal> get accountSignals => inner.accountSignals;
+}
+
+/// A backend that re-checks its channel on its own (like TDLib).
+final class _PacedChecks extends _CrashOnWrite implements PacedChannelChecks {
+  _PacedChecks(super.inner);
+  Future<ChannelCheck> Function(Future<ChannelCheck> Function())? pacer;
+
+  @override
+  set checkPacer(
+    Future<ChannelCheck> Function(Future<ChannelCheck> Function() check)? p,
+  ) => pacer = p;
 }

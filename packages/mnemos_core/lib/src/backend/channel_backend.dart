@@ -42,8 +42,9 @@ abstract interface class ChannelBackend implements StorageChannel {
     String? caption,
   });
 
-  /// Replaces the attachment of a document message (reserved: v1 never
-  /// edits attachments, snapshots are new messages, INDEX_SYNC_SPEC.md 6.2).
+  /// Replaces the attachment of a document message. Reserved: the core
+  /// never calls it, state in the channel is never edited in place
+  /// (SYNC-1-b, INVARIANTS.md #41).
   Future<void> replaceDocument(
     int msgId,
     String fileName,

@@ -684,6 +684,66 @@ void main() {
     expect(slept.map((d) => d.inSeconds), [1, 2, 4]);
   });
 
+  test('SYNC-13-f (review А #116, 2): a request that slept through a short '
+      'pause does not leave inside a longer one another request met '
+      'meanwhile', () async {
+    final pending = <Completer<void>>[];
+    final slept = <Duration>[];
+    final s = TransferScheduler(
+      nowMs: () => clockMs,
+      sleep: (d) {
+        slept.add(d);
+        final c = Completer<void>();
+        pending.add(c);
+        return c.future;
+      },
+    );
+    final bInFlight = Completer<void>();
+    var bCalls = 0;
+    final fb = s.request(() async {
+      if (bCalls++ == 0) {
+        await bInFlight.future;
+        throw const FloodWait(86400);
+      }
+      return 0;
+    });
+    var aCalls = 0;
+    final fa = s.request(() async {
+      if (aCalls++ == 0) throw const FloodWait(10);
+      return 0;
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(slept, [const Duration(seconds: 10)]);
+    clockMs += 1000;
+    bInFlight.complete(); // B meets a day while A sleeps
+    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+    clockMs += 9000;
+    pending.first.complete(); // A's 10 s are over
+    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+    expect(aCalls, 1, reason: 'A waits for the rest of the day');
+    expect(slept.last, const Duration(seconds: 86391));
+    clockMs += 86391 * 1000;
+    for (final c in pending.skip(1)) {
+      c.complete();
+    }
+    await Future.wait([fa, fb]);
+    expect(aCalls, 2);
+  });
+
+  test(
+    'SYNC-13-f: a stored wait above a year is damaged data, not a pause',
+    () {
+      final s = scheduler()
+        ..restoreFlood({'u': clockMs + 400 * 86400 * 1000, 'n': 400 * 86400});
+      expect(s.floodRemainingMs, 0);
+      final ok = scheduler()
+        ..restoreFlood({'u': clockMs + 1000 * 1000, 'n': 1000});
+      expect(ok.floodRemainingMs, 1000 * 1000);
+    },
+  );
+
   test('requirements 3.9: 2 parallel transfers by default, never more than '
       '4 whatever the setting; gentle mode: one', () async {
     expect(const TransferPolicy().parallel, 2);

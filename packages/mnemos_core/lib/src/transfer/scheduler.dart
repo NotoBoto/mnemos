@@ -97,6 +97,9 @@ final class TransferScheduler {
   /// The longest pause a 429 without a number gets (SYNC-13-f).
   static const maxUnknownFloodSeconds = 300;
 
+  /// A stored wait above a year is damaged data, not a pause (SYNC-13-f).
+  static const maxStoredFloodSeconds = 366 * 86400;
+
   /// Flood waits seen (for the log and tests).
   int floodWaits = 0;
 
@@ -135,7 +138,7 @@ final class TransferScheduler {
     if (saved is! Map) return;
     final u = saved['u'];
     final n = saved['n'];
-    if (u is! int || n is! int || n <= 0) return;
+    if (u is! int || n is! int || n <= 0 || n > maxStoredFloodSeconds) return;
     if (u > _floodUntilMs) {
       _floodUntilMs = u;
       _floodSeconds = n;
@@ -228,6 +231,19 @@ final class TransferScheduler {
     }
   }
 
+  /// Waits out the flood pause, again as long as its end moves later while
+  /// waiting. Returns the end waited for.
+  Future<int> _waitFlood() async {
+    var end = -1;
+    while (_floodUntilMs > end) {
+      final w = floodRemainingMs; // may move the end (a clock set back)
+      end = _floodUntilMs;
+      if (w <= 0) break;
+      await sleep(Duration(milliseconds: w));
+    }
+    return end;
+  }
+
   /// One backend request inside a task: waits out the account-wide flood
   /// pause first, repeats after [FloodWait] (all tasks pause, no ceiling on
   /// the wait; a 429 without a number or with 0 waits 1, 2, 4… s up to
@@ -240,9 +256,14 @@ final class TransferScheduler {
     var networkTries = 0;
     var unknownFloods = 0; // SYNC-13-f: per request
     while (true) {
-      final wait = floodRemainingMs;
-      if (wait > 0) await sleep(Duration(milliseconds: wait));
-      if (policy.gentle) await sleep(policy.gentlePause);
+      // Waited again only when the end moved later meanwhile: another
+      // request met a longer pause (SYNC-13-f, review А of PR #116).
+      // No await without a pause: the order of tasks stays as it was.
+      final waited = floodRemainingMs > 0 ? await _waitFlood() : _floodUntilMs;
+      if (policy.gentle) {
+        await sleep(policy.gentlePause);
+        if (_floodUntilMs > waited && floodRemainingMs > 0) continue;
+      }
       try {
         return await call();
       } on FloodWait catch (e) {

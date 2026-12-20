@@ -4,6 +4,7 @@
 # already has a test here is shown as "partial": the rest comes later.
 # `<ID> app — <why>` defers only the call from the app (tools/spec_trace_app.txt,
 # --require-app); the line goes when the call is there.
+SYNC-13-f app — stage 5: background windows (WorkManager) do not exist yet; plan/STAGE_05.md asks for floodPauseLeftMs before opening a profile
 CRYPTO-10-a stage 13 — app lock, strict mode and profile lock done (app/test/lock, app/test/strict_mode_test.dart); Linux without Secret Service remains
 CRYPTO-11-a stage 6a — same FK only for files shared unchanged (sharing flows)
 # SHARING_SPEC.md: IDs given 16.12.2026 before the v1 format freeze. Format rules
