@@ -159,6 +159,20 @@ final class Reencryptor {
       'WHERE f.type = 1 AND f.state = 0 AND k.type = 7 AND k.state = 0 '
       'AND (f.created_at <= ?1 OR k.created_at <= ?1)';
 
+  /// An object `o` the rotation counts as old once it has lost its
+  /// references (CRYPTO_SPEC.md 4.5, item 6): registered no later than the
+  /// winning rotation or, for a file in a container, lying in a container
+  /// registered no later than it (CRYPTO-4.5-g, «Завершение»).
+  static const _oldFile =
+      '(o.type IN (1, 3, 6) AND (o.created_at <= ?1 OR EXISTS (SELECT 1 '
+      'FROM objects k WHERE k.object_id = o.container AND k.type = 7 AND '
+      'k.created_at <= ?1)))';
+
+  /// [_oldFile], or the old container itself: its document holds the old
+  /// FKs of its files until it is collected.
+  static const _oldObject =
+      '($_oldFile OR (o.type = 7 AND o.created_at <= ?1))';
+
   /// CRYPTO-4.5-g: the unit of rotation is a container with such a file;
   /// the rotation does not complete while this set is not empty.
   List<Uint8List> containerCandidates() {
@@ -412,15 +426,15 @@ final class Reencryptor {
     final skip = skipped();
     final awaiting =
         _sql.one(
-              'SELECT count(*) AS n FROM objects WHERE type IN (1, 3, 6) '
-              'AND created_at <= ? AND state = 2',
+              'SELECT count(*) AS n FROM objects o WHERE $_oldObject '
+              'AND o.state = 2',
               [date],
             )!['n']!
             as int;
     final reencrypted =
         _sql.one(
-              'SELECT count(*) AS n FROM objects WHERE type IN (1, 3, 6) '
-              'AND created_at <= ? AND state IN (2, 3)',
+              'SELECT count(*) AS n FROM objects o WHERE $_oldFile '
+              'AND o.state IN (2, 3)',
               [date],
             )!['n']!
             as int;
@@ -446,7 +460,7 @@ final class Reencryptor {
     final old = _sql.one(
       'SELECT count(*) AS n, max(g.msg_id) AS m, count(g.msg_id) AS k FROM '
       'objects o LEFT JOIN gc_msgs g ON g.object_id = o.object_id WHERE '
-      'o.type IN (1, 3, 6) AND o.created_at <= ? AND o.state = 3',
+      '$_oldObject AND o.state = 3',
       [rotationDate],
     )!;
     var need = (old['m'] as int?) ?? 0;
