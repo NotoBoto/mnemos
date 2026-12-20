@@ -15,13 +15,18 @@ import 'src/first_run/first_run_providers.dart';
 import 'src/providers.dart';
 import 'src/settings/settings_file.dart';
 import 'src/system_ui.dart';
+import 'src/testing/test_backend.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   registerBrandLicenses();
-  final dir = await getApplicationSupportDirectory();
+  final support = await getApplicationSupportDirectory();
+  // A test-backend build (debug only) keeps its data apart from the real
+  // profiles of this PC (docs/ARCHITECTURE.md, section 10).
+  final dir = testBackendEnabled ? testBackendDir(support.path) : support.path;
+  if (testBackendEnabled) await Directory(dir).create(recursive: true);
   final store = SettingsStore(
-    JsonSettingsFile('${dir.path}${_sep}settings.json'),
+    JsonSettingsFile('$dir${_sep}settings.json'),
     platform: UiPlatform.of(defaultTargetPlatform),
     handset: isHandset(UiPlatform.of(defaultTargetPlatform), displaySize()),
   );
@@ -32,20 +37,21 @@ Future<void> main() async {
     ProviderScope(
       overrides: [
         settingsStoreProvider.overrideWithValue(store),
-        supportDirProvider.overrideWithValue(dir.path),
+        supportDirProvider.overrideWithValue(dir),
         // Windows: one DPAPI file per key, written atomically (stage 3
         // review, B5); the plugin's single file is moved over once.
         if (Platform.isWindows)
           keyVaultProvider.overrideWithValue(
             FileKeyVault(
-              '${dir.path}${_sep}keys',
-              legacyFile: '${dir.path}${_sep}flutter_secure_storage.dat',
+              '$dir${_sep}keys',
+              legacyFile: '$dir${_sep}flutter_secure_storage.dat',
               readLegacy: readPluginFile,
             ),
           ),
         profilesFileProvider.overrideWithValue(
-          JsonProfilesFile('${dir.path}${_sep}profiles.json'),
+          JsonProfilesFile('$dir${_sep}profiles.json'),
         ),
+        if (testBackendEnabled) ...testBackendOverrides(),
       ],
       child: const MnemosApp(),
     ),
