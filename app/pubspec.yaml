@@ -89,6 +89,8 @@ flutter:
     # The identity (assets/brand: sources not bundled; tools/brand_assets.py).
     - assets/brand/img/
     - assets/brand/licenses/CormorantSC-OFL.txt
+    # Licences of Mnemos and the native libraries (requirements 9).
+    - assets/licenses/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

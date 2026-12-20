@@ -9,8 +9,8 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sodium/sodium_sumo.dart';
 
+import 'src/about/licenses.dart';
 import 'src/app.dart';
-import 'src/brand/brand.dart';
 import 'src/core/core_providers.dart';
 import 'src/core/key_vault.dart';
 import 'src/core/profiles.dart';
@@ -30,7 +30,7 @@ Future<void> main() async {
   // moment; the log itself opens below, its entries wait in memory.
   final diag = AppDiag();
   final capture = CrashCapture(diag)..install();
-  registerBrandLicenses();
+  registerAppLicenses();
   final dir = await getApplicationSupportDirectory();
   final diagDir = '${dir.path}${_sep}diag';
   capture.dir = diagDir;
