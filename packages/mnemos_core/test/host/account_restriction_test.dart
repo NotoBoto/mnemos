@@ -30,6 +30,7 @@ void main() {
   final events = <HostEvent>[];
   final slept = <Duration>[];
   Completer<void>? sleepGate;
+  Object? sleepThrows;
   StreamSubscription<HostEvent>? sub;
 
   setUp(() {
@@ -37,11 +38,17 @@ void main() {
     nowMs = channel.clock * 1000;
     slept.clear();
     sleepGate = null;
+    sleepThrows = null;
     host = CoreHost(
       crypto: crypto,
       nowMs: () => nowMs,
       sleep: (d) async {
         slept.add(d);
+        final e = sleepThrows;
+        if (e != null) {
+          sleepThrows = null;
+          throw e;
+        }
         await sleepGate?.future;
         nowMs += d.inMilliseconds;
       },
@@ -580,6 +587,189 @@ void main() {
     log.dispose();
   });
 
+  test('SYNC-13-f (INVARIANTS.md #23): a FLOOD_WAIT pause outlives the '
+      'process: stored before the wait, the reopened profile sends nothing '
+      'before it ends and reports no pending work meanwhile', () async {
+    final s = await create();
+    final dbA = newDb();
+    final idA = crypto.randomBytes(16);
+    final a = await open('A', s, db: dbA, deviceId: idA);
+    await a.flush();
+    // Telegram asks for an hour; the process dies inside the wait.
+    channel.injectFailure(const FloodWait(3600), op: 'sendText');
+    sleepThrows = _Crash();
+    slept.clear();
+    final t0 = nowMs;
+    a.mkdirs('x');
+    await expectLater(a.flush(), throwsA(anything));
+    expect(slept, [const Duration(seconds: 3600)]);
+    final stored = cborDecode(
+      dbA
+              .select("SELECT value FROM sync_state WHERE key = 'flood_wait'")
+              .single['value']
+          as Uint8List,
+    );
+    expect(stored, {'u': t0 + 3600 * 1000, 'n': 3600});
+    await host.closeProfile('A');
+
+    // A new process a minute later, with the same database.
+    nowMs = t0 + 60 * 1000;
+    final c2 = channel.reopen();
+    final keys2 = (await join(c2)).keys;
+    final before = Map.of(c2.calls);
+    slept.clear();
+    final gate = sleepGate = Completer<void>();
+    final a2 = await host.openProfile(
+      ProfileConfig(
+        id: 'A',
+        db: dbA,
+        sqlite: sqlite3,
+        backend: c2,
+        keys: keys2,
+        storageId: s.storageId,
+        deviceId: idA,
+        deviceName: 'A',
+        sources: (k) => files[k],
+        sinks: (k, {required resumeAt}) async =>
+            sinks.putIfAbsent(k, MemorySink.new),
+        batchDelay: Duration.zero,
+      ),
+    );
+    expect(a2.engine.pendingOps(), isNotEmpty);
+    expect(a2.hasPendingWork, isFalse); // SYNC-13-f: Telegram stays closed
+    final flushed = a2.flush();
+    await settle();
+    expect(slept, isNotEmpty);
+    expect(slept.first, const Duration(seconds: 3540));
+    expect(c2.calls, before); // not one request before the end
+    gate.complete();
+    await flushed;
+    expect(nowMs, greaterThanOrEqualTo(t0 + 3600 * 1000));
+    expect(a2.stat('x'), isNotNull);
+    expect(a2.engine.pendingOps(), isEmpty);
+  });
+
+  test('SYNC-13-f (adversary #116, 4): a stored pause from a clock that ran '
+      'ahead is capped on open and stored capped at once', () async {
+    final s = await create();
+    final dbA = newDb();
+    final idA = crypto.randomBytes(16);
+    await open('A', s, db: dbA, deviceId: idA);
+    await host.closeProfile('A');
+    dbA.execute(
+      "INSERT OR REPLACE INTO sync_state(key, value) VALUES ('flood_wait', ?)",
+      [
+        cborEncode({'u': nowMs + 30 * 86400 * 1000, 'n': 3600}),
+      ],
+    );
+    sleepGate = Completer<void>(); // nothing goes out in this test
+    final a2 = await open('A', s, db: dbA, deviceId: idA);
+    final stored = cborDecode(
+      dbA
+              .select("SELECT value FROM sync_state WHERE key = 'flood_wait'")
+              .single['value']
+          as Uint8List,
+    );
+    expect(stored, {'u': nowMs + 3600 * 1000, 'n': 3600});
+    expect(a2.scheduler.floodRemainingMs, 3600 * 1000);
+    sleepGate!.complete();
+  });
+
+  test('SYNC-13-f (review А #116, 3): FLOOD_WAIT on the channel check at '
+      'opening reaches the scheduler: it waits and asks again', () async {
+    final s = await create();
+    channel.injectFailure(const FloodWait(50), op: 'checkChannel');
+    slept.clear();
+    await open('A', s);
+    await settle();
+    expect(slept, contains(const Duration(seconds: 50)));
+    expect(channel.calls['checkChannel'], 2);
+  });
+
+  test('SYNC-13-f (review А #116, 4): a FLOOD_WAIT that arrives while the '
+      'profile closes is stored', () async {
+    final s = await create();
+    final dbA = newDb();
+    final a = await open('A', s, db: dbA);
+    await a.flush();
+    final net = Completer<void>();
+    channel
+      ..latency = const Duration(milliseconds: 1)
+      ..sleep = ((_) => net.future)
+      ..injectFailure(const FloodWait(600), op: 'sendText');
+    sleepThrows = _Crash();
+    final t0 = nowMs;
+    a.mkdirs('x');
+    final flushed = a.flush().then((_) {}, onError: (Object _) {});
+    await settle();
+    final closing = host.closeProfile('A');
+    await settle();
+    net.complete(); // the answer comes inside the close
+    await closing;
+    await flushed;
+    final stored = cborDecode(
+      dbA
+              .select("SELECT value FROM sync_state WHERE key = 'flood_wait'")
+              .single['value']
+          as Uint8List,
+    );
+    expect(stored, {'u': t0 + 600 * 1000, 'n': 600});
+  });
+
+  test('SYNC-13-f (review А #116, 6, 8): the app reads the pause before '
+      'opening (floodPauseLeftMs); damaged bytes are no pause and the '
+      'profile opens', () async {
+    final s = await create();
+    final dbA = newDb();
+    final idA = crypto.randomBytes(16);
+    await open('A', s, db: dbA, deviceId: idA);
+    await host.closeProfile('A');
+    expect(floodPauseLeftMs(dbA, nowMs: nowMs), 0);
+    dbA.execute(
+      "INSERT OR REPLACE INTO sync_state(key, value) VALUES ('flood_wait', ?)",
+      [
+        cborEncode({'u': nowMs + 90 * 1000, 'n': 90}),
+      ],
+    );
+    expect(floodPauseLeftMs(dbA, nowMs: nowMs), 90 * 1000);
+    // Review А of PR 116, note A: the clock was a month ahead when the
+    // pause was stored. What is left is capped at the wait and stored
+    // capped, so asking again later counts down (a background window that
+    // waits for the pause would otherwise never open the profile).
+    dbA.execute(
+      "INSERT OR REPLACE INTO sync_state(key, value) VALUES ('flood_wait', ?)",
+      [
+        cborEncode({'u': nowMs + 30 * 86400 * 1000, 'n': 3600}),
+      ],
+    );
+    expect(floodPauseLeftMs(dbA, nowMs: nowMs), 3600 * 1000);
+    expect(floodPauseLeftMs(dbA, nowMs: nowMs + 3000 * 1000), 600 * 1000);
+    expect(floodPauseLeftMs(dbA, nowMs: nowMs + 3600 * 1000), 0);
+    dbA.execute("UPDATE sync_state SET value = ? WHERE key = 'flood_wait'", [
+      Uint8List.fromList([0xff, 0x00, 0x13]),
+    ]);
+    expect(floodPauseLeftMs(dbA, nowMs: nowMs), 0);
+    final a2 = await open('A', s, db: dbA, deviceId: idA);
+    expect(a2.scheduler.floodRemainingMs, 0);
+  });
+
+  test('SYNC-13-f (review А #116, 5): a backend that re-checks on its own '
+      'gets the scheduler as its pacer', () async {
+    final s = await create();
+    final paced = _PacedChecks(channel);
+    final a = await open('A', s, on: paced);
+    expect(paced.pacer, isNotNull);
+    // During a pause the paced check waits.
+    channel.injectFailure(const FloodWait(70), op: 'sendText');
+    a.mkdirs('y');
+    slept.clear();
+    await a.flush();
+    slept.clear();
+    nowMs -= 10 * 1000; // inside the pause again
+    await paced.pacer!(() async => ChannelCheck.fine);
+    expect(slept, isNotEmpty);
+  });
+
   test('FLOOD_WAIT met by a download pauses the journal records of the '
       'account too (INVARIANTS.md #23)', () async {
     final s = await create();
@@ -689,4 +879,15 @@ final class _CrashOnWrite extends InMemoryChannelBackend {
   Stream<ChannelEntry> get newMessages => inner.newMessages;
   @override
   Stream<AccountSignal> get accountSignals => inner.accountSignals;
+}
+
+/// A backend that re-checks its channel on its own (like TDLib).
+final class _PacedChecks extends _CrashOnWrite implements PacedChannelChecks {
+  _PacedChecks(super.inner);
+  Future<ChannelCheck> Function(Future<ChannelCheck> Function())? pacer;
+
+  @override
+  set checkPacer(
+    Future<ChannelCheck> Function(Future<ChannelCheck> Function() check)? p,
+  ) => pacer = p;
 }

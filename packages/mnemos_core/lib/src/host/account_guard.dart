@@ -172,6 +172,8 @@ final class AccountGuard implements ChannelBackend {
     try {
       final c = await src.checkChannel();
       if (gen == _gen) _setCheck(c);
+    } on FloodWait {
+      rethrow; // the scheduler waits and asks again (SYNC-13-f)
     } on Object {
       // A network error: the next write or update checks again.
     }

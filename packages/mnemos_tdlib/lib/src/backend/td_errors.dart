@@ -11,7 +11,12 @@ ChannelException channelErrorOf(TdError e) {
   final account = accountProblemOf(e.code, e.message);
   if (account != null) return account;
   final flood = floodWaitSeconds(e.code, e.message);
-  if (flood != null) return FloodWait(flood);
+  if (flood != null) {
+    // SYNC-13-f: a 429 without a number gets a growing pause.
+    return floodWaitExact(e.message)
+        ? FloodWait(flood)
+        : const FloodWait.unknown();
+  }
   if (isFileReferenceExpired(e)) return ChannelError(e.code, e.message);
   if (e.code == 404 ||
       e.message == 'Message not found' ||
@@ -40,6 +45,10 @@ int? floodWaitSeconds(int code, String message) {
   if (m != null) return int.parse(m[1]!);
   return code == 429 ? 1 : null;
 }
+
+/// The error names its wait (`FLOOD_WAIT_N` or "retry after N").
+bool floodWaitExact(String message) =>
+    RegExp(r'FLOOD_WAIT_\d+|retry after \d+').hasMatch(message);
 
 bool isFileReferenceExpired(TdError e) =>
     e.message.contains('FILE_REFERENCE_') && e.message.contains('EXPIRED');

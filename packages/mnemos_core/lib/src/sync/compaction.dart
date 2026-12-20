@@ -145,7 +145,8 @@ final class CompactionService {
 
   /// Step 5 (SYNC-7.4-b), by any device once [devicesCaughtUp]: deletes the
   /// journal before `upto_msg` (records and the blocks only they use),
-  /// snapshots other than S, `keys.bin` copies other than the announced
+  /// snapshots other than S (and other than checked ones at or after
+  /// `upto_msg`), `keys.bin` copies other than the announced
   /// one (when a pinned announced copy exists) and leftover parts of
   /// collected objects. Packs and files are NOT deleted here: replaced
   /// packs go through the normal GC (INVARIANTS.md rule 16).
@@ -154,6 +155,10 @@ final class CompactionService {
     final upto = engine.sql.meta('history_start_msg') as int?;
     if (at == null || upto == null || !devicesCaughtUp) return 0;
     final s = snapshots.compactionSnapshot;
+    // SYNC-7.4-b: nothing is deleted unless S is in the channel and opens
+    // at upto (ordinary retention elsewhere may have removed it before the
+    // history.compact arrived); S is pinned again if needed (7.4-e).
+    if (!await snapshots.confirmCompactionSnapshot(upto)) return 0;
     // SYNC-7.4-b (review C4): blocks referenced by records at or after upto
     // stay. They are read from the channel itself: a device that joined
     // from a snapshot does not know the blocks of records before it.
@@ -201,14 +206,21 @@ final class CompactionService {
       for (final id in candidates)
         if (!keepBlocks.contains(id)) id,
     ];
-    // Snapshots other than S (any position). If this device does not know
-    // S (it did not apply the compaction itself), none is deleted.
+    // Snapshots other than S. If this device does not know S (it did not
+    // apply the compaction itself), none is deleted. SYNC-7.4-b: a snapshot
+    // this device built, or opened and checked, whose state is at or after
+    // `upto` is kept (one published while step 4 waited); its message
+    // number alone proves nothing (a lagging device may publish an older
+    // state late).
     final snapMsgs = <int>[];
     if (s != null) {
       for (final r in engine.sql.select(
         'SELECT object_id, msg_id FROM channel_snapshots',
       )) {
-        if (bytesEqual(r['object_id']! as Uint8List, s)) continue;
+        final id = r['object_id']! as Uint8List;
+        if (bytesEqual(id, s)) continue;
+        final pos = snapshots.knownPosition(id);
+        if (pos != null && pos >= upto) continue;
         snapMsgs.add(r['msg_id']! as int);
       }
     }

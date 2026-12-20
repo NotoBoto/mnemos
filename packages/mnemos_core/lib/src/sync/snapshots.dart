@@ -112,15 +112,14 @@ final class SnapshotService {
       mtimeMs: engine.lastAppliedDate * 1000,
     );
     wipe(up.fk);
-    final previous = await _pinnedSnapshotMessages();
+    final previous = await _pinnedSnapshots();
     await channel.setPinned(up.parts.first.msgId, pinned: true);
-    for (final id in previous) {
-      if (!_isCompactionSnapshotMsg(id)) {
-        await channel.setPinned(id, pinned: false);
-      }
+    for (final (id, object) in previous) {
+      if (!_keepPinned(id, object)) await channel.setPinned(id, pinned: false);
     }
+    await _repinCompactionSnapshot(previous);
     final wrapVersion = engine.keys.currentVersion;
-    _rememberOwn(up, wrapVersion);
+    _rememberOwn(up, wrapVersion, upto);
     engine.enqueue([
       KnownOp('checkpoint', {
         'upto_msg': upto,
@@ -132,9 +131,14 @@ final class SnapshotService {
     return up;
   }
 
-  void _rememberOwn(UploadedObject up, int wrapVersion) {
+  void _rememberOwn(UploadedObject up, int wrapVersion, int upto) {
     final list = _ownSnapshots();
-    list.add([up.objectId, up.parts.map((p) => p.msgId).toList(), wrapVersion]);
+    list.add([
+      up.objectId,
+      up.parts.map((p) => p.msgId).toList(),
+      wrapVersion,
+      upto, // SYNC-7.4-b: the position this device built it at
+    ]);
     engine.sql.setLocal('own_snapshots', list);
   }
 
@@ -143,8 +147,9 @@ final class SnapshotService {
       (e as List).cast<Object?>(),
   ];
 
-  Future<List<int>> _pinnedSnapshotMessages() async {
-    final out = <int>[];
+  /// Pinned snapshot messages with the object id their caption names.
+  Future<List<(int, Uint8List)>> _pinnedSnapshots() async {
+    final out = <(int, Uint8List)>[];
     final pinned = await channel.pinnedMessages();
     for (var i = 0; i < pinned.length; i += StorageChannel.batch) {
       final page = await channel.getMessages(
@@ -162,7 +167,7 @@ final class SnapshotService {
           entry: e,
         );
         if (c != null && c.caption.type == ObjectType.indexSnapshot) {
-          out.add(e.id);
+          out.add((e.id, c.caption.objectId));
         }
       }
     }
@@ -181,13 +186,78 @@ final class SnapshotService {
     return v[0] == at ? v[1] as Uint8List : null;
   }
 
-  bool _isCompactionSnapshotMsg(int msgId) {
+  /// The position (`applied_upto_msg`) of a snapshot this device built or
+  /// opened and checked itself; null when unknown (SYNC-7.4-b).
+  int? knownPosition(Uint8List objectId) {
+    for (final e in _ownSnapshots()) {
+      if (e.length > 3 && bytesEqual(e[0]! as Uint8List, objectId)) {
+        return e[3] as int?;
+      }
+    }
+    final r = engine.sql.one(
+      'SELECT applied_upto FROM channel_snapshots '
+      'WHERE object_id = ? AND bad = 0 AND applied_upto IS NOT NULL',
+      [objectId],
+    );
+    return r?['applied_upto'] as int?;
+  }
+
+  /// SYNC-7.4-e: S stays pinned, known by the caption of the pinned
+  /// message. A device that does not know S, or knows its object id but
+  /// not its message, keeps every pinned snapshot older than the last
+  /// `history.compact` (S is among them: it is published before it).
+  bool _keepPinned(int msgId, Uint8List objectId) {
+    final s = compactionSnapshot;
+    if (s != null && bytesEqual(s, objectId)) return true;
+    final at = engine.sql.meta('history_compact_msg') as int?;
+    if (at == null) return false;
+    final messageKnown =
+        s != null &&
+        engine.sql.exists(
+          'SELECT 1 FROM channel_snapshots WHERE object_id = ?',
+          [s],
+        );
+    return !messageKnown && msgId < at;
+  }
+
+  /// SYNC-7.4-e: S unpinned by a device that did not know the compaction
+  /// yet is pinned again by a device that knows S and its message.
+  Future<void> _repinCompactionSnapshot(List<(int, Uint8List)> pinned) async {
+    final s = compactionSnapshot;
+    if (s == null) return;
+    if (pinned.any((p) => bytesEqual(p.$2, s))) return;
+    final r = engine.sql.one(
+      'SELECT msg_id FROM channel_snapshots WHERE object_id = ? '
+      'AND part_index = 0',
+      [s],
+    );
+    if (r != null) await channel.setPinned(r['msg_id']! as int, pinned: true);
+  }
+
+  /// Step 5 of 7.4 (SYNC-7.4-b, SYNC-7.4-e): S is found in the channel,
+  /// downloaded, opened and checked at [upto], and pinned again if it is
+  /// not. False when S is gone or does not open: nothing may be deleted.
+  Future<bool> confirmCompactionSnapshot(int upto) async {
     final s = compactionSnapshot;
     if (s == null) return false;
-    return engine.sql.exists(
-      'SELECT 1 FROM channel_snapshots WHERE object_id = ? AND msg_id = ?',
-      [s, msgId],
-    );
+    final c = (await findSnapshots(scanAll: true))
+        .where((c) => bytesEqual(c.objectId, s))
+        .firstOrNull;
+    if (c == null) return false;
+    try {
+      final snap = await open(c);
+      final at = snap.info.appliedUpto;
+      snap.close();
+      if (at != upto) return false;
+    } on SnapshotRejected {
+      return false;
+    } on MnemosCryptoException {
+      return false;
+    }
+    if (!(await channel.pinnedMessages()).contains(c.msgIds.first)) {
+      await channel.setPinned(c.msgIds.first, pinned: true);
+    }
+    return true;
   }
 
   /// SYNC-6.2-b: keeps the 5 newest snapshots (by message number) and S of
@@ -200,12 +270,18 @@ final class SnapshotService {
     );
     final s = compactionSnapshot;
     final compactMsg = (engine.sql.meta('history_compact_msg') as int?) ?? 0;
+    // SYNC-7.4-b: S of an own history.compact not sent yet is not ours to
+    // delete (this device started the compaction).
+    final ownS = [
+      for (final o in engine.pendingOps())
+        if (o.type == 'history.compact') o.id('snapshot_object'),
+    ];
     var kept = 0;
     final delete = <int>[];
     for (final r in rows) {
       final id = r['object_id']! as Uint8List;
       final isS = s != null && bytesEqual(s, id);
-      if (isS) continue;
+      if (isS || ownS.any((o) => bytesEqual(o, id))) continue;
       if (kept < snapshotsKept) {
         kept++;
         continue;
