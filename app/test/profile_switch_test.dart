@@ -9,10 +9,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos/src/account/channel_notice.dart';
+import 'package:mnemos/src/app.dart';
 import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/profile_opener.dart';
 import 'package:mnemos/src/core/profile_switcher.dart';
 import 'package:mnemos/src/core/profiles.dart';
+import 'package:mnemos/src/core/sessions.dart';
 import 'package:mnemos/src/first_run/first_run_providers.dart';
 import 'package:mnemos/src/first_run/telegram_session.dart';
 import 'package:mnemos/src/providers.dart';
@@ -227,6 +229,86 @@ void main() {
     // Queued runs finish in order.
     await sessions.exclusive(() async {});
     expect(sessions.open.map((o) => o.record.id), [a.id]);
+  });
+
+  testWidgets('SYNC-13-b, SYNC-13-d (manual check of 20.12.2026): a public '
+      'name given to the channel in another app, of which Telegram tells '
+      'nothing, shows the red banner when the app is back on screen; made '
+      'private again the same way, the banner goes', (tester) async {
+    final opener = MemoryOpener();
+    await tester.runAsync(() => opener.make(-11));
+    final channel = opener.channels[-11]!;
+    // Made outside the test's fake time: the core runs on real time.
+    final host = (await tester.runAsync(() async => CoreHost(crypto: crypto)))!;
+    addTearDown(() => tester.runAsync(host.dispose));
+    // The app's own shell and wiring; the profile is opened by hand, with
+    // the real core over the in-memory channel (not as the default one:
+    // the synced settings of the test's store live in its fake time).
+    await pumpApp(
+      tester,
+      profiles: MemoryProfilesFile(ProfileList([a], defaultId: a.id)),
+      overrides: [
+        cryptoProvider.overrideWith((ref) async => crypto),
+        coreHostProvider.overrideWith((ref) async => host),
+      ],
+    );
+    final c = ProviderScope.containerOf(tester.element(find.byType(MnemosApp)));
+    late final ProfileSessions sessions;
+    await tester.runAsync(() async {
+      sessions = await c.read(sessionsProvider.future);
+      final config = await opener.config(a, unattended: true);
+      await sessions.openProfile(a, config, isDefault: false);
+    });
+    addTearDown(() {
+      for (final d in opener.dbs) {
+        d.close();
+      }
+    });
+    Future<void> until(bool Function() done) async {
+      for (var i = 0; i < 100 && !done(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> awayAndBack() async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+    }
+
+    final banner = find.byKey(const ValueKey('channel-notice'));
+    // Open and checked: fit.
+    await until(() => c.read(channelCheckedProvider).contains(a.id));
+    expect(banner, findsNothing);
+    final asked = channel.calls['checkChannel']!;
+
+    // Public in another app: no update comes, nothing changes by itself.
+    channel.setCheck(const ChannelCheck(isPublic: true), signal: false);
+    await until(() => false);
+    expect(banner, findsNothing);
+    expect(channel.calls['checkChannel'], asked);
+
+    await awayAndBack();
+    await until(() => c.read(channelNoticesProvider).isNotEmpty);
+    expect(c.read(channelNoticesProvider), {a.id: ChannelNotice.public});
+    expect(banner, findsOneWidget);
+    expect(
+      tester.widget<SeverityBanner>(banner).text,
+      startsWith('Канал стал публичным'),
+    );
+
+    // Private again, not told either.
+    channel.setCheck(ChannelCheck.fine, signal: false);
+    await awayAndBack();
+    await until(() => c.read(channelNoticesProvider).isEmpty);
+    expect(banner, findsNothing);
+    // Closed while the app's providers still live.
+    await tester.runAsync(sessions.closeAll);
   });
 
   test('SYNC-13-b, SYNC-13-d, SYNC-13-e (review A of PR 106, 1, 4 and 5): the channel '

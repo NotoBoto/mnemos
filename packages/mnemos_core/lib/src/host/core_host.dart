@@ -616,6 +616,26 @@ final class Profile {
 
   void _saveAccount() => engine.sql.setLocal('account_state', guard.toMap());
 
+  var _rechecking = false;
+
+  /// SYNC-13-b: checks the storage channel again. The app calls it when it
+  /// is back on screen: a public name given to the channel in another app
+  /// reaches an open client only with an answer of the server, so nothing
+  /// tells of it by itself (live record of 20.12.2026). No timers
+  /// (INVARIANTS.md #31, #32); calls while one check runs are dropped.
+  /// A change comes as [ChannelCheckChanged], as after any check.
+  void recheckChannel() {
+    if (_closing || _closed || _rechecking || guard.status.dead) return;
+    _rechecking = true;
+    // SYNC-13-f: through the scheduler, as the check of the opening.
+    _spawn(
+      'channel check',
+      () => scheduler
+          .request(guard.checkChannel)
+          .whenComplete(() => _rechecking = false),
+    );
+  }
+
   /// SYNC-13-f: the flood pause outlives the process (local only). An
   /// answer that arrives while the profile closes is stored too; only a
   /// request still running after the database is gone has nowhere to go.

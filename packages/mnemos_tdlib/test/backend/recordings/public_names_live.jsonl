@@ -1,0 +1,15 @@
+{"t": 0, "who": "A", "what": "update updateSupergroup", "data": {"@type": "updateSupergroup", "supergroup": {"@type": "supergroup", "id": 1000000001, "usernames": {"@type": "usernames", "active_usernames": ["mnemosprobe"], "disabled_usernames": [], "editable_username": "mnemosprobe", "collectible_usernames": [], "secondary_username": ""}, "date": 0, "status": {"@type": "chatMemberStatusCreator", "is_anonymous": false, "is_member": true}, "member_count": 1, "boost_level": 0, "has_automatic_translation": false, "has_linked_chat": false, "has_location": false, "sign_messages": false, "show_message_sender": false, "join_to_send_messages": true, "join_by_request": false, "is_slow_mode_enabled": false, "is_channel": true, "is_broadcast_group": false, "is_forum": false, "is_direct_messages_group": false, "is_administered_direct_messages_group": false, "has_direct_messages_group": false, "has_forum_tabs": false, "has_forum_sidebar": false, "paid_message_star_count": 0}}}
+{"t": 2, "who": "A", "what": "CHANNEL CHECK public=true"}
+{"t": 34, "who": "A", "what": "update updateChatReadInbox"}
+{"t": 5973, "who": "A", "what": "RESULT getChatHistory: FRESH"}
+{"t": 5974, "who": "B", "what": "toggle to public=false before getChatHistory"}
+{"t": 12723, "who": "A", "what": "candidate getChatHistory (A cached true, server false)"}
+{"t": 12724, "who": "A", "what": "ok getChatHistory"}
+{"t": 18726, "who": "A", "what": "RESULT getChatHistory: stale"}
+{"t": 18727, "who": "B", "what": "toggle to public=true before searchChatMessages"}
+{"t": 25369, "who": "B", "what": "toggle to public=false before searchChatMessages"}
+{"t": 31898, "who": "A", "what": "candidate searchChatMessages (A cached true, server false)"}
+{"t": 31932, "who": "A", "what": "update updateSupergroup", "data": {"@type": "updateSupergroup", "supergroup": {"@type": "supergroup", "id": 1000000001, "date": 0, "status": {"@type": "chatMemberStatusCreator", "is_anonymous": false, "is_member": true}, "member_count": 1, "boost_level": 0, "has_automatic_translation": false, "has_linked_chat": false, "has_location": false, "sign_messages": false, "show_message_sender": false, "join_to_send_messages": true, "join_by_request": false, "is_slow_mode_enabled": false, "is_channel": true, "is_broadcast_group": false, "is_forum": false, "is_direct_messages_group": false, "is_administered_direct_messages_group": false, "has_direct_messages_group": false, "has_forum_tabs": false, "has_forum_sidebar": false, "paid_message_star_count": 0}}}
+{"t": 31933, "who": "A", "what": "ok searchChatMessages", "data": {"@type": "foundChatMessages", "messages": 1}}
+{"t": 31934, "who": "A", "what": "CHANNEL CHECK public=false"}
+{"t": 37936, "who": "A", "what": "RESULT searchChatMessages: FRESH"}

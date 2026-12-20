@@ -151,6 +151,14 @@ final class ProfileSessions extends ChangeNotifier {
 
   OpenProfile? operator [](String id) => _open[id];
 
+  /// SYNC-13-b: the app is on screen again; every open profile checks its
+  /// channel (a public name set in another app is not told by Telegram).
+  void recheckChannels() {
+    for (final o in _open.values) {
+      o.profile.recheckChannel();
+    }
+  }
+
   void _start() {
     if (_started) return;
     _started = true;

@@ -254,6 +254,64 @@ void main() {
     },
   );
 
+  test('SYNC-13-b: a change Telegram does not tell of (a public name set '
+      'in another app, live record of 20.12.2026) is seen when the app asks '
+      'again on its return to the screen: writes are held, and lifted the '
+      'same way; calls while a check runs are dropped; a closed profile '
+      'asks nothing', () async {
+    final a = await open('A', await create());
+    await settle();
+    expect(channel.calls['checkChannel'], 1);
+
+    channel.setCheck(const ChannelCheck(isPublic: true), signal: false);
+    await settle();
+    expect(checks(), isEmpty);
+    expect(a.channelProblems, isEmpty);
+
+    // Back on screen; a second return before the answer asks nothing more.
+    final gate = Completer<void>();
+    channel.checkGate = gate.future;
+    a.recheckChannel();
+    a.recheckChannel();
+    await settle();
+    expect(checks(), isEmpty);
+    gate.complete();
+    channel.checkGate = null;
+    await settle();
+    expect(channel.calls['checkChannel'], 2);
+    expect(checks().single.problems, [ChannelProblem.public]);
+    a.mkdirs('Held');
+    await expectLater(a.flush(), throwsA(isA<ChannelUnfit>()));
+
+    // Private again, not told either: the next return lifts the hold and
+    // the held record goes out by itself.
+    channel.setCheck(ChannelCheck.fine, signal: false);
+    a.recheckChannel();
+    await settle();
+    expect(channel.calls['checkChannel'], 3);
+    expect(checks().last.problems, isEmpty);
+    await a.flush();
+    expect(a.engine.pendingOps(), isEmpty);
+
+    // No network: nothing changes, and the next return asks again.
+    channel.online = false;
+    channel.setCheck(const ChannelCheck(isPublic: true), signal: false);
+    a.recheckChannel();
+    await settle();
+    expect(checks(), hasLength(2));
+    channel.online = true;
+    a.recheckChannel();
+    await settle();
+    expect(checks().last.problems, [ChannelProblem.public]);
+    expect(events.whereType<HostError>(), isEmpty);
+
+    final asked = channel.calls['checkChannel'];
+    await host.closeProfile('A');
+    a.recheckChannel();
+    await settle();
+    expect(channel.calls['checkChannel'], asked);
+  });
+
   test(
     'SYNC-13-b: a change while the profile is open (rights taken, '
     'protected content) is seen through the update, without asking',
