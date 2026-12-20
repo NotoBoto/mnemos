@@ -8,6 +8,9 @@
 # normal servers ("production" list), only by a separate decision of the user;
 # then only live_test.dart runs: it creates one channel and deletes it. The mirror
 # test (two channels, the mirror deleted by hand afterwards) is test-server only.
+# So is live_public_test.dart: it logs a second session of -Account in by QR
+# (no code typed; the account must have no cloud password), creates one channel
+# and deletes it, logs the second session out and deletes its folder.
 #
 # Never logs in and never asks for a code: the accounts must be logged in
 # before (`mnemos login`, the user types the code). Refuses to run in CI,
