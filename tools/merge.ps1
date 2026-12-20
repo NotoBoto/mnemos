@@ -1,5 +1,5 @@
 # Squash-merges a pull request by plan/README.md, step 7, and nothing else.
-# Checks: PR open, not a draft, base main, required checks and "PR rules" green.
+# Checks: PR open, not a draft, base main, required checks, "PR rules" and "Changes" green.
 # Message: "<title> (#N)" and the PR's "## Summary" section, attribution trailers removed.
 # Review is NOT checked here: the session merges only after its review is done.
 # Usage: powershell -File tools\merge.ps1 <PR number>
@@ -22,9 +22,14 @@ if ($pr.baseRefName -ne 'main') { Stop-Merge "PR #$Number targets $($pr.baseRefN
 
 gh pr checks $Number --required | Out-Host
 if ($LASTEXITCODE -ne 0) { Stop-Merge 'required checks are not all green (exit 8 = still running)' }
-$rules = gh pr checks $Number --json name,bucket | ConvertFrom-Json | Where-Object { $_.name -eq 'PR rules' }
-if (-not $rules -or ($rules | Where-Object { $_.bucket -ne 'pass' })) {
-  Stop-Merge "'PR rules' check is missing or not green"
+# "Changes" decides which CI jobs are skipped (a skipped required check counts as passed),
+# so it must have passed itself: a run cancelled during it leaves everything skipped.
+$checks = gh pr checks $Number --json name,bucket | ConvertFrom-Json
+foreach ($name in 'PR rules', 'Changes') {
+  $found = @($checks | Where-Object { $_.name -eq $name })
+  if ($found.Count -eq 0 -or ($found | Where-Object { $_.bucket -ne 'pass' })) {
+    Stop-Merge "'$name' check is missing or not green"
+  }
 }
 
 $summary = ''
