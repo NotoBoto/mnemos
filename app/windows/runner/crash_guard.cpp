@@ -28,8 +28,12 @@ char* PutHex(char* out, unsigned long long value, int digits) {
   return out;
 }
 
-// Runs in a crashed process: no heap, no locks of the runtime, only a
-// few system calls and a buffer on the stack.
+// Runs in a crashed process: no allocation of its own, no locks of the
+// runtime, only a few system calls and a buffer on the stack. One of the
+// calls is not free of the heap: CreateFileW allocates from the process
+// heap while it translates the path. With a corrupted heap it can fault
+// again inside the filter; the mark is then lost and the previous filter
+// is not called (a known limit, see crash_guard.h).
 LONG WINAPI Filter(EXCEPTION_POINTERS* info) {
   if (InterlockedExchange(&g_entered, 1) == 0 &&
       InterlockedCompareExchange(&g_path_set, 1, 1) == 1 &&

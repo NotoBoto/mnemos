@@ -12,7 +12,9 @@
 //
 // Not caught: crashes before Dart has named the file, and exits that go
 // past the unhandled exception filter (abort, __fastfail, a stack
-// overflow that leaves no room for the filter).
+// overflow that leaves no room for the filter). A crash with a corrupted
+// process heap may leave no mark either: the filter allocates nothing
+// itself, but CreateFileW does.
 
 // Installs the filter. Called once, first thing in wWinMain.
 void InstallCrashGuard();
