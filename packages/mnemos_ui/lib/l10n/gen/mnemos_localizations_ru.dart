@@ -2473,6 +2473,9 @@ class MnemosL10nRu extends MnemosL10n {
   String get secBlockedMainKey => 'Главный ключ не сменить, пока';
 
   @override
+  String get secBlockedSetPassword => 'Пароль не задать, пока';
+
+  @override
   String get secBlockedPublic =>
       'канал публичный: новый файл ключей увидели бы все. Сделайте канал частным в его настройках в Telegram.';
 

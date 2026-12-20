@@ -4469,6 +4469,12 @@ abstract class MnemosL10n {
   /// **'Главный ключ не сменить, пока'**
   String get secBlockedMainKey;
 
+  /// No description provided for @secBlockedSetPassword.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пароль не задать, пока'**
+  String get secBlockedSetPassword;
+
   /// No description provided for @secBlockedPublic.
   ///
   /// In ru, this message translates to:

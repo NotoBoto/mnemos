@@ -700,6 +700,34 @@ void main() {
       expect(find.byType(ProtectScreen), findsOneWidget);
     });
 
+    testWidgets('requirements 8.5 (the user\'s decision of 20.12.2026): '
+        '«Защитить» in an unfit channel says «Пароль не задать, пока …»; '
+        'nothing is sent', (tester) async {
+      final keys = FakeKeys()
+        ..passwordUnset = true
+        ..recoveryKeyUnseen = true
+        ..channelProblems = const [ChannelProblem.public];
+      await open(tester, keys, '/photos');
+      await tap(tester, 'pw-protect');
+      await password(tester, 'a brand new long password');
+      await tap(tester, 'protect-go');
+      expect(
+        find.byKey(const ValueKey('sec-channel-setPassword-public')),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          'Пароль не задать, пока канал публичный: новый файл ключей '
+          'увидели бы все. Сделайте канал частным в\u00a0его настройках '
+          'в\u00a0Telegram.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text(l.channelPublicBanner), findsNothing);
+      expect(keys.passwords, isEmpty);
+      expect(keys.passwordUnset, isTrue);
+    });
+
     testWidgets('«Защитить» (ПР-13): the password twice, hidden, no '
         'suggested phrase; «Ещё N символов» and «Пароли не совпадают» while '
         'typing; done: the red banner goes, the yellow one comes; the photo '
@@ -1769,6 +1797,28 @@ void main() {
         expect(t, endsWith('Telegram.'), reason: '$a $c');
       }
     }
+    // «Защитить»: the four texts the user approved on 20.12.2026.
+    expect(
+      [
+        for (final c in ChannelNotice.values)
+          channelBlocksText(l, KeyAction.setPassword, c),
+      ],
+      [
+        'Пароль не задать, пока канал публичный: новый файл ключей увидели '
+            'бы все. Сделайте канал частным в\u00a0его настройках '
+            'в\u00a0Telegram.',
+        'Пароль не задать, пока в\u00a0канале включено автоудаление: '
+            'Telegram стёр бы новый файл ключей. Выключите автоудаление '
+            'в\u00a0настройках канала в\u00a0Telegram.',
+        'Пароль не задать, пока в\u00a0канале включён запрет копирования: '
+            'запись в\u00a0канал остановлена. Выключите «Запретить '
+            'копирование» в\u00a0настройках канала в\u00a0Telegram.',
+        'Пароль не задать, пока не хватает прав в\u00a0канале: новый файл '
+            'ключей не записать. Выдайте права публиковать, редактировать '
+            'и\u00a0удалять сообщения в\u00a0настройках канала '
+            'в\u00a0Telegram.',
+      ],
+    );
     expect(
       channelBlocksText(l, KeyAction.mainKey, ChannelNotice.rights),
       'Главный ключ не сменить, пока не хватает прав в\u00a0канале: новый '

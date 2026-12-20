@@ -729,6 +729,7 @@
   "secBlockedPassword": "The password can't be changed while",
   "secBlockedRecoveryKey": "A new recovery key can't be made while",
   "secBlockedMainKey": "The main key can't be changed while",
+  "secBlockedSetPassword": "The password can't be set while",
   "secBlockedPublic": "the channel is public: everyone would see the new key file. Make the channel private in its Telegram settings.",
   "secBlockedAutoDelete": "auto-delete is on in the channel: Telegram would erase the new key file. Turn off auto-delete in the channel settings in Telegram.",
   "secBlockedProtected": "copy restriction is on in the channel: writing to the channel is stopped. Turn off “Restrict saving content” in the channel settings in Telegram.",

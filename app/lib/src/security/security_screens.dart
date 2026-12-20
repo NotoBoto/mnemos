@@ -32,7 +32,9 @@ import 'storage_unlock_screen.dart' show keysCopyStuckProvider;
 
 /// What a key screen does, for the words of a channel that does not let
 /// it (requirements 8.5).
-enum KeyAction { password, recoveryKey, mainKey }
+/// [setPassword]: the first password («Защитить»; the user's decision of
+/// 20.12.2026).
+enum KeyAction { password, recoveryKey, mainKey, setPassword }
 
 /// «{action} не {verb}, пока {state}: {why}. {what to do}.» (requirements
 /// 8.5, the grid agreed by the user on 19.12.2026).
@@ -45,6 +47,7 @@ String channelBlocksText(
     KeyAction.password => l.secBlockedPassword,
     KeyAction.recoveryKey => l.secBlockedRecoveryKey,
     KeyAction.mainKey => l.secBlockedMainKey,
+    KeyAction.setPassword => l.secBlockedSetPassword,
   };
   final rest = switch (channel) {
     ChannelNotice.public => l.secBlockedPublic,
@@ -81,9 +84,8 @@ Widget? outcomeBanner(
       text: channelBlocksText(l, action, channel),
     ),
   // SYNC-13-b (review A of PR 106, 2): the channel banner's own words
-  // where the screen has none of its own («Защитить»). Fixed meanwhile, or
-  // unfit without an agreed text (a group): «failed» below — trying again
-  // is right then.
+  // where the screen names no action. Fixed meanwhile, or unfit without
+  // an agreed text (a group): «failed» below — trying again is right then.
   KeyChangeOutcome.channelUnfit when channel != null => ChannelNoticeBanner(
     notice: channel,
   ),
@@ -1616,6 +1618,7 @@ class _ProtectScreenState extends ConsumerState<ProtectScreen> {
           _outcome,
           first: true,
           copyStuck: keys.keysCopyStuck,
+          action: KeyAction.setPassword,
           channel: channelNoticeOf(keys.channelProblems),
         );
         final needsLock = (lock?.enabled ?? false) && !_lockPassed;

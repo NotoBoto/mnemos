@@ -2464,6 +2464,9 @@ class MnemosL10nEn extends MnemosL10n {
   String get secBlockedMainKey => 'The main key can\'t be changed while';
 
   @override
+  String get secBlockedSetPassword => 'The password can\'t be set while';
+
+  @override
   String get secBlockedPublic =>
       'the channel is public: everyone would see the new key file. Make the channel private in its Telegram settings.';
 
