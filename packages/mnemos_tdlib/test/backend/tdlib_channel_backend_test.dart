@@ -984,6 +984,19 @@ void main() {
     );
   });
 
+  test('SYNC-7.3-e: forgetLocalCopy deletes the file of a fresh message '
+      'from the TDLib cache and leaves the message', () async {
+    final id = await backend.sendDocument('f.bin', bytes(100));
+    tg.requests.clear();
+    await backend.forgetLocalCopy(id);
+    expect(tg.requests.map((r) => r['@type']), ['getMessage', 'deleteFile']);
+    expect(await backend.downloadDocument(id), bytes(100));
+    await expectLater(
+      backend.forgetLocalCopy(4242),
+      throwsA(isA<ChannelNotFound>()),
+    );
+  });
+
   test('a read takes the file from a fresh message and retries once on '
       'FILE_REFERENCE_EXPIRED', () async {
     final id = await backend.sendDocument('f.bin', bytes(100));

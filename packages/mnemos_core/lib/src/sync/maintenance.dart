@@ -17,6 +17,7 @@ import '../crypto/object_cipher.dart';
 import '../crypto/dedup.dart';
 import '../crypto/errors.dart';
 import '../format/cbor.dart';
+import '../format/container.dart';
 import '../format/part_header.dart';
 import 'engine.dart';
 import 'object_io.dart';
@@ -303,6 +304,7 @@ final class Maintenance {
     ]);
     if (o == null || o['state'] != 0) return false;
     final size = o['size']! as int;
+    if (o['container'] != null) return _verifyNested(o);
     if (partsOf != null) {
       if (!await _probeByRanges(o, objectId, size)) return false;
       _recordVerified(objectId);
@@ -342,11 +344,85 @@ final class Maintenance {
     return true;
   }
 
-  void _recordVerified(Uint8List objectId) => engine.sql.exec(
-    'INSERT OR REPLACE INTO verified_objects(object_id, at_msg, cid_ok) '
-    'VALUES (?, ?, 1)',
-    [objectId, engine.appliedUpto],
-  );
+  void _recordVerified(Uint8List objectId, {Uint8List? container}) =>
+      engine.sql.exec(
+        'INSERT OR REPLACE INTO verified_objects'
+        '(object_id, at_msg, cid_ok, container) VALUES (?, ?, 1, ?)',
+        [objectId, engine.appliedUpto, container],
+      );
+
+  /// SYNC-7.3-c for a file in a container: the whole container is read
+  /// from the server (the local copy is dropped first, as in SYNC-7.3-e),
+  /// checked against its `part_hash` (CRYPTO-5.3-c) and decrypted; the
+  /// nested object opens and has the `cid` of the index. The check is
+  /// recorded with the container it was made in.
+  Future<bool> _verifyNested(Map<String, Object?> o) async {
+    final objectId = o['object_id']! as Uint8List;
+    final boxId = o['container']! as Uint8List;
+    final box = engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
+      boxId,
+    ]);
+    if (box == null || box['type'] != 7 || box['state'] != 0) return false;
+    final fk = engine.crypto.secureCopy(
+      Uint8List.fromList(box['fk']! as Uint8List),
+    );
+    try {
+      final msg =
+          (cborDecode(box['part_msg_ids']! as Uint8List)! as List).single
+              as int;
+      await channel.forgetLocalCopy(msg);
+      final plain = await openContainer(
+        engine.crypto,
+        source: MemoryPartSource([await channel.downloadDocument(msg)]),
+        containerObjectId: boxId,
+        containerFk: fk,
+        containerSize: box['size']! as int,
+        partHash:
+            (cborDecode(box['part_hashes']! as Uint8List)! as List).single
+                as Uint8List,
+      );
+      ContainerEntry? entry;
+      for (final e in plain.entries) {
+        if (bytesEqual(e.objectId, objectId)) entry = e;
+      }
+      if (entry == null ||
+          entry.off != o['container_off'] ||
+          entry.len != o['container_len'] ||
+          entry.size != o['size'] ||
+          !bytesEqual(entry.fk, o['fk']! as Uint8List)) {
+        return false;
+      }
+      final file = await openContainerEntry(engine.crypto, plain, entry);
+      final cid = o['cid'] as Uint8List?;
+      if (entry.size < freeSpaceCidLimit && cid != null) {
+        final got = await contentId(
+          engine.crypto,
+          engine.keys,
+          Stream.value(file.data),
+        );
+        if (!bytesEqual(got, cid)) return false;
+      }
+    } on MnemosCryptoException {
+      return false;
+    } on ChannelException {
+      // Gone, or the local copy could not be dropped or the container
+      // read: not checked.
+      return false;
+    } finally {
+      fk.dispose();
+    }
+    // The file may have moved while the container was read.
+    final now = engine.sql.one(
+      'SELECT container, state FROM objects WHERE object_id = ?',
+      [objectId],
+    );
+    final at = now?['container'] as Uint8List?;
+    if (now?['state'] != 0 || at == null || !bytesEqual(at, boxId)) {
+      return false;
+    }
+    _recordVerified(objectId, container: boxId);
+    return true;
+  }
 
   /// SYNC-7.3-c by range reads: the header of every part, its first and
   /// last segment; below 50 MB the whole content streams into the `cid`.
@@ -404,22 +480,45 @@ final class Maintenance {
   /// `object.add` is confirmed (the object is in the confirmed index),
   /// `state = 0`, no integrity mark, it was verified, and a snapshot made
   /// at or after that check exists in the channel and was opened by this
-  /// device (`channel_snapshots.applied_upto`, set when opened).
+  /// device (`channel_snapshots.applied_upto`, set when opened). A file in
+  /// a container: the container is in `state = 0` without a mark, and the
+  /// check was made in the container the file lies in now.
   bool canFreeSpace(Uint8List objectId) {
-    final o = engine.sql.one('SELECT state FROM objects WHERE object_id = ?', [
-      objectId,
-    ]);
+    final o = engine.sql.one(
+      'SELECT state, container FROM objects WHERE object_id = ?',
+      [objectId],
+    );
     if (o == null || o['state'] != 0) return false;
+    final box = o['container'] as Uint8List?;
+    if (box != null) {
+      final b = engine.sql.one(
+        'SELECT state FROM objects WHERE object_id = ?',
+        [box],
+      );
+      if (b == null || b['state'] != 0) return false;
+      if (engine.sql.exists(
+        'SELECT 1 FROM integrity_marks WHERE object_id = ?',
+        [box],
+      )) {
+        return false;
+      }
+    }
     if (engine.sql.exists('SELECT 1 FROM integrity_marks WHERE object_id = ?', [
       objectId,
     ])) {
       return false;
     }
     final v = engine.sql.one(
-      'SELECT at_msg FROM verified_objects WHERE object_id = ? AND cid_ok = 1',
+      'SELECT at_msg, container FROM verified_objects '
+      'WHERE object_id = ? AND cid_ok = 1',
       [objectId],
     );
     if (v == null) return false;
+    final checkedIn = v['container'] as Uint8List?;
+    if ((box == null) != (checkedIn == null) ||
+        (box != null && !bytesEqual(box, checkedIn!))) {
+      return false; // SYNC-7.3-c: checked in another container
+    }
     return engine.sql.exists(
       'SELECT 1 FROM channel_snapshots WHERE bad = 0 AND applied_upto >= ?',
       [v['at_msg']],

@@ -96,6 +96,9 @@ final class FailingChannel implements StorageChannel {
   final int failing;
 
   @override
+  Future<void> forgetLocalCopy(int msgId) => inner.forgetLocalCopy(msgId);
+
+  @override
   Future<Uint8List> downloadDocument(int msgId) => msgId == failing
       ? Future.error(const NetworkError())
       : inner.downloadDocument(msgId);

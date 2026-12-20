@@ -32,6 +32,7 @@ import '../mirror/mirror_copier.dart';
 import '../mirror/mirror_store.dart';
 import '../sync/apply.dart' show maxRulesVersion;
 import '../sync/compaction.dart';
+import '../sync/container_repack.dart';
 import '../sync/engine.dart';
 import '../sync/ids.dart';
 import '../sync/integrity.dart';
@@ -551,9 +552,15 @@ final class Profile {
   final AccountGuard guard;
   late final Maintenance maintenance;
   late final SnapshotService snapshots;
+  late final ContainerRepacker repacker = ContainerRepacker(
+    engine: engine,
+    channel: maintenance.channel,
+    nowMs: () => host.nowMs(),
+  );
   late final CompactionService compaction = CompactionService(
     engine: engine,
     snapshots: snapshots,
+    repacker: repacker,
   );
   late final FileTransfers transfers;
 
@@ -839,8 +846,15 @@ final class Profile {
       await sync();
       if (_outdated || engine.behindEpoch) return false;
       if (guard.writesHeld) return false; // SYNC-13-b, SYNC-13-c
-      final ok = await _withoutLive(compaction.start);
+      var ok = await _withoutLive(compaction.start);
       await flush();
+      // SYNC-7.4-d: repacks of containers were queued: once they are read
+      // back the compaction goes on (at most three rounds of them).
+      for (var i = 0; !ok && compaction.repackPending && i < 4; i++) {
+        await sync();
+        ok = await _withoutLive(compaction.start);
+        await flush();
+      }
       return ok;
     } finally {
       _activeTasks--;
@@ -2729,6 +2743,10 @@ final class Profile {
       }
       final ops = await maintenance.run(_nowSeconds);
       await flush();
+      // SYNC-7.3-d: containers are repacked only here, in the maintenance
+      // window, and before «Сжать историю» (SYNC-7.4-d).
+      repacker.beginWindow();
+      if (await repacker.run(_nowSeconds) > 0) await flush();
       await maintenance.runDeletions();
       final schedule = _schedule;
       if (_due('last_fsck_s', schedule.integrityEveryDays)) {
@@ -3049,6 +3067,9 @@ final class _Paced implements StorageChannel {
   @override
   Future<Uint8List> downloadDocument(int id) =>
       s.request(() => b.downloadDocument(id));
+  @override
+  Future<void> forgetLocalCopy(int id) =>
+      s.request(() => b.forgetLocalCopy(id));
   @override
   Future<void> editCaption(int id, String c) =>
       s.request(() => b.editCaption(id, c));

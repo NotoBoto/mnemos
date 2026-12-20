@@ -698,6 +698,20 @@ final class TdlibChannelBackend
   Future<Uint8List> downloadDocument(int msgId) async =>
       readRange(msgId, 0, await documentSize(msgId));
 
+  /// SYNC-7.3-e: `deleteFile` removes the file from the TDLib file cache,
+  /// so the next `downloadFile` of it goes to the server.
+  @override
+  Future<void> forgetLocalCopy(int msgId) async {
+    final file = await _file(msgId);
+    try {
+      await client.send({'@type': 'deleteFile', 'file_id': file['id'] as int});
+    } on TdError catch (e) {
+      throw channelErrorOf(e);
+    } on StateError catch (e) {
+      throw NetworkError(e.message);
+    }
+  }
+
   @override
   Future<List<int>> copyMessages(List<int> ids, int toChatId) async {
     _checkBatch(ids);

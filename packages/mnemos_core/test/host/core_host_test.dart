@@ -645,6 +645,22 @@ void main() {
       expect(b.maintenance.clockTrusted(nowMs ~/ 1000), isFalse);
     });
 
+    test('forgetLocalCopy of the profile reaches the backend through the '
+        'scheduler and the account guard (SYNC-7.3-e)', () async {
+      final s = await create();
+      final a = await open('A', s);
+      expect(identical(a.repacker.channel, a.maintenance.channel), isTrue);
+      channel.forgotten.clear();
+      await a.repacker.channel.forgetLocalCopy(7);
+      expect(channel.forgotten, [7]);
+      channel.injectFailure(const ChannelError(400, 'NOPE'), op: 'forget');
+      await expectLater(
+        a.maintenance.channel.forgetLocalCopy(8),
+        throwsA(isA<ChannelException>()),
+      );
+      expect(channel.forgotten, [7]);
+    });
+
     test('the trash is emptied by its term only with fresh messages', () async {
       final s = await create();
       final a = await open('A', s);

@@ -31,6 +31,7 @@ OpenSSL в `tdjson` (пре-релиз `tdlib-b04fce4-r3`):
 | `sendText(text)` → `SentMessage` (id, дата сервера) | Запись журнала (`μj1:`) |
 | `sendPart(fileName, length, bytes: Stream, caption)` → `SentMessage` | Часть объекта потоком: большой файл не держится в памяти. TDLib-реализация пишет часть во временный файл своей папки и отправляет его |
 | `sendDocument`, `downloadDocument`, `editCaption`, `setPinned`, `pinnedMessages`, `getMessages`, `history`, `deleteMessages` | Из `StorageChannel` (2c) |
+| `forgetLocalCopy(msgId)` | Из `StorageChannel` (этап 2, контейнеры 3b-1): удалить локальную копию документа (TDLib `deleteFile`), чтобы следующее `downloadDocument` обратилось к серверу, а не вернуло только что загруженный файл (`SYNC-7.3-e`, `SYNC-7.3-c`). В канале ничего не меняется; копии нет — не ошибка. `InMemoryChannelBackend` локальных копий не держит и записывает вызовы в `forgotten` |
 | `replaceDocument(msgId, fileName, bytes, caption)` | Редактирование вложения (зарезервировано: ядро в канале хранилища его не вызывает, состояние не правится на месте — `INDEX_SYNC_SPEC.md`, `SYNC-1-b`) |
 | `readRange(msgId, offset, length)` | Чтение диапазона файла части: произвольный доступ к сегментам и стриминг |
 | `copyMessages(ids, toChat)` | Копирование (`send_copy`): шаринг, зеркало во втором аккаунте (этапы 6, 7e) |

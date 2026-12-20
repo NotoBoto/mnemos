@@ -1,0 +1,489 @@
+/// Repacking of small-file containers (INDEX_SYNC_SPEC.md 7.3,
+/// `SYNC-7.3-d` … `SYNC-7.3-g`): a container whose collected files take
+/// too much of it is copied without them into a new container, the new one
+/// is read back from the server, and one record moves the files over.
+///
+/// Heavy maintenance: the caller runs it only in the maintenance window
+/// (INVARIANTS.md rule 33) or before «Сжать историю» (`SYNC-7.4-d`).
+library;
+
+import 'dart:typed_data';
+
+import '../backend/channel_errors.dart';
+import '../backend/storage_channel.dart';
+import '../crypto/bytes.dart';
+import '../crypto/dedup.dart';
+import '../crypto/errors.dart';
+import '../crypto/object_cipher.dart';
+import '../format/cbor.dart';
+import '../format/container.dart';
+import '../format/part_header.dart';
+import '../testing/crash_point.dart';
+import 'engine.dart';
+import 'maintenance.dart';
+import 'object_io.dart';
+import 'ops.dart';
+import 'packs.dart';
+
+/// SYNC-7.3-d: a container is repacked when its collected files
+/// (`state = 3`) take at least 1/[repackDeadDivisor] of its plaintext.
+const int repackDeadDivisor = 4;
+
+/// SYNC-7.3-g: attempts to repack one container in one maintenance window.
+const int maxRepackAttempts = 3;
+
+/// SYNC-7.3-f: a device that did not create the container repacks it only
+/// when the owner was last seen longer ago than this.
+const int repackOwnerAbsentSeconds = 7 * 24 * 3600;
+
+/// What one call of [ContainerRepacker.repack] did.
+enum RepackResult {
+  /// `object.add` + `container.repack` are queued as one record.
+  queued,
+
+  /// Nothing was sent: not a candidate any more, out of attempts, already
+  /// in flight, or a container this code must not repack.
+  skipped,
+
+  /// An attempt was spent: the old container did not download or open, or
+  /// the new one did not come back from the server as uploaded
+  /// (SYNC-7.3-e). Nothing is queued; the new container is deleted.
+  failed,
+}
+
+final class ContainerRepacker {
+  ContainerRepacker({
+    required this.engine,
+    required this.channel,
+    required this.nowMs,
+  });
+
+  final SyncEngine engine;
+  final StorageChannel channel;
+  final int Function() nowMs;
+
+  /// New containers being built by this process: [settle] leaves them
+  /// alone (a crashed run leaves none here, its job is abandoned).
+  static final Set<String> _inFlight = {};
+
+  final Map<String, int> _attempts = {};
+
+  /// A new maintenance window begins: attempts count from zero
+  /// (SYNC-7.3-g).
+  void beginWindow() => _attempts.clear();
+
+  // ================================================================ jobs
+
+  static const _jobsKey = 'container_repack_jobs';
+
+  List<Map<String, Object?>> _jobs() => [
+    for (final j in (engine.sql.local(_jobsKey) as List?) ?? const [])
+      (j! as Map).cast<String, Object?>(),
+  ];
+
+  void _saveJobs(List<Map<String, Object?>> jobs) =>
+      engine.sql.setLocal(_jobsKey, jobs.isEmpty ? null : jobs);
+
+  void _dropJob(Uint8List newId) => _saveJobs([
+    for (final j in _jobs())
+      if (!bytesEqual(j['new']! as Uint8List, newId)) j,
+  ]);
+
+  /// Repacks of this device that are neither applied nor given up.
+  bool get hasJobs => _jobs().isNotEmpty;
+
+  bool _inUse(Uint8List newId) =>
+      engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [newId]) ||
+      engine.sql.exists('SELECT 1 FROM pending_groups WHERE container = ?', [
+        newId,
+      ]) ||
+      engine.pendingOps().any(
+        (o) => o.type == 'object.add' && bytesEqual(o.id('object_id'), newId),
+      );
+
+  /// Finishes what earlier repacks left. A new container that is applied:
+  /// the check of SYNC-7.3-e is recorded for its files (SYNC-7.3-c); its
+  /// operation may have been empty (the old container is then a candidate
+  /// again). One that is neither registered nor queued (killed before the
+  /// record was queued, or the record was dropped past the registration
+  /// limit): its document is deleted, never an orphan.
+  void settle() {
+    for (final j in _jobs()) {
+      final newId = j['new']! as Uint8List;
+      if (_inFlight.contains(hexOf(newId))) continue;
+      if (engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [
+        newId,
+      ])) {
+        final bad = {
+          for (final b in (j['bad'] as List?) ?? const [])
+            hexOf(b! as Uint8List),
+        };
+        engine.transaction(() {
+          for (final r in engine.sql.select(
+            'SELECT object_id FROM objects WHERE container = ? AND state = 0',
+            [newId],
+          )) {
+            final id = r['object_id']! as Uint8List;
+            if (bad.contains(hexOf(id))) continue;
+            engine.sql.exec(
+              'INSERT OR REPLACE INTO verified_objects'
+              '(object_id, at_msg, cid_ok, container) VALUES (?, ?, 1, ?)',
+              [id, engine.appliedUpto, newId],
+            );
+          }
+          _dropJob(newId);
+        });
+      } else if (!_inUse(newId)) {
+        engine.transaction(() {
+          engine.abandonOwnUpload(newId);
+          _dropJob(newId);
+        });
+      }
+    }
+  }
+
+  // ========================================================== candidates
+
+  /// SYNC-7.3-d, SYNC-7.3-f: containers this device should repack now, in
+  /// the order of `object_id`. With [beforeCompaction] (SYNC-7.4-d): every
+  /// live container with a collected file, whoever created it.
+  List<Uint8List> candidates(int nowSeconds, {bool beforeCompaction = false}) {
+    final out = <Uint8List>[];
+    for (final c in engine.sql.select(
+      'SELECT c.object_id, c.size, c.created_by FROM objects c '
+      'WHERE c.type = 7 AND c.state = 0 AND EXISTS (SELECT 1 FROM objects f '
+      'WHERE f.container = c.object_id AND f.state = 3) ORDER BY c.object_id',
+    )) {
+      final id = c['object_id']! as Uint8List;
+      if (!beforeCompaction) {
+        final dead = engine.sql.select(
+          'SELECT object_id, container_len FROM objects '
+          'WHERE container = ? AND state = 3',
+          [id],
+        );
+        var bytes = 0;
+        for (final d in dead) {
+          bytes += (d['container_len'] as int?) ?? 0;
+        }
+        final due =
+            bytes * repackDeadDivisor >= (c['size']! as int) ||
+            dead.any(
+              (d) => objectIsHidden(engine, d['object_id']! as Uint8List),
+            );
+        if (!due) continue;
+      }
+      if (_mayRepack(
+        c['created_by']! as Uint8List,
+        nowSeconds,
+        beforeCompaction,
+      )) {
+        out.add(id);
+      }
+    }
+    return out;
+  }
+
+  /// SYNC-7.3-f.
+  bool _mayRepack(Uint8List createdBy, int nowSeconds, bool beforeCompaction) {
+    bool active(Uint8List id) => engine.sql.exists(
+      'SELECT 1 FROM devices WHERE device_id = ? AND retired = 0',
+      [id],
+    );
+    if (!active(engine.deviceId)) return false;
+    final owner = active(createdBy)
+        ? createdBy
+        : engine.sql.one(
+                'SELECT device_id FROM devices WHERE retired = 0 '
+                'ORDER BY device_id LIMIT 1',
+              )!['device_id']!
+              as Uint8List;
+    if (bytesEqual(owner, engine.deviceId) || beforeCompaction) return true;
+    if (!engine.clockTrusted(nowSeconds)) return false; // SYNC-5.7-b
+    final o = engine.sql.one(
+      'SELECT coalesce(last_seen_at, registered_at) AS at FROM devices '
+      'WHERE device_id = ?',
+      [owner],
+    );
+    return nowSeconds - (o!['at']! as int) > repackOwnerAbsentSeconds;
+  }
+
+  /// [settle], then one attempt for every candidate. Returns how many
+  /// repacks were queued.
+  Future<int> run(int nowSeconds, {bool beforeCompaction = false}) async {
+    if (engine.readOnly) return 0;
+    settle();
+    var queued = 0;
+    for (final id in candidates(
+      nowSeconds,
+      beforeCompaction: beforeCompaction,
+    )) {
+      if (await repack(id) == RepackResult.queued) queued++;
+    }
+    return queued;
+  }
+
+  // ============================================================== repack
+
+  /// One attempt to repack container [oldId] (SYNC-7.3-d, steps 1–4).
+  Future<RepackResult> repack(Uint8List oldId) async {
+    if (engine.readOnly) return RepackResult.skipped;
+    final key = hexOf(oldId);
+    if ((_attempts[key] ?? 0) >= maxRepackAttempts) {
+      return RepackResult.skipped; // SYNC-7.3-g
+    }
+    if (_jobs().any((j) => bytesEqual(j['old']! as Uint8List, oldId))) {
+      return RepackResult.skipped; // an earlier repack is not applied yet
+    }
+    final old = engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
+      oldId,
+    ]);
+    if (old == null || old['type'] != 7 || old['state'] != 0) {
+      return RepackResult.skipped;
+    }
+    final crypto = engine.crypto;
+    _attempts[key] = (_attempts[key] ?? 0) + 1;
+
+    // Step 1: the whole old container, checked against its part_hash
+    // (CRYPTO-5.3-c).
+    final ContainerPlaintext plain;
+    final oldFk = crypto.secureCopy(
+      Uint8List.fromList(old['fk']! as Uint8List),
+    );
+    try {
+      final msg =
+          (cborDecode(old['part_msg_ids']! as Uint8List)! as List).single
+              as int;
+      final part = await channel.downloadDocument(msg);
+      plain = await openContainer(
+        crypto,
+        source: MemoryPartSource([part]),
+        containerObjectId: oldId,
+        containerFk: oldFk,
+        containerSize: old['size']! as int,
+        partHash:
+            (cborDecode(old['part_hashes']! as Uint8List)! as List).single
+                as Uint8List,
+      );
+    } on MnemosCryptoException {
+      return RepackResult.failed;
+    } on ChannelNotFound {
+      return RepackResult.failed;
+    } finally {
+      oldFk.dispose();
+    }
+
+    // Step 2: what stays. Every file of the directory must be known to the
+    // index at the same place: the bytes of a file not registered yet are
+    // not collected and must not be dropped (INVARIANTS.md rules 16, 20).
+    final rows = {
+      for (final r in engine.sql.select(
+        'SELECT object_id, state, size, cid, mime, container_off, '
+        'container_len FROM objects WHERE container = ?',
+        [oldId],
+      ))
+        hexOf(r['object_id']! as Uint8List): r,
+    };
+    if (rows.length != plain.entries.length) return RepackResult.skipped;
+    final keep = <ContainerEntry>[];
+    final bad = <Uint8List>[];
+    for (final e in plain.entries) {
+      final r = rows[hexOf(e.objectId)];
+      if (r == null ||
+          r['container_off'] != e.off ||
+          r['container_len'] != e.len) {
+        return RepackResult.skipped;
+      }
+      final state = r['state'];
+      if (state == 3) continue;
+      if (state != 0 && state != 2) return RepackResult.skipped;
+      // `s`, `mi`, `c` of the index are those of the old directory: the
+      // copy is byte for byte and its row does not change (CRYPTO-5.7-g).
+      final cid = r['cid'] as Uint8List?;
+      if (r['size'] != e.size ||
+          r['mime'] != e.mime ||
+          (cid == null) != (e.cid == null) ||
+          (cid != null && !bytesEqual(cid, e.cid!))) {
+        return RepackResult.skipped;
+      }
+      // SYNC-7.3-c: the file opens and has its `cid`; otherwise it moves
+      // all the same (never dropped) but is not recorded as verified.
+      try {
+        final f = await openContainerEntry(crypto, plain, e);
+        if (e.size < freeSpaceCidLimit &&
+            cid != null &&
+            !bytesEqual(
+              await contentId(crypto, engine.keys, Stream.value(f.data)),
+              cid,
+            )) {
+          bad.add(e.objectId);
+        }
+      } on WrongKeyException {
+        return RepackResult.skipped; // the FK of the row does not open it
+      } on MnemosCryptoException {
+        bad.add(e.objectId);
+      }
+      keep.add(e);
+    }
+    if (keep.isEmpty || keep.length == plain.entries.length) {
+      return RepackResult.skipped;
+    }
+
+    // The same bytes in the order of the old offsets; `p` from the old
+    // directory, never the current path (SYNC-7.3-d, item 2).
+    final ContainerPlaintext repacked;
+    try {
+      repacked = ContainerPlaintext.assemble(crypto, [
+        for (final e in keep)
+          (
+            ContainerItem(
+              objectId: e.objectId,
+              fk: e.fk,
+              len: e.len,
+              size: e.size,
+              mtime: e.mtime,
+              mime: e.mime,
+              path: e.path,
+              cid: e.cid,
+            ),
+            plain.nestedBytes(e),
+          ),
+      ]);
+      verifyRepackedCopies(crypto, sources: [plain], repacked: repacked);
+    } on MnemosCryptoException {
+      return RepackResult.skipped;
+    }
+
+    // A new FK and object_id for the container (INVARIANTS.md rule 5).
+    final Uint8List part, rawFk, newId;
+    final fk = crypto.randomKey();
+    try {
+      final enc = ObjectEncryptor(crypto);
+      final header = enc.newHeader(
+        fk: fk,
+        type: ObjectType.container,
+        padded: true,
+      );
+      final b = BytesBuilder(copy: false);
+      await for (final piece in enc.encrypt(
+        fk: fk,
+        header: header,
+        dataLength: repacked.bytes.length,
+        data: Stream.value(repacked.bytes),
+      )) {
+        if (piece.partIndex != 0) {
+          throw StateError('a container of several parts');
+        }
+        b.add(piece.bytes);
+      }
+      part = b.takeBytes();
+      rawFk = fk.extractBytes();
+      newId = header.objectId;
+    } finally {
+      fk.dispose();
+    }
+    final hash = partHash(crypto, part);
+
+    final flight = hexOf(newId);
+    _inFlight.add(flight);
+    try {
+      engine.transaction(() {
+        engine.noteOwnUpload(newId);
+        _saveJobs([
+          ..._jobs(),
+          {'old': oldId, 'new': newId, 'bad': bad},
+        ]);
+      });
+      // Killed from here on, before the record is queued: [settle] gives
+      // the new container up and its document is deleted when read.
+      crashPoint('repack.sending');
+
+      // Step 3: upload, then read back from the server.
+      final sent = await sendObjectParts(
+        crypto: crypto,
+        keys: engine.keys,
+        channel: channel,
+        objectId: newId,
+        type: ObjectType.container,
+        files: [part],
+        size: repacked.bytes.length,
+        mtimeMs: clampUserDateMs(nowMs()),
+        mime: ContainerFormat.captionMime,
+        fk: rawFk,
+      );
+      final msgId = sent.single.msgId;
+      engine.recordOwnPart(newId, 0, msgId, sent.single.keyVersion);
+      crashPoint('repack.sent');
+
+      if (!await _sameOnServer(msgId, hash)) {
+        // SYNC-7.3-e: no record; the new container goes to own deletions.
+        engine.transaction(() {
+          engine.abandonOwnUpload(newId);
+          _dropJob(newId);
+        });
+        return RepackResult.failed;
+      }
+      crashPoint('repack.verified');
+
+      // Step 4: one record (a group is sealed alone and whole).
+      final ops = [
+        KnownOp('object.add', {
+          'object_id': newId,
+          'type': ObjectType.container.code,
+          'fk': rawFk,
+          'size': repacked.bytes.length,
+          'mime': ContainerFormat.captionMime,
+          'padded': true,
+          'parts': [
+            {'msg_id': msgId, 'part_hash': hash},
+          ],
+        }),
+        KnownOp('container.repack', {
+          'old_object_id': oldId,
+          'new_object_id': newId,
+          'entries': [
+            for (final e in repacked.entries)
+              {'object_id': e.objectId, 'off': e.off, 'len': e.len},
+          ],
+        }),
+      ];
+      if (!SyncEngine.fitsOneRecord(ops)) {
+        engine.transaction(() {
+          engine.abandonOwnUpload(newId);
+          _dropJob(newId);
+        });
+        return RepackResult.skipped;
+      }
+      final now = nowMs();
+      engine.enqueueRegistration(
+        containerId: newId,
+        msgDate: now ~/ 1000,
+        records: [ops],
+        nowMs: now,
+        sentLocal: now ~/ 1000,
+      );
+      return RepackResult.queued;
+    } finally {
+      _inFlight.remove(flight);
+    }
+  }
+
+  /// SYNC-7.3-e: the document of [msgId] as the server has it equals what
+  /// was uploaded. The local copy is dropped first: a download would
+  /// otherwise return it without asking the server.
+  Future<bool> _sameOnServer(int msgId, Uint8List hash) async {
+    try {
+      await channel.forgetLocalCopy(msgId);
+      verifyPartHash(
+        engine.crypto,
+        await channel.downloadDocument(msgId),
+        hash,
+      );
+      return true;
+    } on MnemosCryptoException {
+      return false;
+    } on ChannelException {
+      // Not dropped or not downloaded is not «verified».
+      return false;
+    }
+  }
+}

@@ -284,6 +284,12 @@ final class MirrorView implements StorageChannel {
   ];
 
   @override
+  /// A mirror is not the server of the channel: a check that must read
+  /// from the server (SYNC-7.3-e) never passes through it.
+  Future<void> forgetLocalCopy(int msgId) =>
+      throw UnsupportedError('the mirror is read-only');
+
+  @override
   Future<Uint8List> downloadDocument(int msgId) {
     final i = _index[msgId];
     if (i == null) throw StateError('no such message in the mirror');
