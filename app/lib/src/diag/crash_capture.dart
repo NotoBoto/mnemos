@@ -1,7 +1,8 @@
 // Unhandled Dart errors go to the app's diagnostic log (requirements 8.6;
 // docs/ARCHITECTURE.md, section 6): the type, the first line of the text
-// and the top of the stack, all scrubbed (INVARIANTS.md #25). A mark on
-// disk makes the next start offer the report.
+// and the top of the stack, all scrubbed and cut after the first path,
+// URI or quoted text (INVARIANTS.md #25). A mark on disk makes the next
+// start offer the report.
 
 import 'dart:io';
 
@@ -94,17 +95,23 @@ final class CrashCapture {
   }
 
   /// The first line only: a framework error goes on with a dump of
-  /// widgets, and those hold the texts on the screen.
+  /// widgets, and those hold the texts on the screen. A file error is
+  /// written without its path: its message and the OS error code.
   static String _firstLine(Object error) {
     String text;
     try {
-      text = '$error';
+      text = error is FileSystemException
+          ? [
+              error.message,
+              if (error.osError case final os?) '(OS error ${os.errorCode})',
+            ].join(' ')
+          : '$error';
     } on Object {
       return '';
     }
     // Scrubbed whole, then cut: a cut first could leave half a key or a
     // number too short for the patterns.
-    final line = scrubText(text.split('\n').first.trim());
+    final line = _cut(scrubText(text.split('\n').first.trim()));
     return line.length > _maxTextLength
         ? line.substring(0, _maxTextLength)
         : line;
@@ -112,7 +119,31 @@ final class CrashCapture {
 
   static String _top(StackTrace? stack) => stack == null
       ? ''
-      : scrubText(stack.toString().split('\n').take(_stackLines).join('\n'));
+      : stack
+            .toString()
+            .split('\n')
+            .take(_stackLines)
+            .map((l) => _cut(scrubText(l)))
+            .join('\n');
+
+  /// What `scrubText` leaves in place of a path, a URI, a link or quoted
+  /// text.
+  static final _marker = RegExp(r'''<path>|<uri>|<link>|(['"])<text \d+>\1''');
+  static final _quote = RegExp('[\'"`\u2018\u2019\u201C\u201D\u00AB\u00BB]');
+
+  /// Cuts a scrubbed line of foreign text right after the first marker of
+  /// a path, a URI or quoted text, and at any quote left before it. The
+  /// patterns end a path at its first space and quoted text at its first
+  /// inner quote, so what follows a marker may be the rest of a name
+  /// (`'<text 29>'s photo.jpg'`, `<path> Photos/tax return.jpg`), and a
+  /// quote left over is quoted text the patterns did not close.
+  static String _cut(String line) {
+    final marker = _marker.firstMatch(line);
+    var end = marker?.end ?? line.length;
+    final quote = line.indexOf(_quote);
+    if (quote >= 0 && quote < (marker?.start ?? line.length)) end = quote;
+    return end < line.length ? '${line.substring(0, end).trimRight()}…' : line;
+  }
 
   void _mark() {
     final d = dir;

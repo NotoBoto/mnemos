@@ -38,6 +38,23 @@ const _lures = [
   'Qqqqwwww11112222Qqqqwwww',
   '1001234567890',
   'joinchat',
+  // Names with a space or an apostrophe, which end a pattern early.
+  'John',
+  'photo',
+  'Anna',
+  'ete a',
+  'Nice',
+  'My Photos',
+  'Photos/',
+  'tax',
+  'return.jpg',
+  'Mes Docs',
+  'Docs',
+  'brouillon',
+  'Olga',
+  'diary',
+  'Old Mail',
+  'letter',
 ];
 
 final _error = FileSystemException(
@@ -52,6 +69,42 @@ final _stack = StackTrace.fromString(
   '#1      upload (file:///C:/Users/ivan/private-notes/upload.dart:12:3)\n'
   '#2      main (/home/ivan/private-notes/main.dart:5:1)\n'
   '#3      call from 79123456789\n',
+);
+
+/// Foreign errors whose text names a file with a space or an apostrophe
+/// (review of PR #130, B1): quoted text ends at the apostrophe, a path at
+/// the first space.
+final _spaced = <Object>[
+  Exception(
+    "Cannot open file, path = '/storage/emulated/0/DCIM/John's photo.jpg' "
+    '(OS Error: No such file or directory, errno = 2)',
+  ),
+  ArgumentError(
+    r"Cannot open file, path = 'C:\Users\Anna\Docs\l'ete a Nice.pdf' "
+    '(OS Error: Access is denied, errno = 5)',
+  ),
+  PlatformException(
+    code: 'error',
+    message: 'Failed to open /storage/emulated/0/My Photos/tax return.jpg',
+  ),
+  const FormatException('Bad header in "Olga\'s diary.txt" at 3'),
+  // A file error keeps its message and the OS error code, not its path.
+  const PathNotFoundException(
+    "/storage/emulated/0/Old Mail/Anna's letter.eml",
+    OSError('No such file or directory', 2),
+    'Cannot open file',
+  ),
+  const FileSystemException(
+    'Cannot delete file',
+    r"C:\Users\Anna\Mes Docs\brouillon d'ete.docx",
+    OSError('Access is denied.', 5),
+  ),
+];
+
+/// A stack whose locations have a space in a folder name.
+final _spacedStack = StackTrace.fromString(
+  '#0      save (file:///C:/Users/Anna/Mes Docs/save.dart:7:3)\n'
+  '#1      main (/home/Anna/Mes Docs/brouillon/main.dart:5:1)\n',
 );
 
 void _expectClean(String report) {
@@ -113,10 +166,27 @@ void main() {
       ),
       _stack,
     );
+    // Each with a stack of its own: the same error is written once.
+    for (final (i, e) in _spaced.indexed) {
+      PlatformDispatcher.instance.onError!(
+        e,
+        StackTrace.fromString('#0      f$i (dart:core/f.dart:$i:1)\n'),
+      );
+    }
+    FlutterError.onError!(
+      FlutterErrorDetails(exception: StateError('save'), stack: _spacedStack),
+    );
+    expect(diag.entries().length, 3 + _spaced.length);
 
     final report = buildReport(_info, diag).text('');
     expect(report, contains('FileSystemException'));
     expect(report, contains('StateError'));
+    expect(report, contains('PlatformException'));
+    expect(report, contains('PathNotFoundException'));
+    expect(report, contains('Cannot open file (OS error 2)'));
+    expect(report, contains('Cannot delete file (OS error 5)'));
+    expect(report, contains('Failed to open <path>…'));
+    expect(report, contains('#0      save (<uri>…'));
     expect(report, contains('_File.openSync'));
     expect(report, contains('<path>'));
     _expectClean(report);
