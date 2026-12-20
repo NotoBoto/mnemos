@@ -28,8 +28,7 @@ const fakeDiagnostics = Diagnostics(
 const fakeReportInfo = ReportInfo(
   appVersion: '0.0.1',
   tdlibVersion: '1.8.71 (b04fce4)',
-  os: 'android',
-  osVersion: '16',
+  os: 'Android 16 (SDK 36)',
   platform: 'android_arm64',
 );
 

@@ -15,14 +15,19 @@ class ReportScreen extends ConsumerStatefulWidget {
 }
 
 class _ReportScreenState extends ConsumerState<ReportScreen> {
-  late final BugReportContent _content = buildReport(
+  late final List<String> _entries = buildReport(
     ref.read(reportInfoProvider),
     ref.read(appDiagProvider),
-  );
+  ).entries;
 
+  // The header is watched: Android's version comes from the native side
+  // a moment after the first frame.
   @override
   Widget build(BuildContext context) => BugReportScreen(
-    content: _content,
+    content: BugReportContent(
+      header: reportHeader(ref.watch(reportInfoProvider)),
+      entries: _entries,
+    ),
     issuesUrl: issuesUrl,
     onOpenIssues: ref.watch(issuesOpenerProvider),
     onSave: ref.watch(reportSaverProvider),

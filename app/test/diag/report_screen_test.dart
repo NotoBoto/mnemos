@@ -94,7 +94,7 @@ void main() {
     final shown = await _shownReport(tester);
     expect(shown, contains('App: 0.0.1'));
     expect(shown, contains('TDLib: 1.8.71 (b04fce4)'));
-    expect(shown, contains('OS: android 16'));
+    expect(shown, contains('OS: Android 16 (SDK 36)'));
     expect(shown, contains('Platform: android_arm64'));
     expect(shown, contains('Steps:\n(not described)'));
     expect(
