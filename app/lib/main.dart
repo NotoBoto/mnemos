@@ -23,6 +23,7 @@ import 'src/first_run/first_run_providers.dart';
 import 'src/providers.dart';
 import 'src/settings/settings_file.dart';
 import 'src/system_ui.dart';
+import 'src/testing/test_backend.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -31,11 +32,16 @@ Future<void> main() async {
   final diag = AppDiag();
   final capture = CrashCapture(diag)..install();
   registerAppLicenses();
-  final dir = await getApplicationSupportDirectory();
-  final diagDir = '${dir.path}${_sep}diag';
+  if (testBackendEnabled) checkTestBackendPlatform();
+  final support = await getApplicationSupportDirectory();
+  // A test-backend build (debug only) keeps its data apart from the real
+  // profiles of this PC (docs/ARCHITECTURE.md, section 10).
+  final dir = testBackendEnabled ? testBackendDir(support.path) : support.path;
+  if (testBackendEnabled) await Directory(dir).create(recursive: true);
+  final diagDir = '$dir${_sep}diag';
   capture.dir = diagDir;
   final store = SettingsStore(
-    JsonSettingsFile('${dir.path}${_sep}settings.json'),
+    JsonSettingsFile('$dir${_sep}settings.json'),
     platform: UiPlatform.of(defaultTargetPlatform),
     handset: isHandset(UiPlatform.of(defaultTargetPlatform), displaySize()),
   );
@@ -46,20 +52,21 @@ Future<void> main() async {
   // B5); the plugin's single file is moved over once.
   final KeyVault vault = Platform.isWindows
       ? FileKeyVault(
-          '${dir.path}${_sep}keys',
-          legacyFile: '${dir.path}${_sep}flutter_secure_storage.dat',
+          '$dir${_sep}keys',
+          legacyFile: '$dir${_sep}flutter_secure_storage.dat',
           readLegacy: readPluginFile,
         )
       : SecureKeyVault();
   final container = ProviderContainer(
     overrides: [
       settingsStoreProvider.overrideWithValue(store),
-      supportDirProvider.overrideWithValue(dir.path),
+      supportDirProvider.overrideWithValue(dir),
       keyVaultProvider.overrideWithValue(vault),
       profilesFileProvider.overrideWithValue(
-        JsonProfilesFile('${dir.path}${_sep}profiles.json'),
+        JsonProfilesFile('$dir${_sep}profiles.json'),
       ),
       appDiagProvider.overrideWithValue(diag),
+      if (testBackendEnabled) ...testBackendOverrides(),
     ],
   );
   unawaited(_startDiagnostics(container, diag, store, vault, diagDir));

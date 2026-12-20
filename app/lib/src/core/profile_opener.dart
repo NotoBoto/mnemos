@@ -189,15 +189,7 @@ final class TdlibProfileOpener implements ProfileOpener {
     Database? db;
     TdClient? client;
     try {
-      final dbFile = File('$dir${_sep}profile.db');
-      final dbKey = await keys.databaseKey(r.id, create: !dbFile.existsSync());
-      try {
-        db = sqlite3.open(dbFile.path);
-        db.execute('PRAGMA key = "x\'${_hex(dbKey)}\'"');
-        db.select('SELECT count(*) FROM sqlite_master'); // A wrong key fails.
-      } finally {
-        dbKey.fillRange(0, dbKey.length, 0);
-      }
+      db = await openProfileDatabase(keys, dir, r.id);
       if (unattended) {
         // SYNC-13-f, rule 31: asked before the TDLib client is made.
         final left = floodPauseLeftMs(db, nowMs: nowMs());
@@ -235,12 +227,8 @@ final class TdlibProfileOpener implements ProfileOpener {
         channelRef: r.chatId,
         platform: Platform.operatingSystem,
         appVersion: appVersion,
-        sources: (key) {
-          final f = File(key);
-          return f.existsSync() ? FileSource(f) : null;
-        },
-        sinks: (key, {required resumeAt}) =>
-            FileSink.open(key, resumeAt: resumeAt),
+        sources: profileFileSource,
+        sinks: profileFileSink,
         loginKeys: loginKeys,
       );
     } on Object {
@@ -309,7 +297,39 @@ final class TdlibProfileOpener implements ProfileOpener {
       secret.wipe();
     }
   }
-
-  static String _hex(List<int> b) =>
-      b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
 }
+
+/// The SQLCipher database of profile [id] in its folder [dir], opened with
+/// its key from the key store (made on the first opening); a wrong key
+/// fails here. Shared with the test backend's opener
+/// (`testing/test_backend.dart`), so both open a profile the same way.
+Future<Database> openProfileDatabase(
+  ProfileKeyStore keys,
+  String dir,
+  String id,
+) async {
+  final dbFile = File('$dir${Platform.pathSeparator}profile.db');
+  final dbKey = await keys.databaseKey(id, create: !dbFile.existsSync());
+  Database? db;
+  try {
+    db = sqlite3.open(dbFile.path);
+    db.execute('PRAGMA key = "x\'${hexOf(dbKey)}\'"');
+    db.select('SELECT count(*) FROM sqlite_master'); // A wrong key fails.
+    return db;
+  } on Object {
+    db?.close();
+    rethrow;
+  } finally {
+    dbKey.fillRange(0, dbKey.length, 0);
+  }
+}
+
+/// The profile's local files as the core reads them ([ProfileConfig.sources]).
+FileSource? profileFileSource(String key) {
+  final f = File(key);
+  return f.existsSync() ? FileSource(f) : null;
+}
+
+/// The profile's local files as the core writes them ([ProfileConfig.sinks]).
+Future<FileSink> profileFileSink(String key, {required int resumeAt}) =>
+    FileSink.open(key, resumeAt: resumeAt);

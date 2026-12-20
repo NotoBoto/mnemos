@@ -297,6 +297,66 @@ jobs:
             find . -type f -printf '%s\t%p\n' | sort -rn | head -25
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      # The app's test backend (plan/AUTOTESTS.md, T1) is a way around the
+      # real backend: a release build must not contain it. Checked on the
+      # build above and on one built WITH the definition, which proves that
+      # the definition does nothing outside a debug build.
+      - name: No test backend in the release build
+        shell: bash
+        run: |
+          bash tools/check_no_test_backend.sh \
+            app/build/windows/x64/runner/Release/data/app.so \
+            app/build/windows/x64/runner/Release/mnemos.exe
+      - name: Build Windows (release, with MNEMOS_TEST_BACKEND)
+        working-directory: app
+        run: flutter build windows --release --dart-define=MNEMOS_TEST_BACKEND=inmemory
+      - name: No test backend in the release build with the definition
+        shell: bash
+        run: |
+          bash tools/check_no_test_backend.sh \
+            app/build/windows/x64/runner/Release/data/app.so \
+            app/build/windows/x64/runner/Release/mnemos.exe
+
+  # The whole app over the test backend, without Telegram
+  # (docs/ARCHITECTURE.md, section 10; plan/AUTOTESTS.md, T1). Not a
+  # required check (the user's decision 6б of 20.12.2026). Each file is its
+  # own `flutter test` call, so its own process: the second file is the
+  # restart of the first one's app.
+  windows-integration:
+    name: Integration tests (Windows)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-flutter
+      - name: Fetch TDLib
+        shell: bash
+        run: bash tools/fetch_tdlib.sh windows
+      - name: The channel made public elsewhere
+        working-directory: app
+        run: flutter test integration_test/channel_1_public_test.dart -d windows --dart-define=MNEMOS_TEST_BACKEND=inmemory
+      - name: Restart without network
+        working-directory: app
+        run: flutter test integration_test/channel_2_restart_test.dart -d windows --dart-define=MNEMOS_TEST_BACKEND=inmemory
+      # The release check must see the test backend where it is: the debug
+      # runner the tests ran carries the test-backend mutex. A script that
+      # stops seeing its strings fails here.
+      - name: The release check fails on the test build
+        shell: bash
+        run: |
+          exe=app/build/windows/x64/runner/Debug/mnemos.exe
+          test -f "$exe"
+          if bash tools/check_no_test_backend.sh "$exe" 2>check.log; then
+            echo "::error::check_no_test_backend.sh passed a test-backend build"
+            exit 1
+          fi
+          cat check.log
+          # Failed for the right reason: the test backend's string was seen.
+          grep -q -F "contains 'test-backend'" check.log
 
   linux:
     name: Build Linux (release)
@@ -319,6 +379,8 @@ jobs:
       - name: Build Linux
         working-directory: app
         run: flutter build linux --release
+      - name: No test backend in the release build
+        run: bash tools/check_no_test_backend.sh app/build/linux/x64/release/bundle/lib/libapp.so
 
   # Mnemos Lab (tools/lab_app): the developer app of stage 1. Built so that it
   # does not rot; not a required check. It downloads media_kit's libmpv at

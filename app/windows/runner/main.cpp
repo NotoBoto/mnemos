@@ -10,8 +10,18 @@ namespace {
 
 // One instance per user session (stage 3 review, B5): two processes on the
 // same key files, databases and TDLib folders lose data. Held until exit.
+//
+// A debug build with the test backend (MNEMOS_TEST_BACKEND, defined by
+// CMakeLists.txt for the Debug configuration only) has its own data folder
+// and so its own mutex: an integration test starts beside the app that is
+// open on the same PC and never raises its window. Two test builds still
+// exclude each other.
 constexpr const wchar_t kSingleInstanceMutex[] =
+#ifdef MNEMOS_TEST_BACKEND
+    L"Local\\io.github.notoboto.mnemos.single.test-backend";
+#else
     L"Local\\io.github.notoboto.mnemos.single";
+#endif
 
 // Brings the first instance's window to the front (restored if minimised).
 void ShowFirstInstance() {

@@ -32,6 +32,19 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTT
 # Disable Windows macros that collide with C++ standard library functions.
 target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 
+# The app's test backend (docs/ARCHITECTURE.md, section 10): a build given
+# --dart-define=MNEMOS_TEST_BACKEND=inmemory gets its own single-instance
+# mutex (main.cpp), in the Debug configuration only - as in Dart, where the
+# definition does nothing outside a debug build. The Flutter tool passes the
+# definitions base64-encoded; the text below is that one definition.
+include("${FLUTTER_MANAGED_DIR}/ephemeral/generated_config.cmake" OPTIONAL)
+string(FIND "${FLUTTER_TOOL_ENVIRONMENT}"
+  "TU5FTU9TX1RFU1RfQkFDS0VORD1pbm1lbW9yeQ==" MNEMOS_TEST_BACKEND_AT)
+if(NOT MNEMOS_TEST_BACKEND_AT EQUAL -1)
+  target_compile_definitions(${BINARY_NAME} PRIVATE
+    "$<$<CONFIG:Debug>:MNEMOS_TEST_BACKEND>")
+endif()
+
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
