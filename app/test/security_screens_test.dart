@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos/src/system_ui.dart';
 import 'package:mnemos/src/account/account_state.dart';
+import 'package:mnemos/src/account/channel_notice.dart';
 import 'package:mnemos/src/app.dart';
 import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/key_vault.dart';
@@ -1697,8 +1698,8 @@ void main() {
   });
 
   testWidgets('SYNC-13-b (review A of PR 106, 2): a key change in an unfit '
-      'channel says why with the channel banner\'s words, not «проверьте '
-      'связь»; nothing is sent', (tester) async {
+      'channel says why in the words of its form (requirements 8.5), not '
+      '«проверьте связь»; nothing is sent', (tester) async {
     final keys = FakeKeys()..channelProblems = const [ChannelProblem.public];
     await open(tester, keys, '/more/settings/change-password');
     await password(tester, 'a brand new long password');
@@ -1706,7 +1707,7 @@ void main() {
     // The password in a public channel: why, in its own words (decision of
     // 19.12.2026), not the banner's.
     expect(
-      find.byKey(const ValueKey('sec-channel-public-password')),
+      find.byKey(const ValueKey('sec-channel-password-public')),
       findsOneWidget,
     );
     expect(
@@ -1730,8 +1731,54 @@ void main() {
     await passGate(tester);
     await tap(tester, 'sec-new-key');
     await tap(tester, 'sec-new-key-confirm');
-    expect(find.text(l.channelAutoDeleteBanner), findsOneWidget);
+    expect(
+      find.text(
+        'Новый ключ восстановления не создать, пока в\u00a0канале включено '
+        'автоудаление: Telegram стёр бы новый файл ключей. Выключите '
+        'автоудаление в\u00a0настройках канала в\u00a0Telegram.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(l.channelAutoDeleteBanner), findsNothing);
     expect(keys.newKeys, 0);
+    // A new main key: the copy restriction.
+    keys.channelProblems = const [ChannelProblem.protectedContent];
+    go(tester, '/more/settings/rotate-key');
+    await settle(tester);
+    await passGate(tester);
+    await password(tester, 'another good password');
+    await tap(tester, 'sec-rotate');
+    expect(
+      find.byKey(const ValueKey('sec-channel-mainKey-protectedContent')),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        channelBlocksText(
+          l,
+          KeyAction.mainKey,
+          ChannelNotice.protectedContent,
+        ),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  test('requirements 8.5: every action and channel problem has its words, '
+      '«{action} … пока {state}: …»', () {
+    for (final a in KeyAction.values) {
+      for (final c in ChannelNotice.values) {
+        final t = channelBlocksText(l, a, c);
+        expect(t, contains(' пока '), reason: '$a $c');
+        expect(t, endsWith('Telegram.'), reason: '$a $c');
+      }
+    }
+    expect(
+      channelBlocksText(l, KeyAction.mainKey, ChannelNotice.rights),
+      'Главный ключ не сменить, пока не хватает прав в\u00a0канале: новый '
+      'файл ключей не записать. Выдайте права публиковать, редактировать '
+      'и\u00a0удалять сообщения в\u00a0настройках канала в\u00a0Telegram.',
+    );
   });
 
   testWidgets('SYNC-13-b (review A of PR 106, 2): turned unfit during the '
@@ -1765,7 +1812,10 @@ void main() {
       ..reencryptThrows = ChannelUnfit(const [ChannelProblem.cannotPost])
       ..channelProblems = const [ChannelProblem.cannotPost];
     await open(tester, keys, '/more/settings/rotation');
-    expect(find.text(l.channelRightsBanner), findsOneWidget);
+    expect(
+      find.text(channelBlocksText(l, KeyAction.mainKey, ChannelNotice.rights)),
+      findsOneWidget,
+    );
     expect(find.byKey(const ValueKey('sec-failed')), findsNothing);
     expect(find.byKey(const ValueKey('sec-resume')), findsOneWidget);
   });

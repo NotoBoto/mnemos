@@ -1332,11 +1332,23 @@ class MnemosL10nEn extends MnemosL10n {
   String get accDetails => 'Details';
 
   @override
+  String get accLoginAgain => 'Log in again';
+
+  @override
+  String get accOtherAccount => 'This is a different Telegram account.';
+
+  @override
   String get sMouseBackForward => 'Mouse back and forward buttons';
 
   @override
   String get dMouseBackForward =>
       'Go back and forward through your history, like in a browser';
+
+  @override
+  String get sRotateScreen => 'Screen rotation';
+
+  @override
+  String get dRotateScreen => 'Rotate the interface with the phone';
 
   @override
   String get accOpenSpamBot => 'Open @SpamBot';
@@ -2443,8 +2455,29 @@ class MnemosL10nEn extends MnemosL10n {
       'The channel was public: anyone could have copied the key file. If the storage password could have been guessed, change the main key: Security → “Change the main key”.';
 
   @override
-  String get secPasswordChannelPublic =>
-      'The password can\'t be changed while the channel is public: everyone would see the new key file. Make the channel private in its Telegram settings.';
+  String get secBlockedPassword => 'The password can\'t be changed while';
+
+  @override
+  String get secBlockedRecoveryKey => 'A new recovery key can\'t be made while';
+
+  @override
+  String get secBlockedMainKey => 'The main key can\'t be changed while';
+
+  @override
+  String get secBlockedPublic =>
+      'the channel is public: everyone would see the new key file. Make the channel private in its Telegram settings.';
+
+  @override
+  String get secBlockedAutoDelete =>
+      'auto-delete is on in the channel: Telegram would erase the new key file. Turn off auto-delete in the channel settings in Telegram.';
+
+  @override
+  String get secBlockedProtected =>
+      'copy restriction is on in the channel: writing to the channel is stopped. Turn off “Restrict saving content” in the channel settings in Telegram.';
+
+  @override
+  String get secBlockedRights =>
+      'there are not enough rights in the channel: the new key file can\'t be written. Grant the rights to post, edit and delete messages in the channel settings in Telegram.';
 
   @override
   String get keysBannerCopyStuck =>

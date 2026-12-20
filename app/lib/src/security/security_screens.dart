@@ -30,35 +30,60 @@ import 'key_changes.dart';
 import 'recovery_key_state.dart';
 import 'storage_unlock_screen.dart' show keysCopyStuckProvider;
 
+/// What a key screen does, for the words of a channel that does not let
+/// it (requirements 8.5).
+enum KeyAction { password, recoveryKey, mainKey }
+
+/// «{action} не {verb}, пока {state}: {why}. {what to do}.» (requirements
+/// 8.5, the grid agreed by the user on 19.12.2026).
+String channelBlocksText(
+  MnemosL10n l,
+  KeyAction action,
+  ChannelNotice channel,
+) {
+  final start = switch (action) {
+    KeyAction.password => l.secBlockedPassword,
+    KeyAction.recoveryKey => l.secBlockedRecoveryKey,
+    KeyAction.mainKey => l.secBlockedMainKey,
+  };
+  final rest = switch (channel) {
+    ChannelNotice.public => l.secBlockedPublic,
+    ChannelNotice.autoDelete => l.secBlockedAutoDelete,
+    ChannelNotice.protectedContent => l.secBlockedProtected,
+    ChannelNotice.rights => l.secBlockedRights,
+  };
+  return '$start $rest';
+}
+
 /// The banner of an outcome that is not «done». [ofKeys]: the screen is
 /// not about the password, so «superseded» does not name it. [first]: the
 /// storage had no password before («Защитить»), so no old one is named.
 /// [copyStuck]: the copy is no longer republished (CRYPTO-4.4-a, М2): the
 /// keys banner says so, and «verifyFailed» (which promises it) is not
-/// shown.
+/// shown. [action]: what the screen does, for the words of a channel that
+/// does not let it (requirements 8.5).
 Widget? outcomeBanner(
   MnemosL10n l,
   KeyChangeOutcome? o, {
   bool ofKeys = false,
   bool first = false,
   bool copyStuck = false,
-  bool password = false,
+  KeyAction? action,
   ChannelNotice? channel,
 }) => switch (o) {
   null || KeyChangeOutcome.done => null,
-  // The password change in a public channel says why, in its own words
-  // (decision of 19.12.2026); the other cases keep the banner's words
-  // until their texts are agreed.
-  KeyChangeOutcome.channelUnfit
-      when password && channel == ChannelNotice.public =>
+  // The form says why the channel does not let it, in its own words
+  // (requirements 8.5; the user's decisions of 19.12.2026).
+  KeyChangeOutcome.channelUnfit when action != null && channel != null =>
     SeverityBanner(
-      key: const ValueKey('sec-channel-public-password'),
+      key: ValueKey('sec-channel-${action.name}-${channel.name}'),
       severity: Severity.error,
-      text: l.secPasswordChannelPublic,
+      text: channelBlocksText(l, action, channel),
     ),
-  // SYNC-13-b (review A of PR 106, 2): the channel banner's own words.
-  // Fixed meanwhile, or unfit without an agreed text (a group): «failed»
-  // below — trying again is right then.
+  // SYNC-13-b (review A of PR 106, 2): the channel banner's own words
+  // where the screen has none of its own («Защитить»). Fixed meanwhile, or
+  // unfit without an agreed text (a group): «failed» below — trying again
+  // is right then.
   KeyChangeOutcome.channelUnfit when channel != null => ChannelNoticeBanner(
     notice: channel,
   ),
@@ -504,7 +529,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
           l,
           _outcome,
           copyStuck: keys.keysCopyStuck,
-          password: true,
+          action: KeyAction.password,
           channel: channelNoticeOf(keys.channelProblems),
         );
         return [
@@ -822,6 +847,7 @@ class _NewRecoveryKeyScreenState extends ConsumerState<NewRecoveryKeyScreen> {
           _outcome,
           ofKeys: true,
           copyStuck: keys.keysCopyStuck,
+          action: KeyAction.recoveryKey,
           channel: channelNoticeOf(keys.channelProblems),
         );
         if (words != null) {
@@ -1019,6 +1045,7 @@ class _RotateKeyScreenState extends ConsumerState<RotateKeyScreen> {
           l,
           _outcome,
           copyStuck: keys.keysCopyStuck,
+          action: KeyAction.mainKey,
           channel: channelNoticeOf(keys.channelProblems),
         );
         return [
@@ -1249,6 +1276,7 @@ class _RotationProgressState extends State<RotationProgressScreen> {
               outcomeBanner(
                 l,
                 KeyChangeOutcome.channelUnfit,
+                action: KeyAction.mainKey,
                 channel: channelNoticeOf(keys.channelProblems),
               )!,
             if (!_running && !s.reencrypted && status == AccountStatus.ok)
