@@ -52,7 +52,14 @@ case "${1:-}" in
       sleep 5
     done
     # The package manager answers a little after the boot flag.
-    until adb shell pm path android > /dev/null 2>&1; do sleep 2; done
+    until adb shell pm path android > /dev/null 2>&1; do
+      if ! kill -0 "$pid" 2>/dev/null || [ "$SECONDS" -ge "$end" ]; then
+        echo "::error::the package manager did not answer"
+        tail -50 "$log"
+        exit 1
+      fi
+      sleep 2
+    done
     adb shell input keyevent 82 || true
     for a in window_animation_scale transition_animation_scale animator_duration_scale; do
       adb shell settings put global "$a" 0

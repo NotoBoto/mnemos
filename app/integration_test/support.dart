@@ -14,8 +14,12 @@ import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
+/// Never a bare `flutter test` on Android: it may uninstall the real app
+/// with its data (docs/ARCHITECTURE.md, section 10).
 const howToRun =
-    'run with --dart-define=MNEMOS_TEST_BACKEND=inmemory (a debug build)';
+    'Windows: flutter test <file> -d windows '
+    '--dart-define=MNEMOS_TEST_BACKEND=inmemory; Android: only through '
+    'tools/android_emulator_tests.sh, on an emulator';
 
 final banner = find.byKey(const ValueKey('channel-notice'));
 

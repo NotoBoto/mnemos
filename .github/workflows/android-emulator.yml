@@ -24,7 +24,7 @@ jobs:
     name: Integration tests (Android emulator)
     runs-on: ubuntu-24.04
     # Emulators hang at times (plan/AUTOTESTS.md, 4.2): rerun the failed job.
-    timeout-minutes: 45
+    timeout-minutes: 30
     env:
       API_LEVEL: 34
       ARCH: x86_64
@@ -101,6 +101,25 @@ jobs:
         run: bash tools/ci_emulator.sh start "system-images;android-$API_LEVEL;default;$ARCH"
       - name: Integration tests
         run: bash tools/android_emulator_tests.sh "$RUNNER_TEMP/real-app.apk"
+      # The script left no real app behind, and refuses to run where one is
+      # installed (review A of PR 134, 1): its data would be overwritten.
+      - name: The test script refuses an emulator with the real app
+        run: |
+          ! adb shell pm list packages io.github.notoboto.mnemos | tr -d '\r' \
+            | grep -qx package:io.github.notoboto.mnemos
+          adb install "$RUNNER_TEMP/real-app.apk"
+          if bash tools/android_emulator_tests.sh "$RUNNER_TEMP/real-app.apk" 2> refuse.log; then
+            echo "::error::the script ran over an installed real app"
+            exit 1
+          fi
+          cat refuse.log
+          grep -q 'is already installed' refuse.log
+          adb uninstall io.github.notoboto.mnemos
+      # Test data only (no secrets, rule 25 untouched): what tells a failure
+      # from a flake, for decision 6б.
+      - name: Emulator log on failure
+        if: failure()
+        run: adb logcat -d -v time | tail -400 || true
       - name: Stop the emulator
         if: always()
         run: bash tools/ci_emulator.sh stop

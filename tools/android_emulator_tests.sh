@@ -11,8 +11,10 @@
 #   after the tests the canaries must be as they were and the app still
 #   installed: the test backend's wipe never reaches the real app.
 #
-# Never on a phone with the user's Mnemos: the real app is installed over
-# whatever is there (review A of PR 129, 1).
+# Only on an emulator (its serial and ro.kernel.qemu) where the real app
+# is NOT installed: the script refuses otherwise, so a developer's
+# emulator with a real profile is never overwritten (review A of PR 134,
+# 1). The real app it installs is removed at the end, whatever happened.
 #
 # Each `flutter test` call on Android installs the app and removes it at
 # the end, data included. Which app it removes, Flutter decides BEFORE it
@@ -39,6 +41,9 @@ case "$serial" in
   emulator-*) export ANDROID_SERIAL=$serial ;;
   *) echo "FAIL: '$serial' is not an emulator" >&2; exit 2 ;;
 esac
+qemu=$(adb shell getprop ro.kernel.qemu | tr -d '\r')
+[ "$qemu" = 1 ] || [ "$(adb shell getprop ro.boot.qemu | tr -d '\r')" = 1 ] \
+  || { echo "FAIL: '$serial' does not report itself as an emulator" >&2; exit 2; }
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -55,7 +60,17 @@ esac
 # The real app and its canaries: the support folder's test-backend
 # subfolder (the test backend's folder, if it were the same app) and the
 # preferences file of flutter_secure_storage (the key store).
-adb install -r "$real_apk"
+if adb shell pm list packages "$real" | tr -d '\r' | grep -qx "package:$real"; then
+  echo "FAIL: $real is already installed on $serial: its data would be overwritten" >&2
+  exit 2
+fi
+installed=0
+cleanup() {
+  [ "$installed" = 1 ] && adb uninstall "$real" > /dev/null 2>&1 || true
+}
+trap cleanup EXIT
+adb install "$real_apk"
+installed=1
 adb shell "run-as $real sh -c 'mkdir -p files/test-backend shared_prefs && echo mnemos-canary > files/test-backend/canary && echo mnemos-canary > shared_prefs/FlutterSecureStorage.xml'"
 canaries() {
   adb shell "run-as $real cat files/test-backend/canary shared_prefs/FlutterSecureStorage.xml" | tr -d '\r'
