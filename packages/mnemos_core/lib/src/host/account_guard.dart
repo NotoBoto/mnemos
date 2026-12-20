@@ -145,13 +145,75 @@ final class AccountGuard implements ChannelBackend {
   /// A check has answered since opening (SYNC-13-e).
   bool get channelChecked => !_unchecked;
 
-  /// The last check of the channel (SYNC-13-b). Not stored: every opening
-  /// checks again; until then the first write checks before it is sent.
+  /// The last check of the channel (SYNC-13-b). Every opening checks
+  /// again; until that check answers, this is the last answer of the
+  /// process before ([restoreCheck]) when it held writes, shown to the
+  /// user, and the first write checks before it is sent.
   ChannelCheck get channelCheck => _check;
   List<ChannelProblem> get channelProblems => _check.problems;
 
-  /// SYNC-13-b: writes wait until the channel is fixed.
-  bool get channelHeld => _check.holdsWrites;
+  /// SYNC-13-b: writes wait until the channel is fixed. A check of the
+  /// process before does not decide it: until a check of this opening has
+  /// answered, a write asks first ([_ensureChecked]).
+  bool get channelHeld => !_unchecked && _check.holdsWrites;
+
+  /// When a check asked with [checkChannel] — one that looks at the
+  /// server — last answered (ms), null before the first.
+  int? get lookedAtMs => _lookedAtMs;
+  int? _lookedAtMs;
+
+  /// Called after a check answered, changed or not: the host stores it.
+  void Function()? onChannelAnswered;
+
+  /// The local record of the last check (SYNC-13-b; never in the channel):
+  /// flags and the auto-delete time, no ids and no names.
+  Map<String, Object?> checkToMap() => {
+    'c': _check.isChannel,
+    'a': _check.autoDeleteSeconds,
+    'r': _check.protectedContent,
+    'u': _check.isPublic,
+    'p': _check.canPost,
+    'e': _check.canEdit,
+    'd': _check.canDelete,
+    'n': _check.canPin,
+    'o': _check.isOwner,
+  };
+
+  /// Restores [checkToMap] at an opening, before the first check: a
+  /// channel last seen unfit is shown as unfit until a check of this
+  /// opening answers (review A of PR 125, M4: without network the red
+  /// banner of a public channel was gone after a restart). The channel
+  /// stays unchecked: nothing is written before a check answers, and only
+  /// such an answer replaces what is restored here. A record that held no
+  /// writes or is damaged restores nothing. True: a problem is restored.
+  bool restoreCheck(Object? saved) {
+    if (_source == null || !_unchecked || saved is! Map) return false;
+    bool? flag(String k) => switch (saved[k]) {
+      final bool b => b,
+      _ => null,
+    };
+    final a = saved['a'];
+    final flags = [for (final k in 'crupedno'.split('')) flag(k)];
+    if (a is! int || a < 0 || flags.contains(null)) return false;
+    final c = ChannelCheck(
+      isChannel: flags[0]!,
+      protectedContent: flags[1]!,
+      isPublic: flags[2]!,
+      canPost: flags[3]!,
+      canEdit: flags[4]!,
+      canDelete: flags[5]!,
+      canPin: flags[6]!,
+      isOwner: flags[7]!,
+      autoDeleteSeconds: a,
+    );
+    if (!c.holdsWrites) return false;
+    _check = c;
+    _restored = true;
+    return true;
+  }
+
+  /// [_check] is what [restoreCheck] put there, not an answer.
+  var _restored = false;
 
   ChannelCheckSource? get _source {
     final Object b = inner;
@@ -165,12 +227,17 @@ final class AccountGuard implements ChannelBackend {
     final src = _source;
     if (src == null) return;
     _checks ??= src.channelChecks.listen((c) {
+      // A result by an update reads what the client remembers, without
+      // asking the server: it is no answered check (SYNC-13-b; review A of
+      // PR 125, N1). The check that asks reads the same memory after it.
+      if (_unchecked) return;
       _gen++;
       _setCheck(c);
     }, onError: (Object _) {});
     final gen = ++_gen;
     try {
       final c = await src.checkChannel();
+      _lookedAtMs = nowMs();
       if (gen == _gen) _setCheck(c);
     } on FloodWait {
       rethrow; // the scheduler waits and asks again (SYNC-13-f)
@@ -192,8 +259,14 @@ final class AccountGuard implements ChannelBackend {
     _unchecked = false;
     final before = _check;
     _check = c;
+    final restored = _restored;
+    _restored = false;
+    onChannelAnswered?.call();
     final was = before.problems, now = c.problems;
-    if (before.isOwner == c.isOwner &&
+    // The first answer after a restored check is always told: what was
+    // shown until now was not an answer.
+    if (!restored &&
+        before.isOwner == c.isOwner &&
         was.length == now.length &&
         was.every(now.contains)) {
       if (first) onChannelConfirmed?.call();

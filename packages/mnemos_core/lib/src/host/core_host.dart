@@ -180,14 +180,22 @@ final class AccountStateChanged extends HostEvent {
 /// SYNC-13-b: the storage channel's problems changed; empty: it is fit
 /// again and held writes go out. [isOwner] false: a foreign channel (the
 /// interface warns that its owner can delete it).
+///
+/// [answered] false: not an answer of a check but the last answer of the
+/// process before, told at an opening when it held writes (review A of
+/// PR 125, M4). The UI shows its banner; it is no sighting of a public
+/// channel and confirms nothing (SYNC-13-e) — the check of this opening
+/// follows with an event of its own, whatever it finds.
 final class ChannelCheckChanged extends HostEvent {
   const ChannelCheckChanged(
     super.profile,
     this.problems, {
     this.isOwner = true,
+    this.answered = true,
   });
   final List<ChannelProblem> problems;
   final bool isOwner;
+  final bool answered;
 }
 
 /// SYNC-13-e: the first check after opening found the storage channel fit
@@ -616,6 +624,55 @@ final class Profile {
 
   void _saveAccount() => engine.sql.setLocal('account_state', guard.toMap());
 
+  /// SYNC-13-b: the last answered check is kept locally (never in the
+  /// channel), so a channel last seen unfit shows its banner after a
+  /// restart without network too. Written only when it changed.
+  void _saveCheck() {
+    if (_closed || _dbGone) return;
+    final map = guard.checkToMap();
+    final key = map.values.join(',');
+    if (key == _savedCheck) return;
+    _savedCheck = key;
+    engine.sql.setLocal('channel_check', map);
+  }
+
+  String? _savedCheck;
+
+  /// SYNC-13-g: the least time between two checks by a return to the
+  /// screen, from the last answered one (rule 23: a window activated again
+  /// and again must not send a request each time). Short: the user who
+  /// made the channel public in Telegram and came back must be told.
+  static const recheckMinMs = 10000;
+
+  var _rechecking = false;
+
+  /// SYNC-13-g: checks the storage channel again. The app calls it when it
+  /// is back on screen: a public name given to the channel in another app
+  /// reaches an open client only with an answer of the server, so nothing
+  /// tells of it by itself (live record of 20.12.2026). No timers
+  /// (INVARIANTS.md #31, #32); calls while one check runs are dropped, and
+  /// so are calls sooner than [recheckMinMs] after a check answered (a
+  /// comparison with the clock, not a timer; a clock set back does not
+  /// hold a check).
+  /// A change comes as [ChannelCheckChanged], as after any check.
+  void recheckChannel() {
+    if (_closing || _closed || _rechecking || guard.status.dead) return;
+    final looked = guard.lookedAtMs;
+    if (looked != null) {
+      final since = host.nowMs() - looked;
+      if (since >= 0 && since < recheckMinMs) return;
+    }
+    _rechecking = true;
+    // SYNC-13-f: through the scheduler, as the check of the opening.
+    _spawn(
+      'channel check',
+      () => scheduler
+          .request(guard.checkChannel)
+          .whenComplete(() => _rechecking = false),
+      counts: false,
+    );
+  }
+
   /// SYNC-13-f: the flood pause outlives the process (local only). An
   /// answer that arrives while the profile closes is stored too; only a
   /// request still running after the database is gone has nowhere to go.
@@ -639,6 +696,8 @@ final class Profile {
   }
 
   void _channelChanged() {
+    // An answer that arrives after the profile closed tells nothing.
+    if (_closed) return;
     final c = guard.channelCheck;
     log?.warning('channel check', {
       'problems': SafeText(c.problems.map((p) => p.name).join(',')),
@@ -664,12 +723,35 @@ final class Profile {
       ..onChanged = _accountChanged
       ..onSaved = _saveAccount
       ..onChannelChanged = _channelChanged
-      ..onChannelConfirmed = (() => host._emit(ChannelConfirmed(id)))
+      ..onChannelConfirmed = (() {
+        if (!_closed) host._emit(ChannelConfirmed(id));
+      })
+      ..onChannelAnswered = _saveCheck
       ..listen();
+    // SYNC-13-b: a channel last seen unfit is shown so until the check of
+    // this opening answers — without network it may never (review A of
+    // PR 125, M4). Nothing is confirmed yet: the first answer is told as
+    // a [ChannelCheckChanged] of its own, even when it finds the same.
+    if (guard.restoreCheck(engine.sql.local('channel_check'))) {
+      _savedCheck = guard.checkToMap().values.join(',');
+      final c = guard.channelCheck;
+      host._emit(
+        ChannelCheckChanged(
+          id,
+          c.problems,
+          isOwner: c.isOwner,
+          answered: false,
+        ),
+      );
+    }
     // SYNC-13-b: the channel is checked on every opening and on every
     // change of its settings.
     // SYNC-13-f: through the scheduler, so a stored flood pause holds it.
-    _spawn('channel check', () => scheduler.request(guard.checkChannel));
+    _spawn(
+      'channel check',
+      () => scheduler.request(guard.checkChannel),
+      counts: false,
+    );
     _saveAccount();
     if (guard.status != AccountStatus.ok) {
       host._emit(
@@ -786,14 +868,19 @@ final class Profile {
   /// Runs background work in a guarded zone: an uncaught error goes to the
   /// diagnostic log (scrubbed) and out as [HostError], never silently lost
   /// (MNEMOS_REQUIREMENTS.md 8.6).
-  void _spawn(String what, Future<void> Function() body) {
+  ///
+  /// [counts] false: not a task [isIdle] waits for — a check of the
+  /// channel, which TDLib holds for as long as the device is offline and
+  /// which loses nothing when the profile closes under it (review A of
+  /// PR 125, M3).
+  void _spawn(String what, Future<void> Function() body, {bool counts = true}) {
     runZonedGuarded(
       () async {
-        _activeTasks++;
+        if (counts) _activeTasks++;
         try {
           await body();
         } finally {
-          _activeTasks--;
+          if (counts) _activeTasks--;
         }
       },
       (e, s) {

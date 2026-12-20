@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import 'app_shortcuts.dart';
+import 'core/channel_recheck.dart';
 import 'lock/lock_providers.dart';
 import 'lock/lock_screen.dart';
 import 'navigation_history.dart';
@@ -116,18 +117,21 @@ class MnemosApp extends ConsumerWidget {
             // The lock sits above the shortcuts and the mouse buttons:
             // while locked they do not reach the hidden app.
             child: SystemBars(
-              child: LockGate(
-                child: MouseBackForward(
-                  history: ref.read(navigationHistoryProvider),
-                  enabled:
-                      platform.isDesktop &&
-                      store.value('mouse_back_forward') == true,
-                  child: _AppActions(
-                    router: router,
-                    child: PhysicalShortcuts(
-                      platform: platform,
-                      bindings: appBindings,
-                      child: child!,
+              // SYNC-13-g: above the lock, so a locked app checks too.
+              child: ChannelRecheckOnResume(
+                child: LockGate(
+                  child: MouseBackForward(
+                    history: ref.read(navigationHistoryProvider),
+                    enabled:
+                        platform.isDesktop &&
+                        store.value('mouse_back_forward') == true,
+                    child: _AppActions(
+                      router: router,
+                      child: PhysicalShortcuts(
+                        platform: platform,
+                        bindings: appBindings,
+                        child: child!,
+                      ),
                     ),
                   ),
                 ),

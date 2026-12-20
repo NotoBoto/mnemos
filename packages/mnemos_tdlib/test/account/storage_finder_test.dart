@@ -692,6 +692,65 @@ void main() {
     tg.schemaErrors.removeWhere((e) => e.contains('unknown constructor'));
   });
 
+  test(
+    'SYNC-13-d (review A of PR 125, B2): a public name given in another '
+    'app after the list was shown is seen by the check before creation — '
+    'the server is asked first; a look not answered or refused fails the '
+    'check, an account removed from the channel is told as «not usable»',
+    () async {
+      Map<String, dynamic> names(List<String> active) => {
+        'active_usernames': active,
+        'disabled_usernames': <String>[],
+        'editable_username': active.isEmpty ? '' : active.first,
+        'collectible_usernames': <String>[],
+      };
+      final chat = tg.chats[-2301] = FakeChat(
+        title: 'empty',
+        supergroupId: 2301,
+      );
+      final f = StorageFinder(client);
+      // The list is shown: private and empty; its history is in memory now.
+      expect((await f.checkForNewStorage(-2301))!.fits, isTrue);
+      // Telegram tells nothing of the change and TDLib remembers no name.
+      chat.usernamesOnServer = (names(['open']),);
+      expect(chat.usernames, isNull);
+      final now = (await f.checkForNewStorage(-2301))!;
+      expect((now.isPublic, now.fits), (true, false));
+      final looks = tg.requests.where(
+        (r) => r['@type'] == 'searchChatMessages' && r['filter'] == null,
+      );
+      expect(looks, hasLength(2));
+      expect(looks.last, containsPair('chat_id', -2301));
+      expect(looks.last, containsPair('limit', 1));
+      // Private again elsewhere: fits again.
+      chat.usernamesOnServer = (null,);
+      expect((await f.checkForNewStorage(-2301))!.fits, isTrue);
+
+      // Not answered: the names in memory may be out of date.
+      chat.usernamesOnServer = (names(['open']),);
+      tg.faults['searchChatMessages'] = [
+        {'code': 500, 'message': 'Internal'},
+        {'code': 429, 'message': 'Too Many Requests: retry after 5'},
+        {'code': 400, 'message': 'SOMETHING_NEW'},
+      ];
+      await expectLater(
+        f.checkForNewStorage(-2301),
+        throwsA(isA<NetworkError>()),
+      );
+      await expectLater(f.checkForNewStorage(-2301), throwsA(isA<FloodWait>()));
+      // Refused, yet still an owner by what TDLib remembers: no answer.
+      await expectLater(
+        f.checkForNewStorage(-2301),
+        throwsA(isA<ChannelError>()),
+      );
+      expect(chat.usernames, isNull, reason: 'no look has been answered');
+      // Removed from the channel: the look is refused, and that is the
+      // answer.
+      chat.status = {'@type': 'chatMemberStatusBanned', 'banned_until_date': 0};
+      expect(await f.checkForNewStorage(-2301), isNull);
+    },
+  );
+
   test('stage 3 review, Б2, INVARIANTS #38: «Удалить» refuses a channel '
       'with the notice and a photo, video, voice note or poll of the user '
       '(no text, file name or caption), while Telegram service messages '

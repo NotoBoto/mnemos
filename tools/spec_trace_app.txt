@@ -2,8 +2,9 @@
 # plan/STAGE_03.md, «Инструменты проверки»). The core has the function or
 # sends the event, but nothing enforces the rule unless the app calls or
 # handles it. Format: <ID> <call> — <why>. <call> is a core function the app
-# calls (`name(`, not a method `x.name(`) or a host event it matches
-# (`case Name(`); some file of app/lib must have it with the ID on the same
+# calls (`name(`, not a method `x.name(`), a host event it matches
+# (`case Name(`) or, where the app's part is a method call, the app's own
+# widget or function that makes it; some file of app/lib must have it with the ID on the same
 # line or in the comment right above. Defer with `<ID> app — <why>` in
 # tools/spec_trace_deferred.txt. A rule may have several lines.
 # One call passes a rule: that every other place does the same (every
@@ -21,3 +22,4 @@ CRYPTO-4.5-h enableStrict — strict mode is not turned on while a rotation of t
 SYNC-13-b ChannelCheckChanged — the host holds the writes of a public channel (SYNC-13-d) and of any unfit one; only the app can tell the user what is wrong and how to fix it
 SYNC-13-e ChannelConfirmed — the host only confirms that the first check after opening found the channel fit; only the app remembers that the channel was public, waits for that confirmation and advises changing the main key
 SYNC-13-f floodPauseLeftMs — an opening without the user (a background window) must not open a profile and its Telegram client while a stored FLOOD_WAIT pause runs (rule 31); only the app decides what to open (TdlibProfileOpener.config, unattended)
+SYNC-13-g ChannelRecheckOnResume — the host checks the channel again only when asked (Profile.recheckChannel, a method, so the line names the app's widget that calls it); only the app knows that it is back on screen, and the widget must sit in the tree above the lock

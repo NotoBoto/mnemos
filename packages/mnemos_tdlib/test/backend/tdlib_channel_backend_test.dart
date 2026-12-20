@@ -473,6 +473,7 @@ void main() {
         'editable_username': 'open',
         'collectible_usernames': <String>[],
       });
+      expect((await backend.checkChannel()).problems, [ChannelProblem.public]);
       await settle();
       expect(seen.last.problems, [ChannelProblem.public]);
       tg.setUsernamesElsewhere({
@@ -481,6 +482,7 @@ void main() {
         'editable_username': '',
         'collectible_usernames': <String>[],
       });
+      expect((await backend.checkChannel()).problems, isEmpty);
       await settle();
       expect(seen.last.problems, isEmpty);
       final n = seen.length;
@@ -512,40 +514,243 @@ void main() {
         }
       }
 
+      List<Map<String, dynamic>> looks() => [
+        for (final r in tg.requests)
+          if (r['@type'] == 'searchChatMessages' && r['filter'] == null) r,
+      ];
+
+      test('nothing tells of the change by itself; a check looks at the '
+          'server first and then sees it', () async {
+        final seen = <ChannelCheck>[];
+        final sub = backend.channelChecks.listen(seen.add);
+        expect((await backend.checkChannel()).problems, isEmpty);
+        expect(looks(), hasLength(1));
+        expect(looks().single['limit'], 1);
+        expect(looks().single['chat_id'], tg.chatId);
+        // How Telegram behaves (the fake follows the live record): no
+        // update, and TDLib's memory keeps the old names.
+        tg.setUsernamesElsewhere(names(['open']));
+        await settle();
+        expect(seen, isEmpty);
+        expect(tg.usernames, isNull);
+        // The check of the app back on screen.
+        expect((await backend.checkChannel()).problems, [
+          ChannelProblem.public,
+        ]);
+        expect(looks(), hasLength(2));
+        await settle();
+        // The update that came with the answer is told too, and its own
+        // check finds the same.
+        expect(seen, isNotEmpty);
+        expect(seen.every((c) => c.isPublic), isTrue);
+        tg.setUsernamesElsewhere(names([]));
+        expect((await backend.checkChannel()).problems, isEmpty);
+        await sub.cancel();
+      });
+
+      test('a look that fails fails the check: the names in memory may be '
+          'out of date', () async {
+        await backend.checkChannel();
+        tg.setUsernamesElsewhere(names(['open']));
+        tg.faults['searchChatMessages'] = [
+          {'code': 500, 'message': 'Internal'},
+        ];
+        await expectLater(
+          backend.checkChannel(),
+          throwsA(isA<ChannelException>()),
+        );
+        expect((await backend.checkChannel()).problems, [
+          ChannelProblem.public,
+        ]);
+      });
+
+      test('review A of PR 125, M5: a check that finds a look in flight '
+          'waits for it and shares one look sent after it', () async {
+        final n = looks().length;
+        final three = await Future.wait([
+          backend.checkChannel(),
+          backend.checkChannel(),
+          backend.checkChannel(),
+        ]);
+        expect(three.map((c) => c.problems), everyElement(isEmpty));
+        expect(looks(), hasLength(n + 2));
+      });
+
+      test('review A of PR 125, M5: a look sent before the change is not '
+          'the answer of a check asked after it', () async {
+        await backend.checkChannel();
+        tg.holdLooks = true;
+        final before = backend.checkChannel();
+        await settle();
+        expect(tg.heldLooks, hasLength(1));
+        // The server has answered the first look; the name comes after.
+        tg.setUsernamesElsewhere(names(['open']));
+        final after = backend.checkChannel();
+        await settle();
+        tg.releaseLooks();
+        await before;
+        expect((await after).problems, [ChannelProblem.public]);
+        expect(looks(), hasLength(3));
+      });
+
+      test('review A of PR 125, M3: a look held while offline holds the '
+          'check and no more; it answers when the network is back', () async {
+        await backend.checkChannel();
+        tg
+          ..holdLooks = true
+          ..setUsernamesElsewhere(names(['open']));
+        ChannelCheck? got;
+        final check = backend.checkChannel().then((c) => got = c);
+        await settle();
+        expect(got, isNull);
+        // Other requests of the backend are not held by it.
+        expect(await backend.getMessages([1 << 20]), [null]);
+        tg.releaseLooks();
+        await check;
+        expect(got!.problems, [ChannelProblem.public]);
+      });
+
+      test('review A of PR 125, B1: removed from the channel, the search is '
+          'refused (live run of 20.12.2026: 400 «Can\'t access the chat»); '
+          'the check answers with the rights problem, by the update and '
+          'when asked', () async {
+        final seen = <ChannelCheck>[];
+        final sub = backend.channelChecks.listen(seen.add);
+        await backend.checkChannel();
+        for (final status in [
+          {'@type': 'chatMemberStatusBanned', 'banned_until_date': 0},
+          {'@type': 'chatMemberStatusLeft'},
+        ]) {
+          seen.clear();
+          tg.setMyStatus(status);
+          await settle();
+          expect(seen.single.problems, contains(ChannelProblem.cannotPost));
+          final asked = await backend.checkChannel();
+          expect(asked.problems, contains(ChannelProblem.cannotPost));
+          expect(asked.holdsWrites, isTrue);
+          expect(asked.isOwner, isFalse);
+        }
+        await sub.cancel();
+      });
+
+      test('review A of PR 125, B1: only a look the server did not answer '
+          'fails the check — no network or FLOOD_WAIT; a look refused for '
+          'another reason leaves the answer to what TDLib remembers', () async {
+        await backend.checkChannel();
+        tg.faults['searchChatMessages'] = [
+          {'code': 400, 'message': 'CHANNEL_PRIVATE'},
+          {'code': 400, 'message': 'SOMETHING_NEW'},
+          {'code': 429, 'message': 'Too Many Requests: retry after 7'},
+          {'code': 500, 'message': 'Internal'},
+        ];
+        expect((await backend.checkChannel()).problems, isEmpty);
+        expect((await backend.checkChannel()).problems, isEmpty);
+        await expectLater(
+          backend.checkChannel(),
+          throwsA(isA<FloodWait>().having((e) => e.seconds, 'seconds', 7)),
+        );
+        await expectLater(backend.checkChannel(), throwsA(isA<NetworkError>()));
+      });
+
+      test('review A of PR 125, M2: a re-check caused by an update reads '
+          'what TDLib remembers, without a look', () async {
+        final seen = <ChannelCheck>[];
+        final sub = backend.channelChecks.listen(seen.add);
+        await backend.checkChannel();
+        final n = looks().length;
+        tg.setAutoDelete(3600);
+        await settle();
+        tg.setProtectedContent(true);
+        await settle();
+        tg.setMyStatus(FakeTelegram.adminWith({'can_post_messages'}));
+        await settle();
+        expect(seen, hasLength(3));
+        expect(looks(), hasLength(n));
+        // The update a look brings is told without a second look.
+        tg.setUsernamesElsewhere(names(['open']));
+        await backend.checkChannel();
+        await settle();
+        expect(seen.last.isPublic, isTrue);
+        expect(looks(), hasLength(n + 1));
+        await sub.cancel();
+      });
+
+      test('a send brings the change too: writes stop after the first '
+          'record at the latest', () async {
+        final guard = AccountGuard(backend, nowMs: () => 0);
+        await guard.checkChannel();
+        tg.setUsernamesElsewhere(names(['open']));
+        await guard.sendText('one');
+        await settle();
+        expect(guard.channelProblems, [ChannelProblem.public]);
+        await expectLater(guard.sendText('two'), throwsA(isA<ChannelUnfit>()));
+      });
+
       test(
-        'a check keeps the full info in TDLib\'s memory, without which '
-        'TDLib tells nothing; a change made before it comes after it',
+        'the live record of 20.12.2026 (test servers, TDLib 1.8.71; ids '
+        'and names scrubbed): no update after the change elsewhere, '
+        '`getChatHistory` stays stale, the search brings `updateSupergroup` '
+        'before its answer; the backend follows the recorded update',
         () async {
+          final rows = [
+            for (final l in File(
+              'test/backend/recordings/public_names_live.jsonl',
+            ).readAsLinesSync())
+              if (l.isNotEmpty) jsonDecode(l) as Map<String, dynamic>,
+          ];
+          int at(String what, [int from = 0]) => rows.indexWhere(
+            (r) => (r['what'] as String).startsWith(what),
+            from,
+          );
+          bool isUpdate(Map<String, dynamic> r) =>
+              r['who'] == 'A' && r['what'] == 'update updateSupergroup';
+          // The other session clears the name; six seconds on the first
+          // session knows nothing, and a history request changes nothing.
+          final cleared = at('toggle to public=false');
+          final stale = at('RESULT getChatHistory: stale', cleared);
+          expect(stale, greaterThan(cleared));
+          expect(rows.sublist(cleared, stale).where(isUpdate), isEmpty);
+          expect(
+            (rows[stale]['t'] as int) - (rows[cleared]['t'] as int),
+            greaterThan(10000),
+          );
+          // The search: the update, then the answer.
+          final asked = at('candidate searchChatMessages', stale);
+          expect(rows.sublist(stale, asked).where(isUpdate), isEmpty);
+          expect(isUpdate(rows[asked + 1]), isTrue);
+          expect(rows[asked + 2]['what'], 'ok searchChatMessages');
+          expect(
+            rows[at('RESULT searchChatMessages')]['what'],
+            endsWith('FRESH'),
+          );
+
+          // The recorded updates, as TDLib sent them, through the backend.
           final seen = <ChannelCheck>[];
           final sub = backend.channelChecks.listen(seen.add);
-          // How TDLib 1.8.71 behaves (the fake follows it): without the full
-          // info in memory the change is not loaded, and no update comes.
-          tg.setUsernamesElsewhere(names(['open']));
-          await settle();
-          expect(tg.usernames, isNull);
-          expect(seen, isEmpty);
-          // The check still sees the cached names; asking for the full info
-          // reloads it, and the change follows as an update.
-          expect((await backend.checkChannel()).problems, isEmpty);
-          expect(
-            tg.requests.where((r) => r['@type'] == 'getSupergroupFullInfo'),
-            hasLength(1),
-          );
-          expect(tg.fullInfoLoaded && tg.chatOpen, isTrue);
-          await settle();
-          expect(seen.single.problems, [ChannelProblem.public]);
+          await backend.checkChannel();
+          for (final r in rows.where(isUpdate)) {
+            final u = jsonDecode(jsonEncode(r['data'])) as Map<String, dynamic>;
+            final sg = u['supergroup'] as Map<String, dynamic>;
+            sg['id'] = tg.supergroupId;
+            expect(
+              TdlibChannelBackend.isPublicSupergroup(sg),
+              rows.indexOf(r) < cleared,
+            );
+            // What TDLib remembers once it has sent the update: the
+            // update's own check reads that, without a look.
+            final names = sg['usernames'] as Map<String, dynamic>?;
+            tg.usernames = names == null ? null : ({...names}..remove('@type'));
+            seen.clear();
+            tg.push(u);
+            await settle();
+            expect(seen.last.isPublic, rows.indexOf(r) < cleared);
+          }
           await sub.cancel();
-          tg.setUsernamesElsewhere(names([]));
-          // A full info that cannot be had does not fail the check.
-          tg.faults['getSupergroupFullInfo'] = [
-            {'code': 500, 'message': 'Internal'},
-          ];
-          expect((await backend.checkChannel()).problems, isEmpty);
         },
       );
 
-      test('the open profile stops writes at once and lifts them when '
-          'private again', () async {
+      test('the open profile stops writes when a check sees the public '
+          'name and lifts them when private again', () async {
         // The host's own guard (CoreHost wraps every backend in it): it is
         // what turns a check into ChannelCheckChanged, and an empty list
         // after a public one into the advice of SYNC-13-e in the app.
@@ -556,11 +761,15 @@ void main() {
         expect(guard.channelHeld, isFalse);
         tg.setUsernamesElsewhere(names(['open']));
         await settle();
+        expect(changed, isEmpty);
+        await guard.checkChannel(); // the app is back on screen
+        await settle();
         expect(changed, [
           [ChannelProblem.public],
         ]);
         expect(guard.channelHeld, isTrue);
         tg.setUsernamesElsewhere(names([]));
+        await guard.checkChannel();
         await settle();
         expect(changed.last, isEmpty);
         expect(changed, hasLength(2));
