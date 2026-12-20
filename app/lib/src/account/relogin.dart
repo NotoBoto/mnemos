@@ -157,7 +157,9 @@ final class Relogin extends ChangeNotifier implements LoginFlow {
     stage = ReloginStage.login;
     _steps = s.steps.listen(_onStep);
     // A saved session that answers at once (it was not ended after all).
-    if (s.step is LoginReady) _onStep(s.step);
+    // Checked inside this run, so [busy] and [shutdown] cover it (review
+    // of this branch, recheck).
+    if (s.step case final LoginReady ready) await _checkLogin(ready);
   }
 
   void _onStep(LoginStep step) {
@@ -179,6 +181,7 @@ final class Relogin extends ChangeNotifier implements LoginFlow {
     final s = _session;
     if (s == null || stage != ReloginStage.login) return;
     stage = ReloginStage.working;
+    final nested = busy;
     busy = true;
     notifyListeners();
     await _steps?.cancel();
@@ -207,7 +210,8 @@ final class Relogin extends ChangeNotifier implements LoginFlow {
       debugPrint('relogin: ${e.runtimeType}');
       failed = true;
     } finally {
-      busy = false;
+      // Inside a start or restart ([_run]), that run ends it.
+      if (!nested) busy = false;
       notifyListeners();
     }
   }

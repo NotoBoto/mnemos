@@ -226,6 +226,21 @@ void main() {
     r.dispose();
   });
 
+  test('a saved session that answers at once is checked inside the start: '
+      'done when [Relogin.start] returns, busy until then', () async {
+    final tg = _Sessions([777])..onMake = (s) => s.step = const LoginReady(777);
+    final r = make(tg);
+    final seen = <bool>[];
+    r.addListener(() => seen.add(r.busy));
+    await r.start();
+    expect(r.stage, ReloginStage.done);
+    expect(r.busy, isFalse);
+    expect(seen.last, isFalse);
+    expect(seen.where((b) => !b), hasLength(1), reason: 'busy only at the end');
+    expect(tg.started.single.closed, isTrue);
+    r.dispose();
+  });
+
   test('while a request runs, the cards and «Изменить» wait', () async {
     final tg = _Sessions([777])..gate = Completer<void>();
     final r = make(tg);

@@ -93,7 +93,16 @@ class _ReloginScreenState extends ConsumerState<ReloginScreen> {
     // the session ended.
     if (!_left && c != null) {
       final closed = r?.shutdown() ?? Future<void>.value();
-      unawaited(closed.whenComplete(() => c.invalidate(startupProvider)));
+      unawaited(
+        closed.whenComplete(() {
+          // The app may be closing: its container is gone then.
+          try {
+            c.invalidate(startupProvider);
+          } on Object {
+            // Nothing to open again.
+          }
+        }),
+      );
     }
     r?.dispose();
     super.dispose();
