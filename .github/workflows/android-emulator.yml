@@ -1,0 +1,113 @@
+# The app's integration tests on an Android emulator, over the test backend
+# (plan/AUTOTESTS.md, T1, part 2; docs/ARCHITECTURE.md, section 10).
+#  - pull requests with code and main: called by ci.yml (job "Android emulator");
+#  - nightly on main (schedule): the nightly run of plan/AUTOTESTS.md (T5 adds the
+#    long scenarios there); it also writes the AVD cache;
+#  - by hand (workflow_dispatch).
+# Not a required check: the user's decision 6б of 20.12.2026 (required after two
+# weeks, which changes the protection of main: a separate «yes»).
+# Security rules: docs/INVARIANTS.md #27 (actions pinned by SHA, minimal permissions,
+# no secrets, never pull_request_target). Telegram is not used.
+name: Android emulator
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 2 * * *' # nightly, 02:41 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  android-emulator:
+    name: Integration tests (Android emulator)
+    runs-on: ubuntu-24.04
+    # Emulators hang at times (plan/AUTOTESTS.md, 4.2): rerun the failed job.
+    timeout-minutes: 45
+    env:
+      API_LEVEL: 34
+      ARCH: x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      # The Gradle cache of ci.yml's job "Build Android", read only (that job writes
+      # it on main): Maven Central answers 429 to cold GitHub runners.
+      - name: Restore Gradle cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-deps-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'packages/*/android/**/*.gradle*', 'pubspec.lock', '.flutter-version') }}
+          restore-keys: |
+            gradle-deps-${{ runner.os }}-
+            gradle-${{ runner.os }}-
+      - uses: ./.github/actions/setup-flutter
+      - name: Fetch TDLib
+        run: bash tools/fetch_tdlib.sh android
+      # The real app (no test backend), installed next to the test-backend app by
+      # the test script: its canaries prove the test run never reaches it.
+      - name: Build the real app (debug, x86_64)
+        working-directory: app
+        run: |
+          for attempt in 1 2 3; do
+            if flutter build apk --debug --target-platform android-x64; then
+              cp build/app/outputs/flutter-apk/app-debug.apk "$RUNNER_TEMP/real-app.apk"
+              exit 0
+            fi
+            echo "::warning::APK build attempt $attempt failed; retrying in $((attempt * 90))s"
+            sleep $((attempt * 90))
+          done
+          exit 1
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # A booted AVD snapshot. Like the Gradle cache, only main (push, nightly)
+      # writes it; pull requests read it.
+      - name: Restore AVD cache
+        id: avd-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-${{ env.API_LEVEL }}-${{ env.ARCH }}-v1
+      - name: Create the AVD snapshot
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ env.API_LEVEL }}
+          arch: ${{ env.ARCH }}
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: false
+          script: echo "AVD snapshot created"
+      - name: Save AVD cache
+        if: >-
+          steps.avd-cache.outputs.cache-hit != 'true' &&
+          github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: ${{ steps.avd-cache.outputs.cache-primary-key }}
+      - name: Integration tests
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ env.API_LEVEL }}
+          arch: ${{ env.ARCH }}
+          force-avd-creation: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tools/android_emulator_tests.sh "$RUNNER_TEMP/real-app.apk"

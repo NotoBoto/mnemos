@@ -5,7 +5,8 @@
 #
 # Usage: tools/check_no_test_backend.sh <file>...
 #   <file>: the compiled Dart code of a release build (`app.so`,
-#   `libapp.so`) or the Windows runner (`*.exe`).
+#   `libapp.so`, on Android taken out of the APK) or the Windows runner
+#   (`*.exe`).
 #
 # Each file must contain its control strings - text of the real code next
 # to the test backend, so the check is known to see strings of that kind -
@@ -16,12 +17,14 @@
 set -euo pipefail
 
 # The marker of InMemoryProfileOpener, its class, the core's channel in
-# memory, the data folder and the runner's mutex suffix.
+# memory, the data folder and the runner's mutex suffix, the Android
+# application id of a test-backend build.
 forbidden=(
   'mnemos-inmemory-profile-opener'
   'InMemoryProfileOpener'
   'InMemoryChannelBackend'
   'test-backend'
+  'mnemos.testbackend'
 )
 
 [ "$#" -gt 0 ] || { echo "usage: $0 <file>..." >&2; exit 2; }

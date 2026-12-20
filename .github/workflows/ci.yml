@@ -226,6 +226,35 @@ jobs:
             sleep $((attempt * 90))
           done
           exit 1
+      # Android release is built here only for this check (plan/AUTOTESTS.md, T1,
+      # part 2): a release build must not contain the app's test backend. Built
+      # WITH the definition (the stronger case: it must do nothing outside a debug
+      # build), for arm64 only: the Dart code is the same on every ABI. Also its
+      # application id stays the real one (the test backend's suffix is debug-only).
+      - name: Build release APK (arm64, with MNEMOS_TEST_BACKEND)
+        working-directory: app
+        run: |
+          for attempt in 1 2 3; do
+            flutter build apk --release --target-platform android-arm64 \
+              --dart-define=MNEMOS_TEST_BACKEND=inmemory && exit 0
+            echo "::warning::release APK build attempt $attempt failed; retrying in $((attempt * 90))s"
+            sleep $((attempt * 90))
+          done
+          exit 1
+      - name: No test backend in the release APK
+        run: |
+          apk=app/build/app/outputs/flutter-apk/app-release.apk
+          unzip -q -o "$apk" lib/arm64-v8a/libapp.so -d "$RUNNER_TEMP/apk"
+          bash tools/check_no_test_backend.sh "$RUNNER_TEMP/apk/lib/arm64-v8a/libapp.so"
+          aapt2=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2
+          id=$("$aapt2" dump packagename "$apk")
+          echo "application id: $id"
+          test "$id" = io.github.notoboto.mnemos
+          {
+            echo "### Android release size (arm64, built with the test-backend definition)"
+            echo
+            echo "APK: $(stat -c %s "$apk") bytes"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       # Written only by a push to main. Pull requests (forks included), other branches
       # and manual runs never write it.
       # Housekeeping never fails the build (continue-on-error), but the cache is saved
@@ -357,6 +386,15 @@ jobs:
           cat check.log
           # Failed for the right reason: the test backend's string was seen.
           grep -q -F "contains 'test-backend'" check.log
+
+  # The same tests on an Android emulator, and the canaries of the real app
+  # (.github/workflows/android-emulator.yml, which also runs nightly). Not a
+  # required check (decision 6б).
+  android-emulator:
+    name: Android emulator
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    uses: ./.github/workflows/android-emulator.yml
 
   linux:
     name: Build Linux (release)

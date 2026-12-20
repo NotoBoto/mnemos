@@ -27,12 +27,17 @@ JsonProfilesFile _profilesFile(String dir) =>
 
 /// Removes what earlier runs of the test backend left: its data folder
 /// and, where the keys are in the system key store, its profiles' keys.
-/// Only the test backend's own folder: never the app's real data.
+/// Only the test backend's own folder: never the app's real data. Where
+/// its keys would not be its own it does nothing and throws
+/// ([checkTestBackendPlatform]).
 Future<void> wipeTestBackendData() async {
+  checkTestBackendPlatform();
   final dir = await _dataDir();
   if (!Directory(dir).existsSync()) return;
   if (!Platform.isWindows) {
-    // Windows keeps the keys in the folder itself (FileKeyVault).
+    // Windows keeps the keys in the folder itself (FileKeyVault); on
+    // Android the store is the one of the test-backend app
+    // (testBackendAndroidId), not the real app's.
     final vault = SecureKeyVault();
     for (final p in (await _profilesFile(dir).read()).profiles) {
       await vault.deletePrefix(ProfileKeyStore.prefix(p.id));
