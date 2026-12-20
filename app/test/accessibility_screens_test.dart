@@ -120,6 +120,7 @@ final class _MemoryOpener implements ProfileOpener {
   @override
   Future<ProfileConfig> config(
     ProfileRecord r, {
+    required bool unattended,
     AcceptedKeys? loginKeys,
     StrictSecret? secret,
   }) async {
@@ -164,6 +165,7 @@ final class _LockedOpener implements ProfileOpener {
   @override
   Future<ProfileConfig> config(
     ProfileRecord r, {
+    required bool unattended,
     AcceptedKeys? loginKeys,
     StrictSecret? secret,
   }) async {
@@ -425,6 +427,7 @@ final class _WizardOpener implements ProfileOpener {
   @override
   Future<ProfileConfig> config(
     ProfileRecord r, {
+    required bool unattended,
     AcceptedKeys? loginKeys,
     StrictSecret? secret,
   }) async {

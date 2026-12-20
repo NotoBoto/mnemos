@@ -446,7 +446,10 @@ final class CoreHost {
 
 /// SYNC-13-f, INVARIANTS.md #31: what is left of the FLOOD_WAIT pause
 /// stored in the database of a profile that is not open (ms, 0 when none):
-/// the app asks before it opens the profile and its Telegram client.
+/// the app asks before it opens the profile and its Telegram client. A
+/// clock set back: what is left is capped at the wait and the capped end
+/// is stored at once, as on opening, so asking again counts down instead
+/// of answering the whole wait every time (review А of PR 116, note A).
 int floodPauseLeftMs(CommonDatabase db, {required int nowMs}) {
   Object? local(String key) {
     final r = db.select('SELECT value FROM sync_state WHERE key = ?', [key]);
@@ -454,9 +457,15 @@ int floodPauseLeftMs(CommonDatabase db, {required int nowMs}) {
     return cborDecode(r.single['value']! as Uint8List);
   }
 
-  return (TransferScheduler(
-    nowMs: () => nowMs,
-  )..restoreFlood(_storedFlood(local))).floodRemainingMs;
+  final scheduler = TransferScheduler(nowMs: () => nowMs);
+  scheduler.onFlood = () {
+    db.execute(
+      "INSERT OR REPLACE INTO sync_state(key, value) VALUES ('flood_wait', ?)",
+      [cborEncode(scheduler.floodToMap())],
+    );
+  };
+  scheduler.restoreFlood(_storedFlood(local));
+  return scheduler.floodRemainingMs;
 }
 
 /// The stored pause, or null when it does not read (SYNC-13-f: damaged

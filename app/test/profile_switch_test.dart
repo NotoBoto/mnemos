@@ -66,6 +66,7 @@ final class MemoryOpener implements ProfileOpener {
   @override
   Future<ProfileConfig> config(
     ProfileRecord r, {
+    required bool unattended,
     AcceptedKeys? loginKeys,
     StrictSecret? secret,
   }) async {
@@ -381,7 +382,7 @@ void main() {
         d.close();
       }
     });
-    final p = await host.openProfile(await opener.config(a));
+    final p = await host.openProfile(await opener.config(a, unattended: false));
     await p.flush();
     // The last timers of the profile run out.
     for (var i = 0; i < 50 && !p.isIdle; i++) {

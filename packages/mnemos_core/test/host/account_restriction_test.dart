@@ -732,6 +732,19 @@ void main() {
       ],
     );
     expect(floodPauseLeftMs(dbA, nowMs: nowMs), 90 * 1000);
+    // Review А of PR 116, note A: the clock was a month ahead when the
+    // pause was stored. What is left is capped at the wait and stored
+    // capped, so asking again later counts down (a background window that
+    // waits for the pause would otherwise never open the profile).
+    dbA.execute(
+      "INSERT OR REPLACE INTO sync_state(key, value) VALUES ('flood_wait', ?)",
+      [
+        cborEncode({'u': nowMs + 30 * 86400 * 1000, 'n': 3600}),
+      ],
+    );
+    expect(floodPauseLeftMs(dbA, nowMs: nowMs), 3600 * 1000);
+    expect(floodPauseLeftMs(dbA, nowMs: nowMs + 3000 * 1000), 600 * 1000);
+    expect(floodPauseLeftMs(dbA, nowMs: nowMs + 3600 * 1000), 0);
     dbA.execute("UPDATE sync_state SET value = ? WHERE key = 'flood_wait'", [
       Uint8List.fromList([0xff, 0x00, 0x13]),
     ]);

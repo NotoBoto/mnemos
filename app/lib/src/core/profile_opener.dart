@@ -43,6 +43,16 @@ final class ProfileLocked implements Exception {
   String toString() => 'ProfileLocked(${profile.id}, wrong: $wrong, $cause)';
 }
 
+/// SYNC-13-f, INVARIANTS.md #31: an opening without the user met a stored
+/// FLOOD_WAIT pause with [leftMs] to go. Nothing was opened: no TDLib
+/// client, and the database is closed again.
+final class FloodPaused implements Exception {
+  const FloodPaused(this.leftMs);
+  final int leftMs;
+  @override
+  String toString() => 'FloodPaused($leftMs ms)';
+}
+
 /// The storage password or the recovery key's words, for a strict
 /// profile; [wipe] clears it (the opener does, on every path).
 final class StrictSecret {
@@ -112,8 +122,14 @@ abstract interface class ProfileOpener {
   /// [loginKeys]: only right after the wizard opened the storage.
   /// [secret]: a strict profile's storage password or recovery key (wiped
   /// here); its `keys.bin` is read from the channel and opened with it.
+  /// [unattended]: nobody asked for this opening (a background window, a
+  /// retry of waiting work). While the profile's stored FLOOD_WAIT pause
+  /// runs it throws [FloodPaused] before any Telegram client exists
+  /// (SYNC-13-f, INVARIANTS.md #31). False when the user opens the
+  /// profile: local data shows, requests wait in the scheduler.
   Future<ProfileConfig> config(
     ProfileRecord r, {
+    required bool unattended,
     AcceptedKeys? loginKeys,
     StrictSecret? secret,
   });
@@ -130,13 +146,20 @@ final class TdlibProfileOpener implements ProfileOpener {
     required this.keys,
     required this.supportDir,
     this.appVersion = '0.0.1',
-  });
+    int Function()? nowMs,
+  }) : nowMs = nowMs ?? _deviceNowMs;
+
+  static int _deviceNowMs() => DateTime.now().millisecondsSinceEpoch;
 
   final TdJson td;
   final TelegramBuild build;
   final ProfileKeyStore keys;
   final String supportDir;
   final String appVersion;
+
+  /// The device clock, as the core's scheduler reads it (the stored pause
+  /// is in its time).
+  final int Function() nowMs;
 
   static final _sep = Platform.pathSeparator;
 
@@ -145,6 +168,7 @@ final class TdlibProfileOpener implements ProfileOpener {
   @override
   Future<ProfileConfig> config(
     ProfileRecord r, {
+    required bool unattended,
     AcceptedKeys? loginKeys,
     StrictSecret? secret,
   }) async {
@@ -173,6 +197,11 @@ final class TdlibProfileOpener implements ProfileOpener {
         db.select('SELECT count(*) FROM sqlite_master'); // A wrong key fails.
       } finally {
         dbKey.fillRange(0, dbKey.length, 0);
+      }
+      if (unattended) {
+        // SYNC-13-f, rule 31: asked before the TDLib client is made.
+        final left = floodPauseLeftMs(db, nowMs: nowMs());
+        if (left > 0) throw FloodPaused(left);
       }
       final (c, backend) = await _channel(r);
       client = c;
