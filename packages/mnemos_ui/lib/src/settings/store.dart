@@ -59,6 +59,7 @@ final class SettingsStore extends ChangeNotifier implements SettingsReader {
   SettingsStore(
     this._file, {
     this.platform = UiPlatform.windows,
+    this.handset = false,
     Iterable<SettingDef>? registry,
   }) : _defs = {for (final d in registry ?? settingsRegistry) d.key: d};
 
@@ -66,6 +67,10 @@ final class SettingsStore extends ChangeNotifier implements SettingsReader {
 
   final SettingsFile _file;
   final UiPlatform platform;
+
+  /// A phone, not a tablet: its screen's short side is under 600 dp
+  /// ([PlatformMark.handset]; requirements 8.2).
+  final bool handset;
   final Map<String, SettingDef> _defs;
 
   final Map<SettingScope, Map<String, Object?>> _values = {

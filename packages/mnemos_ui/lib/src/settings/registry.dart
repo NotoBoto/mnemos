@@ -318,6 +318,19 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     platforms: const {_P.desktop},
     ready: true,
   ),
+  // Requirements 8.2 «Положение экрана» (the user's decisions of
+  // 19.12.2026): off — a phone keeps the interface upright; tablets and
+  // PCs are never held, so it is not there.
+  SettingDef(
+    key: 'rotate_screen',
+    category: _C.interface,
+    kind: _K.toggle,
+    title: (l) => l.sRotateScreen,
+    description: (l) => l.dRotateScreen,
+    defaultValue: false,
+    platforms: const {_P.handset},
+    ready: true,
+  ),
 
   // 3. Photos ----------------------------------------------------------------
   SettingDef(

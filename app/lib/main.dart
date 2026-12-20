@@ -14,6 +14,7 @@ import 'src/core/windows_key_vault.dart';
 import 'src/first_run/first_run_providers.dart';
 import 'src/providers.dart';
 import 'src/settings/settings_file.dart';
+import 'src/system_ui.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -22,8 +23,11 @@ Future<void> main() async {
   final store = SettingsStore(
     JsonSettingsFile('${dir.path}${_sep}settings.json'),
     platform: UiPlatform.of(defaultTargetPlatform),
+    handset: isHandset(UiPlatform.of(defaultTargetPlatform), displaySize()),
   );
   await store.load();
+  // Requirements 8.2: a phone is held upright unless «Поворот экрана».
+  ScreenRotation.follow(store);
   runApp(
     ProviderScope(
       overrides: [
