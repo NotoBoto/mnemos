@@ -2,7 +2,8 @@
     <application
         android:label="Mnemos"
         android:allowBackup="false"
-        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/full_backup_content"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

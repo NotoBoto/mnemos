@@ -255,6 +255,8 @@ jobs:
             echo
             echo "APK: $(stat -c %s "$apk") bytes"
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The release APK keeps its files out of backup and device transfer
+        run: bash tools/check_android_backup_rules.sh app/build/app/outputs/flutter-apk/app-release.apk
       # Written only by a push to main. Pull requests (forks included), other branches
       # and manual runs never write it.
       # Housekeeping never fails the build (continue-on-error), but the cache is saved

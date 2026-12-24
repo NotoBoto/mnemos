@@ -165,7 +165,8 @@
 
 ### Находка ревью этапа 3 (17.12.2026): перенос «телефон → телефон» на Android 12+
 
-- [ ] `allowBackup="false"` на Android 12+ не отключает перенос «телефон → телефон» (D2D): нужен `android:dataExtractionRules` с `<cloud-backup>` и `<device-transfer>`, исключающими всё (и `fullBackupContent` для Android 11 и ниже). Иначе файлы приложения переезжают без ключей (ключи Keystore не переносятся) → «Не удалось открыть» на новом телефоне. Отдельная ветка зоны «ключи»; проверить на устройстве (`adb shell bmgr`, перенос при настройке нового телефона — если есть второй телефон, иначе `bmgr backupnow` с транспортом D2D).
+- [x] (ветка `stage-03-android-d2d`: все девять доменов в обоих файлах правил; `tools/check_android_backup_rules.sh` — release APK в CI, `tools/android_transfer_test.sh` — перенос на эмуляторе API 34) `allowBackup="false"` на Android 12+ не отключает перенос «телефон → телефон» (D2D): нужен `android:dataExtractionRules` с `<cloud-backup>` и `<device-transfer>`, исключающими всё (и `fullBackupContent` для Android 11 и ниже). Иначе файлы приложения переезжают без ключей (ключи Keystore не переносятся) → «Не удалось открыть» на новом телефоне.
+- [ ] Проверка на телефоне: `bmgr backupnow` с транспортом D2D (`com.google.android.gms/.backup.migrate.service.D2dTransport`), настоящий перенос при настройке нового телефона — если есть второй телефон. Строка 2 очереди проверок, шаги — в PR ветки `stage-03-android-d2d`.
 
 ### Инструменты проверки (решение пользователя 18.12.2026; `plan/REVIEW_CHECKLIST.md`, обязательные сценарии)
 
