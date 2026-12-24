@@ -118,6 +118,133 @@ final class _SlowChannel implements StorageChannel {
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
 
+/// SYNC-4.3-g, item 4: the id fields that name an object by reference. They
+/// are replaced when the object was given up.
+const _references = <String, Set<String>>{
+  'object.set_cid': {'object_id'},
+  'node.create': {'object_id'},
+  'node.version': {'object_id', 'base_object_id'},
+  'node.revert': {'object_id'},
+  'conflict.resolve': {'keep', 'split.object_id'},
+  'media.edit': {'object_id'},
+  'thumbs.add': {'entries.object_id'},
+  'texts.add': {'entries.object_id'},
+  'packs.repack': {'entries.object_id'},
+  'device.send': {'object_id'},
+};
+
+/// The other id fields: nodes, albums, shares, devices, packs, manifests and
+/// snapshots, and the objects an operation registers, moves or collects. An
+/// operation without ids is listed too, so that a new one needs a decision.
+const _noReferences = <String, Set<String>>{
+  'device.register': {'device_id'},
+  'device.seen': {},
+  'device.retire': {'device_id'},
+  'object.add': {'object_id', 'in.o', 'media.live_pair_id'},
+  'object.reencrypt': {'old_object_id', 'new_object_id', 'in.o'},
+  'node.create': {'node_id', 'parent_id', 'target_id'},
+  'node.rename': {'node_id'},
+  'node.move': {'node_id', 'parent_id'},
+  'node.set': {'node_id'},
+  'node.version': {'node_id'},
+  'node.revert': {'node_id'},
+  'node.trash': {'node_id'},
+  'node.untrash': {'node_id'},
+  'node.purge': {'node_id'},
+  'conflict.resolve': {'node_id', 'split.new_node_id'},
+  'thumbs.add': {'pack_id'},
+  'texts.add': {'pack_id'},
+  'packs.repack': {'old_pack_ids', 'new_pack_id'},
+  'container.repack': {'old_object_id', 'new_object_id', 'entries.object_id'},
+  'album.create': {'album_id', 'cover'},
+  'album.update': {'album_id', 'cover'},
+  'album.delete': {'album_id'},
+  'album.add': {'album_id', 'node_ids'},
+  'album.remove': {'album_id', 'node_ids'},
+  'share.create': {'share_id', 'manifest_object', 'node_ids'},
+  'share.revoke': {'share_id'},
+  'share.update': {'share_id'},
+  'share.set': {'share_id', 'manifest_object'},
+  'share.rekey': {'share_id', 'manifest_object'},
+  'share.publish': {'share_id', 'manifest_object'},
+  'setting.set': {},
+  'object.gc': {'object_id'},
+  'keys.update': {},
+  'keys.rotate': {},
+  'keys.reencrypt_progress': {'upto_object'},
+  'checkpoint': {},
+  'rules.upgrade': {},
+  'history.compact': {'snapshot_object'},
+  'device.send': {'send_id', 'to_device'},
+  'device.send_done': {'send_id'},
+  'mirror.set': {'mirror_id'},
+  'mirror.seen': {'mirror_id'},
+  'mirror.take': {'mirror_id'},
+  'channel.switch': {'storage_id', 'snapshot_object'},
+};
+
+/// Paths of the id fields of [schema]: `entries.object_id`.
+List<String> _idPaths(List<Field> schema) => [
+  for (final f in schema)
+    if (f.kind == FieldKind.id || f.kind == FieldKind.idList)
+      f.name
+    else
+      for (final p in _idPaths(f.nested ?? const [])) '${f.name}.$p',
+];
+
+/// Every field of [schema] filled in; [id] gives the id of a path.
+Map<String, Object?> _sample(
+  List<Field> schema,
+  Uint8List Function(String path) id, [
+  String at = '',
+]) => {
+  for (final f in schema)
+    f.name: switch (f.kind) {
+      FieldKind.id => id('$at${f.name}'),
+      FieldKind.idList => [id('$at${f.name}')],
+      FieldKind.key || FieldKind.bytes => Uint8List(32),
+      FieldKind.uint || FieldKind.any => f.min ?? 0,
+      FieldKind.text => f.oneOf?.first ?? 'x',
+      FieldKind.boolean => false,
+      FieldKind.uintList => [1],
+      FieldKind.struct => _sample(f.nested!, id, '$at${f.name}.'),
+      FieldKind.structList => [_sample(f.nested!, id, '$at${f.name}.')],
+    },
+};
+
+/// An operation [type] with [id] at [path], other ids from [other]. Fields
+/// that exclude each other are left out (INDEX_SYNC_SPEC.md 4.4).
+KnownOp _opWith(
+  String type,
+  String path,
+  Uint8List id,
+  Uint8List Function() other,
+) {
+  final f = _sample(opSchemas[type]!, (p) => p == path ? id : other());
+  switch (type) {
+    case 'object.add' || 'object.reencrypt':
+      f['parts'] = const <Object?>[]; // `in` instead
+    case 'node.create':
+      f['kind'] = path == 'target_id' ? 3 : 2;
+      f.remove(path == 'target_id' ? 'object_id' : 'target_id');
+    case 'conflict.resolve':
+      f.remove(path == 'keep' ? 'split' : 'keep');
+    case 'device.send':
+      f.remove('text');
+  }
+  return KnownOp(type, f);
+}
+
+/// The id at [path] of [op].
+Object? _idAt(KnownOp op, String path) {
+  Object? v = op.fields;
+  for (final name in path.split('.')) {
+    v = (v! as Map)[name];
+    if (v is List && v is! Uint8List) v = v.single;
+  }
+  return v;
+}
+
 void main() {
   setUpAll(initCrypto);
 
@@ -928,47 +1055,213 @@ void main() {
       await nextRotation(7, 3); // with the old version in the history
     });
 
-    test('only references are replaced: a registration of the given-up object '
-        'keeps its id (R2, SYNC-10-e)', () async {
+    /// A given-up re-encryption of x that nobody registered: its node, the
+    /// old and the new object.
+    Future<(Uint8List, Uint8List, Uint8List)> givenUp() async {
       await uploadPlain(['x']);
       final x = rows(a, 'SELECT * FROM nodes').single;
       final old = x['object_id']! as Uint8List;
-      final node = x['node_id']! as Uint8List;
       final n = net.id();
       a.engine
         ..noteOwnUpload(n, net.bytes(32), replaces: old)
         ..abandonOwnUpload(n);
-      final add = objectAdd(net, n);
+      return (x['node_id']! as Uint8List, old, n);
+    }
+
+    /// Operations with every kind of reference to [n].
+    List<KnownOp> references(Uint8List node, Uint8List n) => [
+      fileNode(net.id(), null, 'y', n),
+      op('node.version', {
+        'node_id': node,
+        'object_id': n,
+        'base_object_id': n,
+        'modified_at': 0,
+      }),
+      op('node.revert', {'node_id': node, 'object_id': n}),
+      op('conflict.resolve', {'node_id': node, 'keep': n}),
+      op('conflict.resolve', {
+        'node_id': node,
+        'split': [
+          {'object_id': n, 'new_node_id': net.id()},
+        ],
+      }),
+    ];
+
+    /// The last five queued operations, those of [references], name [id].
+    void expectReferences(Uint8List id) {
+      final all = a.engine.pendingOps();
+      final q = all.sublist(all.length - 5);
+      expect(q[0].id('object_id'), id);
+      expect(q[1].id('object_id'), id);
+      expect(q[1].id('base_object_id'), id);
+      expect(q[2].id('object_id'), id);
+      expect(q[3].id('keep'), id);
+      expect(q[4].structs('split').single['object_id'], id);
+    }
+
+    test('only references are replaced (R2)', () async {
+      final (node, old, n) = await givenUp();
       a.engine.enqueue([
-        add,
         op('object.gc', {'object_id': n}),
         op('setting.set', {'scope': 'app', 'key': 'k', 'value': n}),
-        fileNode(net.id(), null, 'y', n),
-        op('node.version', {
-          'node_id': node,
-          'object_id': n,
-          'base_object_id': n,
-          'modified_at': 0,
-        }),
-        op('node.revert', {'node_id': node, 'object_id': n}),
-        op('conflict.resolve', {'node_id': node, 'keep': n}),
-        op('conflict.resolve', {
-          'node_id': node,
-          'split': [
-            {'object_id': n, 'new_node_id': net.id()},
-          ],
-        }),
+        ...references(node, n),
       ], nowMs: 0);
       final q = a.engine.pendingOps();
-      expect(cborEncode(q[0].toCbor()), cborEncode(add.toCbor()));
-      expect(q[1].id('object_id'), n);
-      expect(q[2].fields['value'], n);
-      expect(q[3].id('object_id'), old);
-      expect(q[4].id('object_id'), old);
-      expect(q[4].id('base_object_id'), old);
-      expect(q[5].id('object_id'), old);
-      expect(q[6].id('keep'), old);
-      expect(q[7].structs('split').single['object_id'], old);
+      expect(q[0].id('object_id'), n);
+      expect(q[1].fields['value'], n);
+      expectReferences(old);
+    });
+
+    test('every id field of every operation is a reference to an object or '
+        'is not one (M3)', () async {
+      final (_, old, _) = await givenUp();
+      for (final MapEntry(key: type, value: schema) in opSchemas.entries) {
+        expect(
+          _references.containsKey(type) || _noReferences.containsKey(type),
+          isTrue,
+          reason: '$type: decide which of its ids name an object (SYNC-4.3-g)',
+        );
+        final references = _references[type] ?? const {};
+        final others = _noReferences[type] ?? const {};
+        expect(references.intersection(others), isEmpty, reason: type);
+        final paths = _idPaths(schema);
+        expect(
+          paths.toSet(),
+          references.union(others),
+          reason: '$type: a new id field needs a decision (SYNC-4.3-g)',
+        );
+        for (final path in paths) {
+          final n = net.id();
+          a.engine
+            ..noteOwnUpload(n, net.bytes(32), replaces: old)
+            ..abandonOwnUpload(n)
+            ..enqueue([_opWith(type, path, n, net.id)], nowMs: 0);
+          expect(
+            _idAt(a.engine.pendingOps().last, path),
+            references.contains(path) ? old : n,
+            reason: '$type.$path',
+          );
+        }
+      }
+    });
+
+    for (final grouped in [false, true]) {
+      test('its own registration${grouped ? ' in a group' : ''} keeps the id '
+          'and ends the pair: what is queued behind it names the new object '
+          '(R2, M1)', () async {
+        final (node, _, n) = await givenUp();
+        final add = objectAdd(net, n);
+        if (grouped) {
+          a.engine.enqueueRegistration(
+            containerId: net.id(),
+            msgDate: net.clock,
+            records: [
+              [add],
+              references(node, n),
+            ],
+            nowMs: 0,
+          );
+        } else {
+          a.engine.enqueue([add, ...references(node, n)], nowMs: 0);
+        }
+        expect(
+          cborEncode(a.engine.pendingOps().first.toCbor()),
+          cborEncode(add.toCbor()),
+        );
+        expectReferences(n);
+        a.engine.enqueue(references(node, n), nowMs: 0);
+        expectReferences(n);
+      });
+    }
+
+    /// The three files of a container are re-encrypted by A; the record of
+    /// the last one is a group of its own.
+    Future<({Uint8List old, Uint8List now})> rotatedInTwoRecords() async {
+      await uploadContainer();
+      await rotate();
+      await both();
+      expect(await reenc(a).run(), 3);
+      final last = rows(
+        a,
+        'SELECT local_id, grp, op FROM pending_ops ORDER BY local_id',
+      ).last;
+      a.engine.sql
+        ..exec(
+          'INSERT INTO pending_groups(container, msg_date, sent_local) '
+          'SELECT container, msg_date, sent_local FROM pending_groups '
+          'WHERE grp = ?',
+          [last['grp']],
+        )
+        ..exec(
+          'UPDATE pending_ops SET grp = (SELECT max(grp) FROM pending_groups) '
+          'WHERE local_id = ?',
+          [last['local_id']],
+        );
+      final o = Op.fromCbor(cborDecode(last['op']! as Uint8List)) as KnownOp;
+      return (old: o.id('old_object_id'), now: o.id('new_object_id'));
+    }
+
+    /// The first record reaches the channel.
+    Future<void> firstRecord() async {
+      await a.pull();
+      expect(a.push(), isTrue);
+      await a.pull();
+    }
+
+    Future<void> expectRecovered(({Uint8List old, Uint8List now}) f) async {
+      await both();
+      expect(a.engine.pendingOps(), isEmpty);
+      for (final d in [a, b]) {
+        expect(objectState(d.engine.sql, f.now), 0);
+        expect(
+          rows(
+            d,
+            'SELECT object_id FROM nodes WHERE kind = 2',
+          ).where((r) => hexOf(r['object_id']! as Uint8List) == hexOf(f.now)),
+          hasLength(1),
+          reason: 'the recovered file opens the object of the directory',
+        );
+      }
+      expect(a.hash, b.hash);
+    }
+
+    for (final collected in [false, true]) {
+      test(
+        'a group dropped after 12 hours, then recovered by captions on '
+        'this device, the old object '
+        '${collected ? 'collected' : 'still there'} (M1, SYNC-6.5-b)',
+        () async {
+          final f = await rotatedInTwoRecords();
+          await firstRecord();
+          clockMs += 13 * 3600 * 1000;
+          await both();
+          expect(a.engine.pendingOps(), isEmpty);
+          expect(known(a, f.now), isFalse);
+          if (collected) {
+            expect(await reenc(a).run(), 1, reason: 're-encrypted once more');
+            await both();
+            await a.run([
+              op('object.gc', {'object_id': f.old}),
+            ]);
+            await both();
+            expect(objectState(a.engine.sql, f.old), 3);
+          }
+          expect(
+            await Recovery(engine: a.engine, channel: net).fromCaptions(),
+            1,
+          );
+          await expectRecovered(f);
+        },
+      );
+    }
+
+    test('recovered by captions while the group is still queued, the group '
+        'dropped later (M1)', () async {
+      final f = await rotatedInTwoRecords();
+      await firstRecord();
+      expect(await Recovery(engine: a.engine, channel: net).fromCaptions(), 1);
+      clockMs += 13 * 3600 * 1000;
+      await expectRecovered(f);
     });
   });
 

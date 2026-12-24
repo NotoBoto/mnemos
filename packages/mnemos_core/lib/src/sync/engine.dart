@@ -815,6 +815,23 @@ final class SyncEngine {
     return {for (final f in op.toCbor().entries) f.key: swap(f.key, f.value)};
   }
 
+  /// SYNC-4.3-g, item 4: [op] as it is queued, with the references to the
+  /// objects of [ids] replaced. An `object.add` ends the pair of its object:
+  /// this device registers it itself, and what is queued behind means it.
+  /// Called in the order of the queue, inside a transaction.
+  Map<String, Object?> _queued(KnownOp op, Map<String, Uint8List> ids) {
+    if (op.type == 'object.add') {
+      final id = op.id('object_id');
+      if (ids.remove(hexOf(id)) != null) {
+        _sql.exec(
+          'UPDATE own_uploads SET replaces = NULL WHERE object_id = ?',
+          [id],
+        );
+      }
+    }
+    return _replaceIds(op, ids);
+  }
+
   /// SYNC-4.3-g, item 4: [dropped] `object.reencrypt` operations have left
   /// the queue: what is queued behind them names the old objects again. Not
   /// the ones applied already (the confirmation was lost, SYNC-7.5-a).
@@ -839,12 +856,13 @@ final class SyncEngine {
     if (!any) return;
     final ids = _givenUp();
     for (final r in _sql.select(
-      'SELECT local_id, op FROM pending_ops WHERE seq IS NULL',
+      'SELECT local_id, op FROM pending_ops WHERE seq IS NULL '
+      'ORDER BY local_id',
     )) {
       final before = r['op']! as Uint8List;
       final op = Op.fromCbor(cborDecode(before));
       if (op is! KnownOp) continue;
-      final after = cborEncode(_replaceIds(op, ids));
+      final after = cborEncode(_queued(op, ids));
       if (bytesEqual(before, after)) continue;
       _sql.exec('UPDATE pending_ops SET op = ? WHERE local_id = ?', [
         after,
@@ -1301,7 +1319,7 @@ final class SyncEngine {
       final ids = _givenUp();
       for (final op in ops) {
         _sql.exec('INSERT INTO pending_ops(op, queued_at) VALUES (?, ?)', [
-          cborEncode(_replaceIds(op, ids)),
+          cborEncode(_queued(op, ids)),
           nowMs,
         ]);
       }
@@ -1699,7 +1717,7 @@ final class SyncEngine {
         for (final op in r) {
           _sql.exec(
             'INSERT INTO pending_ops(op, queued_at, grp) VALUES (?, ?, ?)',
-            [cborEncode(_replaceIds(op, ids)), nowMs, grp],
+            [cborEncode(_queued(op, ids)), nowMs, grp],
           );
         }
       }
