@@ -5,6 +5,7 @@
 /// shown to the user.
 library;
 
+import 'dart:convert';
 import 'dart:typed_data';
 
 import '../backend/channel_errors.dart';
@@ -115,8 +116,7 @@ final class Reencryptor {
   Sql get _sql => engine.sql;
 
   /// CRYPTO-4.5-c item 4 (session 2c): type 1, 3 or 6 objects in
-  /// `state = 0` registered no later than the winning rotation's message
-  /// date, after `meta.reencrypt_progress`, by ascending `object_id`.
+  /// `state = 0` that are old ([_old]), after `meta.reencrypt_progress`, by ascending `object_id`.
   /// Objects already re-encrypted by an own pending `object.reencrypt` are
   /// left out, and so are the ones skipped with a warning ([skipped]).
   ///
@@ -129,7 +129,7 @@ final class Reencryptor {
   List<Uint8List> candidates({bool fromStart = false}) {
     final rot = engine.lastRotation();
     if (rot == null) return const [];
-    final (rotMsg, date) = rot;
+    final (rotMsg, _) = rot;
     // The cursor counts only when it was written after this rotation (a
     // previous rotation leaves its own cursor in meta). Without the cursor
     // nothing is redone: re-encrypted objects are no longer in state 0.
@@ -147,69 +147,77 @@ final class Reencryptor {
         // never as a stand-alone object.
         'SELECT object_id FROM objects WHERE type IN (1, 3, 6) AND state = 0 '
         'AND container IS NULL '
-        'AND created_at <= ? AND object_id > ? AND object_id NOT IN '
+        'AND ${_old('objects')} AND object_id > ?3 AND object_id NOT IN '
         '(SELECT object_id FROM integrity_marks) ORDER BY object_id',
-        [date, after],
+        [..._oldArgs(), after],
       ))
         if (!pending.contains(hexOf(r['object_id']! as Uint8List)))
           r['object_id']! as Uint8List,
     ];
   }
 
+  /// Object [a] is old: registered no later than the last winning rotation,
+  /// or uploaded under an older key (CRYPTO-4.5-g, «старый по загрузке»,
+  /// [SyncEngine.oldByUpload]). Takes [_oldArgs] as `?1` and `?2`.
+  static String _old(String a) =>
+      '($a.created_at <= ?1 OR '
+      'hex($a.object_id) IN (SELECT value FROM json_each(?2)))';
+
+  List<Object?> _oldArgs() => [
+    engine.lastRotation()!.$2,
+    jsonEncode([
+      for (final id in engine.oldByUpload()) hexOf(id).toUpperCase(),
+    ]),
+  ];
+
   /// CRYPTO-4.5-g: files in containers that have an old FK — live files of
-  /// a live container registered no later than the winning rotation, or
-  /// lying in a container registered no later than it (its directory holds
-  /// their FK). Counted from the state every time: an applied
+  /// a live container that are old, or lie in an old container (its
+  /// directory holds their FK). Counted from the state every time: an applied
   /// `object.reencrypt` takes a file out.
-  static const _oldInContainers =
+  static final _oldInContainers =
       'FROM objects f JOIN objects k ON k.object_id = f.container '
       'WHERE f.type = 1 AND f.state = 0 AND k.type = 7 AND k.state = 0 '
-      'AND (f.created_at <= ?1 OR k.created_at <= ?1)';
+      'AND (${_old('f')} OR ${_old('k')})';
 
   /// An object `o` the rotation counts as old once it has lost its
-  /// references (CRYPTO_SPEC.md 4.5, item 6): registered no later than the
-  /// winning rotation or, for a file in a container, lying in a container
-  /// registered no later than it (CRYPTO-4.5-g, «Завершение»).
-  static const _oldFile =
-      '(o.type IN (1, 3, 6) AND (o.created_at <= ?1 OR EXISTS (SELECT 1 '
+  /// references (CRYPTO_SPEC.md 4.5, item 6): old itself or, for a file in
+  /// a container, lying in an old container (CRYPTO-4.5-g, «Завершение»).
+  static final _oldFile =
+      '(o.type IN (1, 3, 6) AND (${_old('o')} OR EXISTS (SELECT 1 '
       'FROM objects k WHERE k.object_id = o.container AND k.type = 7 AND '
-      'k.created_at <= ?1)))';
+      '${_old('k')})))';
 
   /// [_oldFile], or the old container itself: its document holds the old
   /// FKs of its files until it is collected.
-  static const _oldObject =
-      '($_oldFile OR (o.type = 7 AND o.created_at <= ?1))';
+  static final _oldObject = '($_oldFile OR (o.type = 7 AND ${_old('o')}))';
 
   /// CRYPTO-4.5-g: the unit of rotation is a container with such a file;
   /// the rotation does not complete while this set is not empty.
   List<Uint8List> containerCandidates() {
-    final rot = engine.lastRotation();
-    if (rot == null) return const [];
+    if (engine.lastRotation() == null) return const [];
     return [
       for (final r in _sql.select(
         'SELECT DISTINCT f.container AS c $_oldInContainers ORDER BY c',
-        [rot.$2],
+        _oldArgs(),
       ))
         r['c']! as Uint8List,
     ];
   }
 
-  int _filesInContainers(int date) =>
-      _sql.one('SELECT count(*) AS n $_oldInContainers', [date])!['n']! as int;
+  int _filesInContainers(List<Object?> old) =>
+      _sql.one('SELECT count(*) AS n $_oldInContainers', old)!['n']! as int;
 
   /// Objects the re-encryption cannot handle (warning; the rotation does
   /// not complete with them).
   List<Uint8List> skipped() {
-    final rot = engine.lastRotation();
-    if (rot == null) return const [];
-    final (_, date) = rot;
+    if (engine.lastRotation() == null) return const [];
     return [
       for (final r in _sql.select(
         'SELECT object_id FROM objects WHERE type IN (1, 3, 6) AND '
-        'created_at <= ? AND (state = 4 OR (state = 0 AND (object_id IN '
+        '${_old('objects')} AND (state = 4 OR (state = 0 AND (object_id IN '
         '(SELECT object_id FROM integrity_marks)))) '
         'ORDER BY object_id',
-        [date],
+        _oldArgs(),
       ))
         r['object_id']! as Uint8List,
     ];
@@ -422,10 +430,13 @@ final class Reencryptor {
           plaintext: c.caption.encode(),
         );
         await channel.editCaption(e.id, text);
-        _sql.exec('UPDATE own_parts SET key_version = ? WHERE msg_id = ?', [
-          engine.keys.currentVersion,
-          e.id,
-        ]);
+        // The version it was sent with stays: the old caption was in the
+        // channel (CRYPTO-4.5-g, «старый по загрузке»).
+        _sql.exec(
+          'UPDATE own_parts SET sent_version = coalesce(sent_version, '
+          'key_version), key_version = ? WHERE msg_id = ?',
+          [engine.keys.currentVersion, e.id],
+        );
         done++;
       }
     }
@@ -438,29 +449,30 @@ final class Reencryptor {
     final rot = engine.lastRotation();
     if (rot == null) return const RotationStatus.none();
     final (msg, date) = rot;
+    final old = _oldArgs();
     // Without the cursor: it orders the walk, it does not say what is left.
     final remaining =
-        candidates(fromStart: true).length + _filesInContainers(date);
+        candidates(fromStart: true).length + _filesInContainers(old);
     final skip = skipped();
     final awaiting =
         _sql.one(
               'SELECT count(*) AS n FROM objects o WHERE $_oldObject '
               'AND o.state = 2',
-              [date],
+              old,
             )!['n']!
             as int;
     final reencrypted =
         _sql.one(
               'SELECT count(*) AS n FROM objects o WHERE $_oldFile '
               'AND o.state IN (2, 3)',
-              [date],
+              old,
             )!['n']!
             as int;
     final compactMsg = (_sql.meta('history_compact_msg') as int?) ?? 0;
     final last = _sql.local('last_reencrypt_date') as int?;
     return RotationStatus(
       lastReencryptDate: last != null && last >= date ? last : null,
-      mirrorsWaiting: _mirrorsWaiting(date, compactMsg > msg ? compactMsg : 0),
+      mirrorsWaiting: _mirrorsWaiting(old, compactMsg > msg ? compactMsg : 0),
       total: remaining + skip.length + reencrypted,
       remaining: remaining,
       skipped: skip,
@@ -474,12 +486,12 @@ final class Reencryptor {
   /// hold the last `object.gc` of the old objects and the compaction after
   /// the rotation. A position this device does not know (collected before
   /// the snapshot it loaded) counts as that snapshot's position.
-  List<Uint8List> _mirrorsWaiting(int rotationDate, int compactMsg) {
+  List<Uint8List> _mirrorsWaiting(List<Object?> oldArgs, int compactMsg) {
     final old = _sql.one(
       'SELECT count(*) AS n, max(g.msg_id) AS m, count(g.msg_id) AS k FROM '
       'objects o LEFT JOIN gc_msgs g ON g.object_id = o.object_id WHERE '
       '$_oldObject AND o.state = 3',
-      [rotationDate],
+      oldArgs,
     )!;
     var need = (old['m'] as int?) ?? 0;
     if ((old['k']! as int) < (old['n']! as int)) {

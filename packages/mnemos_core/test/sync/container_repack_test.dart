@@ -1292,6 +1292,9 @@ void main() {
           expect(fileObject(d, n)['container'], fresh);
         }
       }
+      // Registered after the rotation, uploaded before it: old by upload.
+      expect(b.engine.isOldContainer(fresh), isTrue);
+      expect(a.engine.isOldContainer(fresh), isTrue);
       // The check of the new container counts (SYNC-7.3-c).
       expect(
         a.engine.sql.select(
@@ -1302,35 +1305,86 @@ void main() {
       );
     });
 
-    test('a repack started while a rotation is not finished moves the files '
-        'with their old FK and created_at (CRYPTO-4.5-g)', () async {
+    test('a container that is old for the rotation is not repacked, in the '
+        'window or before «Сжать историю»; a device without key_rotations '
+        '(joined from a later snapshot) knows it by the caption '
+        '(CRYPTO-4.5-g, SYNC-7.3-d, SYNC-7.4-d)', () async {
       final box = await pack(a, 4);
       await kill(a, 'f0.bin');
       await kill(a, 'f1.bin');
       await b.settle();
-      const live = ['f2.bin', 'f3.bin'];
-      final before = keysOf(a, live);
+      final r = repacker(a);
+      expect(r.candidates(now()), [box]);
+      expect(r.leftToRotation, isFalse);
       await rotateOnB();
       await a.settle();
       a.enterPassword();
       await a.settle();
       expect(a.engine.keyVersion, 2);
 
-      final r = repacker(a);
-      expect(await r.run(now()), 1);
-      await a.settle();
-      r.settle();
-      await b.settle();
-      expect(a.hash, b.hash);
-      final fresh = liveContainers(b).single;
-      expect(fresh, isNot(box));
-      for (final d in [a, b]) {
-        expect(keysOf(d, live), before);
-        for (final n in live) {
-          expect(fileObject(d, n)['container'], fresh);
-        }
-      }
+      final documents = net.documents.length;
+      expect(r.candidates(now()), isEmpty);
+      expect(r.candidates(now(), beforeCompaction: true), isEmpty);
+      expect(r.leftToRotation, isTrue);
+      expect(await r.run(now()), 0);
+      expect(await r.repack(box), RepackResult.skipped);
+
+      a.engine.sql.exec('DELETE FROM key_rotations');
+      expect(r.candidates(now()), [box]);
+      expect(await r.repack(box), RepackResult.skipped);
+      expect(net.documents.length, documents, reason: 'nothing uploaded');
+      expect(r.hasJobs, isFalse);
+      expect(a.engine.pendingOps(), isEmpty);
     });
+
+    test('a rotation applied while the new container of a repack is checked: '
+        'the container is given up (CRYPTO-4.5-g, SYNC-7.3-d)', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      await b.settle();
+      net.onForget = () async {
+        await rotateOnB();
+        await a.pull();
+        a.enterPassword();
+        await a.pull();
+      };
+      final r = repacker(a);
+      expect(await r.repack(box), RepackResult.skipped);
+      expect(a.engine.keyVersion, 2);
+      expect(a.engine.pendingOps(), isEmpty);
+      expect(r.hasJobs, isFalse);
+      await m(a).runDeletions();
+      expect(strayDocuments(a), isEmpty);
+      expect(liveContainers(a), [box]);
+    });
+
+    test(
+      'a repack whose new container went out under the old key after a '
+      'keys.rotate not read yet: its group is dropped when sealed and the '
+      'container is given up (CRYPTO-4.5-g, adversary of PR #136, M1)',
+      () async {
+        final box = await pack(a, 4);
+        await kill(a, 'f0.bin');
+        await kill(a, 'f1.bin');
+        await b.settle();
+        await rotateOnB();
+        final r = repacker(a);
+        expect(await r.repack(box), RepackResult.queued);
+        await a.settle();
+        a.enterPassword();
+        await a.settle();
+        expect(a.engine.pendingOps(), isEmpty);
+        expect(r.hasJobs, isTrue);
+        r.settle();
+        expect(r.hasJobs, isFalse);
+        await m(a).runDeletions();
+        await b.settle();
+        expect(a.hash, b.hash);
+        expect(strayDocuments(a), isEmpty);
+        expect(liveContainers(b), [box]);
+      },
+    );
   });
 
   test('crash bench of the repack: killed at any point, the restart ends '
@@ -1771,6 +1825,33 @@ void main() {
       expect(again.containersLeft, isTrue);
     });
 
+    test('a container left to an unfinished rotation does not stop the '
+        'compaction and takes no rounds: it goes on and says so '
+        '(SYNC-7.4-d, CRYPTO-4.5-g)', () async {
+      final box = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      net.masters[2] = net.bytes(32);
+      a.enqueue([
+        op('keys.rotate', {'new_version': 2, 'keys_hash': net.bytes(32)}),
+      ]);
+      await a.settle();
+      a.enterPassword();
+      await a.settle();
+      final oldMsg = partOf(a, box);
+      var tries = 0;
+      net.onDownload = (id, bytes) {
+        if (id == oldMsg) tries++;
+        return bytes;
+      };
+      final c = comp(a);
+      expect(await compact(c, a), isTrue);
+      await a.settle();
+      expect(tries, 0);
+      expect(a.engine.sql.meta('history_compact_msg'), isNotNull);
+      expect(c.containersLeft, isTrue);
+      expect(liveContainers(a), [box]);
+    });
+
     test('containers that cannot be repacked in three rounds do not stop '
         'the compaction: it goes on and says so', () async {
       final box = await pack(a, 4);
@@ -1807,21 +1888,30 @@ void main() {
       }
     }
 
-    /// B starts a rotation to version 2, it wins, both enter the password.
-    Future<void> rotateKey() async {
-      await both();
+    /// [by] (B) starts a rotation to version [to], it wins, both enter the
+    /// password. [quiet]: what the devices have queued stays queued.
+    Future<void> rotateKey({
+      SimDevice? by,
+      int to = 2,
+      bool quiet = false,
+    }) async {
+      final first = by ?? b, second = identical(first, a) ? b : a;
+      if (!quiet) await both();
+      await first.pull();
       advance(10);
-      net.masters[2] = net.bytes(32);
-      b.enqueue([
-        op('keys.rotate', {'new_version': 2, 'keys_hash': net.bytes(32)}),
+      net.masters[to] = net.bytes(32);
+      first.enqueue([
+        op('keys.rotate', {'new_version': to, 'keys_hash': net.bytes(32)}),
       ]);
-      expect(b.push(), isTrue);
-      await b.pull();
-      b.enterPassword();
-      await a.pull();
-      a.enterPassword();
-      await both();
-      expect(a.engine.keyVersion, 2);
+      expect(first.push(), isTrue);
+      await first.pull();
+      first.enterPassword();
+      await second.pull();
+      second.enterPassword();
+      await second.pull();
+      if (!quiet) await both();
+      expect(a.engine.keyVersion, to);
+      expect(b.engine.keyVersion, to);
       advance(10);
     }
 
@@ -1851,9 +1941,18 @@ void main() {
         final box = await pack(a, 4);
         await kill(a, 'f0.bin');
         await rotateKey();
-        // The container and f3 as if registered after the rotation (a repack
-        // and a late record give that): f1 and f2 alone make it a unit.
+        // The container and f3 as if uploaded and registered after the
+        // rotation: f1 and f2 alone make it a unit.
+        final oldMsg = partOf(b, box), newMsg = net.postDocument();
+        net.documents[newMsg] = net.documents.remove(oldMsg)!;
         for (final d in [a, b]) {
+          d.engine.sql.exec(
+            'UPDATE objects SET part_msg_ids = ? WHERE object_id = ?',
+            [
+              cborEncode([newMsg]),
+              box,
+            ],
+          );
           d.engine.sql.exec(
             'UPDATE objects SET created_at = ? WHERE object_id IN (?, ?)',
             [rotationDate(d) + 5, box, fileObject(d, 'f3.bin')['object_id']],
@@ -1997,12 +2096,14 @@ void main() {
       final box = await pack(a, 4);
       await kill(a, 'f0.bin');
       await kill(a, 'f1.bin');
-      await rotateKey();
+      await both();
+      // A repacks before it knows of the rotation; the record waits.
+      expect(await repacker(a).repack(box), RepackResult.queued);
+      await rotateKey(quiet: true);
       expect(await reenc(b).run(), 2);
       final mine = b.engine.pendingOps().first.id('object_id');
       // A rotation of this container is not settled: no repack of it here.
       expect(await repacker(b).repack(box), RepackResult.skipped);
-      expect(await repacker(a).run(now()), 1);
       await both();
       expect(b.stopped, isNull);
       expect(a.hash, b.hash);
@@ -2016,6 +2117,95 @@ void main() {
       expect(repacker(b).hasJobs, isFalse);
       expect(reenc(b).containerCandidates(), isEmpty);
     });
+
+    test('a file and a container uploaded before the rotation and registered '
+        'after it are old on every device and get new FKs (CRYPTO-4.5-c '
+        'item 4, CRYPTO-4.5-g; adversary of PR #136, M1)', () async {
+      await both();
+      final t = transfers(a);
+      final batch = t.newBatch();
+      for (var i = 0; i < 2; i++) {
+        files['f$i'] = MemorySource(patternBytes(1000, 1 + i));
+        t.enqueueUpload(assetKey: 'f$i', name: 'f$i.bin', batch: batch);
+      }
+      await t.runAll();
+      final (_, solo) = await a.uploadFile('solo.bin', patternBytes(700, 9));
+      await rotateKey(quiet: true);
+      await both();
+      final box = liveContainers(b).single;
+      for (final d in [a, b]) {
+        expect(
+          object(d, box)['created_at'],
+          greaterThan(rotationDate(d)),
+          reason: 'the date alone does not tell',
+        );
+        expect(
+          object(d, solo.objectId)['created_at'],
+          greaterThan(rotationDate(d)),
+        );
+        expect(reenc(d).candidates(), [solo.objectId]);
+        expect(reenc(d).containerCandidates(), [box]);
+        expect(reenc(d).status().remaining, 3);
+      }
+      final before = {
+        for (final n in ['f0.bin', 'f1.bin', 'solo.bin'])
+          n: fileObject(b, n)['fk'],
+      };
+      expect(await reenc(b).run(), 3);
+      await both();
+      expect(a.hash, b.hash);
+      for (final d in [a, b]) {
+        expect(reenc(d).status().remaining, 0);
+        expect(reenc(d).status().oldAwaitingGc, 3);
+        for (final MapEntry(:key, :value) in before.entries) {
+          expect(fileObject(d, key)['fk'], isNot(value), reason: key);
+        }
+        expect(await content(d, 'f1.bin'), patternBytes(1000, 2));
+      }
+    });
+
+    test(
+      'a second keys.rotate wins between the upload of the new container '
+      'and the records of the rotation: they apply, the new container is '
+      'old for the second rotation and moves on the next run '
+      '(CRYPTO-4.5-g; review of PR #136, finding 7; adversary, M1)',
+      () async {
+        final box = await pack(a, 3);
+        await rotateKey();
+        expect(await reenc(b).run(), 3);
+        final second = b.engine.pendingOps().first.id('object_id');
+        await rotateKey(by: a, to: 3, quiet: true);
+        expect(b.engine.pendingOps(), hasLength(4));
+        await both();
+        expect(a.stopped ?? b.stopped, isNull);
+        expect(a.hash, b.hash);
+        for (final d in [a, b]) {
+          expect(fileObject(d, 'f1.bin')['container'], second);
+          expect(
+            object(d, second)['created_at'],
+            greaterThan(rotationDate(d)),
+            reason: 'the date alone does not tell',
+          );
+          expect(reenc(d).containerCandidates(), [second]);
+          expect(reenc(d).status().remaining, 3);
+          expect(reenc(d).status().complete, isFalse);
+        }
+        final fk = fileObject(b, 'f1.bin')['fk'];
+        expect(await reenc(b).run(), 3, reason: 'its own job is settled');
+        await both();
+        expect(a.hash, b.hash);
+        for (final d in [a, b]) {
+          final live = fileObject(d, 'f1.bin');
+          expect(live['container'], isNot(box));
+          expect(live['container'], isNot(second));
+          expect(live['fk'], isNot(fk));
+          expect(await content(d, 'f1.bin'), patternBytes(1000, 2));
+          expect(reenc(d).containerCandidates(), isEmpty);
+          expect(reenc(d).status().remaining, 0);
+        }
+        expect(strayDocuments(b), isEmpty);
+      },
+    );
 
     test('two devices rotate one container at once: the first records win, '
         'the objects of the second have no holders and its container goes '
@@ -2517,9 +2707,10 @@ void main() {
         'INVARIANTS rule 5; review of PR #136, findings 6–8)', () async {
       final box = await pack(a, 4, path: (i) => 'dir$i/f$i.bin');
       await kill(a, 'f0.bin');
-      await rotateKey();
+      await both();
       final rep = repacker(b);
       expect(await rep.repack(box), RepackResult.queued);
+      await rotateKey(by: a, quiet: true);
       var documents = net.documents.length;
       expect(await rep.rotate(box), 0, reason: 'an own repack job');
       expect(net.documents.length, documents);

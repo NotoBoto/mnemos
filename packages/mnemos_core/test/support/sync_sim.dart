@@ -34,6 +34,18 @@ class SimNet extends InMemoryChannelBackend {
   /// A file part or other document (apply does not read it).
   int postDocument() => post(null);
 
+  /// Runs once before the next [forgetLocalCopy] (between the upload of a
+  /// new container and its check, SYNC-7.3-e).
+  Future<void> Function()? onForget;
+
+  @override
+  Future<void> forgetLocalCopy(int msgId) async {
+    final f = onForget;
+    onForget = null;
+    await f?.call();
+    return super.forgetLocalCopy(msgId);
+  }
+
   KeyRing ringFor(int upToVersion) {
     final ring = KeyRing(crypto, currentVersion: 1);
     for (var v = 1; v <= upToVersion; v++) {

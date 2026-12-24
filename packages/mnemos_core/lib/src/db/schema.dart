@@ -456,6 +456,17 @@ void _addPendingGroups(CommonDatabase db) {
   if (!verifiedCols.contains('container')) {
     db.execute('ALTER TABLE verified_objects ADD COLUMN container BLOB');
   }
+  // CRYPTO-4.5-g: the key version a re-sealed caption was sent with; NULL
+  // while the caption is the one that was sent.
+  final partCols = {
+    for (final r in db.select(
+      "SELECT name FROM pragma_table_info('own_parts')",
+    ))
+      r['name'],
+  };
+  if (!partCols.contains('sent_version')) {
+    db.execute('ALTER TABLE own_parts ADD COLUMN sent_version INTEGER');
+  }
   // SYNC-4.3-e, SYNC-4.3-f: objects this device began to send, and those
   // it abandoned (new keys after a send that may have arrived).
   db.execute(

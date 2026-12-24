@@ -640,6 +640,16 @@ void main() {
       await a.pull();
       expect(a.hash, b.hash);
       expect(objectState(a.engine.sql, obj.objectId), 0);
+      // CRYPTO-4.5-g, «старый по загрузке»: the old caption was in the
+      // channel; the new one does not hide that from the device that sent it.
+      expect(
+        rb.candidates(fromStart: true).map(hexOf),
+        contains(hexOf(obj.objectId)),
+      );
+      expect(await rb.run(), greaterThan(0));
+      await b.settle();
+      expect(objectState(b.engine.sql, obj.objectId), 2);
+      expect(rb.status().remaining, 0);
     });
 
     Future<void> rotateTo(int v) async {

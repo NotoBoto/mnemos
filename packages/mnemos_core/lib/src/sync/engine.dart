@@ -714,7 +714,7 @@ final class SyncEngine {
     // A name anyone in the channel can give: only a part whose caption
     // opens with the storage keys and names the same object and part is
     // taken for ours (adversary #108 recheck, N4).
-    final c = m.caption == null
+    final opened = m.caption == null
         ? null
         : openPartCaption(
             crypto: _crypto,
@@ -725,14 +725,15 @@ final class SyncEngine {
               fileName: m.fileName,
               caption: m.caption,
             ),
-          )?.caption;
+          );
+    final c = opened?.caption;
     if (c == null || !bytesEqual(c.objectId, oid) || c.partIndex != index) {
       return;
     }
     _sql.exec(
       'INSERT OR IGNORE INTO own_parts(msg_id, object_id, part_index, '
       'key_version) VALUES (?, ?, ?, ?)',
-      [m.id, oid, index, keyVersion],
+      [m.id, oid, index, opened!.keyVersion],
     );
     if (own['abandoned'] == 1) {
       _sql.exec('INSERT OR IGNORE INTO part_deletions(msg_id) VALUES (?)', [
@@ -932,6 +933,47 @@ final class SyncEngine {
       'SELECT msg_id, date FROM key_rotations ORDER BY msg_id DESC LIMIT 1',
     );
     return r == null ? null : (r['msg_id']! as int, r['date']! as int);
+  }
+
+  /// CRYPTO-4.5-g, «старый по загрузке»: stand-alone objects and containers
+  /// registered after the last winning rotation although a part of them went
+  /// to the channel under an older key: it lies before the `keys.rotate`
+  /// (every device sees that), or it is an own part sent with an older
+  /// caption (only this device knows). [only] asks about one object.
+  // shortcut: decodes the parts of every object registered since the
+  // rotation, keep the first part id in a column if the screen gets slow.
+  List<Uint8List> oldByUpload({Uint8List? only}) {
+    final rot = lastRotation();
+    if (rot == null) return const [];
+    final (msg, date) = rot;
+    return [
+      for (final r in _sql.select(
+        'SELECT object_id, part_msg_ids, object_id IN (SELECT object_id FROM '
+        'own_parts WHERE coalesce(sent_version, key_version) < ?1) AS own '
+        'FROM objects WHERE type IN (1, 3, 6, 7) AND container IS NULL AND '
+        'created_at > ?2 AND (?3 IS NULL OR object_id = ?3)',
+        [keyVersion, date, only],
+      ))
+        if (r['own'] == 1 ||
+            (cborDecode(r['part_msg_ids']! as Uint8List)! as List)
+                .cast<int>()
+                .any((p) => p < msg))
+          r['object_id']! as Uint8List,
+    ];
+  }
+
+  /// Whether container [id] is old for the last winning rotation: the
+  /// rotation moves its files, a repack does not take it (CRYPTO-4.5-g,
+  /// SYNC-7.3-d).
+  bool isOldContainer(Uint8List id) {
+    final rot = lastRotation();
+    if (rot == null) return false;
+    return _sql.exists(
+          'SELECT 1 FROM objects WHERE object_id = ? AND type = 7 AND '
+          'created_at <= ?',
+          [id, rot.$2],
+        ) ||
+        oldByUpload(only: id).isNotEmpty;
   }
 
   /// SYNC-6.6-a / 6.2: snapshots are built only from a confirmed state that
@@ -1394,6 +1436,18 @@ final class SyncEngine {
       'ORDER BY local_id',
       [grp],
     );
+    // CRYPTO-4.5-g: the new container of a repack or a rotation went out
+    // under the old key after a `keys.rotate` this device had not read.
+    // Other devices could not tell that it is old, so it is given up: the
+    // files are still in the old container.
+    if (_sentPastRotation(g['container']! as Uint8List) &&
+        rows.any((r) {
+          final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
+          return op.type == 'container.repack' || op.type == 'object.reencrypt';
+        })) {
+      _tx(() => dropGroups('container = ?', [g['container']]));
+      return null;
+    }
     final known = <String>{};
     bool inObjects(Object? id) =>
         id is Uint8List &&
@@ -1442,6 +1496,18 @@ final class SyncEngine {
       }
     });
     return files == 0 ? null : keep;
+  }
+
+  /// An own part of [objectId] lies after the last winning rotation although
+  /// it was sent with a caption of an older key version.
+  bool _sentPastRotation(Uint8List objectId) {
+    final rot = lastRotation();
+    return rot != null &&
+        _sql.exists(
+          'SELECT 1 FROM own_parts WHERE object_id = ? AND msg_id > ? AND '
+          'coalesce(sent_version, key_version) < ?',
+          [objectId, rot.$1, keyVersion],
+        );
   }
 
   /// SYNC-4.5-b, SYNC-4.5-h: queues the registration of container
