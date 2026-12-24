@@ -9,6 +9,7 @@ import '../account/relogin_screen.dart';
 import '../core/core_providers.dart';
 import '../core/profiles.dart' show ProfileRecord;
 import '../diag/diag_providers.dart';
+import '../security/key_changes.dart';
 import '../security/recovery_key_state.dart';
 import '../core/profile_keys.dart' show ProfileKeyMissing;
 import '../core/profile_opener.dart';
@@ -97,6 +98,19 @@ class AccountBannerArea extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final locks = ref.watch(profileLocksProvider);
+    // Around every state, so that [child] keeps its place in the tree.
+    return ListenableBuilder(
+      listenable: Listenable.merge([locks.value]),
+      builder: (context, _) => _gate(context, ref, locks),
+    );
+  }
+
+  Widget _gate(
+    BuildContext context,
+    WidgetRef ref,
+    AsyncValue<ProfileLocks> state,
+  ) {
     final startup = ref.watch(startupProvider);
     // A strict profile: its password first (requirements 8.5).
     if (startup.error case final ProfileLocked locked) {
@@ -109,13 +123,26 @@ class AccountBannerArea extends ConsumerWidget {
     }
     // A profile with its own lock: its PIN or password first (8.5). Shut
     // while the locks are read or cannot be (never open by failure), and
-    // while a switch is under way (review).
-    final id = startup.value;
+    // while a switch is under way (review): that also drops the screens of
+    // the profile being left, with a storage password already entered there.
     final list = ref.watch(profilesProvider).value;
+    // Its session is open a little before the start-up path ends.
+    var id =
+        startup.value ??
+        (ref.watch(keyChangesProvider) == null ? null : list?.defaultId);
+    // Switched, but the next profile did not open: nothing is open, the
+    // value is of the one before. Its banner says why, as at a start.
+    if (startup.hasError && !startup.isLoading && id != list?.defaultId) {
+      id = null;
+    }
     final record = id == null ? null : list?.byId(id);
     if (record != null) {
-      final state = ref.watch(profileLocksProvider);
-      if (state.hasError && !state.isLoading) {
+      final locks = state.value;
+      final switching = list?.defaultId != id;
+      // Also while «Повторить» reads again; or this profile's own lock was
+      // not read (added after the others were).
+      if (state.hasError ||
+          (locks != null && !switching && !locks.known(id!))) {
         SplashRelease.ready();
         final l = MnemosL10n.of(context);
         return Scaffold(
@@ -134,21 +161,17 @@ class AccountBannerArea extends ConsumerWidget {
           ),
         );
       }
-      if (state.isLoading || list?.defaultId != id) {
+      if (locks == null || state.isLoading || switching) {
         return const Scaffold(key: ValueKey('profile-locks-wait'));
       }
       SplashRelease.ready();
-      final locks = state.requireValue;
-      return ListenableBuilder(
-        listenable: locks,
-        builder: (context, _) => locks.locked(record.id)
-            ? ProfilePinScreen(
-                key: ValueKey('pin-${record.id}'),
-                profile: record,
-                locks: locks,
-              )
-            : _content(context, ref, startup),
-      );
+      return locks.locked(record.id)
+          ? ProfilePinScreen(
+              key: ValueKey('pin-${record.id}'),
+              profile: record,
+              locks: locks,
+            )
+          : _content(context, ref, startup);
     }
     // Still opening (it may take long, a network wait): the interface
     // stays, but the splash is let go only once it is known which screen

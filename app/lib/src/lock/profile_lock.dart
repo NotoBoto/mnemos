@@ -62,6 +62,9 @@ final class ProfileLocks extends ChangeNotifier {
   /// Null: no lock (or not read yet).
   LockKind? kindOf(String id) => _kinds[id];
 
+  /// Whether the lock of [id] was read.
+  bool known(String id) => _kinds.containsKey(id);
+
   /// Has a lock and is not open now.
   bool locked(String id) => _kinds[id] != null && !_open.contains(id);
 
@@ -137,46 +140,51 @@ final class ProfileLocks extends ChangeNotifier {
 
 /// The profile locks, closed again by the app lock and by every switch.
 /// Only the vault is read to start: the gate does not wait for crypto.
-final profileLocksProvider = FutureProvider<ProfileLocks>((ref) async {
-  final locks = ProfileLocks(
-    vault: ref.watch(keyVaultProvider),
-    hasher: () => ref.read(lockHasherProvider.future),
-    random: (n) async => (await ref.read(cryptoProvider.future)).randomBytes(n),
-  );
-  ref.onDispose(locks.dispose);
-  // Closed: popups opened over the profile's content go too (review).
-  void closeAll() {
-    if (!locks.lockAll()) return;
-    final popups = ref.read(popupTrackerProvider);
-    while (popups.open && popups.closeTop()) {}
-  }
-
-  AppLock? followed;
-  void onLock() {
-    if (followed?.locked ?? false) closeAll();
-  }
-
-  // Followed before anything is awaited: nothing is missed meanwhile.
-  ref.listen(appLockProvider, (_, next) {
-    if (next case AsyncData(:final value)) {
-      if (identical(value, followed)) return;
-      followed?.removeListener(onLock);
-      followed = value..addListener(onLock);
+/// Not retried by itself (the opening waits for it): «Повторить».
+final profileLocksProvider = FutureProvider<ProfileLocks>(
+  retry: (_, _) => null,
+  (ref) async {
+    final locks = ProfileLocks(
+      vault: ref.watch(keyVaultProvider),
+      hasher: () => ref.read(lockHasherProvider.future),
+      random: (n) async =>
+          (await ref.read(cryptoProvider.future)).randomBytes(n),
+    );
+    ref.onDispose(locks.dispose);
+    // Closed: popups opened over the profile's content go too (review).
+    void closeAll() {
+      if (!locks.lockAll()) return;
+      final popups = ref.read(popupTrackerProvider);
+      while (popups.open && popups.closeTop()) {}
     }
-  }, fireImmediately: true);
-  ref.onDispose(() => followed?.removeListener(onLock));
-  // Asked again at every switch (requirements 8.5).
-  ref.listen(profilesProvider, (prev, next) {
-    final now = next.value;
-    if (now == null) return;
-    if (prev?.value?.defaultId != now.defaultId) closeAll();
-    for (final p in now.profiles) {
-      if (locks.kindOf(p.id) == null) locks.load(p.id).ignore();
+
+    AppLock? followed;
+    void onLock() {
+      if (followed?.locked ?? false) closeAll();
     }
-  });
-  final list = await ref.read(profilesFileProvider).read();
-  for (final p in list.profiles) {
-    await locks.load(p.id);
-  }
-  return locks;
-});
+
+    // Followed before anything is awaited: nothing is missed meanwhile.
+    ref.listen(appLockProvider, (_, next) {
+      if (next case AsyncData(:final value)) {
+        if (identical(value, followed)) return;
+        followed?.removeListener(onLock);
+        followed = value..addListener(onLock);
+      }
+    }, fireImmediately: true);
+    ref.onDispose(() => followed?.removeListener(onLock));
+    // Asked again at every switch (requirements 8.5).
+    ref.listen(profilesProvider, (prev, next) {
+      final now = next.value;
+      if (now == null) return;
+      if (prev?.value?.defaultId != now.defaultId) closeAll();
+      for (final p in now.profiles) {
+        if (locks.kindOf(p.id) == null) locks.load(p.id).ignore();
+      }
+    });
+    final list = await ref.read(profilesFileProvider).read();
+    for (final p in list.profiles) {
+      await locks.load(p.id);
+    }
+    return locks;
+  },
+);

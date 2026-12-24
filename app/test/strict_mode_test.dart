@@ -1,6 +1,7 @@
 // The strict mode of a profile (requirements 8.5; CRYPTO_SPEC.md 10;
 // INVARIANTS.md #7): no MK on the device, the storage password opens the
 // profile, the app lock closes it, the switch in «Замок приложения».
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -13,6 +14,7 @@ import 'package:mnemos/src/core/key_vault.dart';
 import 'package:mnemos/src/core/profile_keys.dart';
 import 'package:mnemos/src/core/profile_opener.dart';
 import 'package:mnemos/src/core/profiles.dart';
+import 'package:mnemos/src/diag/diag_providers.dart';
 import 'package:mnemos/src/first_run/first_run_providers.dart';
 import 'package:mnemos/src/first_run/telegram_session.dart';
 import 'package:mnemos/src/lock/app_lock.dart';
@@ -53,6 +55,9 @@ final class StrictOpener implements ProfileOpener {
 
   /// Set: the channel is not reachable.
   Object? offline;
+
+  /// Profiles that do not open.
+  final broken = <String>{};
 
   Future<KeyRing> _open(StrictSecret secret) async {
     given.add(secret);
@@ -109,6 +114,7 @@ final class StrictOpener implements ProfileOpener {
     StrictSecret? secret,
   }) async {
     if (r.strict && secret == null) throw ProfileLocked(r);
+    if (broken.contains(r.id)) throw const SocketLikeError();
     final KeyRing ring;
     if (r.strict) {
       await keys.deleteMasters(r.id);
@@ -151,9 +157,13 @@ void main() {
     crypto = CryptoPrimitives(await SodiumSumoInit.init());
   });
 
-  ProfileRecord record({bool strict = false}) => ProfileRecord(
-    id: 'p-0000000a',
-    name: 'Работа',
+  ProfileRecord record({
+    bool strict = false,
+    String id = 'p-0000000a',
+    String name = 'Работа',
+  }) => ProfileRecord(
+    id: id,
+    name: name,
     chatId: -11,
     storageId: Uint8List(16),
     deviceId: Uint8List(16),
@@ -175,6 +185,7 @@ void main() {
   }
 
   /// The app with one profile on [opener]'s storage; [pin]: a lock set.
+  /// [other]: a second profile on the same storage, [otherPin] its lock.
   Future<
     ({
       MemoryProfilesFile file,
@@ -190,6 +201,9 @@ void main() {
     KeyVault? vault,
     bool seedKeys = false,
     String? profilePin,
+    ProfileRecord? other,
+    String? otherPin,
+    bool crashed = false,
   }) async {
     final store = vault ?? MemoryKeyVault();
     final keys = ProfileKeyStore(store, crypto);
@@ -208,16 +222,23 @@ void main() {
         await lock.load();
         await lock.setSecret(LockKind.pin, pw(pin));
       }
-      if (profilePin != null) {
+      if (other != null) {
+        await keys.saveMasters(other.id, opener.made.keys, strict: false);
+      }
+      for (final (id, p) in [
+        (record().id, profilePin),
+        (other?.id, otherPin),
+      ]) {
+        if (id == null || p == null) continue;
         await ProfileLocks(
           vault: store,
           hasher: () async => FakeHasher(),
           random: (n) async => crypto.randomBytes(n),
-        ).set(record().id, LockKind.pin, pw(profilePin));
+        ).set(id, LockKind.pin, pw(p));
       }
     });
     final r = record(strict: strict);
-    final file = MemoryProfilesFile(ProfileList([r], defaultId: r.id));
+    final file = MemoryProfilesFile(ProfileList([r, ?other], defaultId: r.id));
     await pumpApp(
       tester,
       profiles: file,
@@ -232,6 +253,7 @@ void main() {
         // The start looks for an interrupted first run there
         // (finishInterrupted): nothing is there.
         supportDirProvider.overrideWithValue('no-support-dir'),
+        if (crashed) crashOfferProvider.overrideWith(_Crashed.new),
       ],
     );
     await settle(tester);
@@ -636,6 +658,231 @@ void main() {
     await closeAll();
   });
 
+  // No empty frame at an opening (found in PR 129; requirements 8.5).
+
+  final wait = find.byKey(const ValueKey('profile-locks-wait'));
+  final content = find.byType(BannerHost, skipOffstage: false);
+  final pinScreen = find.byKey(const ValueKey('profile-pin'));
+  final lockError = find.byKey(const ValueKey('profile-locks-error'));
+
+  /// Calls [check] after every frame until the test ends.
+  void everyFrame(WidgetTester tester, void Function() check) {
+    var on = true;
+    addTearDown(() => on = false);
+    void frame(Duration _) {
+      if (!on) return;
+      if (find.byType(MnemosApp).evaluate().isNotEmpty) check();
+      tester.binding.addPostFrameCallback(frame);
+    }
+
+    tester.binding.addPostFrameCallback(frame);
+  }
+
+  testWidgets('no lock: the interface and its banner stay in the tree from '
+      'the first frame to the open profile', (tester) async {
+    final banner = find.byKey(const ValueKey('crash-offer'));
+    final contents = <Element>{};
+    final banners = <Element>{};
+    // Whether the profile was open, frame by frame.
+    final open = <bool>{};
+    everyFrame(tester, () {
+      expect(wait, findsNothing);
+      // The app lock's state comes first (LockGate).
+      if (contents.isEmpty && content.evaluate().isEmpty) return;
+      contents.add(content.evaluate().single);
+      banners.add(banner.evaluate().single);
+      final c = ProviderScope.containerOf(
+        tester.element(find.byType(MnemosApp)),
+      );
+      open.add(c.read(startupProvider).value != null);
+    });
+    final (:file, :opener, :vault, :c) = await start(
+      tester,
+      strict: false,
+      crashed: true,
+    );
+    expect(c.read(sessionsProvider).value![record().id], isNotNull);
+    expect(open, {false, true}, reason: 'seen before and after');
+    expect(contents, hasLength(1), reason: 'never built anew');
+    expect(banners, hasLength(1), reason: 'never built anew');
+    await closeAll();
+  });
+
+  testWidgets('the locks read slowly: a locked profile is not opened before, '
+      'and is not in the tree in any frame', (tester) async {
+    final vault = _SlowLocks();
+    var open = false;
+    ProviderContainer? container;
+    everyFrame(tester, () {
+      expect(wait, findsNothing);
+      container ??= ProviderScope.containerOf(
+        tester.element(find.byType(MnemosApp)),
+      );
+      open = container!.read(sessionsProvider).value?[record().id] != null;
+      if (open) {
+        expect(content, findsNothing);
+        expect(pinScreen, findsOneWidget);
+      }
+    });
+    final (:file, :opener, vault: _, :c) = await start(
+      tester,
+      strict: false,
+      vault: vault,
+      profilePin: '246813',
+    );
+    expect(vault.asked, isTrue);
+    expect(opener.opened, isEmpty, reason: 'the locks first');
+    vault.gate.complete();
+    await settle(tester);
+    expect(open, isTrue);
+    expect(pinScreen, findsOneWidget);
+    await closeAll();
+  });
+
+  testWidgets('the locks cannot be read (the system store refuses): said at '
+      'once, the content is not in the tree; «Повторить» keeps the screen '
+      'until they are read, then the PIN', (tester) async {
+    final vault = _LockReadFails()..error = const SocketLikeError();
+    final (:file, :opener, vault: _, :c) = await start(
+      tester,
+      strict: false,
+      vault: vault,
+      profilePin: '246813',
+    );
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    expect(c.read(sessionsProvider).value![record().id], isNotNull);
+    everyFrame(tester, () {
+      expect(wait, findsNothing);
+      expect(content, findsNothing);
+    });
+    expect(lockError, findsOneWidget);
+    await tester.tap(find.text(l.frRetry));
+    await settle(tester);
+    expect(lockError, findsOneWidget);
+    vault.error = null;
+    await tester.tap(find.text(l.frRetry));
+    await settle(tester);
+    expect(lockError, findsNothing);
+    expect(pinScreen, findsOneWidget);
+    await closeAll();
+  });
+
+  final other = record(id: 'p-0000000b', name: 'Личное');
+
+  testWidgets('switching there and back: the locked profile asks each time '
+      'and is in the tree in no frame before', (tester) async {
+    final (:file, :opener, :vault, :c) = await start(
+      tester,
+      strict: false,
+      other: other,
+      otherPin: '246813',
+    );
+    expect(content, findsOneWidget);
+    var unlocked = false;
+    everyFrame(tester, () {
+      if (c.read(profilesProvider).value?.defaultId == other.id && !unlocked) {
+        expect(content, findsNothing);
+      }
+    });
+    Future<void> to(ProfileRecord r) async {
+      await tester.runAsync(
+        () => c.read(profilesProvider.notifier).setDefault(r.id),
+      );
+      await settle(tester);
+    }
+
+    for (var i = 0; i < 2; i++) {
+      await to(other);
+      expect(pinScreen, findsOneWidget);
+      unlocked = true;
+      await pin(tester, '246813');
+      expect(content, findsOneWidget);
+      await to(record());
+      unlocked = false;
+      expect(pinScreen, findsNothing);
+      expect(content, findsOneWidget);
+    }
+    await closeAll();
+  });
+
+  testWidgets('a switch drops the screens of the profile left: a storage '
+      'password entered there does not count for the next one', (tester) async {
+    final (:file, :opener, :vault, :c) = await start(
+      tester,
+      strict: false,
+      other: other,
+    );
+    final gate = find.byKey(const ValueKey('sec-current'));
+    c.read(routerProvider).go('/more/settings/new-recovery-key');
+    await settle(tester);
+    await tester.enterText(gate, 'correct horse battery');
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('sec-current-check')));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    await settle(tester);
+    expect(gate, findsNothing, reason: 'passed');
+    c.read(routerProvider).go('/photos');
+    await settle(tester);
+    await tester.runAsync(
+      () => c.read(profilesProvider.notifier).setDefault(other.id),
+    );
+    await settle(tester);
+    expect(c.read(sessionsProvider).value![other.id], isNotNull);
+    c.read(routerProvider).go('/more/settings/new-recovery-key');
+    await settle(tester);
+    expect(gate, findsOneWidget, reason: 'asked for the next profile');
+    await closeAll();
+  });
+
+  testWidgets('a profile added later whose lock cannot be read stays shut', (
+    tester,
+  ) async {
+    final vault = _LockReadFails()..only = other.id;
+    final (:file, :opener, vault: _, :c) = await start(
+      tester,
+      strict: false,
+      vault: vault,
+    );
+    expect(content, findsOneWidget);
+    await tester.runAsync(
+      () => ProfileKeyStore(
+        vault,
+        crypto,
+      ).saveMasters(other.id, opener.made.keys, strict: false),
+    );
+    final profiles = c.read(profilesProvider.notifier);
+    unawaited(profiles.put(other));
+    await settle(tester);
+    expect(content, findsOneWidget);
+    await tester.runAsync(() => profiles.setDefault(other.id));
+    await settle(tester);
+    expect(c.read(sessionsProvider).value![other.id], isNotNull);
+    expect(lockError, findsOneWidget);
+    expect(content, findsNothing);
+    await closeAll();
+  });
+
+  testWidgets(
+    'switched to a profile that does not open: its banner, not an empty '
+    'window',
+    (tester) async {
+      final (:file, :opener, :vault, :c) = await start(
+        tester,
+        strict: false,
+        other: other,
+      );
+      opener.broken.add(other.id);
+      await tester.runAsync(
+        () => c.read(profilesProvider.notifier).setDefault(other.id),
+      );
+      await settle(tester);
+      expect(wait, findsNothing);
+      expect(find.byKey(const ValueKey('startup-error')), findsOneWidget);
+      await closeAll();
+    },
+  );
+
   testWidgets('strict mode on: the profile\'s own lock goes (one lock, the '
       'storage password)', (tester) async {
     final (:file, :opener, :vault, :c) = await start(
@@ -712,10 +959,17 @@ final class SocketLikeError implements Exception {
 final class _LockReadFails implements KeyVault {
   final _inner = MemoryKeyVault();
 
+  /// Null: they are read again.
+  Object? error = StateError('vault locked');
+
+  /// Only the lock of this profile fails.
+  String? only;
+
   @override
   Future<Uint8List?> read(String name) async {
     if (name.startsWith('mnemos.') && name.endsWith('.lock.kind')) {
-      throw StateError('vault locked');
+      final failing = only == null || name == ProfileLocks.kindName(only!);
+      if (error case final e? when failing) throw e;
     }
     return _inner.read(name);
   }
@@ -731,4 +985,38 @@ final class _LockReadFails implements KeyVault {
 
   @override
   Future<List<String>> names() => _inner.names();
+}
+
+/// A vault whose profile-lock entries are read only once [gate] completes.
+final class _SlowLocks implements KeyVault {
+  final _inner = MemoryKeyVault();
+  final gate = Completer<void>();
+  bool asked = false;
+
+  @override
+  Future<Uint8List?> read(String name) async {
+    if (name.endsWith('.lock.kind') && name.startsWith('mnemos.p')) {
+      asked = true;
+      await gate.future;
+    }
+    return _inner.read(name);
+  }
+
+  @override
+  Future<void> write(String name, Uint8List value) => _inner.write(name, value);
+
+  @override
+  Future<void> delete(String name) => _inner.delete(name);
+
+  @override
+  Future<void> deletePrefix(String prefix) => _inner.deletePrefix(prefix);
+
+  @override
+  Future<List<String>> names() => _inner.names();
+}
+
+/// The last run ended with an error: a banner from the first frame on.
+final class _Crashed extends CrashOffer {
+  @override
+  bool build() => true;
 }
