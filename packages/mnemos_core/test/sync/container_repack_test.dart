@@ -2844,6 +2844,115 @@ void main() {
       expect(reenc(b).containerCandidates(), isEmpty);
     });
 
+    for (final caption in ['no answer', 'no message', 'not readable']) {
+      test('the age of a container cannot be verified by its caption '
+          '($caption): not repacked (SYNC-7.3-d; adversary of PR #136, '
+          'A5)', () async {
+        final box = await pack(a, 4);
+        await kill(a, 'f0.bin');
+        await kill(a, 'f1.bin');
+        await rotateKey();
+        // As after joining from a later snapshot.
+        a.engine.sql.exec('DELETE FROM key_rotations');
+        final r = repacker(a);
+        expect(r.candidates(now()), [box]);
+        switch (caption) {
+          case 'no answer':
+            net.injectFailure(const NetworkError('down'), op: 'getMessages');
+          case 'no message':
+            net.deleteExternally(partOf(a, box));
+          default:
+            await net.editCaption(partOf(a, box), 'something else');
+        }
+        final documents = net.documents.length;
+        expect(await r.repack(box), RepackResult.skipped);
+        expect(net.documents.length, documents);
+        expect(a.engine.pendingOps(), isEmpty);
+      });
+    }
+
+    test('a rotation whose new container went out under the old key after a '
+        'second keys.rotate not read yet: its groups are dropped when sealed, '
+        'the next run moves the files (CRYPTO-4.5-g; review of PR #136, R4, '
+        'item 1)', () async {
+      final box = await pack(a, 3);
+      await rotateKey();
+      net.masters[3] = net.bytes(32);
+      b.enqueue([
+        op('keys.rotate', {'new_version': 3, 'keys_hash': net.bytes(32)}),
+      ]);
+      expect(b.push(), isTrue);
+      await b.pull();
+      b.enterPassword();
+      expect(await repacker(a).rotate(box), 3);
+      await a.pull();
+      a.enterPassword();
+      await both();
+      expect(a.engine.keyVersion, 3);
+      expect(a.engine.pendingOps(), isEmpty);
+      for (final d in [a, b]) {
+        expect(liveContainers(d), [box]);
+        expect(reenc(d).status().remaining, 3);
+      }
+      expect(await reenc(a).run(), 3);
+      await both();
+      expect(a.hash, b.hash);
+      for (final d in [a, b]) {
+        expect(reenc(d).status().remaining, 0);
+      }
+    });
+
+    test('nothing in a container can be moved: a failed try like the others, '
+        'after three it is not downloaded (CRYPTO-4.5-g «Между запусками»; '
+        'review of PR #136, R4, item 4)', () async {
+      final box = await pack(a, 2);
+      await rotateKey();
+      b.engine.sql.exec(
+        'UPDATE objects SET size = size + 1 WHERE container = ?',
+        [box],
+      );
+      for (var i = 0; i <= maxRotationFailures; i++) {
+        final read = net.bytesReceived;
+        expect(await reenc(b).run(), 0);
+        expect(net.bytesReceived > read, i < maxRotationFailures);
+      }
+      expect(reenc(b).containerCandidates(), [box]);
+    });
+
+    test('a waiting container is downloaded again only when the last missing '
+        'entry has a row, not the first (CRYPTO-4.5-g «Что переносится»; '
+        'review of PR #136, R4, item 5)', () async {
+      await pack(a, 3);
+      await rotateKey();
+      final sql = b.engine.sql;
+      final ids = [
+        for (final r in sql.select(
+          'SELECT object_id FROM objects WHERE type = 1 ORDER BY '
+          'container_off',
+        ))
+          r['object_id'],
+      ];
+      sql.exec('CREATE TEMP TABLE held AS SELECT * FROM objects');
+      sql.exec('DELETE FROM objects WHERE object_id IN (?, ?)', [
+        ids[1],
+        ids[2],
+      ]);
+      Future<bool> downloads(int moved) async {
+        final read = net.bytesReceived;
+        expect(await reenc(b).run(), moved);
+        return net.bytesReceived > read;
+      }
+
+      expect(await downloads(0), isTrue);
+      const back = 'INSERT INTO objects SELECT * FROM held WHERE object_id = ?';
+      sql.exec(back, [ids[1]]);
+      expect(await downloads(0), isFalse);
+      sql.exec(back, [ids[2]]);
+      expect(await downloads(3), isTrue);
+      await both();
+      expect(a.hash, b.hash);
+    });
+
     test('a network failure is not a failed try: the container is tried on '
         'every run; a move to another channel forgets the tries '
         '(CRYPTO-4.5-g «Между запусками», SYNC-12.6-e)', () async {

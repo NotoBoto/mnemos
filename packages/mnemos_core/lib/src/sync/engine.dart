@@ -1914,6 +1914,17 @@ final class SyncEngine {
             )!['s']
             as int?;
     if (first == null) return;
+    // A journal block uploaded for such a record is named by nothing now.
+    for (final r in _sql.select(
+      'SELECT block FROM pending_records WHERE block IS NOT NULL AND '
+      '(?1 IS NULL OR seq <> ?1)',
+      [except],
+    )) {
+      queuePartDeletions(
+        JournalBlockRef.fromCbor(cborDecode(r['block']! as Uint8List))!
+            .partMsgIds,
+      );
+    }
     for (final t in const ['pending_ops', 'pending_records']) {
       _sql.exec(
         t == 'pending_ops'
