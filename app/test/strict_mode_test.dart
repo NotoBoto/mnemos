@@ -204,6 +204,7 @@ void main() {
     ProfileRecord? other,
     String? otherPin,
     bool crashed = false,
+    void Function(ProfileList next)? onWrite,
   }) async {
     final store = vault ?? MemoryKeyVault();
     final keys = ProfileKeyStore(store, crypto);
@@ -241,7 +242,7 @@ void main() {
     final file = MemoryProfilesFile(ProfileList([r, ?other], defaultId: r.id));
     await pumpApp(
       tester,
-      profiles: file,
+      profiles: onWrite == null ? file : _HookedFile(file, onWrite),
       vault: store,
       overrides: [
         cryptoProvider.overrideWith((ref) async => crypto),
@@ -805,14 +806,16 @@ void main() {
     await closeAll();
   });
 
-  testWidgets('a switch drops the screens of the profile left: a storage '
-      'password entered there does not count for the next one', (tester) async {
+  final gate = find.byKey(const ValueKey('sec-current'));
+
+  /// Two profiles; the storage password entered on a security screen of the
+  /// first one, then another section opened.
+  Future<ProviderContainer> passed(WidgetTester tester) async {
     final (:file, :opener, :vault, :c) = await start(
       tester,
       strict: false,
       other: other,
     );
-    final gate = find.byKey(const ValueKey('sec-current'));
     c.read(routerProvider).go('/more/settings/new-recovery-key');
     await settle(tester);
     await tester.enterText(gate, 'correct horse battery');
@@ -824,6 +827,12 @@ void main() {
     expect(gate, findsNothing, reason: 'passed');
     c.read(routerProvider).go('/photos');
     await settle(tester);
+    return c;
+  }
+
+  testWidgets('a switch drops the screens of the profile left: a storage '
+      'password entered there does not count for the next one', (tester) async {
+    final c = await passed(tester);
     await tester.runAsync(
       () => c.read(profilesProvider.notifier).setDefault(other.id),
     );
@@ -834,6 +843,95 @@ void main() {
     expect(gate, findsOneWidget, reason: 'asked for the next profile');
     await closeAll();
   });
+
+  testWidgets('a switch that ends before any frame is drawn drops them too', (
+    tester,
+  ) async {
+    final c = await passed(tester);
+    await tester.runAsync(
+      () => c.read(profilesProvider.notifier).setDefault(other.id),
+    );
+    // Real I/O and microtasks, but no pump: no frame.
+    for (var i = 0; i < 50 && c.read(startupProvider).isLoading; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.idle();
+    }
+    expect(c.read(startupProvider).value, other.id);
+    expect(c.read(startupProvider).isLoading, isFalse);
+    await settle(tester);
+    expect(content, findsOneWidget);
+    c.read(routerProvider).go('/more/settings/new-recovery-key');
+    await settle(tester);
+    expect(gate, findsOneWidget, reason: 'asked for the next profile');
+    // Opened in the test's fake time: closed in it too.
+    unawaited(c.read(sessionsProvider).value!.closeAll());
+    await settle(tester);
+  });
+
+  testWidgets('the current profile removed: its screens are dropped', (
+    tester,
+  ) async {
+    final c = await passed(tester);
+    await tester.runAsync(
+      () => c.read(profilesProvider.notifier).remove(record().id),
+    );
+    await settle(tester);
+    expect(c.read(sessionsProvider).value![other.id], isNotNull);
+    c.read(routerProvider).go('/more/settings/new-recovery-key');
+    await settle(tester);
+    expect(gate, findsOneWidget, reason: 'asked for the next profile');
+    await closeAll();
+  });
+
+  // Review A of PR 140, B1: [leave] makes [other] the current one; its
+  // record cannot be written once it is open, so the start-up path fails.
+  for (final (how, leave) in [
+    ('switched to', (Profiles p) => p.setDefault('p-0000000b')),
+    ('current after a removal', (Profiles p) => p.remove('p-0000000a')),
+  ]) {
+    testWidgets('a locked profile $how whose opening fails after its session '
+        'is open: its PIN, the content in no frame', (tester) async {
+      var had = false;
+      final (:file, :opener, :vault, :c) = await start(
+        tester,
+        strict: false,
+        other: other,
+        otherPin: '246813',
+        onWrite: (next) {
+          final now = next.byId(other.id)?.loginKeys != null;
+          if (had && !now) throw const SocketLikeError();
+          had = now;
+        },
+      );
+      final profiles = c.read(profilesProvider.notifier);
+      unawaited(
+        profiles.put(
+          other.copyWith(
+            // Known: no other write of the record comes after the failed one.
+            passwordUnset: false,
+            loginKeys: AcceptedKeys(
+              hash: opener.made.keysHash,
+              keyVersion: opener.made.keys.currentVersion,
+            ),
+          ),
+        ),
+      );
+      await settle(tester);
+      everyFrame(tester, () {
+        if (c.read(sessionsProvider).value?[other.id] != null) {
+          expect(content, findsNothing);
+        }
+      });
+      await tester.runAsync(() => leave(profiles));
+      await settle(tester);
+      expect(c.read(startupProvider).hasError, isTrue);
+      expect(c.read(sessionsProvider).value![other.id], isNotNull);
+      expect(pinScreen, findsOneWidget);
+      await closeAll();
+    });
+  }
 
   testWidgets('a profile added later whose lock cannot be read stays shut', (
     tester,
@@ -860,6 +958,17 @@ void main() {
     expect(c.read(sessionsProvider).value![other.id], isNotNull);
     expect(lockError, findsOneWidget);
     expect(content, findsNothing);
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    await tester.tap(find.text(l.frRetry));
+    await settle(tester);
+    expect(tester.takeException(), isNull);
+    expect(lockError, findsOneWidget);
+    vault.error = null;
+    await tester.tap(find.text(l.frRetry));
+    await settle(tester);
+    expect(tester.takeException(), isNull);
+    expect(lockError, findsNothing);
+    expect(content, findsOneWidget);
     await closeAll();
   });
 
@@ -1013,6 +1122,22 @@ final class _SlowLocks implements KeyVault {
 
   @override
   Future<List<String>> names() => _inner.names();
+}
+
+/// [inner], with [onWrite] asked before each write (it may throw).
+final class _HookedFile implements ProfilesFile {
+  _HookedFile(this.inner, this.onWrite);
+  final MemoryProfilesFile inner;
+  final void Function(ProfileList next) onWrite;
+
+  @override
+  Future<ProfileList> read() => inner.read();
+
+  @override
+  Future<void> write(ProfileList l) async {
+    onWrite(l);
+    await inner.write(l);
+  }
 }
 
 /// The last run ended with an error: a banner from the first frame on.
