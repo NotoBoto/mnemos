@@ -37,6 +37,11 @@ const int maxRepackAttempts = 3;
 /// when the owner was last seen longer ago than this.
 const int repackOwnerAbsentSeconds = 7 * 24 * 3600;
 
+/// CRYPTO-4.5-g «Между запусками»: after this many failed tries in a row a
+/// container is rotated at most once per [rotationRetrySeconds].
+const int maxRotationFailures = 3;
+const int rotationRetrySeconds = 7 * 24 * 3600;
+
 /// Why a container is not repacked although it is a candidate: the index
 /// and the directory of the container contradict each other (SYNC-7.3-d,
 /// «Записи оглавления и индекс», «Поля оглавления»). Only the code goes to
@@ -117,6 +122,57 @@ final class ContainerRepacker {
   /// A new maintenance window begins: attempts count from zero
   /// (SYNC-7.3-g).
   void beginWindow() => _attempts.clear();
+
+  // ====================================================== rotation tries
+
+  static const _triesKey = 'container_rotation_tries';
+
+  /// CRYPTO-4.5-g «Между запусками»: what earlier runs learned about a
+  /// container (`c`): `wait` — an entry of its directory that had no row in
+  /// the index, or `n` failed tries in a row, the last one at `at` (seconds).
+  List<Map<String, Object?>> _tries() => [
+    for (final t in (engine.sql.local(_triesKey) as List?) ?? const [])
+      (t! as Map).cast<String, Object?>(),
+  ];
+
+  Map<String, Object?>? _try(Uint8List id) {
+    for (final t in _tries()) {
+      if (bytesEqual(t['c']! as Uint8List, id)) return t;
+    }
+    return null;
+  }
+
+  /// Replaces what is known about [id] (null: nothing); containers that are
+  /// not live any more are forgotten.
+  void _saveTry(Uint8List id, Map<String, Object?>? t) {
+    final left = [
+      for (final o in _tries())
+        if (!bytesEqual(o['c']! as Uint8List, id) &&
+            engine.sql.exists(
+              'SELECT 1 FROM objects WHERE object_id = ? AND state = 0',
+              [o['c']],
+            ))
+          o,
+      if (t != null) {'c': id, ...t},
+    ];
+    engine.sql.setLocal(_triesKey, left.isEmpty ? null : left);
+  }
+
+  /// Whether downloading container [id] now would be for nothing.
+  bool _notNow(Uint8List id) {
+    final t = _try(id);
+    if (t == null) return false;
+    final wait = t['wait'];
+    if (wait != null) {
+      return !engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [
+        wait,
+      ]);
+    }
+    final since = nowMs() ~/ 1000 - (t['at']! as int);
+    return (t['n']! as int) >= maxRotationFailures &&
+        since >= 0 &&
+        since < rotationRetrySeconds;
+  }
 
   // ================================================================ jobs
 
@@ -499,7 +555,7 @@ final class ContainerRepacker {
       // Step 3: upload, then read back from the server. Killed from the
       // upload on, before the record is queued: [settle] gives the new
       // container up and its document is deleted when read.
-      final msgId = await _upload(
+      final sent = await _upload(
         sealed,
         job: {
           'old': oldId,
@@ -518,12 +574,12 @@ final class ContainerRepacker {
         sent: () => crashPoint('repack.sent'),
       );
       // SYNC-7.3-e: no record; the new container went to own deletions.
-      if (msgId == null) return RepackResult.failed;
+      if (sent == null) return RepackResult.failed;
       crashPoint('repack.verified');
 
       // Step 4: one record (a group is sealed alone and whole).
       final ops = [
-        _containerAdd(sealed, msgId),
+        _containerAdd(sealed, sent.msgId),
         KnownOp('container.repack', {
           'old_object_id': oldId,
           'new_object_id': newId,
@@ -544,13 +600,12 @@ final class ContainerRepacker {
         });
         return RepackResult.skipped;
       }
-      final now = nowMs();
       engine.enqueueRegistration(
         containerId: newId,
-        msgDate: now ~/ 1000,
+        msgDate: sent.date,
         records: [ops],
-        nowMs: now,
-        sentLocal: now ~/ 1000,
+        nowMs: nowMs(),
+        sentLocal: sent.local,
       );
       return RepackResult.queued;
     } finally {
@@ -568,7 +623,8 @@ final class ContainerRepacker {
   /// queued as groups (SYNC-4.5-b, SYNC-4.5-h). Returns how many files were
   /// queued; 0 when nothing was sent: not a live container, a repack or a
   /// rotation of it is not settled, an own `object.reencrypt` of one of its
-  /// files is queued, the channel was not read to its end, it did not
+  /// files is queued, the channel was not read to its end, an earlier run
+  /// learned that a try is for nothing now ([_notNow]), it did not
   /// download, its directory has an entry without a row in the index, no
   /// file of it opens, or the new container did not come back as uploaded
   /// (it is deleted then).
@@ -611,21 +667,33 @@ final class ContainerRepacker {
         rows.any((r) => queued.contains(hexOf(r['object_id']! as Uint8List)))) {
       return 0;
     }
+    if (_notNow(oldId)) return 0;
     final crypto = engine.crypto;
-    final plain = await _open(old);
+    void failed() => _saveTry(oldId, {
+      'n': ((_try(oldId)?['n'] as int?) ?? 0) + 1,
+      'at': nowMs() ~/ 1000,
+    });
+    final plain = await _open(old, spoiled: failed);
     if (plain == null) return 0;
     // CRYPTO-4.5-g «Что переносится»: a directory entry without a row in
     // the index is a file whose registration has not come (yet). The
     // rotation would leave the old container without holders and it would
     // be collected with those bytes (INVARIANTS.md rules 16, 20): such a
-    // container is not rotated at all and stays in the set.
+    // container is not rotated at all and stays in the set, and is not
+    // downloaded again before the last such entry has a row (the writer
+    // registers in the order of the offsets).
+    ContainerEntry? wait;
     for (final e in plain.entries) {
-      if (engine.sql.one('SELECT 1 FROM objects WHERE object_id = ?', [
+      if ((wait == null || e.off > wait.off) &&
+          !engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [
             e.objectId,
-          ]) ==
-          null) {
-        return 0;
+          ])) {
+        wait = e;
       }
+    }
+    if (wait != null) {
+      _saveTry(oldId, {'wait': wait.objectId});
+      return 0;
     }
 
     // A file moves when the directory and the index agree about it and it
@@ -695,11 +763,15 @@ final class ContainerRepacker {
         fk.dispose();
       }
     }
-    if (items.isEmpty) return 0;
+    if (items.isEmpty) {
+      failed();
+      return 0;
+    }
     final ContainerPlaintext built;
     try {
       built = ContainerPlaintext.assemble(crypto, items);
     } on MnemosCryptoException {
+      failed();
       return 0;
     }
     items.clear(); // memory: the nested objects are in [built] now
@@ -711,27 +783,28 @@ final class ContainerRepacker {
       // Killed from the upload on, before the groups are queued: [settle]
       // gives the new container up; everything in it is still in the old
       // one under the old ids.
-      final int? msgId;
+      final _Sent? sent;
       try {
-        msgId = await _upload(
+        sent = await _upload(
           sealed,
           job: {'old': oldId, 'new': sealed.id, 'hash': sealed.hash},
           sending: () => crashPoint('rotation.sending'),
           sent: () => crashPoint('rotation.sent'),
+          spoiled: failed,
         );
       } on ChannelException {
         // A failed try of this container, not the end of the pass of the
         // caller; [settle] gives the new container up.
         return 0;
       }
-      if (msgId == null) return 0; // SYNC-7.3-e: nothing is queued
+      if (sent == null) return 0; // SYNC-7.3-e: nothing is queued
       crashPoint('rotation.verified');
 
       // The first record begins with the container; a container of
       // thousands of files takes several records (SYNC-4.5-b).
       final place = {for (final e in built.entries) hexOf(e.objectId): e};
       final records = <List<KnownOp>>[];
-      var current = <KnownOp>[_containerAdd(sealed, msgId)];
+      var current = <KnownOp>[_containerAdd(sealed, sent.msgId)];
       var (items0, bytes0) = _cost(current.single);
       for (final (from, to, fk) in moved) {
         final e = place[hexOf(to)]!;
@@ -756,14 +829,16 @@ final class ContainerRepacker {
         bytes0 += b;
       }
       records.add(current);
-      final now = nowMs();
-      engine.enqueueRegistration(
-        containerId: sealed.id,
-        msgDate: now ~/ 1000,
-        records: records,
-        nowMs: now,
-        sentLocal: now ~/ 1000,
-      );
+      engine.transaction(() {
+        engine.enqueueRegistration(
+          containerId: sealed.id,
+          msgDate: sent!.date,
+          records: records,
+          nowMs: nowMs(),
+          sentLocal: sent.local,
+        );
+        _saveTry(oldId, null);
+      });
       return moved.length;
     } finally {
       _inFlight.remove(flight);
@@ -779,7 +854,11 @@ final class ContainerRepacker {
 
   /// The whole container of row [old], checked against its `part_hash`
   /// (CRYPTO-5.3-c) and opened; null when it does not download or open.
-  Future<ContainerPlaintext?> _open(Map<String, Object?> old) async {
+  /// [spoiled] is called when it downloaded and did not open.
+  Future<ContainerPlaintext?> _open(
+    Map<String, Object?> old, {
+    void Function()? spoiled,
+  }) async {
     final crypto = engine.crypto;
     final oldFk = crypto.secureCopy(
       Uint8List.fromList(old['fk']! as Uint8List),
@@ -800,6 +879,7 @@ final class ContainerRepacker {
                 as Uint8List,
       );
     } on MnemosCryptoException {
+      spoiled?.call();
       return null;
     } on ChannelException {
       return null;
@@ -866,14 +946,15 @@ final class ContainerRepacker {
   }
 
   /// Saves [job] with the own upload, sends the new container and reads it
-  /// back from the server (SYNC-7.3-e). Returns its message, or null when
+  /// back from the server (SYNC-7.3-e). Returns what was sent, or null when
   /// it did not come back as uploaded: the container is then given up and
-  /// its job dropped.
-  Future<int?> _upload(
+  /// its job dropped. [spoiled] is called when the server has other bytes.
+  Future<_Sent?> _upload(
     _Sealed s, {
     required Map<String, Object?> job,
     required void Function() sending,
     required void Function() sent,
+    void Function()? spoiled,
   }) async {
     engine.transaction(() {
       engine.noteOwnUpload(s.id);
@@ -892,6 +973,7 @@ final class ContainerRepacker {
       mime: ContainerFormat.captionMime,
       fk: s.fk,
     );
+    final local = nowMs() ~/ 1000;
     final msgId = parts.single.msgId;
     engine.transaction(() {
       engine.recordOwnPart(s.id, 0, msgId, parts.single.keyVersion);
@@ -904,14 +986,15 @@ final class ContainerRepacker {
       ]);
     });
     sent();
-    if (!await _sameOnServer(msgId, s.hash)) {
+    final date = await _dateOnServer(msgId, s.hash, spoiled);
+    if (date == null) {
       engine.transaction(() {
         engine.abandonOwnUpload(s.id);
         _dropJob(s.id);
       });
       return null;
     }
-    return msgId;
+    return (msgId: msgId, date: date, local: local);
   }
 
   KnownOp _containerAdd(_Sealed s, int msgId) => KnownOp('object.add', {
@@ -927,9 +1010,15 @@ final class ContainerRepacker {
   });
 
   /// SYNC-7.3-e: the document of [msgId] as the server has it equals what
-  /// was uploaded. The local copy is dropped first: a download would
-  /// otherwise return it without asking the server.
-  Future<bool> _sameOnServer(int msgId, Uint8List hash) async {
+  /// was uploaded. Returns the date of the message (the 12 hours of
+  /// SYNC-4.5-h count from it), null when not verified. The local copy is
+  /// dropped first: a download would otherwise return it without asking the
+  /// server.
+  Future<int?> _dateOnServer(
+    int msgId,
+    Uint8List hash,
+    void Function()? spoiled,
+  ) async {
     try {
       await channel.forgetLocalCopy(msgId);
       verifyPartHash(
@@ -937,15 +1026,20 @@ final class ContainerRepacker {
         await channel.downloadDocument(msgId),
         hash,
       );
-      return true;
+      return (await channel.getMessages([msgId])).single?.date;
     } on MnemosCryptoException {
-      return false;
+      spoiled?.call();
+      return null;
     } on ChannelException {
       // Not dropped or not downloaded is not «verified».
-      return false;
+      return null;
     }
   }
 }
+
+/// The message of a new container that was read back: its server date and
+/// the device time (seconds) when the send returned (SYNC-4.5-h).
+typedef _Sent = ({int msgId, int date, int local});
 
 /// A new container ready to upload.
 final class _Sealed {

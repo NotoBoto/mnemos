@@ -2587,9 +2587,12 @@ void main() {
       expect(a.engine.pendingOps(), isEmpty, reason: 'dropped by the limit');
       expect((await open(b, box)).entries, hasLength(1100));
       final r = reenc(b);
-      for (var i = 0; i < 2; i++) {
+      for (var i = 0; i < 5; i++) {
+        final read = net.bytesReceived;
         expect(await r.run(), 0);
         expect(b.engine.pendingOps(), isEmpty);
+        // Downloaded once: it waits for a row (adversary, M5).
+        expect(net.bytesReceived == read, i > 0);
       }
       expect(repacker(b).hasJobs, isFalse);
       expect(r.containerCandidates(), [box]);
@@ -2605,6 +2608,260 @@ void main() {
         999,
         reason: 'the holders of the old container stay',
       );
+    });
+
+    test('a nested file that does not open with its own k stays in the old '
+        'container, the others move (CRYPTO-4.5-g «Что переносится», '
+        'CRYPTO-5.3-a; review of PR #136, finding 5)', () async {
+      final box = await pack(a, 3);
+      await both();
+      // The same container as a broken writer would build it: the entry of
+      // f1 is right, the bytes of its nested object are damaged.
+      final f1 = fileObject(b, 'f1.bin')['object_id']! as Uint8List;
+      final plain = await open(b, box);
+      final e = plain.entries.firstWhere((e) => hexOf(e.objectId) == hexOf(f1));
+      final bytes = Uint8List.fromList(plain.bytes);
+      bytes[e.off + e.len - 1] ^= 1;
+      final msg = partOf(b, box);
+      final fk = crypto.secureCopy(
+        Uint8List.fromList(object(b, box)['fk']! as Uint8List),
+      );
+      final part = BytesBuilder();
+      await for (final piece in ObjectEncryptor(crypto).encrypt(
+        fk: fk,
+        header: ObjectHeader.decode(
+          net.documents[msg]!.sublist(0, ObjectFormat.objectHeaderSize),
+        ),
+        dataLength: bytes.length,
+        data: Stream.value(bytes),
+      )) {
+        part.add(piece.bytes);
+      }
+      fk.dispose();
+      net.documents[msg] = part.takeBytes();
+      for (final d in [a, b]) {
+        d.engine.sql.exec(
+          'UPDATE objects SET part_hashes = ? WHERE object_id = ?',
+          [
+            cborEncode([partHash(crypto, net.documents[msg]!)]),
+            box,
+          ],
+        );
+      }
+      final again = await open(b, box);
+      await expectLater(
+        openContainerEntry(
+          crypto,
+          again,
+          again.entries.firstWhere((e) => hexOf(e.objectId) == hexOf(f1)),
+        ),
+        throwsA(isA<MnemosCryptoException>()),
+      );
+
+      await rotateKey();
+      final r = reenc(b);
+      expect(await r.run(), 2);
+      await both();
+      expect(a.hash, b.hash);
+      final live = fileObject(b, 'f0.bin')['container']! as Uint8List;
+      expect(live, isNot(box));
+      expect((await open(b, live)).entries, hasLength(2));
+      expect(fileObject(b, 'f2.bin')['container'], live);
+      expect(await content(a, 'f2.bin'), patternBytes(1000, 3));
+      expect(fileObject(b, 'f1.bin')['object_id'], f1);
+      expect(fileObject(b, 'f1.bin')['container'], box);
+      expect(object(b, box)['state'], 0);
+      expect(r.containerCandidates(), [box]);
+      expect(r.status().remaining, 1);
+      expect(r.status().complete, isFalse);
+    });
+
+    test('an enabled mirror is waited for until it holds the object.gc of '
+        'the old container, not only of its files (CRYPTO-4.5-g '
+        '«Завершение», SYNC-12.1-c; review of PR #136, finding 8)', () async {
+      final mid = net.bytes(16);
+      await a.run([
+        MirrorCopier.setOp(
+          mirrorId: mid,
+          kind: MirrorKinds.disk,
+          enabled: true,
+        ),
+      ]);
+      final box = await pack(a, 2);
+      await rotateKey();
+      final olds = [
+        for (final n in ['f0.bin', 'f1.bin'])
+          fileObject(b, n)['object_id']! as Uint8List,
+      ];
+      final r = reenc(b);
+      expect(await r.run(), 2);
+      await both();
+      Future<void> gc(Uint8List id) => a.run([
+        op('object.gc', {'object_id': id}),
+      ]);
+      Future<void> seen(int upto) async {
+        await a.run([
+          op('mirror.seen', {'mirror_id': mid, 'upto_msg': upto}),
+        ]);
+        await both();
+      }
+
+      for (final id in olds) {
+        await gc(id);
+      }
+      await seen(a.engine.appliedUpto);
+      expect(r.status().mirrorsWaiting, isEmpty, reason: 'has the files');
+      await gc(box);
+      await both();
+      expect(object(b, box)['state'], 3);
+      expect(r.status().oldAwaitingGc, 0);
+      expect(r.status().mirrorsWaiting, [mid]);
+      expect(r.status().complete, isFalse);
+      final boxGc =
+          b.engine.sql.one('SELECT msg_id FROM gc_msgs WHERE object_id = ?', [
+                box,
+              ])!['msg_id']!
+              as int;
+      await seen(boxGc - 1);
+      expect(r.status().mirrorsWaiting, [mid]);
+      await seen(boxGc);
+      expect(r.status().mirrorsWaiting, isEmpty);
+      expect(reenc(a).status().mirrorsWaiting, isEmpty);
+    });
+
+    for (final (what, skew) in [('ahead', 3 * 3600), ('behind', -3 * 3600)]) {
+      for (final repack in [false, true]) {
+        test('the 12 hours of a ${repack ? 'repack' : 'rotation'} group count '
+            'from the date of the message by a trusted clock, also when the '
+            'device clock was $what at the upload (CRYPTO-4.5-g «Записи», '
+            'SYNC-4.5-h, SYNC-7.3-d; review of PR #136, finding 9; '
+            'adversary, M3)', () async {
+          final box = await pack(a, 3);
+          await kill(a, 'f0.bin');
+          await both();
+          if (!repack) await rotateKey();
+          final d = repack ? a : b;
+          Future<void> upload() async {
+            clockMs += skew * 1000;
+            final r = repacker(d);
+            if (repack) {
+              expect(await r.repack(box), RepackResult.queued);
+            } else {
+              expect(await r.rotate(box), 2);
+            }
+            clockMs -= skew * 1000;
+          }
+
+          await upload();
+          advance(12 * 3600 + 60);
+          fresh(d);
+          await d.pull();
+          expect(d.engine.clockTrusted(now()), isTrue);
+          expect(d.push(), isFalse);
+          expect(d.engine.pendingOps(), isEmpty, reason: 'dropped');
+          await d.pull();
+          repacker(d).settle();
+          expect(repacker(d).hasJobs, isFalse);
+
+          await upload();
+          advance(12 * 3600 - 60);
+          fresh(d);
+          await d.pull();
+          expect(d.push(), isTrue, reason: 'not over yet');
+          await both();
+          expect(fileObject(b, 'f1.bin')['container'], isNot(box));
+          expect(a.hash, b.hash);
+        });
+      }
+    }
+
+    test(
+      'without a trusted clock the 12 hours count from the return of the '
+      'send, not from the end of the check (SYNC-4.5-h, SYNC-7.3-e)',
+      () async {
+        final box = await pack(a, 2);
+        await rotateKey();
+        final oldMsg = partOf(b, box);
+        net.onDownload = (id, bytes) {
+          if (id != oldMsg) advance(2 * 3600); // a slow read back
+          return bytes;
+        };
+        expect(await repacker(b).rotate(box), 2);
+        net.onDownload = null;
+        advance(10 * 3600 + 60);
+        await b.pull();
+        expect(b.engine.clockTrusted(now()), isFalse);
+        expect(b.push(), isFalse);
+        expect(b.engine.pendingOps(), isEmpty);
+      },
+    );
+
+    test('a container that failed three times by its content is downloaded '
+        'once in 7 days, also after a restart; a clock set back does not '
+        'delay it; it stays in the set and moves when it is whole again '
+        '(CRYPTO-4.5-g «Между запусками»; adversary of PR #136, M5)', () async {
+      final box = await pack(a, 2);
+      await rotateKey();
+      final oldMsg = partOf(b, box);
+      var downloads = 0;
+      var spoilOld = true;
+      net.onDownload = (id, bytes) {
+        if (id == oldMsg) downloads++;
+        return (id == oldMsg) == spoilOld ? flip(bytes) : bytes;
+      };
+      // [reenc] makes a new repacker: nothing is kept in memory.
+      Future<void> tried(int times) async {
+        final before = downloads;
+        expect(await reenc(b).run(), 0);
+        expect(downloads - before, times);
+        expect(reenc(b).containerCandidates(), [box]);
+        expect(reenc(b).status().complete, isFalse);
+      }
+
+      await tried(1);
+      await tried(1);
+      spoilOld = false; // now the new container comes back other than sent
+      await tried(1);
+      await tried(0);
+      advance(rotationRetrySeconds - 60);
+      await tried(0);
+      advance(60);
+      await tried(1);
+      await tried(0);
+      clockMs -= 3600 * 1000;
+      await tried(1);
+      await tried(0);
+      clockMs += 3600 * 1000;
+
+      net.onDownload = null;
+      advance(rotationRetrySeconds);
+      expect(await reenc(b).run(), 2);
+      expect(b.engine.sql.local('container_rotation_tries'), isNull);
+      await b.pull();
+      await m(b).runDeletions();
+      await both();
+      expect(a.hash, b.hash);
+      expect(reenc(b).containerCandidates(), isEmpty);
+    });
+
+    test('a network failure is not a failed try: the container is tried on '
+        'every run; a move to another channel forgets the tries '
+        '(CRYPTO-4.5-g «Между запусками», SYNC-12.6-e)', () async {
+      await pack(a, 2);
+      await rotateKey();
+      for (final step in ['download', 'sendDocument', 'getMessages']) {
+        for (var i = 0; i < maxRotationFailures; i++) {
+          net.injectFailure(const NetworkError('down'), op: step);
+          expect(await reenc(b).run(), 0, reason: step);
+          expect(b.engine.sql.local('container_rotation_tries'), isNull);
+        }
+      }
+      net.onDownload = (id, bytes) => flip(bytes);
+      expect(await reenc(b).run(), 0);
+      expect(b.engine.sql.local('container_rotation_tries'), isNotNull);
+      net.onDownload = null;
+      b.engine.forgetChannelPositions();
+      expect(b.engine.sql.local('container_rotation_tries'), isNull);
     });
 
     test('the channel was not read to its end: nothing is rotated; an '
