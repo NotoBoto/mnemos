@@ -54,6 +54,7 @@ local.properties
 *.aab
 .cxx/
 .externalNativeBuild/
+app/android/.kotlin/
 
 # ── iOS / macOS ───────────────────────────────────────────────────────
 **/ios/Pods/
