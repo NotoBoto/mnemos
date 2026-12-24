@@ -263,6 +263,11 @@ extension _ContainerWriter on FileTransfers {
       return 0;
     }
     if (item['msg'] != null) return _register(id, item);
+    if (coid != null && engine.hiddenLateUpload(coid, const [])) {
+      item
+        ..remove('files') // SYNC-4.3-g: new keys below
+        ..remove('inflight');
+    }
 
     // SYNC-4.5-e: the container is built again from the sources, with the
     // same keys if nothing changed, otherwise with new ones.
@@ -286,7 +291,10 @@ extension _ContainerWriter on FileTransfers {
       }
       // A source edited while read shows up as another cid below.
       final data = b.takeBytes();
-      if (data.length >= packThreshold) {
+      final lcid = mi['lcid'] as Uint8List?; // SYNC-4.3-g, item 4
+      if (data.length >= packThreshold ||
+          (lcid != null &&
+              !bytesEqual(await contentId(Stream.value(data)), lcid))) {
         changed = true;
         mi
           ..remove('c')
@@ -340,30 +348,34 @@ extension _ContainerWriter on FileTransfers {
     crashPoint('container.sending');
 
     final header = ObjectHeader.decode(item['chdr']! as Uint8List);
+    // CRYPTO-4.5-g: the version the caption was sealed with (of the last
+    // call); the key may change while the bytes go up.
+    var kv = engine.keys.currentVersion;
     final sent = await scheduler.request(
       () => backend.sendPart(
         partFileName(header.objectId, 0),
         built.part.length,
         Stream.value(built.part),
-        caption: () async =>
-            EnvelopeCodec(engine.crypto, engine.keys).sealCaption(
+        caption: () async {
+          kv = engine.keys.currentVersion;
+          return EnvelopeCodec(engine.crypto, engine.keys).sealCaption(
+            objectId: header.objectId,
+            partIndex: 0,
+            plaintext: Caption(
               objectId: header.objectId,
+              type: ObjectType.container,
               partIndex: 0,
-              plaintext: Caption(
-                objectId: header.objectId,
-                type: ObjectType.container,
-                partIndex: 0,
-                partCount: 1,
-                size: built.size,
-                mtime: clampUserDateMs(nowMs()),
-                mime: ContainerFormat.captionMime,
-                partHash: hash,
-                fk: item['cfk']! as Uint8List,
-              ).encode(),
-            ),
+              partCount: 1,
+              size: built.size,
+              mtime: clampUserDateMs(nowMs()),
+              mime: ContainerFormat.captionMime,
+              partHash: hash,
+              fk: item['cfk']! as Uint8List,
+            ).encode(),
+          );
+        },
       ),
     );
-    final kv = engine.keys.currentVersion;
     engine.transaction(() {
       engine.recordOwnPart(header.objectId, 0, sent.id, kv);
       item
@@ -540,9 +552,7 @@ extension _ContainerWriter on FileTransfers {
         {'msg_id': item['msg'], 'part_hash': item['h']},
       ],
     });
-    final records = <List<KnownOp>>[];
-    var current = <KnownOp>[containerAdd];
-    var cost = _RecordCost()..add(containerAdd);
+    final pairs = <List<KnownOp>>[];
     final assets = <List<Object?>>[];
     for (var i = 0; i < files.length; i++) {
       final f = files[i];
@@ -565,20 +575,12 @@ extension _ContainerWriter on FileTransfers {
         }),
         _nodeOp(mi, oid),
       ];
-      final next = cost.copy()..addAll(pair);
-      if (!next.fits && current.length > 1) {
-        records.add(current);
-        current = [];
-        cost = _RecordCost();
-      }
-      current.addAll(pair);
-      cost.addAll(pair);
+      pairs.add(pair);
       if (mi['asset'] != null) {
         assets.add([mi['asset'], f['cid'], mi['node']]);
       }
     }
-    if (current.length > 1 || records.isEmpty) records.add(current);
-    if (records.first.length < 2) {
+    if (pairs.isEmpty) {
       // No file left: the container stays unregistered; integrity checks
       // never adopt it either (SYNC-10-e: no entry to take).
       _dropContainerTask(id, item, unlink: false);
@@ -604,7 +606,7 @@ extension _ContainerWriter on FileTransfers {
       engine.enqueueRegistration(
         containerId: coid,
         msgDate: date,
-        records: records,
+        records: _registrationRecords(containerAdd, pairs),
         nowMs: nowMs(),
         sentLocal: item['sl'] as int?,
       );
@@ -647,6 +649,28 @@ final class _BuiltContainer {
 
   /// Directory entries (offsets and lengths of the nested objects).
   final List<ContainerEntry> entries;
+}
+
+/// SYNC-4.5-b: [containerAdd] and the operations of each file, as few
+/// records as fit; the operations of one file are never split.
+List<List<KnownOp>> _registrationRecords(
+  KnownOp containerAdd,
+  List<List<KnownOp>> pairs,
+) {
+  final records = <List<KnownOp>>[];
+  var current = <KnownOp>[containerAdd];
+  var cost = _RecordCost()..add(containerAdd);
+  for (final pair in pairs) {
+    final next = cost.copy()..addAll(pair);
+    if (!next.fits && current.length > 1) {
+      records.add(current);
+      current = [];
+      cost = _RecordCost();
+    }
+    current.addAll(pair);
+    cost.addAll(pair);
+  }
+  return records..add(current);
 }
 
 /// Running size of a record being filled (same bounds as

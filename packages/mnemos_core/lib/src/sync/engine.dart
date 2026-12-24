@@ -533,7 +533,6 @@ final class SyncEngine {
         ),
       );
       if (!bytesEqual(r.dev, _deviceId)) return;
-      _noteOwnSeq(r.seq);
       _sql.exec(
         'UPDATE pending_records SET state = ?, sent_msg_id = NULL '
         'WHERE seq = ?',
@@ -819,6 +818,7 @@ final class SyncEngine {
         'VALUES (?, ?, ?)',
         [m.id, keyVersion, m.date],
       );
+      _unnumberPending(except: own ? record.seq : null);
     }
     final block = record.block;
     if (block != null) {
@@ -965,7 +965,8 @@ final class SyncEngine {
   /// Whether container [id] is old for the last winning rotation: the
   /// rotation moves its files, a repack does not take it (CRYPTO-4.5-g,
   /// SYNC-7.3-d).
-  bool isOldContainer(Uint8List id) {
+  /// [uploaded]: hex ids of [oldByUpload], for a caller that asks about many.
+  bool isOldContainer(Uint8List id, {Set<String>? uploaded}) {
     final rot = lastRotation();
     if (rot == null) return false;
     return _sql.exists(
@@ -973,7 +974,7 @@ final class SyncEngine {
           'created_at <= ?',
           [id, rot.$2],
         ) ||
-        oldByUpload(only: id).isNotEmpty;
+        (uploaded?.contains(hexOf(id)) ?? oldByUpload(only: id).isNotEmpty);
   }
 
   /// SYNC-6.6-a / 6.2: snapshots are built only from a confirmed state that
@@ -1114,7 +1115,7 @@ final class SyncEngine {
   void _queueOwnDuplicates() {
     for (final r in _sql.select(
       'SELECT u.object_id, o.part_msg_ids FROM own_uploads u '
-      'JOIN objects o ON o.object_id = u.object_id WHERE u.abandoned = 0',
+      'JOIN objects o ON o.object_id = u.object_id WHERE u.abandoned IN (0, 3)',
     )) {
       final parts = (cborDecode(r['part_msg_ids']! as Uint8List)! as List)
           .cast<int>();
@@ -1498,16 +1499,119 @@ final class SyncEngine {
     return files == 0 ? null : keep;
   }
 
-  /// An own part of [objectId] lies after the last winning rotation although
-  /// it was sent with a caption of an older key version.
+  /// An own container [objectId] (one part) was sent after the last winning
+  /// rotation, and one of its own documents has a caption of an older key
+  /// version.
   bool _sentPastRotation(Uint8List objectId) {
     final rot = lastRotation();
     return rot != null &&
         _sql.exists(
-          'SELECT 1 FROM own_parts WHERE object_id = ? AND msg_id > ? AND '
+          'SELECT 1 FROM own_parts WHERE object_id = ? AND msg_id > ?',
+          [objectId, rot.$1],
+        ) &&
+        hiddenLateUpload(objectId, const []);
+  }
+
+  /// CRYPTO-4.5-g: an own object whose FK an old caption showed, while no
+  /// other device can tell: all its parts [msgIds] lie after the last
+  /// winning rotation. Any own document of it counts, not only [msgIds].
+  bool hiddenLateUpload(Uint8List objectId, Iterable<int> msgIds) {
+    final rot = lastRotation();
+    return rot != null &&
+        msgIds.every((m) => m > rot.$1) &&
+        _sql.exists(
+          'SELECT 1 FROM own_parts WHERE object_id = ? AND '
           'coalesce(sent_version, key_version) < ?',
-          [objectId, rot.$1, keyVersion],
+          [objectId, keyVersion],
         );
+  }
+
+  /// SYNC-4.3-g: called before a record is sealed and before captions are
+  /// re-sealed; the transfers replace what went up under the old key.
+  void Function()? onLateUploads;
+
+  static Iterable<int> _partMsgIds(KnownOp op) => [
+    for (final p in op.fields['parts']! as List) (p as Map)['msg_id']! as int,
+  ];
+
+  /// Operations queued without a seq, in order: local id, group, operation.
+  List<(int, int?, KnownOp)> unsealedOps() => [
+    for (final r in _sql.select(
+      'SELECT local_id, grp, op FROM pending_ops WHERE seq IS NULL '
+      'ORDER BY local_id',
+    ))
+      (
+        r['local_id']! as int,
+        r['grp'] as int?,
+        Op.fromCbor(cborDecode(r['op']! as Uint8List)) as KnownOp,
+      ),
+  ];
+
+  /// Whether the unsealed `object.add` [op] names a [hiddenLateUpload].
+  bool isLateAdd(KnownOp op) =>
+      op.type == 'object.add' &&
+      op.fields['in'] == null &&
+      !_sql.exists(
+        'SELECT 1 FROM own_uploads WHERE object_id = ? AND abandoned = 3',
+        [op.id('object_id')],
+      ) &&
+      hiddenLateUpload(op.id('object_id'), _partMsgIds(op));
+
+  void dropUnsealed(Iterable<int> localIds) => _tx(() {
+    for (final id in localIds) {
+      _sql.exec('DELETE FROM pending_ops WHERE local_id = ? AND seq IS NULL', [
+        id,
+      ]);
+    }
+  });
+
+  /// `own_uploads` mark of an object waiting for its replacement
+  /// (SYNC-4.3-g): neither deleted nor re-sealed. Not [waiting] any more: it
+  /// is registered as it is and never replaced again.
+  void markOwnUploadReplaced(Uint8List objectId, {required bool waiting}) =>
+      _sql.exec(
+        'INSERT INTO own_uploads(object_id, abandoned) VALUES (?1, ?2) '
+        'ON CONFLICT(object_id) DO UPDATE SET abandoned = ?2',
+        [objectId, waiting ? 2 : 3],
+      );
+
+  /// A document of own object [objectId] has a caption other devices accept:
+  /// it lies before the last winning rotation or names the current version.
+  bool ownUploadReadable(Uint8List objectId) => _sql.exists(
+    'SELECT 1 FROM own_parts WHERE object_id = ? AND '
+    '(msg_id < ? OR key_version >= ?)',
+    [objectId, lastRotation()?.$1 ?? 0, keyVersion],
+  );
+
+  /// Cheap test before the queue is decoded: some own part has an old
+  /// caption and some own part lies after the last rotation.
+  bool get mayHaveLateUploads {
+    final rot = lastRotation();
+    return rot != null &&
+        _sql.exists(
+          'SELECT 1 FROM own_parts WHERE msg_id > ? AND object_id IN (SELECT '
+          'object_id FROM own_parts WHERE coalesce(sent_version, key_version) '
+          '< ?) AND object_id NOT IN (SELECT object_id FROM objects) AND '
+          'object_id NOT IN (SELECT object_id FROM own_uploads WHERE '
+          'abandoned <> 0)',
+          [rot.$1, keyVersion],
+        );
+  }
+
+  /// CRYPTO-4.5-g: a stand-alone re-encryption whose new object went up
+  /// under the old key past a rotation is given up: every device sees the
+  /// old object as old, and the next run takes it.
+  void _dropLateReencrypts() {
+    if (!mayHaveLateUploads) return;
+    for (final (id, _, op) in unsealedOps()) {
+      if (op.type != 'object.reencrypt' || op.fields['in'] != null) continue;
+      final parts = _partMsgIds(op);
+      if (!hiddenLateUpload(op.id('new_object_id'), parts)) continue;
+      _tx(() {
+        dropUnsealed([id]);
+        queuePartDeletions(parts);
+      });
+    }
   }
 
   /// SYNC-4.5-b, SYNC-4.5-h: queues the registration of container
@@ -1573,6 +1677,8 @@ final class SyncEngine {
     }
     var rec = _sql.one('SELECT * FROM pending_records ORDER BY seq LIMIT 1');
     if (rec == null) {
+      _dropLateReencrypts();
+      onLateUploads?.call();
       final pending = _nextUnsealed(nowMs);
       if (pending == null) return null;
       final seq = _nextSeq();
@@ -1789,6 +1895,37 @@ final class SyncEngine {
     }
   }
 
+  /// SYNC-4.1-e, item 3: a `keys.rotate` won. Own records not confirmed yet
+  /// were sealed with an older version: not in the channel before it, and
+  /// rejected by everyone after it. Their operations go back to the queue
+  /// without a seq (the next record takes the same one), so SYNC-4.3-g can
+  /// still replace an object uploaded under the old key. [except]: the own
+  /// record being applied now.
+  void _unnumberPending({int? except}) {
+    // Once per version: a rebuild applies the same `keys.rotate` again, and
+    // what is numbered by then may be sealed with the new key.
+    if (((_sql.local('unnumbered_for') as int?) ?? 0) >= keyVersion) return;
+    _sql.setLocal('unnumbered_for', keyVersion);
+    final first =
+        _sql.one(
+              'SELECT min(seq) AS s FROM pending_records WHERE ?1 IS NULL OR '
+              'seq <> ?1',
+              [except],
+            )!['s']
+            as int?;
+    if (first == null) return;
+    for (final t in const ['pending_ops', 'pending_records']) {
+      _sql.exec(
+        t == 'pending_ops'
+            ? 'UPDATE pending_ops SET seq = NULL WHERE seq IS NOT NULL AND '
+                  '(?1 IS NULL OR seq <> ?1)'
+            : 'DELETE FROM pending_records WHERE ?1 IS NULL OR seq <> ?1',
+        [except],
+      );
+    }
+    if (_lastSeq >= first) _sql.setLocal('last_seq', first - 1);
+  }
+
   /// SYNC-5.5-o: pending records from [seq] on get fresh numbers above
   /// every own seq seen, in the same order, and are sent again.
   void _renumberPendingFrom(int seq) {
@@ -1923,6 +2060,7 @@ final class SyncEngine {
       // original whose copy in the new channel nobody read (rule 17).
       'container_repack_jobs',
       'container_rotation_tries',
+      'late_uploads',
       'compact_containers_left',
     ]) {
       _sql.setLocal(k, null);

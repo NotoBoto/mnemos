@@ -242,8 +242,12 @@ final class Reencryptor {
     var failed = false;
     var sinceProgress = 0;
     final above = candidates();
+    // A `keys.rotate` read meanwhile whose key this device lacks: what it
+    // uploads now would be under an old key again (CRYPTO-4.5-g).
+    bool stop() =>
+        done >= limit || engine.keys.currentVersion != engine.keyVersion;
     for (final id in above) {
-      if (done >= limit) break;
+      if (stop()) break;
       final ok = await _reencryptOne(id);
       if (!ok) {
         failed = true;
@@ -264,7 +268,7 @@ final class Reencryptor {
     // The cursor does not move back: no `keys.reencrypt_progress` for them.
     final walked = {for (final id in above) hexOf(id)};
     for (final id in candidates(fromStart: true)) {
-      if (done >= limit) break;
+      if (stop()) break;
       if (walked.contains(hexOf(id))) continue;
       if (await _reencryptOne(id)) done++;
     }
@@ -272,7 +276,7 @@ final class Reencryptor {
     if (c != null) {
       c.settle(); // what an interrupted rotation left
       for (final id in containerCandidates()) {
-        if (done >= limit) break;
+        if (stop()) break;
         done += await c.rotate(id);
       }
     }
@@ -397,8 +401,10 @@ final class Reencryptor {
     final (msg, _) = rot;
     return [
       for (final r in _sql.select(
+        // SYNC-4.3-g: not of an object waiting for its replacement.
         'SELECT msg_id FROM own_parts WHERE msg_id > ? AND key_version < ? '
-        'ORDER BY msg_id',
+        'AND object_id NOT IN (SELECT object_id FROM own_uploads WHERE '
+        'abandoned = 2) ORDER BY msg_id',
         [msg, engine.keyVersion],
       ))
         r['msg_id']! as int,
@@ -409,6 +415,7 @@ final class Reencryptor {
   /// (the caption is edited, the file stays). Returns how many.
   Future<int> resealCaptions() async {
     if (engine.keys.currentVersion != engine.keyVersion) return 0;
+    engine.onLateUploads?.call();
     final ids = partsToReseal();
     final codec = EnvelopeCodec(engine.crypto, engine.keys);
     var done = 0;

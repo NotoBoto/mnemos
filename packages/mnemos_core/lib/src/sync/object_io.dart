@@ -166,7 +166,6 @@ Future<List<UploadedPart>> sendObjectParts({
   Uint8List? cid,
   String? path,
 }) async {
-  final kv = keys.currentVersion;
   final codec = EnvelopeCodec(crypto, keys);
   final parts = <UploadedPart>[];
   for (var i = 0; i < files.length; i++) {
@@ -185,6 +184,7 @@ Future<List<UploadedPart>> sendObjectParts({
       cid: cid,
       path: path,
     );
+    final kv = keys.currentVersion; // of this caption (CRYPTO-4.5-g)
     final text = codec.sealCaption(
       objectId: objectId,
       partIndex: i,

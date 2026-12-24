@@ -35,6 +35,7 @@ import 'local_io.dart';
 import 'scheduler.dart';
 
 part 'container_writer.dart';
+part 'late_uploads.dart';
 
 /// A queued upload or download as the host sees it.
 final class TransferInfo {
@@ -103,7 +104,9 @@ final class FileTransfers {
     required this.sinks,
     required this.nowMs,
     this.onProgress,
-  });
+  }) {
+    engine.onLateUploads = _replaceLateUploads;
+  }
 
   /// Container tasks a pass is uploading now (SYNC-4.5-e).
   final Set<int> _busyContainers = {};
@@ -368,8 +371,13 @@ final class FileTransfers {
     if (src == null) throw const SourceUnavailable('source is gone');
     final length = src.length;
 
-    if (item['oid'] != null && item['size'] != length) {
-      // SYNC-4.3-d: the source changed; start over with a new object.
+    if (item['oid'] != null &&
+        (item['size'] != length ||
+            engine.hiddenLateUpload(item['oid']! as Uint8List, [
+              for (final p in item['parts']! as List) (p as Map)['m']! as int,
+            ]))) {
+      // SYNC-4.3-d: the source changed; start over with a new object. So
+      // does an upload under the old key past a rotation (SYNC-4.3-g).
       _restart(item);
     }
 
@@ -505,11 +513,30 @@ final class FileTransfers {
   ) {
     // One transaction: a crash in between must not queue the operations
     // twice (a second node.version would make a false conflict).
+    final late = item['late'] as Uint8List?;
     final then = [
       for (final o in (item['then'] as List?) ?? const [])
-        Op.fromCbor(o) as KnownOp,
+        // SYNC-4.3-g: they named the object this upload replaces.
+        Op.fromCbor(late == null ? o : _replaceId(o, late, objectId))
+            as KnownOp,
     ];
     engine.transaction(() {
+      if (late != null && _item('upload_queue', id) == null) {
+        // The source was gone for a moment and the old object is registered
+        // instead (SYNC-4.3-g, item 4).
+        final oid = item['oid'] as Uint8List?;
+        if (oid != null) engine.abandonOwnUpload(oid);
+        return;
+      }
+      if (late != null &&
+          !bytesEqual(item['cid']! as Uint8List, item['lcid']! as Uint8List)) {
+        // The source has other content now: the old object is the only copy
+        // of what was uploaded, so it is registered (SYNC-4.3-g, item 4).
+        _restart(item);
+        _save('upload_queue', id, item..['lost'] = true);
+        _settleLate();
+        return;
+      }
       engine.enqueue([...ops, ...then], nowMs: nowMs());
       engine.sql.exec('DELETE FROM upload_queue WHERE id = ?', [id]);
       // Local source of the node: «Освободить место», re-upload of a lost
@@ -573,7 +600,7 @@ final class FileTransfers {
           _save('upload_queue', id, item);
         }
         final partStart = nowMs();
-        final (sent, hash) = await scheduler.request(
+        final (sent, hash, kv) = await scheduler.request(
           () => _sendPart(
             header: header,
             rawFk: rawFk,
@@ -601,7 +628,6 @@ final class FileTransfers {
             },
           ),
         );
-        final kv = engine.keys.currentVersion;
         parts.add({'m': sent.id, 'h': hash, 'k': kv});
         item['parts'] = parts;
         item.remove('inflight');
@@ -646,7 +672,9 @@ final class FileTransfers {
 
   /// Encrypts and sends part [part]. The part hash, and with [tee] the
   /// `cid`, are computed from the same stream (one pass, SYNC-4.3-c).
-  Future<(SentMessage, Uint8List)> _sendPart({
+  /// The last value is the key version the caption was sealed with (of the
+  /// last call): the key may change while the bytes go up (CRYPTO-4.5-g).
+  Future<(SentMessage, Uint8List, int)> _sendPart({
     required ObjectHeader header,
     required Uint8List rawFk,
     required ObjectLayout layout,
@@ -698,6 +726,7 @@ final class FileTransfers {
 
     try {
       Uint8List? hash;
+      var kv = engine.keys.currentVersion;
       final sent = await backend.sendPart(
         partFileName(header.objectId, part),
         layout.partLength(part),
@@ -705,6 +734,7 @@ final class FileTransfers {
         caption: () async {
           await hashIn.close();
           hash = await hashF;
+          kv = engine.keys.currentVersion;
           return _caption(
             header: header,
             rawFk: rawFk,
@@ -716,7 +746,7 @@ final class FileTransfers {
           );
         },
       );
-      return (sent, hash ?? await hashF);
+      return (sent, hash ?? await hashF, kv);
     } finally {
       await it.cancel();
       fk.dispose();

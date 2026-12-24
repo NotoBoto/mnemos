@@ -287,13 +287,14 @@ final class ContainerRepacker {
   /// files (CRYPTO-4.5-g).
   List<Uint8List> candidates(int nowSeconds, {bool beforeCompaction = false}) {
     final out = <Uint8List>[];
+    final uploaded = _oldByUpload();
     for (final c in engine.sql.select(
       'SELECT c.object_id, c.size, c.created_by FROM objects c '
       'WHERE c.type = 7 AND c.state = 0 AND EXISTS (SELECT 1 FROM objects f '
       'WHERE f.container = c.object_id AND f.state = 3) ORDER BY c.object_id',
     )) {
       final id = c['object_id']! as Uint8List;
-      if (engine.isOldContainer(id)) continue;
+      if (engine.isOldContainer(id, uploaded: uploaded)) continue;
       if (!beforeCompaction) {
         final dead = engine.sql.select(
           'SELECT object_id, container_len FROM objects '
@@ -324,14 +325,23 @@ final class ContainerRepacker {
 
   /// SYNC-7.4-d: a live container with a collected file is left to the
   /// rotation; a compaction does not wait for it.
-  bool get leftToRotation => [
-    for (final r in engine.sql.select(
-      'SELECT DISTINCT f.container AS c FROM objects f JOIN objects k '
-      'ON k.object_id = f.container WHERE f.state = 3 AND k.type = 7 AND '
-      'k.state = 0',
-    ))
-      r['c']! as Uint8List,
-  ].any(engine.isOldContainer);
+  bool get leftToRotation {
+    final uploaded = _oldByUpload();
+    return [
+      for (final r in engine.sql.select(
+        'SELECT DISTINCT f.container AS c FROM objects f JOIN objects k '
+        'ON k.object_id = f.container WHERE f.state = 3 AND k.type = 7 AND '
+        'k.state = 0',
+      ))
+        r['c']! as Uint8List,
+    ].any((id) => engine.isOldContainer(id, uploaded: uploaded));
+  }
+
+  /// The set once per pass: [SyncEngine.oldByUpload] reads every object
+  /// registered since the rotation.
+  Set<String> _oldByUpload() => {
+    for (final id in engine.oldByUpload()) hexOf(id),
+  };
 
   /// SYNC-7.3-f.
   bool _mayRepack(Uint8List createdBy, int nowSeconds, bool beforeCompaction) {
@@ -891,20 +901,21 @@ final class ContainerRepacker {
   /// SYNC-7.3-d, «Ротация»: whether the caption of container [old] in the
   /// channel has an older key version. A device that joined from a snapshot
   /// made after the rotation has no `key_rotations` and learns only here
-  /// that the container is old.
+  /// that the container is old. Not verified (no answer, no caption that
+  /// opens) counts as old: it is not taken this time.
   Future<bool> _oldCaption(Map<String, Object?> old) async {
     final msgs = cborDecode(old['part_msg_ids']! as Uint8List)! as List;
     try {
       final e = (await channel.getMessages([msgs.single as int])).first;
-      if (e == null) return false; // the download will tell
+      if (e == null) return true;
       final c = openPartCaption(
         crypto: engine.crypto,
         keys: engine.keys,
         entry: e,
       );
-      return c != null && c.keyVersion < engine.keyVersion;
+      return c == null || c.keyVersion < engine.keyVersion;
     } on ChannelException {
-      return false; // the same: a spent attempt there
+      return true;
     }
   }
 
