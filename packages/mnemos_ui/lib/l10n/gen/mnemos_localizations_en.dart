@@ -2447,7 +2447,8 @@ class MnemosL10nEn extends MnemosL10n {
   }
 
   @override
-  String get secComplete => 'The old key no longer opens anything.';
+  String get secComplete =>
+      'No old copies are left. As far as this device knows, the old key no longer opens anything.';
 
   @override
   String get secRunning => 'Re-encryption runs while this screen is open.';

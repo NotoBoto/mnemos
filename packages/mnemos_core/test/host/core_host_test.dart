@@ -2051,6 +2051,33 @@ void main() {
       expect(sinks['out']!.bytes, patternBytes(5000, 7));
     });
 
+    test('SYNC-4.3-g, item 2: the maintenance window re-encrypts what only '
+        'this device knows to be old, nothing else', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      files['old'] = MemorySource(patternBytes(5000, 7));
+      files['late'] = MemorySource(patternBytes(6000, 8));
+      a.putFile('old', 'old.bin');
+      await a.runTransfers();
+      final r = await a.rotate(pw(newPw), keysService: fastKeys());
+      expect(r.won, isTrue);
+      r.recoveryKey!.dispose();
+      a.putFile('late', 'late.bin');
+      await a.runTransfers();
+      await a.flush();
+      // As if the caption had been sealed before the switch of the key.
+      a.engine.sql.exec(
+        'UPDATE own_parts SET sent_version = 1 WHERE msg_id = '
+        '(SELECT max(msg_id) FROM own_parts)',
+      );
+      expect(a.rotationStatus().remaining, 2);
+      await a.runMaintenance(unmeteredOrPc: true);
+      expect(a.rotationStatus().remaining, 1);
+      expect(await a.reencrypt(), 1);
+      expect(a.rotationStatus().remaining, 0);
+    });
+
     test('CRYPTO-4.5-g: Profile.reencrypt moves the files of a container '
         'into a new one with new keys; the other device reads them from '
         'there and the old container is left without live files', () async {

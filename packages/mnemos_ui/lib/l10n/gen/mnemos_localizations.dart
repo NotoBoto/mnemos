@@ -4436,7 +4436,7 @@ abstract class MnemosL10n {
   /// No description provided for @secComplete.
   ///
   /// In ru, this message translates to:
-  /// **'Старый ключ больше ничего не открывает.'**
+  /// **'Старых копий больше нет. Насколько известно этому устройству, старый ключ больше ничего не открывает.'**
   String get secComplete;
 
   /// No description provided for @secRunning.

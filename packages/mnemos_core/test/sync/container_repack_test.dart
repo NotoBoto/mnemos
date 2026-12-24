@@ -2902,6 +2902,35 @@ void main() {
       }
     });
 
+    test('a rotation container of several records whose first record was '
+        'sealed before a second keys.rotate: the other groups are sent too, '
+        'nothing is left without a row (CRYPTO-4.5-g)', () async {
+      final box = await pack(a, 2100, size: 10);
+      await both();
+      await rotateKey();
+      net.masters[3] = net.bytes(32);
+      b.enqueue([
+        op('keys.rotate', {'new_version': 3, 'keys_hash': net.bytes(32)}),
+      ]);
+      expect(b.push(), isTrue);
+      await b.pull();
+      b.enterPassword();
+      expect(await repacker(a).rotate(box), 2100);
+      final out = a.engine.nextOutgoing(caughtUp: true, nowMs: clockMs)!;
+      net.post(out.text);
+      a.engine.onSendFailed(out.seq);
+      await a.pull();
+      a.enterPassword();
+      await both();
+      expect(a.engine.pendingOps(), isEmpty);
+      expect(liveContainers(b), isNot(contains(box)));
+      expect(reenc(a).status().remaining, 2100, reason: 'the uploader knows');
+      expect(await reenc(a).runHidden(), 2100);
+      await both();
+      expect(reenc(a).status().remaining, 0);
+      expect(a.hash, b.hash);
+    });
+
     test('nothing in a container can be moved: a failed try like the others, '
         'after three it is not downloaded (CRYPTO-4.5-g «Между запусками»; '
         'review of PR #136, R4, item 4)', () async {

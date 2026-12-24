@@ -283,6 +283,31 @@ final class Reencryptor {
     return done;
   }
 
+  /// SYNC-4.3-g, item 2: re-encrypts the objects only this device knows to
+  /// be old. No `keys.reencrypt_progress`: the cursor is of [run]. Returns
+  /// the number of objects done.
+  Future<int> runHidden() async {
+    bool stop() => engine.keys.currentVersion != engine.keyVersion;
+    if (engine.needsPassword || engine.readOnly || stop()) return 0;
+    final hidden = {
+      for (final id in engine.oldByUpload(hidden: true)) hexOf(id),
+    };
+    if (hidden.isEmpty) return 0;
+    var done = 0;
+    for (final id in candidates(fromStart: true)) {
+      if (stop()) return done;
+      if (hidden.contains(hexOf(id)) && await _reencryptOne(id)) done++;
+    }
+    final c = containers;
+    if (c == null) return done;
+    c.settle(); // what an interrupted rotation left
+    for (final id in containerCandidates()) {
+      if (stop()) break;
+      if (hidden.contains(hexOf(id))) done += await c.rotate(id);
+    }
+    return done;
+  }
+
   void _progress(Uint8List upto) => engine.enqueue([
     KnownOp('keys.reencrypt_progress', {'upto_object': upto}),
   ], nowMs: 0);
@@ -401,10 +426,8 @@ final class Reencryptor {
     final (msg, _) = rot;
     return [
       for (final r in _sql.select(
-        // SYNC-4.3-g: not of an object waiting for its replacement.
         'SELECT msg_id FROM own_parts WHERE msg_id > ? AND key_version < ? '
-        'AND object_id NOT IN (SELECT object_id FROM own_uploads WHERE '
-        'abandoned = 2) ORDER BY msg_id',
+        'ORDER BY msg_id',
         [msg, engine.keyVersion],
       ))
         r['msg_id']! as int,
@@ -412,10 +435,11 @@ final class Reencryptor {
   }
 
   /// Re-seals the captions of [partsToReseal] with the current key version
-  /// (the caption is edited, the file stays). Returns how many.
+  /// (the caption is edited, the file stays). Returns how many. Never of a
+  /// container: its old caption is how other devices know not to repack it
+  /// (SYNC-4.1-e, item 4).
   Future<int> resealCaptions() async {
     if (engine.keys.currentVersion != engine.keyVersion) return 0;
-    engine.onLateUploads?.call();
     final ids = partsToReseal();
     final codec = EnvelopeCodec(engine.crypto, engine.keys);
     var done = 0;
@@ -430,7 +454,7 @@ final class Reencryptor {
           keys: engine.keys,
           entry: e,
         );
-        if (c == null) continue;
+        if (c == null || c.caption.type == ObjectType.container) continue;
         final text = codec.sealCaption(
           objectId: c.caption.objectId,
           partIndex: c.caption.partIndex,

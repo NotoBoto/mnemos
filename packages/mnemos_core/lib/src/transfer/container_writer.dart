@@ -263,9 +263,11 @@ extension _ContainerWriter on FileTransfers {
       return 0;
     }
     if (item['msg'] != null) return _register(id, item);
-    if (coid != null && engine.hiddenLateUpload(coid, const [])) {
+    if (item['kv'] != engine.keys.currentVersion) {
+      // SYNC-4.3-g, item 3: an attempt whose answer was lost may have shown
+      // these keys to the old main key; under a new caption nobody could tell.
       item
-        ..remove('files') // SYNC-4.3-g: new keys below
+        ..remove('files')
         ..remove('inflight');
     }
 
@@ -291,10 +293,7 @@ extension _ContainerWriter on FileTransfers {
       }
       // A source edited while read shows up as another cid below.
       final data = b.takeBytes();
-      final lcid = mi['lcid'] as Uint8List?; // SYNC-4.3-g, item 4
-      if (data.length >= packThreshold ||
-          (lcid != null &&
-              !bytesEqual(await contentId(Stream.value(data)), lcid))) {
+      if (data.length >= packThreshold) {
         changed = true;
         mi
           ..remove('c')
@@ -348,34 +347,38 @@ extension _ContainerWriter on FileTransfers {
     crashPoint('container.sending');
 
     final header = ObjectHeader.decode(item['chdr']! as Uint8List);
-    // CRYPTO-4.5-g: the version the caption was sealed with (of the last
-    // call); the key may change while the bytes go up.
-    var kv = engine.keys.currentVersion;
-    final sent = await scheduler.request(
-      () => backend.sendPart(
-        partFileName(header.objectId, 0),
-        built.part.length,
-        Stream.value(built.part),
-        caption: () async {
-          kv = engine.keys.currentVersion;
-          return EnvelopeCodec(engine.crypto, engine.keys).sealCaption(
-            objectId: header.objectId,
-            partIndex: 0,
-            plaintext: Caption(
+    final kv = item['kv']! as int;
+    final SentMessage sent;
+    try {
+      sent = await scheduler.request(
+        () => backend.sendPart(
+          partFileName(header.objectId, 0),
+          built.part.length,
+          Stream.value(built.part),
+          caption: () async {
+            // The send may be a repeated one (SYNC-4.3-g, item 3).
+            if (engine.keys.currentVersion != kv) throw const _KeyChanged();
+            return EnvelopeCodec(engine.crypto, engine.keys).sealCaption(
               objectId: header.objectId,
-              type: ObjectType.container,
               partIndex: 0,
-              partCount: 1,
-              size: built.size,
-              mtime: clampUserDateMs(nowMs()),
-              mime: ContainerFormat.captionMime,
-              partHash: hash,
-              fk: item['cfk']! as Uint8List,
-            ).encode(),
-          );
-        },
-      ),
-    );
+              plaintext: Caption(
+                objectId: header.objectId,
+                type: ObjectType.container,
+                partIndex: 0,
+                partCount: 1,
+                size: built.size,
+                mtime: clampUserDateMs(nowMs()),
+                mime: ContainerFormat.captionMime,
+                partHash: hash,
+                fk: item['cfk']! as Uint8List,
+              ).encode(),
+            );
+          },
+        ),
+      );
+    } on _KeyChanged {
+      return _uploadContainerOnce(id); // with new keys
+    }
     engine.transaction(() {
       engine.recordOwnPart(header.objectId, 0, sent.id, kv);
       item
@@ -411,6 +414,7 @@ extension _ContainerWriter on FileTransfers {
     // document is deleted when read (SYNC-4.3-e, SYNC-4.5-e).
     final old = item['coid'] as Uint8List?;
     if (old != null) engine.abandonOwnUpload(old);
+    item['kv'] = engine.keys.currentVersion;
     final enc = ObjectEncryptor(engine.crypto);
     final files = <Map<String, Object?>>[];
     for (var i = 0; i < keep.length; i++) {
@@ -552,7 +556,9 @@ extension _ContainerWriter on FileTransfers {
         {'msg_id': item['msg'], 'part_hash': item['h']},
       ],
     });
-    final pairs = <List<KnownOp>>[];
+    final records = <List<KnownOp>>[];
+    var current = <KnownOp>[containerAdd];
+    var cost = _RecordCost()..add(containerAdd);
     final assets = <List<Object?>>[];
     for (var i = 0; i < files.length; i++) {
       final f = files[i];
@@ -575,12 +581,20 @@ extension _ContainerWriter on FileTransfers {
         }),
         _nodeOp(mi, oid),
       ];
-      pairs.add(pair);
+      final next = cost.copy()..addAll(pair);
+      if (!next.fits && current.length > 1) {
+        records.add(current);
+        current = [];
+        cost = _RecordCost();
+      }
+      current.addAll(pair);
+      cost.addAll(pair);
       if (mi['asset'] != null) {
         assets.add([mi['asset'], f['cid'], mi['node']]);
       }
     }
-    if (pairs.isEmpty) {
+    if (current.length > 1 || records.isEmpty) records.add(current);
+    if (records.first.length < 2) {
       // No file left: the container stays unregistered; integrity checks
       // never adopt it either (SYNC-10-e: no entry to take).
       _dropContainerTask(id, item, unlink: false);
@@ -606,7 +620,7 @@ extension _ContainerWriter on FileTransfers {
       engine.enqueueRegistration(
         containerId: coid,
         msgDate: date,
-        records: _registrationRecords(containerAdd, pairs),
+        records: records,
         nowMs: nowMs(),
         sentLocal: item['sl'] as int?,
       );
@@ -638,6 +652,11 @@ extension on FileTransfers {
       );
 }
 
+/// The main key changed since the keys of the container were made.
+final class _KeyChanged implements Exception {
+  const _KeyChanged();
+}
+
 final class _BuiltContainer {
   _BuiltContainer(this.part, this.size, this.entries);
 
@@ -649,28 +668,6 @@ final class _BuiltContainer {
 
   /// Directory entries (offsets and lengths of the nested objects).
   final List<ContainerEntry> entries;
-}
-
-/// SYNC-4.5-b: [containerAdd] and the operations of each file, as few
-/// records as fit; the operations of one file are never split.
-List<List<KnownOp>> _registrationRecords(
-  KnownOp containerAdd,
-  List<List<KnownOp>> pairs,
-) {
-  final records = <List<KnownOp>>[];
-  var current = <KnownOp>[containerAdd];
-  var cost = _RecordCost()..add(containerAdd);
-  for (final pair in pairs) {
-    final next = cost.copy()..addAll(pair);
-    if (!next.fits && current.length > 1) {
-      records.add(current);
-      current = [];
-      cost = _RecordCost();
-    }
-    current.addAll(pair);
-    cost.addAll(pair);
-  }
-  return records..add(current);
 }
 
 /// Running size of a record being filled (same bounds as

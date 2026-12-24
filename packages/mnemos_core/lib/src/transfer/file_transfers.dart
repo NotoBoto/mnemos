@@ -35,7 +35,6 @@ import 'local_io.dart';
 import 'scheduler.dart';
 
 part 'container_writer.dart';
-part 'late_uploads.dart';
 
 /// A queued upload or download as the host sees it.
 final class TransferInfo {
@@ -104,9 +103,7 @@ final class FileTransfers {
     required this.sinks,
     required this.nowMs,
     this.onProgress,
-  }) {
-    engine.onLateUploads = _replaceLateUploads;
-  }
+  });
 
   /// Container tasks a pass is uploading now (SYNC-4.5-e).
   final Set<int> _busyContainers = {};
@@ -371,13 +368,8 @@ final class FileTransfers {
     if (src == null) throw const SourceUnavailable('source is gone');
     final length = src.length;
 
-    if (item['oid'] != null &&
-        (item['size'] != length ||
-            engine.hiddenLateUpload(item['oid']! as Uint8List, [
-              for (final p in item['parts']! as List) (p as Map)['m']! as int,
-            ]))) {
-      // SYNC-4.3-d: the source changed; start over with a new object. So
-      // does an upload under the old key past a rotation (SYNC-4.3-g).
+    if (item['oid'] != null && item['size'] != length) {
+      // SYNC-4.3-d: the source changed; start over with a new object.
       _restart(item);
     }
 
@@ -513,30 +505,11 @@ final class FileTransfers {
   ) {
     // One transaction: a crash in between must not queue the operations
     // twice (a second node.version would make a false conflict).
-    final late = item['late'] as Uint8List?;
     final then = [
       for (final o in (item['then'] as List?) ?? const [])
-        // SYNC-4.3-g: they named the object this upload replaces.
-        Op.fromCbor(late == null ? o : _replaceId(o, late, objectId))
-            as KnownOp,
+        Op.fromCbor(o) as KnownOp,
     ];
     engine.transaction(() {
-      if (late != null && _item('upload_queue', id) == null) {
-        // The source was gone for a moment and the old object is registered
-        // instead (SYNC-4.3-g, item 4).
-        final oid = item['oid'] as Uint8List?;
-        if (oid != null) engine.abandonOwnUpload(oid);
-        return;
-      }
-      if (late != null &&
-          !bytesEqual(item['cid']! as Uint8List, item['lcid']! as Uint8List)) {
-        // The source has other content now: the old object is the only copy
-        // of what was uploaded, so it is registered (SYNC-4.3-g, item 4).
-        _restart(item);
-        _save('upload_queue', id, item..['lost'] = true);
-        _settleLate();
-        return;
-      }
       engine.enqueue([...ops, ...then], nowMs: nowMs());
       engine.sql.exec('DELETE FROM upload_queue WHERE id = ?', [id]);
       // Local source of the node: «Освободить место», re-upload of a lost

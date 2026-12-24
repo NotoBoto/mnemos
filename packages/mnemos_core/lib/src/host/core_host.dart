@@ -2171,16 +2171,18 @@ final class Profile {
   Future<int> reencrypt({int limit = 1 << 30}) async {
     await sync();
     if (engine.writesBlocked) return 0;
-    final r = Reencryptor(
-      engine: engine,
-      channel: _Paced(backend, scheduler),
-      containers: repacker,
-    );
+    final r = _reencryptor();
     final n = await r.run(limit: limit);
     await r.resealCaptions();
     await flush();
     return n;
   }
+
+  Reencryptor _reencryptor() => Reencryptor(
+    engine: engine,
+    channel: _Paced(backend, scheduler),
+    containers: repacker,
+  );
 
   /// What the rotation looks like now (CRYPTO-4.5-c item 6).
   RotationStatus rotationStatus() =>
@@ -2760,6 +2762,9 @@ final class Profile {
       }
       final ops = await maintenance.run(_nowSeconds);
       await flush();
+      // SYNC-4.3-g: what this device uploaded under the old key past a
+      // rotation; no other device knows that it is old.
+      if (await _reencryptor().runHidden() > 0) await flush();
       // SYNC-7.3-d: containers are repacked only here, in the maintenance
       // window, and before «Сжать историю» (SYNC-7.4-d).
       repacker.beginWindow();
