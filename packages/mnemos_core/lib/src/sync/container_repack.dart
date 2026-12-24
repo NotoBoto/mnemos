@@ -802,6 +802,10 @@ final class ContainerRepacker {
           sent: () => crashPoint('rotation.sent'),
           spoiled: failed,
         );
+      } on AccountProblem {
+        rethrow; // SYNC-4.3-g, item 2
+      } on ChannelUnfit {
+        rethrow;
       } on ChannelException {
         // A failed try of this container, not the end of the pass of the
         // caller; [settle] gives the new container up.

@@ -768,37 +768,66 @@ final class SyncEngine {
   final Set<String> reencrypting = {};
 
   /// SYNC-4.3-g, item 4: the new objects of dropped `object.reencrypt`
-  /// operations, as hex, with the old objects that stay.
+  /// operations, as hex, with the old objects that stay. Not one that is in
+  /// the index after all: another device may have adopted it (SYNC-10-b).
   Map<String, Uint8List> _givenUp() => {
     for (final r in _sql.select(
       'SELECT object_id, replaces FROM own_uploads '
-      'WHERE abandoned = 1 AND replaces IS NOT NULL',
+      'WHERE abandoned = 1 AND replaces IS NOT NULL AND object_id NOT IN '
+      '(SELECT object_id FROM objects)',
     ))
       hexOf(r['object_id']! as Uint8List): r['replaces']! as Uint8List,
   };
 
-  static Object? _replaceIds(Object? v, Map<String, Uint8List> ids) {
-    if (v is Uint8List) {
-      var id = v;
-      while (ids[hexOf(id)] != null) {
-        id = ids[hexOf(id)]!;
+  /// Operations that register, move or collect the objects they name.
+  static const _ownIds = {
+    'object.add',
+    'object.reencrypt',
+    'container.repack',
+    'object.gc',
+  };
+
+  /// SYNC-4.3-g, item 4: [op] with the references to the objects of [ids]
+  /// replaced.
+  static Map<String, Object?> _replaceIds(
+    KnownOp op,
+    Map<String, Uint8List> ids,
+  ) {
+    if (ids.isEmpty || _ownIds.contains(op.type)) return op.toCbor();
+    Object? swap(Object? key, Object? v) {
+      if (v is Uint8List &&
+          (key == 'object_id' || key == 'base_object_id' || key == 'keep')) {
+        var id = v;
+        while (ids[hexOf(id)] != null) {
+          id = ids[hexOf(id)]!;
+        }
+        return id;
       }
-      return id;
+      if (v is List && (key == 'split' || key == 'entries')) {
+        return [
+          for (final e in v)
+            {for (final f in (e as Map).entries) f.key: swap(f.key, f.value)},
+        ];
+      }
+      return v;
     }
-    if (v is List) return [for (final e in v) _replaceIds(e, ids)];
-    if (v is Map) {
-      return {for (final e in v.entries) e.key: _replaceIds(e.value, ids)};
-    }
-    return v;
+
+    return {for (final f in op.toCbor().entries) f.key: swap(f.key, f.value)};
   }
 
   /// SYNC-4.3-g, item 4: [dropped] `object.reencrypt` operations have left
-  /// the queue: what is queued behind them names the old objects again.
+  /// the queue: what is queued behind them names the old objects again. Not
+  /// the ones applied already (the confirmation was lost, SYNC-7.5-a).
   /// Inside a transaction.
   void _giveUpReencrypts(Iterable<Op> dropped) {
     var any = false;
     for (final op in dropped) {
       if (op is! KnownOp || op.type != 'object.reencrypt') continue;
+      if (_sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [
+        op.id('new_object_id'),
+      ])) {
+        continue;
+      }
       any = true;
       _sql.exec(
         'INSERT INTO own_uploads(object_id, abandoned, replaces) '
@@ -813,7 +842,9 @@ final class SyncEngine {
       'SELECT local_id, op FROM pending_ops WHERE seq IS NULL',
     )) {
       final before = r['op']! as Uint8List;
-      final after = cborEncode(_replaceIds(cborDecode(before), ids));
+      final op = Op.fromCbor(cborDecode(before));
+      if (op is! KnownOp) continue;
+      final after = cborEncode(_replaceIds(op, ids));
       if (bytesEqual(before, after)) continue;
       _sql.exec('UPDATE pending_ops SET op = ? WHERE local_id = ?', [
         after,
@@ -1270,7 +1301,7 @@ final class SyncEngine {
       final ids = _givenUp();
       for (final op in ops) {
         _sql.exec('INSERT INTO pending_ops(op, queued_at) VALUES (?, ?)', [
-          cborEncode(_replaceIds(op.toCbor(), ids)),
+          cborEncode(_replaceIds(op, ids)),
           nowMs,
         ]);
       }
@@ -1668,7 +1699,7 @@ final class SyncEngine {
         for (final op in r) {
           _sql.exec(
             'INSERT INTO pending_ops(op, queued_at, grp) VALUES (?, ?, ?)',
-            [cborEncode(_replaceIds(op.toCbor(), ids)), nowMs, grp],
+            [cborEncode(_replaceIds(op, ids)), nowMs, grp],
           );
         }
       }

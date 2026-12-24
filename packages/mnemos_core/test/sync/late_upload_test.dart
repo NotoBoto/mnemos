@@ -77,6 +77,9 @@ final class _SlowChannel implements StorageChannel {
   /// answers are lost.
   int lose = 0;
 
+  /// No document goes up: the send ends with this.
+  Object? refuse;
+
   /// The document whose download fails, and how.
   int? broken;
   Object error = const NetworkError('no answer');
@@ -90,6 +93,7 @@ final class _SlowChannel implements StorageChannel {
     final f = during;
     during = null;
     await f?.call();
+    if (refuse case final e?) throw e;
     sent++;
     final id = await net.sendDocument(name, bytes, caption: caption);
     if (lose > 0) {
@@ -743,6 +747,284 @@ void main() {
     });
   });
 
+  group('SYNC-4.3-g, item 4: a given-up object that is registered after all '
+      '(R1, D1)', () {
+    /// A re-encrypts x, the answer is lost and A goes offline; B adopts the
+    /// new object a day later as x (2). Returns that object.
+    Future<Uint8List> adoptedByB() async {
+      await uploadPlain(['x']);
+      await rotate();
+      await both();
+      final ch = _SlowChannel(net)..lose = 1;
+      await expectLater(
+        Reencryptor(engine: a.engine, channel: ch).run(),
+        throwsA(isA<NetworkError>()),
+      );
+      await b.settle();
+      final adopted = await Recovery(
+        engine: b.engine,
+        channel: net,
+      ).adoptOrphans(net.clock + 25 * 3600);
+      expect(adopted, 1);
+      await b.settle();
+      await both();
+      expect(fileNames(a), {'x', 'x (2)'});
+      final n =
+          rows(
+                a,
+                "SELECT object_id FROM nodes WHERE name = 'x (2)'",
+              ).single['object_id']!
+              as Uint8List;
+      expect(
+        rows(a, 'SELECT object_id FROM own_uploads WHERE abandoned = 1').single,
+        containsPair('object_id', n),
+      );
+      return n;
+    }
+
+    /// The next rotation ends after one pass of A over [files]: [documents] go up.
+    Future<void> nextRotation(int files, int documents) async {
+      await rotateOnB(3);
+      await read(a);
+      await both();
+      final before = net.documents.length;
+      expect(await reenc(a).run(), files);
+      await both();
+      expect(remaining(a), 0);
+      expect(remaining(b), 0);
+      expect(await reenc(a).run(), 0, reason: 'nothing goes up again');
+      expect(net.documents.length, before + documents);
+      expect(a.hash, b.hash);
+    }
+
+    test('adopted by another device: the next rotation completes, one upload '
+        'per object', () async {
+      await adoptedByB();
+      expect(await reenc(a).run(), 1);
+      await both();
+      await nextRotation(2, 2);
+    });
+
+    test('adopted: a new version on top of it is current, without a '
+        'conflict', () async {
+      final n = await adoptedByB();
+      final node = rows(a, "SELECT * FROM nodes WHERE name = 'x (2)'").single;
+      files['v'] = MemorySource(patternBytes(1234, 9));
+      t.enqueueUpload(
+        assetKey: 'v',
+        name: 'x (2)',
+        replaceNodeId: node['node_id']! as Uint8List,
+        baseObjectId: n,
+      );
+      await t.runAll();
+      await both();
+      for (final d in [a, b]) {
+        expect(fileNames(d), {'x', 'x (2)'});
+        expect(rows(d, 'SELECT * FROM conflicts'), isEmpty);
+        final o = rows(
+          d,
+          'SELECT o.size FROM nodes n JOIN objects o USING (object_id) '
+          "WHERE n.name = 'x (2)'",
+        ).single;
+        expect(o['size'], 1234);
+      }
+      expect(a.hash, b.hash);
+    });
+
+    test('adopted: a new file with the same content names it, not the '
+        'collected old object', () async {
+      final n = await adoptedByB();
+      final x = rows(a, "SELECT * FROM nodes WHERE name = 'x'").single;
+      await a.run([
+        op('node.trash', {'node_id': x['node_id']}),
+        op('node.purge', {'node_id': x['node_id']}),
+      ]);
+      await a.run([
+        op('object.gc', {'object_id': x['object_id']}),
+      ]);
+      await both();
+      expect(objectState(a.engine.sql, x['object_id']! as Uint8List), 3);
+      files['y'] = MemorySource(patternBytes(1000, 40 + 'x'.codeUnits.last));
+      t.enqueueUpload(assetKey: 'y', name: 'y');
+      final up = await t.runUpload(t.pendingUploads().single);
+      expect(up!.deduplicated, isTrue);
+      await both();
+      for (final d in [a, b]) {
+        final y = rows(d, "SELECT object_id FROM nodes WHERE name = 'y'");
+        expect(y.single['object_id'], n);
+        expect(objectState(d.engine.sql, n), 0);
+      }
+      expect(t.requeueLost(), isEmpty);
+    });
+
+    test('a container of three files whose record was applied before a '
+        'reconnect queued it again, past the 12 hours (SYNC-7.5-a)', () async {
+      await uploadContainer();
+      await rotate();
+      await both();
+      expect(await reenc(a).run(), 3);
+      await a.pull();
+      expect(a.push(), isTrue, reason: 'in the channel, not read back');
+      final old = a;
+      a = SimDevice(
+        net,
+        'A2',
+        keyVersion: 2,
+        database: old.db,
+        nowMs: () => clockMs,
+      )..lastId = old.lastId;
+      addTearDown(old.engine.dispose);
+      a.enterPassword();
+      expect(a.engine.prepareReconnect(register(a)), 4);
+      clockMs += 13 * 3600 * 1000;
+      net.clock += 13 * 3600;
+      await both();
+      expect(a.engine.pendingOps(), isEmpty);
+      expect(rows(a, 'SELECT * FROM own_uploads WHERE abandoned = 1'), isEmpty);
+      expect(fileNames(a), {'f0.bin', 'f1.bin', 'f2.bin'});
+      await nextRotation(3, 1);
+    });
+
+    test('a group dropped after 12 hours whose container another device '
+        'recovers by captions (SYNC-4.5-h, SYNC-6.5-b)', () async {
+      await uploadContainer();
+      await rotate();
+      await both();
+      expect(await reenc(a).run(), 3);
+      clockMs += 13 * 3600 * 1000;
+      await a.settle();
+      expect(a.engine.pendingOps(), isEmpty);
+      final given = rows(
+        a,
+        'SELECT object_id FROM own_uploads WHERE replaces IS NOT NULL',
+      );
+      expect(given, hasLength(3));
+      expect(await Recovery(engine: b.engine, channel: net).fromCaptions(), 3);
+      await both();
+      for (final g in given) {
+        expect(known(a, g['object_id']! as Uint8List), isTrue);
+      }
+      // A new version of a recovered file.
+      final n = given.first['object_id']! as Uint8List;
+      final node = rows(
+        a,
+        'SELECT * FROM nodes WHERE kind = 2',
+      ).singleWhere((r) => hexOf(r['object_id']! as Uint8List) == hexOf(n));
+      files['v'] = MemorySource(patternBytes(1234, 9));
+      t.enqueueUpload(
+        assetKey: 'v',
+        name: node['name']! as String,
+        replaceNodeId: node['node_id']! as Uint8List,
+        baseObjectId: n,
+      );
+      await t.runAll();
+      await both();
+      expect(rows(a, 'SELECT * FROM conflicts'), isEmpty);
+      expect(fileNames(a), hasLength(6));
+      // The three files are twice there: in the old and the new container.
+      expect(await reenc(a).run(), 3);
+      await both();
+      expect(remaining(a), 0);
+      await nextRotation(7, 3); // with the old version in the history
+    });
+
+    test('only references are replaced: a registration of the given-up object '
+        'keeps its id (R2, SYNC-10-e)', () async {
+      await uploadPlain(['x']);
+      final x = rows(a, 'SELECT * FROM nodes').single;
+      final old = x['object_id']! as Uint8List;
+      final node = x['node_id']! as Uint8List;
+      final n = net.id();
+      a.engine
+        ..noteOwnUpload(n, net.bytes(32), replaces: old)
+        ..abandonOwnUpload(n);
+      final add = objectAdd(net, n);
+      a.engine.enqueue([
+        add,
+        op('object.gc', {'object_id': n}),
+        op('setting.set', {'scope': 'app', 'key': 'k', 'value': n}),
+        fileNode(net.id(), null, 'y', n),
+        op('node.version', {
+          'node_id': node,
+          'object_id': n,
+          'base_object_id': n,
+          'modified_at': 0,
+        }),
+        op('node.revert', {'node_id': node, 'object_id': n}),
+        op('conflict.resolve', {'node_id': node, 'keep': n}),
+        op('conflict.resolve', {
+          'node_id': node,
+          'split': [
+            {'object_id': n, 'new_node_id': net.id()},
+          ],
+        }),
+      ], nowMs: 0);
+      final q = a.engine.pendingOps();
+      expect(cborEncode(q[0].toCbor()), cborEncode(add.toCbor()));
+      expect(q[1].id('object_id'), n);
+      expect(q[2].fields['value'], n);
+      expect(q[3].id('object_id'), old);
+      expect(q[4].id('object_id'), old);
+      expect(q[4].id('base_object_id'), old);
+      expect(q[5].id('object_id'), old);
+      expect(q[6].id('keep'), old);
+      expect(q[7].structs('split').single['object_id'], old);
+    });
+  });
+
+  test('SYNC-4.3-g, item 2: a problem of the account while a new container '
+      'goes up reaches the caller (D2)', () async {
+    await uploadLate(3);
+    await both();
+    for (final e in [const SessionEnded(), ChannelUnfit(const [])]) {
+      final ch = _SlowChannel(net)..refuse = e;
+      final r = Reencryptor(
+        engine: a.engine,
+        channel: ch,
+        containers: ContainerRepacker(
+          engine: a.engine,
+          channel: ch,
+          nowMs: () => clockMs,
+        ),
+      );
+      await expectLater(r.runHidden(), throwsA(same(e)));
+    }
+    expect(await reenc(a).runHidden(), 3, reason: 'taken by the next window');
+    await both();
+    expect(remaining(a), 0);
+  });
+
+  test('SYNC-4.3-g, item 3: a file adopted by its first document keeps its '
+      'keys after a key change (R3)', () async {
+    files['f0'] = MemorySource(patternBytes(1000, 1));
+    t.enqueueUpload(assetKey: 'f0', name: 'f0.bin');
+    slow.lost = () async => throw _Killed();
+    await expectLater(t.runAll(), throwsA(isA<_Killed>()));
+    await rotateOnB();
+    expect(
+      await Recovery(
+        engine: b.engine,
+        channel: net,
+      ).adoptOrphans(net.clock + 25 * 3600),
+      1,
+    );
+    await b.settle();
+    await read(a);
+    await a.settle();
+    final first = rows(a, 'SELECT object_id FROM objects').single;
+    await t.runAll();
+    await both();
+    for (final d in [a, b]) {
+      expect(rows(d, 'SELECT object_id FROM objects'), [first]);
+    }
+    expect(
+      rows(a, 'SELECT * FROM own_uploads WHERE abandoned = 1'),
+      isEmpty,
+      reason: 'the live object is not given up',
+    );
+    expect(a.hash, b.hash);
+  });
+
   test('SYNC-4.3-g, item 3: the first document of a file, sealed under the '
       'old key, arrives after the registration (C4)', () async {
     files['f0'] = MemorySource(patternBytes(1000, 1));
@@ -825,6 +1107,19 @@ void main() {
       );
       expect(await r.run(), 0);
       expect(rows(a, 'SELECT * FROM own_uploads WHERE abandoned = 1'), isEmpty);
+    });
+
+    test('an upload another run is working on is not given up (R3)', () async {
+      await uploadLate(1);
+      await both();
+      final ch = _SlowChannel(net);
+      ch.during = () async => expect(await reenc(a).runHidden(), 0);
+      final r = Reencryptor(engine: a.engine, channel: ch);
+      expect(await r.run(), 1);
+      expect(rows(a, 'SELECT * FROM own_uploads WHERE abandoned = 1'), isEmpty);
+      await both();
+      expect(remaining(a), 0);
+      expect(a.engine.pendingPartDeletions(), isEmpty);
     });
 
     test('the rotation screen and the window at once: one upload per object '
