@@ -271,6 +271,19 @@ void main() {
     expect(remaining(b), 1);
   });
 
+  test('SYNC-4.3-g, item 2: so is an object uploaded before the keys.rotate '
+      'and registered after it', () async {
+    files['f0'] = MemorySource(patternBytes(1000, 1));
+    t.enqueueUpload(assetKey: 'f0', name: 'f0.bin');
+    await t.runAll();
+    await rotate();
+    await both();
+    expect(remaining(a), 1);
+    expect(remaining(b), 1);
+    expect(await reenc(a).runHidden(), 0);
+    expect(await reenc(a).run(), 1);
+  });
+
   test('SYNC-4.1-e, item 4, SYNC-7.3-d: another device does not repack the '
       'container, although it does not know that it is old (A2)', () async {
     await uploadLate(4);
