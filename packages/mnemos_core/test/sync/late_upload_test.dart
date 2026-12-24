@@ -732,6 +732,12 @@ void main() {
       await both();
       for (final d in [a, b]) {
         expect(fileNames(d), {'f0.bin', 'f1.bin', 'f2.bin'});
+        final o = rows(
+          d,
+          'SELECT o.size FROM nodes n JOIN objects o USING (object_id) '
+          "WHERE n.name = 'f0.bin'",
+        ).single;
+        expect(o['size'], 1234);
       }
       expect(a.hash, b.hash);
     });
@@ -794,6 +800,31 @@ void main() {
         rows(a, 'SELECT * FROM own_uploads WHERE abandoned = 1').single,
         containsPair('object_id', id),
       );
+    });
+
+    test('nothing is given up before the channel is read to the end: the '
+        'operation may lie further on (N3)', () async {
+      await uploadPlain(['x']);
+      await rotate();
+      await both();
+      final old = rows(a, 'SELECT object_id FROM objects').single;
+      a.engine.noteOwnUpload(
+        net.bytes(16),
+        net.bytes(32),
+        replaces: old['object_id']! as Uint8List,
+      );
+      final r = Reencryptor(
+        engine: a.engine,
+        channel: net,
+        containers: ContainerRepacker(
+          engine: a.engine,
+          channel: net,
+          nowMs: () => clockMs,
+          readToEnd: () => false,
+        ),
+      );
+      expect(await r.run(), 0);
+      expect(rows(a, 'SELECT * FROM own_uploads WHERE abandoned = 1'), isEmpty);
     });
 
     test('the rotation screen and the window at once: one upload per object '
