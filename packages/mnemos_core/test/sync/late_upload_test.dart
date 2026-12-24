@@ -20,6 +20,11 @@ final class _SlowSend implements ChannelBackend {
   /// Runs once after the document is in the channel; the answer is lost.
   Future<void> Function()? lost;
 
+  /// With [hold] the next document does not arrive and its answer is lost;
+  /// [deliver] puts it into the channel later.
+  bool hold = false;
+  Future<void> Function()? deliver;
+
   @override
   Future<SentMessage> sendPart(
     String fileName,
@@ -33,12 +38,19 @@ final class _SlowSend implements ChannelBackend {
     final f = during;
     during = null;
     await f?.call();
-    final sent = await net.sendPart(
+    final bytes = b.takeBytes();
+    Future<SentMessage> send() => net.sendPart(
       fileName,
       length,
-      Stream.value(b.takeBytes()),
+      Stream.value(bytes),
       caption: () async => text,
     );
+    if (hold) {
+      hold = false;
+      deliver = () async => await send();
+      throw const NetworkError('the answer is lost');
+    }
+    final sent = await send();
     final l = lost;
     lost = null;
     if (l == null) return sent;
@@ -61,6 +73,14 @@ final class _SlowChannel implements StorageChannel {
   Future<void> Function()? during;
   int sent = 0;
 
+  /// Runs after each of the next [lose] documents is in the channel; the
+  /// answers are lost.
+  int lose = 0;
+
+  /// The document whose download fails, and how.
+  int? broken;
+  Object error = const NetworkError('no answer');
+
   @override
   Future<int> sendDocument(
     String name,
@@ -71,15 +91,24 @@ final class _SlowChannel implements StorageChannel {
     during = null;
     await f?.call();
     sent++;
-    return net.sendDocument(name, bytes, caption: caption);
+    final id = await net.sendDocument(name, bytes, caption: caption);
+    if (lose > 0) {
+      lose--;
+      throw const NetworkError('the answer is lost');
+    }
+    return id;
   }
 
   @override
-  Future<Uint8List> downloadDocument(int msgId) => net.downloadDocument(msgId);
+  Future<Uint8List> downloadDocument(int msgId) async =>
+      msgId == broken ? throw error : net.downloadDocument(msgId);
 
   @override
   Future<List<ChannelEntry?>> getMessages(List<int> ids) =>
       net.getMessages(ids);
+
+  @override
+  Future<void> forgetLocalCopy(int msgId) => net.forgetLocalCopy(msgId);
 
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
@@ -202,6 +231,45 @@ void main() {
 
   Reencryptor reenc(SimDevice d) =>
       Reencryptor(engine: d.engine, channel: net, containers: repacker(d));
+
+  /// Whoever kept the main key 1 posts a part of [oid] with an FK of their
+  /// own.
+  Future<int> forge(Uint8List oid, {ObjectType type = ObjectType.file}) {
+    final caption =
+        EnvelopeCodec(
+          a.engine.crypto,
+          KeyRing(a.engine.crypto, currentVersion: 1)
+            ..addMaster(1, a.engine.crypto.secureCopy(net.masters[1]!)),
+        ).sealCaption(
+          objectId: oid,
+          partIndex: 0,
+          plaintext: Caption(
+            objectId: oid,
+            type: type,
+            partIndex: 0,
+            partCount: 1,
+            size: 1000,
+            mtime: 0,
+            mime: type == ObjectType.container
+                ? ContainerFormat.captionMime
+                : 'application/octet-stream',
+            partHash: net.bytes(32),
+            fk: net.bytes(32),
+          ).encode(),
+        );
+    return net.sendDocument(
+      partFileName(oid, 0),
+      net.bytes(64),
+      caption: caption,
+    );
+  }
+
+  Uint8List lastOwnUpload() =>
+      rows(
+            a,
+            'SELECT object_id FROM own_uploads ORDER BY rowid DESC',
+          ).first['object_id']!
+          as Uint8List;
 
   for (final n in [1, 3]) {
     test(
@@ -382,32 +450,7 @@ void main() {
     t.enqueueUpload(assetKey: 'f0', name: 'f0.bin');
     await t.runAll();
     final oid = ownObject();
-    final fk = net.bytes(32);
-    final forged =
-        EnvelopeCodec(
-          a.engine.crypto,
-          KeyRing(a.engine.crypto, currentVersion: 1)
-            ..addMaster(1, a.engine.crypto.secureCopy(net.masters[1]!)),
-        ).sealCaption(
-          objectId: oid,
-          partIndex: 0,
-          plaintext: Caption(
-            objectId: oid,
-            type: ObjectType.file,
-            partIndex: 0,
-            partCount: 1,
-            size: 1000,
-            mtime: 0,
-            mime: 'application/octet-stream',
-            partHash: net.bytes(32),
-            fk: fk,
-          ).encode(),
-        );
-    await net.sendDocument(
-      partFileName(oid, 0),
-      net.bytes(64),
-      caption: forged,
-    );
+    await forge(oid);
     await both();
     for (final d in [a, b]) {
       expect(known(d, oid), isTrue);
@@ -472,6 +515,328 @@ void main() {
     });
   });
 
+  /// Three files in one container, registered before the rotation.
+  Future<void> uploadContainer() async {
+    final batch = t.newBatch();
+    for (var i = 0; i < 3; i++) {
+      files['f$i'] = MemorySource(patternBytes(1000, 1 + i));
+      t.enqueueUpload(assetKey: 'f$i', name: 'f$i.bin', batch: batch);
+    }
+    await t.runAll();
+    await both();
+  }
+
+  group('a forged part sealed under the old key (C1)', () {
+    for (final registered in [false, true]) {
+      test('CRYPTO-4.5-g, own_uploads: of the new container of a rotation, '
+          '${registered ? 'behind its record' : 'before it is sealed'}: the '
+          'rotation completes', () async {
+        await uploadContainer();
+        await rotate();
+        await both();
+        expect(remaining(a), 3);
+        expect(await reenc(a).run(), 3);
+        final fresh = lastOwnUpload();
+        if (registered) await a.settle();
+        final forged = await forge(fresh, type: ObjectType.container);
+        await both();
+        expect(
+          rows(a, 'SELECT * FROM own_parts WHERE msg_id = $forged'),
+          isEmpty,
+        );
+        expect(known(a, fresh), isTrue);
+        expect(remaining(a), 0);
+        expect(remaining(b), 0);
+        expect(await reenc(a).run(), 0);
+        expect(a.hash, b.hash);
+      });
+    }
+
+    test('SYNC-4.3-g, item 2: the maintenance window does not take the new '
+        'container again', () async {
+      await uploadLate(3);
+      await both();
+      expect(remaining(a), 3);
+      expect(await reenc(a).runHidden(), 3);
+      await forge(lastOwnUpload(), type: ObjectType.container);
+      await both();
+      expect(remaining(a), 0);
+      expect(await reenc(a).runHidden(), 0);
+    });
+  });
+
+  group('SYNC-4.3-g, item 2: one object the channel fails on', () {
+    /// Two late files; returns the message of the one taken first.
+    Future<int> twoLate() async {
+      for (final n in ['x', 'y']) {
+        files[n] = MemorySource(patternBytes(1000, n.codeUnits.last));
+        t.enqueueUpload(assetKey: n, name: n);
+      }
+      // Both sealed before A knows of the rotation.
+      slow.during = rotateOnB;
+      await t.runAll();
+      await read(a);
+      await both();
+      expect(remaining(a), 2);
+      final first = Reencryptor(
+        engine: a.engine,
+        channel: net,
+      ).candidates(fromStart: true).first;
+      return rows(
+            a,
+            'SELECT msg_id FROM own_parts WHERE hex(object_id) = '
+            "'${hexOf(first).toUpperCase()}'",
+          ).single['msg_id']!
+          as int;
+    }
+
+    for (final e in [const NetworkError('x'), const ChannelError(400, 'x')]) {
+      test('${e.runtimeType}: is left, the rest is done (C2)', () async {
+        final ch = _SlowChannel(net)
+          ..broken = await twoLate()
+          ..error = e;
+        final r = Reencryptor(engine: a.engine, channel: ch);
+        expect(await r.runHidden(), 1);
+        await both();
+        expect(remaining(a), 1);
+        ch.broken = null;
+        expect(await r.runHidden(), 1);
+        await both();
+        expect(remaining(a), 0);
+        expect(a.hash, b.hash);
+      });
+    }
+
+    test('a problem of the account goes on to the caller (C2)', () async {
+      final ch = _SlowChannel(net)
+        ..broken = await twoLate()
+        ..error = const SessionEnded();
+      await expectLater(
+        Reencryptor(engine: a.engine, channel: ch).runHidden(),
+        throwsA(isA<AccountProblem>()),
+      );
+    });
+
+    test('a keys.rotate whose key the device lacks stops the window '
+        '(N7)', () async {
+      await twoLate();
+      final ch = _SlowChannel(net)
+        ..during = () async {
+          await rotateOnB(3);
+          await a.pull(); // no password yet
+        };
+      final r = Reencryptor(engine: a.engine, channel: ch);
+      expect(await r.runHidden(), 1);
+      expect(ch.sent, 1, reason: 'nothing more under the old key');
+    });
+
+    test('an object below the cursor of the rotation is taken (N7)', () async {
+      await twoLate();
+      a.enqueue([
+        op('keys.reencrypt_progress', {
+          'upto_object': Uint8List(16)..fillRange(0, 16, 255),
+        }),
+      ]);
+      await both();
+      final r = Reencryptor(engine: a.engine, channel: net);
+      expect(r.candidates(), isEmpty);
+      expect(await r.runHidden(), 2);
+    });
+  });
+
+  group('SYNC-4.3-g, item 4: a dropped object.reencrypt (C3)', () {
+    for (final queued in [true, false]) {
+      test('a new version ${queued ? 'queued' : 'still going up'} on top of '
+          'it is current, without a conflict', () async {
+        await uploadPlain(['x']);
+        await rotate();
+        await both();
+        final ch = _SlowChannel(net)..during = () => rotateOnB(3);
+        expect(await Reencryptor(engine: a.engine, channel: ch).run(), 1);
+        final (node, base) = a.engine.optimistic((sql) {
+          final n = sql.one("SELECT * FROM nodes WHERE name = 'x'")!;
+          return (n['node_id']! as Uint8List, n['object_id']! as Uint8List);
+        }, nowSeconds: clockMs ~/ 1000);
+        expect(known(a, base), isFalse, reason: 'the new object');
+        files['x2'] = MemorySource(patternBytes(1234, 9));
+        t.enqueueUpload(
+          assetKey: 'x2',
+          name: 'x',
+          replaceNodeId: node,
+          baseObjectId: base,
+        );
+        if (queued) {
+          await t.runAll();
+          await read(a);
+          await both();
+        } else {
+          // The operation is dropped while the task holds its base.
+          slow.during = () async {
+            await read(a);
+            a.push();
+          };
+          await t.runAll();
+          await both();
+        }
+        for (final d in [a, b]) {
+          final n = rows(d, 'SELECT * FROM nodes WHERE kind = 2').single;
+          expect(n['conflict_of'], isNull);
+          final o = d.engine.sql.one(
+            'SELECT size FROM objects WHERE object_id = ?',
+            [n['object_id']],
+          )!;
+          expect(o['size'], 1234);
+        }
+        expect(a.hash, b.hash);
+      });
+    }
+
+    test('of a file in a container: the queued version names the old object '
+        'again (CRYPTO-4.5-g)', () async {
+      await uploadContainer();
+      await rotate();
+      await both();
+      final ch = _SlowChannel(net)..during = () => rotateOnB(3);
+      final before = rows(
+        a,
+        "SELECT * FROM nodes WHERE name = 'f0.bin'",
+      ).single;
+      final r = Reencryptor(
+        engine: a.engine,
+        channel: ch,
+        containers: ContainerRepacker(
+          engine: a.engine,
+          channel: ch,
+          nowMs: () => clockMs,
+        ),
+      );
+      expect(await r.run(), 3);
+      final base =
+          a.engine.optimistic(
+                (sql) => sql.one(
+                  "SELECT object_id FROM nodes WHERE name = 'f0.bin'",
+                )!,
+                nowSeconds: clockMs ~/ 1000,
+              )['object_id']!
+              as Uint8List;
+      expect(base, isNot(before['object_id']));
+      files['v'] = MemorySource(patternBytes(1234, 9));
+      t.enqueueUpload(
+        assetKey: 'v',
+        name: 'f0.bin',
+        replaceNodeId: before['node_id']! as Uint8List,
+        baseObjectId: base,
+      );
+      await t.runAll();
+      await read(a);
+      await both();
+      for (final d in [a, b]) {
+        expect(fileNames(d), {'f0.bin', 'f1.bin', 'f2.bin'});
+      }
+      expect(a.hash, b.hash);
+    });
+  });
+
+  test('SYNC-4.3-g, item 3: the first document of a file, sealed under the '
+      'old key, arrives after the registration (C4)', () async {
+    files['f0'] = MemorySource(patternBytes(1000, 1));
+    t.enqueueUpload(assetKey: 'f0', name: 'f0.bin');
+    slow
+      ..during = rotate
+      ..hold = true;
+    await t.runAll();
+    await both();
+    expect(a.engine.pendingPartDeletions(), isEmpty);
+    await slow.deliver!();
+    await both();
+    final late = net.documents.keys.last;
+    final fk = openPartCaption(
+      crypto: a.engine.crypto,
+      keys: a.engine.keys,
+      entry: (await net.getMessages([late])).single!,
+    )!.caption.fk!;
+    for (final d in [a, b]) {
+      expect(fileNames(d), {'f0.bin'});
+      final o = rows(d, 'SELECT * FROM objects WHERE type = 1').single;
+      expect(o['fk'], isNot(fk), reason: 'the old key opens that one');
+    }
+    expect(a.engine.pendingPartDeletions(), [late]);
+    expect(remaining(a), 0);
+  });
+
+  group('SYNC-4.3-g, item 2: the new object is an own upload', () {
+    test('lost answers leave documents to delete, not files to adopt '
+        '(N3, SYNC-10-b)', () async {
+      await uploadPlain(['x']);
+      await rotate();
+      await both();
+      final ch = _SlowChannel(net)..lose = 2;
+      final r = Reencryptor(engine: a.engine, channel: ch);
+      for (var i = 0; i < 2; i++) {
+        await expectLater(r.run(), throwsA(isA<NetworkError>()));
+      }
+      expect(await r.run(), 1);
+      await both();
+      expect(remaining(a), 0);
+      expect(a.engine.pendingPartDeletions(), hasLength(2));
+    });
+
+    test('killed before the operation is queued: given up by the next run '
+        '(N3)', () async {
+      await uploadPlain(['x']);
+      await rotate();
+      await both();
+      final fk = net.bytes(32), id = net.bytes(16);
+      final old = rows(a, 'SELECT object_id FROM objects').single;
+      a.engine.noteOwnUpload(id, fk, replaces: old['object_id']! as Uint8List);
+      expect(await reenc(a).run(), 1);
+      expect(
+        rows(a, 'SELECT * FROM own_uploads WHERE abandoned = 1').single,
+        containsPair('object_id', id),
+      );
+    });
+
+    test('the rotation screen and the window at once: one upload per object '
+        '(N4)', () async {
+      await uploadLate(1);
+      await both();
+      final ch = _SlowChannel(net);
+      Reencryptor r() => Reencryptor(engine: a.engine, channel: ch);
+      final done = await Future.wait([r().runHidden(), r().run()]);
+      expect(done.reduce((x, y) => x + y), 1);
+      expect(ch.sent, 1);
+      expect(await r().run(), 0, reason: 'its operation is queued');
+      await both();
+      expect(remaining(a), 0);
+      expect(a.hash, b.hash);
+    });
+  });
+
+  test('SYNC-4.3-g, item 2: the window gives up the new container an '
+      'interrupted run left (N7)', () async {
+    await uploadLate(3);
+    await both();
+    final ch = _SlowChannel(net)..lose = 1;
+    final r = Reencryptor(
+      engine: a.engine,
+      channel: ch,
+      containers: ContainerRepacker(
+        engine: a.engine,
+        channel: ch,
+        nowMs: () => clockMs,
+      ),
+    );
+    expect(await r.runHidden(), 0);
+    final left = lastOwnUpload();
+    expect(await r.runHidden(), 3);
+    expect(
+      rows(a, 'SELECT object_id FROM own_uploads WHERE abandoned = 1'),
+      contains(containsPair('object_id', left)),
+    );
+    await both();
+    expect(remaining(a), 0);
+  });
+
   for (final before in [true, false]) {
     for (final n in [1, 3]) {
       test('SYNC-4.3-g, item 3: ${n == 1 ? 'a file' : 'a container'} repeated '
@@ -491,13 +856,9 @@ void main() {
         final old = ownObject();
         for (final d in [a, b]) {
           expect(fileNames(d), {for (var i = 0; i < n; i++) 'f$i.bin'});
-          expect(
-            known(d, old),
-            n == 1,
-            reason: 'a container gets new keys, a file keeps them',
-          );
+          expect(known(d, old), isFalse, reason: 'new keys');
         }
-        expect(remaining(a), n == 1 ? 1 : 0, reason: 'the uploader knows');
+        expect(remaining(a), 0);
         expect(remaining(b), 0);
         expect(a.hash, b.hash);
       });
@@ -524,9 +885,12 @@ void main() {
         rows(a, 'SELECT key_version FROM own_parts').single['key_version'],
         1,
       );
+      final first = ownObject();
       await t.runAll();
       await both();
-      expect(remaining(a), 1, reason: 'its key was visible');
+      expect(known(a, first), isFalse, reason: 'its key was visible (C4)');
+      expect(fileNames(a), {'f0.bin'});
+      expect(remaining(a), 0);
     },
   );
 

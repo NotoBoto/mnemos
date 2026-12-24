@@ -338,7 +338,7 @@ extension _ContainerWriter on FileTransfers {
       _save('upload_queue', id, item);
       return _uploadContainerOnce(id);
     }
-    engine.noteOwnUpload(item['coid']! as Uint8List);
+    engine.noteOwnUpload(item['coid']! as Uint8List, item['cfk']! as Uint8List);
     item['inflight'] = hash;
     _save('upload_queue', id, item);
     // Killed here, or after the send arrived and before its message id is

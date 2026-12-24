@@ -562,13 +562,16 @@ final class FileTransfers {
         // and nonces is safe only over the same plaintext: the hashes of
         // the blocks it streamed are compared, otherwise a new object.
         final inflight = item['inflight'] as Map?;
+        engine.noteOwnUpload(objectId, rawFk);
         if (inflight != null && inflight['p'] == p) {
+          if (_sealedUnderOlderKey(item, objectId)) {
+            throw const _SourceChanged();
+          }
           final hs = (inflight['hs']! as List).cast<Uint8List>();
           if (!await _sameBlocks(src, p, size, hs)) {
             throw const _SourceChanged();
           }
         } else {
-          engine.noteOwnUpload(objectId);
           item['inflight'] = {'p': p, 'hs': <Uint8List>[]};
           _save('upload_queue', id, item);
         }
@@ -583,6 +586,14 @@ final class FileTransfers {
             size: size,
             item: item,
             tee: tee,
+            sealing: (version) {
+              // The scheduler repeats a send too.
+              if (_sealedUnderOlderKey(item, objectId)) {
+                throw const _SourceChanged();
+              }
+              item['inflight'] = {...item['inflight']! as Map, 'v': version};
+              _save('upload_queue', id, item);
+            },
             record: (hs) {
               final prior = ((item['inflight'] as Map?)?['hs'] as List?) ?? [];
               // Each block is compared with the earlier attempt BEFORE it is
@@ -596,7 +607,7 @@ final class FileTransfers {
               // A resend never shortens the list: blocks streamed by the
               // earlier attempt stay covered (they were checked equal).
               if (hs.length < prior.length) return;
-              item['inflight'] = {'p': p, 'hs': hs};
+              item['inflight'] = {...item['inflight']! as Map, 'hs': hs};
               _save('upload_queue', id, item);
             },
           ),
@@ -643,6 +654,19 @@ final class FileTransfers {
     );
   }
 
+  /// SYNC-4.3-g, item 3: the first part may be in the channel under an older
+  /// key, and nothing else would tell that this object is old: it gets new
+  /// keys. Once a part has its message id, `own_parts` tells.
+  bool _sealedUnderOlderKey(Map<String, Object?> item, Uint8List objectId) {
+    final v = (item['inflight'] as Map?)?['v'] as int?;
+    return v != null &&
+        v < engine.keys.currentVersion &&
+        (item['parts']! as List).isEmpty &&
+        !engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [
+          objectId,
+        ]);
+  }
+
   /// Encrypts and sends part [part]. The part hash, and with [tee] the
   /// `cid`, are computed from the same stream (one pass, SYNC-4.3-c).
   /// The last value is the key version the caption was sealed with (of the
@@ -656,6 +680,7 @@ final class FileTransfers {
     required int size,
     required Map<String, Object?> item,
     required _CidTee? tee,
+    required void Function(int version) sealing,
     required void Function(List<Uint8List> blockHashes) record,
   }) async {
     if (src.length != size) throw const _SourceChanged();
@@ -708,6 +733,7 @@ final class FileTransfers {
           await hashIn.close();
           hash = await hashF;
           kv = engine.keys.currentVersion;
+          sealing(kv);
           return _caption(
             header: header,
             rawFk: rawFk,

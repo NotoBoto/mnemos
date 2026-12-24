@@ -968,7 +968,7 @@ final class ContainerRepacker {
     void Function()? spoiled,
   }) async {
     engine.transaction(() {
-      engine.noteOwnUpload(s.id);
+      engine.noteOwnUpload(s.id, s.fk);
       _saveJobs([..._jobs(), job]);
     });
     sending();

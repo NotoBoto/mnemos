@@ -234,6 +234,7 @@ final class Reencryptor {
   Future<int> run({int limit = 1 << 30}) async {
     if (engine.needsPassword || engine.readOnly) return 0;
     if (engine.keys.currentVersion != engine.keyVersion) return 0;
+    _settleInterrupted();
     var done = 0;
     // Progress never moves past an object that failed (a part missing or
     // unreadable now): it stays a candidate for the next run and on other
@@ -249,6 +250,7 @@ final class Reencryptor {
     for (final id in above) {
       if (stop()) break;
       final ok = await _reencryptOne(id);
+      if (ok == null) continue;
       if (!ok) {
         failed = true;
         continue;
@@ -270,7 +272,7 @@ final class Reencryptor {
     for (final id in candidates(fromStart: true)) {
       if (stop()) break;
       if (walked.contains(hexOf(id))) continue;
-      if (await _reencryptOne(id)) done++;
+      if (await _reencryptOne(id) ?? false) done++;
     }
     final c = containers;
     if (c != null) {
@@ -284,11 +286,13 @@ final class Reencryptor {
   }
 
   /// SYNC-4.3-g, item 2: re-encrypts the objects only this device knows to
-  /// be old. No `keys.reencrypt_progress`: the cursor is of [run]. Returns
-  /// the number of objects done.
+  /// be old. No `keys.reencrypt_progress`: the cursor is of [run]. An object
+  /// the channel fails on is left to the next window. Returns the number of
+  /// objects done.
   Future<int> runHidden() async {
     bool stop() => engine.keys.currentVersion != engine.keyVersion;
     if (engine.needsPassword || engine.readOnly || stop()) return 0;
+    _settleInterrupted();
     final hidden = {
       for (final id in engine.oldByUpload(hidden: true)) hexOf(id),
     };
@@ -296,23 +300,90 @@ final class Reencryptor {
     var done = 0;
     for (final id in candidates(fromStart: true)) {
       if (stop()) return done;
-      if (hidden.contains(hexOf(id)) && await _reencryptOne(id)) done++;
+      if (!hidden.contains(hexOf(id))) continue;
+      done += await _orLeave(
+        () async => await _reencryptOne(id) ?? false ? 1 : 0,
+      );
     }
     final c = containers;
     if (c == null) return done;
     c.settle(); // what an interrupted rotation left
     for (final id in containerCandidates()) {
       if (stop()) break;
-      if (hidden.contains(hexOf(id))) done += await c.rotate(id);
+      if (hidden.contains(hexOf(id))) {
+        done += await _orLeave(() => c.rotate(id));
+      }
     }
     return done;
+  }
+
+  /// SYNC-4.3-g, item 2: the channel failing on one object does not end the
+  /// maintenance window; what concerns the account or the whole channel does.
+  static Future<int> _orLeave(Future<int> Function() one) async {
+    try {
+      return await one();
+    } on AccountProblem {
+      rethrow;
+    } on ChannelUnfit {
+      rethrow;
+    } on ChannelException {
+      return 0;
+    }
+  }
+
+  /// SYNC-4.3-g, item 2: an upload of a run that was killed before its
+  /// `object.reencrypt` was queued is given up: its documents are deleted,
+  /// not adopted as a second file.
+  void _settleInterrupted() {
+    if (!(containers?.readToEnd() ?? true)) return;
+    final queued = {
+      for (final op in engine.pendingOps())
+        if (op.type == 'object.reencrypt') hexOf(op.id('new_object_id')),
+    };
+    for (final r in _sql.select(
+      'SELECT object_id, replaces FROM own_uploads WHERE abandoned = 0 AND '
+      'replaces IS NOT NULL AND object_id NOT IN '
+      '(SELECT object_id FROM objects)',
+    )) {
+      final id = r['object_id']! as Uint8List;
+      if (queued.contains(hexOf(id)) ||
+          engine.reencrypting.contains(hexOf(r['replaces']! as Uint8List))) {
+        continue;
+      }
+      engine.abandonOwnUpload(id);
+    }
   }
 
   void _progress(Uint8List upto) => engine.enqueue([
     KnownOp('keys.reencrypt_progress', {'upto_object': upto}),
   ], nowMs: 0);
 
-  Future<bool> _reencryptOne(Uint8List oldId) async {
+  /// True when done, false when it failed or another run is at it, null
+  /// when nothing is left to do (SYNC-4.3-g, item 2: the lists of two runs
+  /// overlap).
+  Future<bool?> _reencryptOne(Uint8List oldId) async {
+    final key = hexOf(oldId);
+    if (engine.reencrypting.contains(key)) return false;
+    if (!_sql.exists(
+          'SELECT 1 FROM objects WHERE object_id = ? AND state = 0',
+          [oldId],
+        ) ||
+        _sql.exists(
+          'SELECT 1 FROM own_uploads WHERE replaces = ? AND abandoned = 0 '
+          'AND object_id NOT IN (SELECT object_id FROM objects)',
+          [oldId],
+        )) {
+      return null;
+    }
+    engine.reencrypting.add(key);
+    try {
+      return await _reencrypt(oldId);
+    } finally {
+      engine.reencrypting.remove(key);
+    }
+  }
+
+  Future<bool> _reencrypt(Uint8List oldId) async {
     final o = _sql.one('SELECT * FROM objects WHERE object_id = ?', [oldId])!;
     final type = ObjectType.fromCode(o['type']! as int);
     final size = o['size']! as int;
@@ -364,6 +435,7 @@ final class Reencryptor {
       );
       try {
         final re = reencryptObject(engine.crypto, reader);
+        var queued = false;
         try {
           final builders = <BytesBuilder>[];
           await for (final piece in re.parts) {
@@ -374,6 +446,7 @@ final class Reencryptor {
           }
           final newFiles = [for (final b in builders) b.takeBytes()];
           final rawFk = re.fk.extractBytes();
+          engine.noteOwnUpload(re.header.objectId, rawFk, replaces: oldId);
           final parts = await sendObjectParts(
             crypto: engine.crypto,
             keys: engine.keys,
@@ -402,8 +475,10 @@ final class Reencryptor {
               ],
             }),
           ], nowMs: 0);
+          queued = true;
           return true;
         } finally {
+          if (!queued) engine.abandonOwnUpload(re.header.objectId);
           re.fk.dispose();
         }
       } finally {

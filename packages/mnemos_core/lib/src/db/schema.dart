@@ -473,6 +473,19 @@ void _addPendingGroups(CommonDatabase db) {
     'CREATE TABLE IF NOT EXISTS own_uploads ('
     'object_id BLOB PRIMARY KEY, abandoned INTEGER NOT NULL DEFAULT 0)',
   );
+  // SYNC-4.3-g: the hash of the FK of the upload, and the object a
+  // re-encryption replaces.
+  final uploadCols = {
+    for (final r in db.select(
+      "SELECT name FROM pragma_table_info('own_uploads')",
+    ))
+      r['name'],
+  };
+  for (final c in const ['fk_hash', 'replaces']) {
+    if (!uploadCols.contains(c)) {
+      db.execute('ALTER TABLE own_uploads ADD COLUMN $c BLOB');
+    }
+  }
 }
 
 /// Rows every synchronised state has from the start (SYNC-5.8-a, format

@@ -707,13 +707,16 @@ final class SyncEngine {
     final (hex, index) = name;
     final oid = hexDecode(hex);
     final own = _sql.one(
-      'SELECT abandoned FROM own_uploads WHERE object_id = ?',
+      'SELECT abandoned, fk_hash FROM own_uploads WHERE object_id = ?',
       [oid],
     );
-    if (own == null) return;
+    final fkHash = own?['fk_hash'] as Uint8List?;
+    if (own == null || fkHash == null) return;
     // A name anyone in the channel can give: only a part whose caption
     // opens with the storage keys and names the same object and part is
-    // taken for ours (adversary #108 recheck, N4).
+    // taken for ours (adversary #108 recheck, N4), and only with the FK of
+    // the upload: an old key opens and seals captions too, but does not give
+    // the FK of a new upload (adversary #136, C1).
     final opened = m.caption == null
         ? null
         : openPartCaption(
@@ -727,7 +730,12 @@ final class SyncEngine {
             ),
           );
     final c = opened?.caption;
-    if (c == null || !bytesEqual(c.objectId, oid) || c.partIndex != index) {
+    final fk = c?.fk;
+    if (c == null ||
+        fk == null ||
+        !bytesEqual(c.objectId, oid) ||
+        c.partIndex != index ||
+        !bytesEqual(_crypto.blake2b(fk), fkHash)) {
       return;
     }
     _sql.exec(
@@ -743,11 +751,76 @@ final class SyncEngine {
   }
 
   /// The writer is about to send a part of [objectId] (SYNC-4.3-e): its
-  /// documents read from the channel are own ones.
-  void noteOwnUpload(Uint8List objectId) => _sql.exec(
-    'INSERT OR IGNORE INTO own_uploads(object_id, abandoned) VALUES (?, 0)',
-    [objectId],
-  );
+  /// documents read from the channel are own ones, told by its [fk].
+  /// [replaces]: the object a stand-alone re-encryption replaces
+  /// (SYNC-4.3-g, item 2).
+  void noteOwnUpload(Uint8List objectId, Uint8List fk, {Uint8List? replaces}) =>
+      _sql.exec(
+        'INSERT INTO own_uploads(object_id, abandoned, fk_hash, replaces) '
+        'VALUES (?, 0, ?, ?) ON CONFLICT(object_id) DO UPDATE SET '
+        'fk_hash = excluded.fk_hash WHERE fk_hash IS NULL',
+        [objectId, _crypto.blake2b(fk), replaces],
+      );
+
+  /// Stand-alone objects some run re-encrypts now, as hex of the old id
+  /// (SYNC-4.3-g, item 2): the rotation screen and the maintenance window
+  /// may run at once.
+  final Set<String> reencrypting = {};
+
+  /// SYNC-4.3-g, item 4: the new objects of dropped `object.reencrypt`
+  /// operations, as hex, with the old objects that stay.
+  Map<String, Uint8List> _givenUp() => {
+    for (final r in _sql.select(
+      'SELECT object_id, replaces FROM own_uploads '
+      'WHERE abandoned = 1 AND replaces IS NOT NULL',
+    ))
+      hexOf(r['object_id']! as Uint8List): r['replaces']! as Uint8List,
+  };
+
+  static Object? _replaceIds(Object? v, Map<String, Uint8List> ids) {
+    if (v is Uint8List) {
+      var id = v;
+      while (ids[hexOf(id)] != null) {
+        id = ids[hexOf(id)]!;
+      }
+      return id;
+    }
+    if (v is List) return [for (final e in v) _replaceIds(e, ids)];
+    if (v is Map) {
+      return {for (final e in v.entries) e.key: _replaceIds(e.value, ids)};
+    }
+    return v;
+  }
+
+  /// SYNC-4.3-g, item 4: [dropped] `object.reencrypt` operations have left
+  /// the queue: what is queued behind them names the old objects again.
+  /// Inside a transaction.
+  void _giveUpReencrypts(Iterable<Op> dropped) {
+    var any = false;
+    for (final op in dropped) {
+      if (op is! KnownOp || op.type != 'object.reencrypt') continue;
+      any = true;
+      _sql.exec(
+        'INSERT INTO own_uploads(object_id, abandoned, replaces) '
+        'VALUES (?1, 1, ?2) ON CONFLICT(object_id) DO UPDATE SET '
+        'abandoned = 1, replaces = ?2',
+        [op.id('new_object_id'), op.id('old_object_id')],
+      );
+    }
+    if (!any) return;
+    final ids = _givenUp();
+    for (final r in _sql.select(
+      'SELECT local_id, op FROM pending_ops WHERE seq IS NULL',
+    )) {
+      final before = r['op']! as Uint8List;
+      final after = cborEncode(_replaceIds(cborDecode(before), ids));
+      if (bytesEqual(before, after)) continue;
+      _sql.exec('UPDATE pending_ops SET op = ? WHERE local_id = ?', [
+        after,
+        r['local_id'],
+      ]);
+    }
+  }
 
   /// The writer gave up [objectId] for new keys (SYNC-4.3-e, SYNC-4.5-e):
   /// every own document of it, read already or later, is deleted.
@@ -1194,9 +1267,10 @@ final class SyncEngine {
       }
     }
     _tx(() {
+      final ids = _givenUp();
       for (final op in ops) {
         _sql.exec('INSERT INTO pending_ops(op, queued_at) VALUES (?, ?)', [
-          cborEncode(op.toCbor()),
+          cborEncode(_replaceIds(op.toCbor(), ids)),
           nowMs,
         ]);
       }
@@ -1410,12 +1484,21 @@ final class SyncEngine {
       [grp],
     );
     void dropGroups(String where, List<Object?> args) {
+      final dropped = [
+        for (final r in _sql.select(
+          'SELECT op FROM pending_ops WHERE seq IS NULL AND grp IN '
+          '(SELECT grp FROM pending_groups WHERE $where)',
+          args,
+        ))
+          Op.fromCbor(cborDecode(r['op']! as Uint8List)),
+      ];
       _sql.exec(
         'DELETE FROM pending_ops WHERE seq IS NULL AND grp IN '
         '(SELECT grp FROM pending_groups WHERE $where)',
         args,
       );
       _sql.exec('DELETE FROM pending_groups WHERE $where', args);
+      _giveUpReencrypts(dropped);
     }
 
     final now = nowMs ~/ 1000;
@@ -1549,8 +1632,9 @@ final class SyncEngine {
         _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [
           r['local_id'],
         ]);
-        noteOwnUpload(id);
+        noteOwnUpload(id, op.fields['fk']! as Uint8List);
         abandonOwnUpload(id);
+        _giveUpReencrypts([op]);
       });
     }
   }
@@ -1573,6 +1657,7 @@ final class SyncEngine {
       }
     }
     _tx(() {
+      final ids = _givenUp();
       for (final r in records) {
         _sql.exec(
           'INSERT INTO pending_groups(container, msg_date, sent_local) '
@@ -1583,7 +1668,7 @@ final class SyncEngine {
         for (final op in r) {
           _sql.exec(
             'INSERT INTO pending_ops(op, queued_at, grp) VALUES (?, ?, ?)',
-            [cborEncode(op.toCbor()), nowMs, grp],
+            [cborEncode(_replaceIds(op.toCbor(), ids)), nowMs, grp],
           );
         }
       }
