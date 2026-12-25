@@ -189,6 +189,15 @@ describe('caption CBOR (CRYPTO-7-a, 7-b, 7-c, 7-e)', () => {
     expect(c.partIndex).toBe(1);
     expect(c.partCount).toBe(2);
   });
+  it('hidden file: hd with a path, without one and with a cut one (CRYPTO-7-g)', () => {
+    expect(parseCaptionCbor(fromHex(C.with_cid)).hidden).toBe(false);
+    const c = parseCaptionCbor(fromHex(C.hidden));
+    expect([c.hidden, c.path]).toEqual([true, 'Личное/2026/скан.mp4']);
+    const bare = parseCaptionCbor(fromHex(C.hidden_without_path));
+    expect([bare.hidden, bare.path]).toEqual([true, undefined]);
+    const cut = parseCaptionCbor(fromHex(C.hidden_truncated_path));
+    expect([cut.hidden, cut.pathTruncated]).toEqual([true, true]);
+  });
   it('without cid (CRYPTO-7-c)', () => {
     const c = parseCaptionCbor(fromHex(C.without_cid));
     expect(c.cid).toBeUndefined();

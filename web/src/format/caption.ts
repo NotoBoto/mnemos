@@ -24,6 +24,8 @@ export interface Caption {
   mime: string;
   path?: string;
   pathTruncated: boolean;
+  /** `hd`: uploaded as a hidden file (CRYPTO-7-g). */
+  hidden: boolean;
   partHash: Uint8Array;
 }
 
@@ -36,7 +38,7 @@ export function unpadCaption(pt: Uint8Array): Uint8Array {
   return pt.slice(4, 4 + len);
 }
 
-const KNOWN = new Set(['o', 'k', 'kw', 't', 'pi', 'pc', 's', 'c', 'm', 'mi', 'p', 'pt', 'h']);
+const KNOWN = new Set(['o', 'k', 'kw', 't', 'pi', 'pc', 's', 'c', 'm', 'mi', 'p', 'pt', 'h', 'hd']);
 const K_TYPES = new Set([1, 3, 4, 5, 6, 7]);
 const KW_TYPES = new Set([2, 8]);
 
@@ -79,6 +81,9 @@ export function parseCaptionCbor(cbor: Uint8Array): Caption {
   const pt = v.get('pt');
   if (pt !== undefined && pt !== true) fail('cap-field', 'pt is only true');
   if (pt === true && path === undefined) fail('cap-field', 'pt without p');
+  // CRYPTO-7-g: `hd` is only true and only on user files (type 1).
+  const hd = v.has('hd');
+  if (hd && (v.get('hd') !== true || type !== 1)) fail('cap-field', 'hd');
   const c: Caption = {
     objectId: bytesField(v, 'o', 16)!,
     type,
@@ -88,6 +93,7 @@ export function parseCaptionCbor(cbor: Uint8Array): Caption {
     mtime,
     mime,
     pathTruncated: pt === true,
+    hidden: hd,
     partHash: bytesField(v, 'h', 32)!,
   };
   if (hasK) c.fk = bytesField(v, 'k', 32)!;

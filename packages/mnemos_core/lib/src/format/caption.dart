@@ -29,6 +29,7 @@ final class Caption {
     this.cid,
     this.path,
     this.pathTruncated = false,
+    this.hidden = false,
   }) {
     _validate();
   }
@@ -58,6 +59,10 @@ final class Caption {
   final String? path;
   final bool pathTruncated;
 
+  /// `hd`: the file was uploaded as a hidden one (CRYPTO-7-g). Parts of one
+  /// file may differ.
+  final bool hidden;
+
   void _validate() {
     if (objectId.length != ObjectFormat.objectIdSize) {
       throw const MalformedDataException('caption: bad object_id');
@@ -80,6 +85,10 @@ final class Caption {
     // CRYPTO-7-f: only user files have a cid (section 8).
     if (cid != null && type != ObjectType.file) {
       throw const MalformedDataException('caption: cid on a non-file');
+    }
+    // CRYPTO-7-g: only user files; a container has it in its directory.
+    if (hidden && type != ObjectType.file) {
+      throw const MalformedDataException('caption: hd on a non-file');
     }
     if (partCount < 1 ||
         partCount > ObjectFormat.maxPartCount ||
@@ -122,6 +131,7 @@ final class Caption {
       'p': ?p,
       if (truncated ?? pathTruncated) 'pt': true,
       'h': partHash,
+      if (hidden) 'hd': true,
     };
   }
 
@@ -182,6 +192,7 @@ final class Caption {
       'p',
       'pt',
       'h',
+      'hd',
     };
     for (final k in v.keys) {
       if (k is! String || !known.contains(k)) {
@@ -205,6 +216,10 @@ final class Caption {
     if (pt == false) {
       throw const MalformedDataException('caption: pt must be absent');
     }
+    final hd = opt<bool>('hd');
+    if (hd == false) {
+      throw const MalformedDataException('caption: hd must be absent');
+    }
     return Caption(
       objectId: req<Uint8List>('o'),
       fk: opt<Uint8List>('k'),
@@ -218,6 +233,7 @@ final class Caption {
       mime: req<String>('mi'),
       path: opt<String>('p'),
       pathTruncated: pt ?? false,
+      hidden: hd ?? false,
       partHash: req<Uint8List>('h'),
     );
   }

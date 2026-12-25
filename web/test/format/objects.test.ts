@@ -118,10 +118,10 @@ describe('object vectors', () => {
 });
 
 describe('container vector (CRYPTO-5.7-b, 5.7-c, 5.7-d)', () => {
-  const box = byName('container (type 7)') as Vec & { container: { dir: string; nested: string[]; entries: { off: number; len: number; size: number }[] } };
+  const box = byName('container (type 7)') as Vec & { container: { dir: string; nested: string[]; entries: { off: number; len: number; size: number; hidden: boolean }[] } };
   it('the directory parses and its files open as stand-alone files (CRYPTO-11-c)', () => {
     const entries = parseContainerDir(fromHex(box.container.dir), box.data_length);
-    expect(entries.map((e) => [e.off, e.len, e.size])).toEqual(box.container.entries.map((e) => [e.off, e.len, e.size]));
+    expect(entries.map((e) => [e.off, e.len, e.size, e.hidden])).toEqual(box.container.entries.map((e) => [e.off, e.len, e.size, e.hidden]));
     entries.forEach((e, i) => {
       const n = byName(box.container.nested[i]!);
       expect(toHex(e.fk)).toBe(n.fk);

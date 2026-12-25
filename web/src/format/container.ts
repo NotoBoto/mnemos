@@ -23,9 +23,11 @@ export interface ContainerEntry {
   mime: string;
   path?: string;
   cid?: Uint8Array;
+  /** `hd`: uploaded as a hidden file (CRYPTO-7-g). */
+  hidden: boolean;
 }
 
-const ENTRY_KEYS = new Set(['o', 'k', 'off', 'len', 's', 'm', 'mi', 'p', 'c']);
+const ENTRY_KEYS = new Set(['o', 'k', 'off', 'len', 's', 'm', 'mi', 'p', 'c', 'hd']);
 
 function entryOf(e: unknown): ContainerEntry {
   if (!(e instanceof CborMap)) fail('ctr-entry');
@@ -41,6 +43,7 @@ function entryOf(e: unknown): ContainerEntry {
     if (typeof v !== 'number') fail('ctr-entry', k);
     return v;
   };
+  if (e.has('hd') && e.get('hd') !== true) fail('ctr-entry', 'hd is only true'); // CRYPTO-7-g
   const entry: ContainerEntry = {
     objectId: bytes('o', 16)!,
     fk: bytes('k', 32)!,
@@ -52,6 +55,7 @@ function entryOf(e: unknown): ContainerEntry {
       const v = e.get('mi');
       return typeof v === 'string' ? v : fail('ctr-entry', 'mi');
     })(),
+    hidden: e.has('hd'),
   };
   if (e.has('p')) {
     const p = e.get('p');
