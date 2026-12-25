@@ -285,6 +285,33 @@ void main() {
       expect(utf8.encode(back.path!).length % 4, 0);
     });
 
+    test('CRYPTO-7-g hd costs 4 bytes of the path budget and always fits', () {
+      Caption widest(String path, {required bool hidden}) => Caption(
+        partHash: Uint8List(32),
+        objectId: objectId,
+        type: ObjectType.file,
+        partIndex: ObjectFormat.maxPartCount - 1,
+        partCount: ObjectFormat.maxPartCount,
+        size: ObjectFormat.maxObjectSize,
+        mtime: -maxUserDateMs,
+        mime: 'm' * 100,
+        fk: fk,
+        cid: cid,
+        path: path,
+        hidden: hidden,
+      );
+      expect(
+        widest('', hidden: true).encode().length,
+        widest('', hidden: false).encode().length + 4,
+      );
+      final long = 'a' * 1000;
+      final seen = Caption.decode(widest(long, hidden: false).encode());
+      final hd = Caption.decode(widest(long, hidden: true).encode());
+      expect((seen.hidden, hd.hidden, hd.pathTruncated), (false, true, true));
+      expect(hd.path!.length, seen.path!.length - 4);
+      expect(widest(long, hidden: true).encode().length, 696);
+    });
+
     test('CRYPTO-7-c cid may be absent', () {
       final back = Caption.decode(file(path: 'a.txt').encode());
       expect(back.cid, isNull);

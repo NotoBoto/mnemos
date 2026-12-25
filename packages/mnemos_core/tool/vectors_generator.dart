@@ -419,13 +419,21 @@ Future<List<Object?>> _container(SodiumSumo sodium) async {
   final out = <Object?>[];
   final items = <(ContainerItem, Uint8List)>[];
   final names = <String>[];
-  final files = <(String, bool, int, String?, Uint8List?)>[
-    ('container file: small', false, 700, 'Фото/IMG_0001.jpg', null),
-    ('container file: padded', true, 3000, 'b.txt', vectorPattern(32, 41)),
-    ('container file: over 1 MiB', false, mib + 777, null, null),
+  // The second one is a hidden file (`hd`, CRYPTO-7-g).
+  final files = <(String, bool, int, String?, Uint8List?, bool)>[
+    ('container file: small', false, 700, 'Фото/IMG_0001.jpg', null, false),
+    (
+      'container file: padded',
+      true,
+      3000,
+      'b.txt',
+      vectorPattern(32, 41),
+      true,
+    ),
+    ('container file: over 1 MiB', false, mib + 777, null, null, false),
   ];
   var seed = 140;
-  for (final (name, padded, length, path, cid) in files) {
+  for (final (name, padded, length, path, cid, hidden) in files) {
     final c = _det(sodium, seed++);
     final fk = c.randomKey();
     try {
@@ -450,6 +458,7 @@ Future<List<Object?>> _container(SodiumSumo sodium) async {
           mime: 'application/octet-stream',
           path: path,
           cid: cid,
+          hidden: hidden,
         ),
         v.part,
       ));
@@ -476,7 +485,7 @@ Future<List<Object?>> _container(SodiumSumo sodium) async {
         'nested': names,
         'entries': [
           for (final e in plain.entries)
-            {'off': e.off, 'len': e.len, 'size': e.size},
+            {'off': e.off, 'len': e.len, 'size': e.size, 'hidden': e.hidden},
         ],
       },
     });
@@ -569,7 +578,7 @@ Map<String, Object?> _fkWrapped(SodiumSumo sodium) {
 
 Map<String, Object?> _captions() {
   final objectId = vectorPattern(16, 9);
-  Caption cap(String? path, {Uint8List? cid}) => Caption(
+  Caption cap(String? path, {Uint8List? cid, bool hidden = false}) => Caption(
     partHash: Uint8List.fromList(List.filled(32, 0xab)),
     objectId: objectId,
     type: ObjectType.file,
@@ -581,10 +590,11 @@ Map<String, Object?> _captions() {
     fk: vectorPattern(32, 3),
     cid: cid,
     path: path,
+    hidden: hidden,
   );
   final longPath = '${'Папка с длинным именем/' * 30}видео.mp4';
   return {
-    'description': 'Caption CBOR (CRYPTO-7-a, 7-b, 7-c, 7-e, 7-f)',
+    'description': 'Caption CBOR (CRYPTO-7-a, 7-b, 7-c, 7-e, 7-f, 7-g)',
     // CRYPTO-7-e: mtime at both limits (±8.64e15 ms); one more is refused.
     'mtime_limits': {
       'max_ms': maxUserDateMs,
@@ -623,6 +633,18 @@ Map<String, Object?> _captions() {
       'full_path': longPath,
       'cbor': _hex(cap(longPath, cid: vectorPattern(32, 4)).encode()),
     },
+    // CRYPTO-7-g: `hd`, with a path, without one and with a cut one.
+    'hidden': _hex(
+      cap(
+        'Личное/2026/скан.mp4',
+        cid: vectorPattern(32, 4),
+        hidden: true,
+      ).encode(),
+    ),
+    'hidden_without_path': _hex(cap(null, hidden: true).encode()),
+    'hidden_truncated_path': _hex(
+      cap(longPath, cid: vectorPattern(32, 4), hidden: true).encode(),
+    ),
     // CRYPTO-7-f: a container caption has k, one part, no p, pt and c.
     'container': _hex(
       Caption(

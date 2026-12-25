@@ -321,6 +321,7 @@ void main() {
       final e = c.entries[i];
       expect(e.off, entries[i]['off']);
       expect(e.len, entries[i]['len']);
+      expect(e.hidden, entries[i]['hidden']); // CRYPTO-7-g
       expect(c.nestedBytes(e), nested[i]);
       final opened = await openContainerEntry(crypto, c, e);
       expect(opened.data, data[i]);
@@ -462,6 +463,16 @@ void main() {
     expect(c.pathTruncated, isTrue);
     expect((t['full_path']! as String).endsWith(c.path!), isTrue);
     expect(Caption.decode(h(v['snapshot'])).fkWrapped, isNotNull);
+    // CRYPTO-7-g: hidden files; the others are not.
+    expect(Caption.decode(h(v['with_cid'])).hidden, isFalse);
+    for (final k in ['hidden', 'hidden_without_path']) {
+      final hd = Caption.decode(h(v[k]));
+      expect(hd.hidden, isTrue);
+      expect(hd.encode(), h(v[k]));
+    }
+    final cut = Caption.decode(h(v['hidden_truncated_path']));
+    expect((cut.hidden, cut.pathTruncated), (true, true));
+    expect((t['full_path']! as String).endsWith(cut.path!), isTrue);
     // CRYPTO-7-f: a container caption.
     final box = Caption.decode(h(v['container']));
     expect(box.type, ObjectType.container);

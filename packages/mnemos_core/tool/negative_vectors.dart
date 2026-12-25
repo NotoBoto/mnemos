@@ -210,10 +210,11 @@ void _captionCbor(_Add add, Uint8List objectId) {
     void Function(Map<Object, Object?>) f, {
     String expect = 'reject',
     String? note,
+    String rule = 'CRYPTO-7-f',
   }) {
     final m = _captionMap(objectId);
     f(m);
-    add(id, 'CRYPTO-7-f', 'caption_cbor', _hex(cborEncode(m)), expect, note);
+    add(id, rule, 'caption_cbor', _hex(cborEncode(m)), expect, note);
   }
 
   mut('cap-k-on-snapshot', (m) => m['t'] = 2, note: 'type 2 needs kw');
@@ -253,6 +254,57 @@ void _captionCbor(_Add add, Uint8List objectId) {
   mut('cap-mime-missing', (m) => m.remove('mi'));
   mut('cap-mime-bytes', (m) => m['mi'] = _pattern(3, 5));
   mut('cap-path-int', (m) => m['p'] = 5);
+  void hd(
+    String id,
+    void Function(Map<Object, Object?>) f, {
+    String expect = 'reject',
+    String? note,
+  }) => mut(id, f, expect: expect, note: note, rule: 'CRYPTO-7-g');
+  hd(
+    'ok-caption-hidden',
+    (m) => m['hd'] = true,
+    expect: 'accepted',
+    note: 'control: a hidden file',
+  );
+  hd(
+    'ok-caption-hidden-without-p',
+    (m) => m
+      ..['hd'] = true
+      ..remove('p'),
+    expect: 'accepted',
+    note: 'control: hd does not need a path',
+  );
+  hd('cap-hd-false', (m) => m['hd'] = false, note: 'hd is only true');
+  hd('cap-hd-null', (m) => m['hd'] = null);
+  hd('cap-hd-int', (m) => m['hd'] = 1);
+  hd('cap-hd-text', (m) => m['hd'] = 'true');
+  hd(
+    'cap-hd-on-thumb-pack',
+    (m) => m
+      ..['t'] = 3
+      ..['hd'] = true
+      ..remove('c'),
+    note: 'hd only at type 1',
+  );
+  hd(
+    'cap-hd-on-snapshot',
+    (m) => m
+      ..['t'] = 2
+      ..['kw'] = _pattern(76, 4)
+      ..['hd'] = true
+      ..remove('k')
+      ..remove('c'),
+    note: 'hd only at type 1',
+  );
+  hd(
+    'cap-hd-on-container',
+    (m) => m
+      ..['t'] = 7
+      ..['hd'] = true
+      ..remove('p')
+      ..remove('c'),
+    note: 'a container has hd in the entries of its directory',
+  );
   add(
     'ok-caption-cbor',
     'CRYPTO-7-f',
@@ -1656,6 +1708,10 @@ Future<void> _containers(_Add add, CryptoPrimitives c) async {
     ('ctr-entry-p-4097', 'p', 'a' * 4097),
     ('ctr-entry-c-31', 'c', _pattern(31, 1)),
     ('ctr-entry-off-text', 'off', '0'),
+    ('ctr-entry-hd-false', 'hd', false),
+    ('ctr-entry-hd-null', 'hd', null),
+    ('ctr-entry-hd-int', 'hd', 1),
+    ('ctr-entry-hd-text', 'hd', 'true'),
     ('ctr-entry-unknown-key', 'q', 1),
   ]) {
     dir(id, (d) => es(d)[0][k] = v);
@@ -1677,6 +1733,13 @@ Future<void> _containers(_Add add, CryptoPrimitives c) async {
     expect: 'accepted',
     note: 'control: a path is never truncated, 4096 bytes fit',
   );
+  dir(
+    'ok-container-hidden',
+    (d) => es(d)[0]['hd'] = true,
+    expect: 'accepted',
+    note: 'control: a hidden file next to others (CRYPTO-7-g)',
+  );
+  dir('ctr-dir-hd-top', (d) => d['hd'] = true, note: 'hd is per entry');
   for (final k in ['o', 'k', 'off', 'len', 's', 'm', 'mi']) {
     dir('ctr-entry-no-$k', (d) => es(d)[1].remove(k));
   }

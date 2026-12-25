@@ -63,6 +63,7 @@ final class ContainerEntry {
     required this.mime,
     this.path,
     this.cid,
+    this.hidden = false,
   });
 
   /// `o`: `object_id` of the nested object.
@@ -93,6 +94,9 @@ final class ContainerEntry {
   /// `c`: `cid` (section 8); optional.
   final Uint8List? cid;
 
+  /// `hd`: the file was uploaded as a hidden one (CRYPTO-7-g).
+  final bool hidden;
+
   Map<Object, Object?> _toCbor() => {
     'o': objectId,
     'k': fk,
@@ -103,6 +107,7 @@ final class ContainerEntry {
     'mi': mime,
     'p': ?path,
     'c': ?cid,
+    if (hidden) 'hd': true,
   };
 }
 
@@ -118,6 +123,7 @@ final class ContainerItem {
     required this.mime,
     this.path,
     this.cid,
+    this.hidden = false,
   });
 
   final Uint8List objectId;
@@ -128,6 +134,7 @@ final class ContainerItem {
   final String mime;
   final String? path;
   final Uint8List? cid;
+  final bool hidden;
 
   ContainerEntry _entry(int off) => ContainerEntry(
     objectId: objectId,
@@ -139,6 +146,7 @@ final class ContainerItem {
     mime: mime,
     path: path,
     cid: cid,
+    hidden: hidden,
   );
 }
 
@@ -281,6 +289,7 @@ final class ContainerDirectory {
     'mi',
     'p',
     'c',
+    'hd',
   };
 
   static ContainerEntry _entryOf(Object? e) {
@@ -301,6 +310,10 @@ final class ContainerDirectory {
     // An optional field may be absent, never null (CRYPTO-5.7-c).
     T? opt<T>(String k) => e.containsKey(k) ? req<T>(k) : null;
 
+    final hd = opt<bool>('hd');
+    if (hd == false) {
+      throw const MalformedDataException('container: hd must be absent');
+    }
     final entry = ContainerEntry(
       objectId: req<Uint8List>('o'),
       fk: req<Uint8List>('k'),
@@ -311,6 +324,7 @@ final class ContainerDirectory {
       mime: req<String>('mi'),
       path: opt<String>('p'),
       cid: opt<Uint8List>('c'),
+      hidden: hd ?? false,
     );
     if (entry.objectId.length != ObjectFormat.objectIdSize ||
         entry.fk.length != 32 ||
