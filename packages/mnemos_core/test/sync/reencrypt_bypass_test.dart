@@ -613,6 +613,231 @@ void main() {
     w.expectSame();
   });
 
+  /// The own re-encryption of f0, sealed and posted, not read back.
+  /// [before] runs between the sealing and the post.
+  Future<({Uint8List node, Uint8List old, Uint8List now})> inFlight({
+    Future<void> Function(Uint8List now)? before,
+  }) async {
+    await w.upload(['f0']);
+    final node = w.node(w.a, 'f0')['node_id']! as Uint8List;
+    final old = w.objectOf(w.a, node);
+    await w.rotate();
+    expect(await w.reenc(w.a).run(), 1);
+    final now = w.shown(node);
+    final out = w.a.engine.nextOutgoing(caughtUp: true, nowMs: w.clockMs)!;
+    await before?.call(now);
+    w.a.engine.onSendSucceeded(out.seq, w.net.post(out.text));
+    return (node: node, old: old, now: now);
+  }
+
+  KnownOp thumb(Uint8List object) => op('thumbs.add', {
+    'pack_id': w.net.id(),
+    'entries': [
+      {'object_id': object, 'size_class': 1, 'idx': 0},
+    ],
+  });
+
+  bool hasThumb(SimDevice d, Uint8List object) =>
+      d.engine.sql.exists('SELECT 1 FROM thumbs WHERE object_id = ?', [object]);
+
+  test('SYNC-4.3-g, item 5: the screen keeps the own edit when another '
+      'device re-encrypts the file before the queue is sent', () async {
+    await w.upload(['f0']);
+    final node = w.node(w.a, 'f0')['node_id']! as Uint8List;
+    await w.rotate();
+    expect(await w.reenc(w.a).run(), 1);
+    final v1 = w.net.id(), v2 = w.net.id();
+    w.a.enqueue([objectAdd(w.net, v1), w.version(node, v1, w.shown(node))]);
+    expect(await w.reenc(w.b).run(), 1);
+    await w.b.settle();
+    await w.a.pull(); // read, nothing sent yet
+    expect(w.shown(node), v1);
+    expect(
+      w.a.engine.optimistic(
+        (sql) => sql.exists('SELECT 1 FROM conflicts'),
+        nowSeconds: w.clockMs ~/ 1000,
+      ),
+      isFalse,
+    );
+    w.a.enqueue([objectAdd(w.net, v2), w.version(node, v2, w.shown(node))]);
+    await w.both();
+    for (final d in [w.a, w.b]) {
+      expect(w.objectOf(d, node), v2);
+      expect(w.conflicts(d, node), isEmpty);
+    }
+    w.expectSame();
+  });
+
+  test('SYNC-4.3-g, item 5: a snapshot holds the own object.reencrypt and the '
+      'old object is live again: what is queued stays on the file', () async {
+    final f = await inFlight();
+    w.a.enqueue([w.edit(f.now, 777), thumb(f.now)]);
+    final z = w.net.id();
+    await w.b.run([fileNode(z, null, 'z', f.old)]); // deduplication
+    await w.b.snapshots.publish();
+    expect(await w.a.join(), isNotNull);
+    expect(objectState(w.a.engine.sql, f.old), 0);
+    expect(
+      w.a.engine.sql.select(
+        'SELECT 1 FROM own_uploads WHERE replaces IS NOT NULL',
+      ),
+      isEmpty,
+      reason: 'the pair has ended',
+    );
+    await w.both();
+    for (final d in [w.a, w.b]) {
+      expect(w.objectOf(d, f.node), f.now);
+      expect(w.objectOf(d, z), f.old);
+      expect(w.taken(d, f.now), 777);
+      expect(w.taken(d, f.old), isNot(777));
+      expect(hasThumb(d, f.now), isTrue);
+      expect(hasThumb(d, f.old), isFalse);
+    }
+    w.expectSame();
+  });
+
+  test('SYNC-4.3-g, item 5: a snapshot holds the own object.reencrypt and a '
+      'later one: nothing queued lands on another file', () async {
+    final f = await inFlight();
+    w.a.enqueue([w.edit(f.now, 777), thumb(f.now)]);
+    await w.b.pull();
+    final z = w.net.id();
+    await w.b.run([
+      op('object.reencrypt', {
+        'old_object_id': f.now,
+        'new_object_id': w.net.id(),
+        'fk': w.net.bytes(32),
+        'parts': [
+          {'msg_id': 1, 'part_hash': w.net.bytes(32)},
+        ],
+      }),
+      fileNode(z, null, 'z', f.old),
+    ]);
+    await w.b.snapshots.publish();
+    expect(await w.a.join(), isNotNull);
+    await w.both();
+    for (final d in [w.a, w.b]) {
+      expect(w.objectOf(d, z), f.old);
+      expect(w.taken(d, f.old), isNot(777));
+      expect(hasThumb(d, f.old), isFalse);
+    }
+    w.expectSame();
+  });
+
+  test('SYNC-4.3-g, item 5: a snapshot holds the own object.reencrypt, but '
+      'the new object was adopted before it: what is queued goes to the '
+      'file', () async {
+    final f = await inFlight(
+      before: (_) async {
+        await w.b.pull();
+        expect(
+          await Recovery(
+            engine: w.b.engine,
+            channel: w.net,
+          ).adoptOrphans(w.net.clock + 25 * 3600),
+          1,
+        );
+        expect(w.b.push(), isTrue);
+      },
+    );
+    final v = w.net.id();
+    w.a.enqueue([
+      w.edit(f.now, 777),
+      thumb(f.now),
+      objectAdd(w.net, v),
+      w.version(f.node, v, f.now),
+    ]);
+    await w.b.pull();
+    await w.b.snapshots.publish();
+    expect(await w.a.join(), isNotNull);
+    await w.both();
+    for (final d in [w.a, w.b]) {
+      expect(w.objectOf(d, f.node), v);
+      expect(w.conflicts(d, f.node), isEmpty);
+      expect(w.taken(d, f.old), 777);
+      expect(w.taken(d, f.now), isNot(777));
+      expect(hasThumb(d, f.old), isTrue);
+    }
+    expectCopy(f.now);
+  });
+
+  test('SYNC-4.3-g, item 5: the file is gone when its new object is adopted: '
+      'what is queued stays on the copy', () async {
+    await w.upload(['f0']);
+    final node = w.node(w.a, 'f0')['node_id']! as Uint8List;
+    final old = w.objectOf(w.a, node);
+    await w.rotate();
+    expect(await w.reenc(w.a).run(), 1);
+    final now = w.shown(node);
+    w.a.enqueue([w.edit(now, 777)]);
+    await w.b.run([
+      op('node.trash', {'node_id': node}),
+      op('node.purge', {'node_id': node}),
+    ]);
+    expect(
+      await Recovery(
+        engine: w.b.engine,
+        channel: w.net,
+      ).adoptOrphans(w.net.clock + 25 * 3600),
+      1,
+    );
+    await w.both();
+    for (final d in [w.a, w.b]) {
+      expect(objectState(d.engine.sql, old), isNot(0));
+      expect(w.taken(d, now), 777);
+    }
+    w.expectSame();
+  });
+
+  test('SYNC-4.3-g, item 5: a version of a file that a queued split creates '
+      'is not in one record with it', () async {
+    await w.upload(['f0']);
+    final node = w.node(w.a, 'f0')['node_id']! as Uint8List;
+    final old = w.objectOf(w.a, node), cur = w.net.id();
+    await w.rotate();
+    await w.b.run([
+      objectAdd(w.net, cur),
+      w.version(node, cur, old),
+      w.version(node, old, w.net.id()),
+    ]);
+    await w.both();
+    expect(w.conflicts(w.a, node), hasLength(1));
+    expect(await w.reenc(w.a).run(), 1);
+    final now = w.a.engine
+        .pendingOps()
+        .singleWhere((o) => o.type == 'object.reencrypt')
+        .id('new_object_id');
+    final out = w.a.engine.nextOutgoing(caughtUp: true, nowMs: w.clockMs)!;
+    final s = w.net.id(), v = w.net.id();
+    w.a.enqueue([
+      op('conflict.resolve', {
+        'node_id': node,
+        'split': [
+          {'object_id': now, 'new_node_id': s},
+        ],
+      }),
+    ]);
+    await w.b.pull();
+    expect(
+      await Recovery(
+        engine: w.b.engine,
+        channel: w.net,
+      ).adoptOrphans(w.net.clock + 25 * 3600),
+      1,
+    );
+    expect(w.b.push(), isTrue);
+    w.a.engine.onSendSucceeded(out.seq, w.net.post(out.text));
+    await w.a.pull();
+    // An upload that began while the screen showed the split file on `now`.
+    w.a.enqueue([objectAdd(w.net, v), w.version(s, v, now)]);
+    await w.both();
+    for (final d in [w.a, w.b]) {
+      expect(w.objectOf(d, s), v);
+      expect(w.conflicts(d, s), isEmpty);
+    }
+    expectCopy(now);
+  });
+
   // Only A edits its files and only A re-encrypts, so every edit must end up
   // on its file; both devices recover by captions and adopt.
   test('SYNC-4.3-g, item 5: random runs with recovery by captions on both '

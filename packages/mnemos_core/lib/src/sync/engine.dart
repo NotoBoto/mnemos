@@ -874,6 +874,30 @@ final class SyncEngine {
     );
   }
 
+  /// SYNC-4.3-g, item 5: own `object.reencrypt` operations a loaded snapshot
+  /// already contains. Only one that created its new object moved the files:
+  /// another device may have registered that object before it. Then the old
+  /// object, live again, belongs to another file: [_settlePairs] must not
+  /// put the queue on it. Inside a transaction.
+  void _settleOwnReencrypts(SeenOps seen) {
+    for (final r in _sql.select(
+      'SELECT seq, op FROM pending_ops WHERE seq IS NOT NULL ORDER BY local_id',
+    )) {
+      if (!seen.contains(_deviceId, r['seq']! as int)) continue;
+      final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
+      if (op is! KnownOp || op.type != 'object.reencrypt') continue;
+      final id = op.id('new_object_id');
+      if (!_sql.exists(
+        'SELECT 1 FROM objects WHERE object_id = ? AND created_by = ?',
+        [id, _deviceId],
+      )) {
+        continue;
+      }
+      _noteMoved(op);
+      _sql.exec('UPDATE own_uploads SET adopted = 1 WHERE object_id = ?', [id]);
+    }
+  }
+
   bool _live(Uint8List id) => _sql.exists(
     'SELECT 1 FROM objects WHERE object_id = ? AND state = 0',
     [id],
@@ -937,13 +961,16 @@ final class SyncEngine {
 
   /// SYNC-4.3-g, item 5: the families of objects with the same content tied
   /// by pairs and later moves: hex of a member → all members. Mostly empty.
-  Map<String, List<Uint8List>> _families() {
+  /// [queued], for the display: also pairs whose `object.reencrypt` has not
+  /// been applied yet.
+  Map<String, List<Uint8List>> _families({bool queued = false}) {
     final out = <String, List<Uint8List>>{};
     for (final r in _sql.select(
       'SELECT object_id, replaces AS other FROM own_uploads '
-      'WHERE replaces IS NOT NULL AND (abandoned = 1 OR adopted > 0) '
+      'WHERE replaces IS NOT NULL AND (abandoned = 1 OR adopted > 0 OR ?) '
       'UNION ALL SELECT object_id, moved FROM own_uploads '
       'WHERE moved IS NOT NULL',
+      [queued ? 1 : 0],
     )) {
       final a = r['object_id']! as Uint8List, b = r['other']! as Uint8List;
       final fa = out[hexOf(a)] ?? [a], fb = out[hexOf(b)] ?? [b];
@@ -1044,12 +1071,21 @@ final class SyncEngine {
       named.add(hexOf(id));
       return id;
     });
+    if (named.isEmpty) return false;
     final nodeId = op.has('node_id') ? op.id('node_id') : node;
     final inFamily = nodeId != null && named.any(families.containsKey);
+    bool changes(KnownOp b) =>
+        b.has('node_id') && bytesEqual(b.id('node_id'), nodeId!) ||
+        b.has('split') &&
+            b
+                .structs('split')
+                .any(
+                  (s) => bytesEqual(s['new_node_id']! as Uint8List, nodeId!),
+                );
     return before.any(
       (b) => b.type == 'object.reencrypt'
           ? named.contains(hexOf(b.id('new_object_id')))
-          : inFamily && b.has('node_id') && bytesEqual(b.id('node_id'), nodeId),
+          : inFamily && changes(b),
     );
   }
 
@@ -1374,8 +1410,9 @@ final class SyncEngine {
           r['node_id'],
         ]);
       }
-      _settlePairs();
       final seen = seenOps;
+      _settleOwnReencrypts(seen);
+      _settlePairs();
       adoptSeqFromSeen(); // SYNC-5.5-o
       final renumber = <int>[];
       for (final r in _sql.select(
@@ -2371,7 +2408,7 @@ final class SyncEngine {
       // Own pending operations are shown as if in one record (a pending
       // `container.repack` follows the `object.add` of its new container).
       final added = <String>{}, repeated = <String>{};
-      final families = _families();
+      final families = _families(queued: true);
       for (final r in _sql.select(
         'SELECT op, node FROM pending_ops ORDER BY local_id',
       )) {
