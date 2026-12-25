@@ -380,8 +380,10 @@ bool? entryStaysOut(
     if (!after && !rotated && current) continue;
     final o = r['object_id']! as Uint8List;
     if (!other(o)) continue;
-    if (!there(o, purged: true) && !objectIsHidden(engine, o)) continue;
-    if (after || rotated) return true;
+    final hidden = objectIsHidden(engine, o);
+    if (!hidden && !there(o, purged: true)) continue;
+    // A hidden one is not shown even when the date is unknown.
+    if (after || rotated || hidden) return true;
     unknown = true;
   }
   for (final r in sql.select(

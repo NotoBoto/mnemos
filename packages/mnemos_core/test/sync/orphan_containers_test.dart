@@ -832,9 +832,13 @@ void main() {
   });
 
   group('SYNC-10-e: the date of the rotation is not known:', () {
-    Future<(SimDevice, List<Uint8List>)> joined(List<int> seeds) async {
+    Future<(SimDevice, List<Uint8List>)> joined(
+      List<int> seeds, {
+      bool hidden = false,
+    }) async {
+      final home = hidden ? await hiddenFolder(b, 'secret') : null;
       for (final s in seeds) {
-        final f = await uploadB(s, 'f${s - 1}.bin');
+        final f = await uploadB(s, 'f${s - 1}.bin', parent: home);
         await b.run([
           op('node.purge', {'node_id': f}),
         ]);
@@ -870,6 +874,17 @@ void main() {
       expect(rows(c, 'SELECT 1 FROM objects WHERE type = 7'), isEmpty);
       expect(await check(b), 0);
       expect(ids.map(state), [2, 2]);
+    });
+
+    test('a file deleted in a hidden folder is not shown, not after 14 days '
+        'either', () async {
+      final (c, ids) = await joined([1], hidden: true);
+      expect(await check(c), 1);
+      later(15 * 24);
+      expect(await check(c), 0);
+      expect(names(c), {'f1.bin'});
+      await b.pull();
+      expect(state(ids[0]), 2);
     });
 
     test('after 14 days decided without it: nothing is lost', () async {
