@@ -1827,6 +1827,98 @@ void main() {
       });
     }
 
+    // The version of the record has the node, the base and the time of the
+    // queued one.
+    for (final (how, collected) in [
+      ('other content, the queued one is collected', true),
+      ('the same content, the queued one is not collected', false),
+    ]) {
+      test('SYNC-4.5-i, item 6, SYNC-5.5-o: a version in an own record does '
+          'not take a queued one of the same node and base with it: '
+          '$how', () async {
+        final (x, base) = await b.uploadFile('x.bin', patternBytes(900, 1));
+        final (n, mine) = await b.uploadFile('q.bin', patternBytes(700, 2));
+        final (_, sent) = await b.uploadFile(
+          'p.bin',
+          collected ? patternBytes(800, 3) : patternBytes(700, 2),
+        );
+        await b.settle();
+        if (collected) {
+          await b.run([
+            op('node.purge', {'node_id': n}),
+          ]);
+          later(24 * 31);
+          await b.run([
+            op('object.gc', {'object_id': mine.objectId}),
+          ]);
+        }
+        await both();
+        expect(state(mine.objectId), collected ? 3 : 0);
+        KnownOp version(Uint8List object) => op('node.version', {
+          'node_id': x,
+          'object_id': object,
+          'base_object_id': base.objectId,
+          'modified_at': 0,
+        });
+        final restore = await copyOfA();
+        await a.run([version(sent.objectId)]);
+        restore();
+        a.engine.enqueue([version(mine.objectId)], nowMs: clockMs);
+        await a.pull();
+        expect(a.engine.pendingOps().map((o) => hexOf(o.id('object_id'))), [
+          hexOf(mine.objectId),
+        ]);
+        await both();
+        expect(
+          b.engine.sql.select(
+            'SELECT 1 FROM versions WHERE node_id = ? AND object_id = ?',
+            [x, mine.objectId],
+          ),
+          hasLength(1),
+        );
+      });
+    }
+
+    test('SYNC-4.5-i, item 6: a file of another node with the same content in '
+        'an own record does not change which object an edit is based '
+        'on', () async {
+      final x = await uploadThree();
+      final adds = ofType(a.engine.pendingOps(), 'object.add');
+      final o = objectOf(x);
+      final restore = await copyOfA();
+      later(25);
+      await b.run(adds);
+      final tmp = net.id();
+      await b.run([fileNode(tmp, null, 'tmp.bin', o)]);
+      await b.run([
+        op('node.purge', {'node_id': tmp}),
+      ]);
+      later(24 * 31);
+      await b.run([
+        op('object.gc', {'object_id': o}),
+      ]);
+      expect(state(o), 3);
+      final (_, live) = await b.uploadFile('b.bin', patternBytes(1000, 1));
+      await b.settle();
+      await both();
+      expect(node(x)['object_id'], live.objectId);
+      final (_, other) = await b.uploadFile('c.bin', patternBytes(1000, 1));
+      await b.settle();
+      await b.snapshots.publish();
+      await both();
+      await a.run([fileNode(net.id(), null, 'again.bin', other.objectId)]);
+      restore();
+      // Edited before the channel is read; the record above comes after the
+      // snapshot.
+      readsToEnd = false;
+      await newVersion(x, o);
+      readsToEnd = true;
+      await a.join();
+      await both();
+      expect(sizeOf(x), 1234);
+      expect(rows(b, 'SELECT * FROM conflicts'), isEmpty);
+    });
+
     test('SYNC-4.5-i, item 3: collected between settling and sealing: the '
         'version names the live object with the content', () async {
       final (own, ops) = await packedVersions();
