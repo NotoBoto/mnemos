@@ -430,6 +430,10 @@ void _addPendingGroups(CommonDatabase db) {
   if (!have.contains('grp')) {
     db.execute('ALTER TABLE pending_ops ADD COLUMN grp INTEGER');
   }
+  if (!have.contains('node')) {
+    // SYNC-4.3-g, item 5: the file a `media.edit` was made on.
+    db.execute('ALTER TABLE pending_ops ADD COLUMN node BLOB');
+  }
   db.execute(
     'CREATE TABLE IF NOT EXISTS pending_groups ('
     'grp INTEGER PRIMARY KEY AUTOINCREMENT, container BLOB NOT NULL, '
@@ -474,17 +478,25 @@ void _addPendingGroups(CommonDatabase db) {
     'object_id BLOB PRIMARY KEY, abandoned INTEGER NOT NULL DEFAULT 0)',
   );
   // SYNC-4.3-g: the hash of the FK of the upload, and the object a
-  // re-encryption replaces.
+  // re-encryption replaces; `moved`: where a later `object.reencrypt` took
+  // the files of an object of such a pair.
   final uploadCols = {
     for (final r in db.select(
       "SELECT name FROM pragma_table_info('own_uploads')",
     ))
       r['name'],
   };
-  for (final c in const ['fk_hash', 'replaces']) {
+  for (final c in const ['fk_hash', 'replaces', 'moved']) {
     if (!uploadCols.contains(c)) {
       db.execute('ALTER TABLE own_uploads ADD COLUMN $c BLOB');
     }
+  }
+  if (!uploadCols.contains('adopted')) {
+    // SYNC-4.3-g, item 5: the new object was registered past its
+    // `object.reencrypt` (2: its duplicate documents are queued too).
+    db.execute(
+      'ALTER TABLE own_uploads ADD COLUMN adopted INTEGER NOT NULL DEFAULT 0',
+    );
   }
 }
 

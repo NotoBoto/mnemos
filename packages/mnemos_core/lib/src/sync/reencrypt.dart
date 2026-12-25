@@ -342,7 +342,7 @@ final class Reencryptor {
     };
     for (final r in _sql.select(
       'SELECT object_id, replaces FROM own_uploads WHERE abandoned = 0 AND '
-      'replaces IS NOT NULL AND object_id NOT IN '
+      'adopted = 0 AND replaces IS NOT NULL AND object_id NOT IN '
       '(SELECT object_id FROM objects)',
     )) {
       final id = r['object_id']! as Uint8List;
@@ -370,7 +370,7 @@ final class Reencryptor {
         ) ||
         _sql.exists(
           'SELECT 1 FROM own_uploads WHERE replaces = ? AND abandoned = 0 '
-          'AND object_id NOT IN (SELECT object_id FROM objects)',
+          'AND adopted = 0 AND object_id NOT IN (SELECT object_id FROM objects)',
           [oldId],
         )) {
       return null;

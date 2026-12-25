@@ -458,7 +458,7 @@ final class SyncEngine {
           sealedKeyVersion: kv,
         );
         for (final op in ops.cast<KnownOp>()) {
-          r.apply(op, ctx);
+          if (r.apply(op, ctx) && op.type == 'object.reencrypt') _noteMoved(op);
           _logAction(m, index++, op, record.dev);
           if (rulesVersion != rulesNow) {
             // rules.upgrade: later operations use the new rules (5.8).
@@ -469,6 +469,7 @@ final class SyncEngine {
         seen.add(record.dev, record.seq);
         _sql.setMetaRaw('seen_ops', seen.encode());
         _noteApplied(m, record, ops.cast<KnownOp>(), own, keyVersionBefore);
+        _settlePairs();
         _trackGaps(seen, record.dev, record.seq, m.date);
         _sql.setLocal('last_journal_msg', m.id);
         _sql.setLocal(
@@ -769,14 +770,17 @@ final class SyncEngine {
 
   /// SYNC-4.3-g, item 4: the new objects of dropped `object.reencrypt`
   /// operations, as hex, with the old objects that stay. Not one that is in
-  /// the index after all: another device may have adopted it (SYNC-10-b).
+  /// the index after all: another device may have adopted it (SYNC-10-b);
+  /// nor one that was (`adopted`): a rebuild empties the index for a while.
   Map<String, Uint8List> _givenUp() => {
     for (final r in _sql.select(
       'SELECT object_id, replaces FROM own_uploads '
-      'WHERE abandoned = 1 AND replaces IS NOT NULL AND object_id NOT IN '
-      '(SELECT object_id FROM objects)',
+      'WHERE abandoned = 1 AND replaces IS NOT NULL AND adopted = 0 AND '
+      'object_id NOT IN (SELECT object_id FROM objects)',
     ))
-      hexOf(r['object_id']! as Uint8List): r['replaces']! as Uint8List,
+      hexOf(r['object_id']! as Uint8List): _movedTo(
+        r['replaces']! as Uint8List,
+      ),
   };
 
   /// Operations that register, move or collect the objects they name.
@@ -792,16 +796,26 @@ final class SyncEngine {
   static Map<String, Object?> _replaceIds(
     KnownOp op,
     Map<String, Uint8List> ids,
+  ) => ids.isEmpty
+      ? op.toCbor()
+      : _mapReferences(op, (v) {
+          var id = v;
+          while (ids[hexOf(id)] != null) {
+            id = ids[hexOf(id)]!;
+          }
+          return id;
+        });
+
+  /// [op] with [to] applied to every reference to an object in it.
+  static Map<String, Object?> _mapReferences(
+    KnownOp op,
+    Uint8List Function(Uint8List id) to,
   ) {
-    if (ids.isEmpty || _ownIds.contains(op.type)) return op.toCbor();
+    if (_ownIds.contains(op.type)) return op.toCbor();
     Object? swap(Object? key, Object? v) {
       if (v is Uint8List &&
           (key == 'object_id' || key == 'base_object_id' || key == 'keep')) {
-        var id = v;
-        while (ids[hexOf(id)] != null) {
-          id = ids[hexOf(id)]!;
-        }
-        return id;
+        return to(v);
       }
       if (v is List && (key == 'split' || key == 'entries')) {
         return [
@@ -816,20 +830,227 @@ final class SyncEngine {
   }
 
   /// SYNC-4.3-g, item 4: [op] as it is queued, with the references to the
-  /// objects of [ids] replaced. An `object.add` ends the pair of its object:
+  /// objects of [ids] replaced. An `object.add` ends that for its object:
   /// this device registers it itself, and what is queued behind means it.
-  /// Called in the order of the queue, inside a transaction.
+  /// An `object.reencrypt` leaves its pair (item 5). Called in the order of
+  /// the queue, inside a transaction.
   Map<String, Object?> _queued(KnownOp op, Map<String, Uint8List> ids) {
     if (op.type == 'object.add') {
       final id = op.id('object_id');
       if (ids.remove(hexOf(id)) != null) {
-        _sql.exec(
-          'UPDATE own_uploads SET replaces = NULL WHERE object_id = ?',
-          [id],
-        );
+        _sql.exec('UPDATE own_uploads SET adopted = 1 WHERE object_id = ?', [
+          id,
+        ]);
       }
+    } else if (op.type == 'object.reencrypt') {
+      _sql.exec(
+        'INSERT INTO own_uploads(object_id, replaces) VALUES (?, ?) '
+        'ON CONFLICT(object_id) DO UPDATE SET '
+        'replaces = coalesce(replaces, excluded.replaces)',
+        [op.id('new_object_id'), op.id('old_object_id')],
+      );
     }
     return _replaceIds(op, ids);
+  }
+
+  /// SYNC-4.3-g, item 5: an applied `object.reencrypt`. When it moved the
+  /// references of its old object, an own one ends its pair, and an old
+  /// object of a pair is remembered with the one its files are on now.
+  void _noteMoved(KnownOp op) {
+    final from = op.id('old_object_id'), to = op.id('new_object_id');
+    if (!_live(to)) return; // the file had gone or moved before
+    const own = 'object_id = ? AND replaces = ? AND abandoned = 0';
+    _sql.exec('DELETE FROM own_uploads WHERE $own AND fk_hash IS NULL', [
+      to,
+      from,
+    ]);
+    _sql.exec('UPDATE own_uploads SET replaces = NULL WHERE $own', [to, from]);
+    _sql.exec(
+      'INSERT INTO own_uploads(object_id, moved) SELECT ?1, ?2 WHERE EXISTS '
+      '(SELECT 1 FROM own_uploads WHERE replaces = ?1 OR moved = ?1 OR '
+      '(object_id = ?1 AND replaces IS NOT NULL)) '
+      'ON CONFLICT(object_id) DO UPDATE SET moved = excluded.moved',
+      [from, to],
+    );
+  }
+
+  bool _live(Uint8List id) => _sql.exists(
+    'SELECT 1 FROM objects WHERE object_id = ? AND state = 0',
+    [id],
+  );
+
+  /// The object the files of [id] are on after later re-encryptions.
+  Uint8List _movedTo(Uint8List id) {
+    final seen = <String>{};
+    var at = id;
+    while (seen.add(hexOf(at))) {
+      final next = _sql.one(
+        'SELECT moved FROM own_uploads WHERE object_id = ?',
+        [at],
+      )?['moved'];
+      if (next == null) break;
+      at = next as Uint8List;
+    }
+    return at;
+  }
+
+  /// SYNC-4.3-g, item 5: new objects registered past their own
+  /// `object.reencrypt`, once for each. Until now only the file itself
+  /// showed them, so what is queued means the file, which is still on the
+  /// old object. References with a node are settled at sealing. Inside a
+  /// transaction.
+  void _settlePairs() {
+    final now = _sql.select(
+      'SELECT u.object_id, u.replaces FROM own_uploads u '
+      'JOIN objects n ON n.object_id = u.object_id '
+      'WHERE u.replaces IS NOT NULL AND u.adopted = 0',
+    );
+    if (now.isEmpty) return;
+    final ids = <String, Uint8List>{};
+    for (final r in now) {
+      final id = r['object_id']! as Uint8List;
+      _sql.exec('UPDATE own_uploads SET adopted = 1 WHERE object_id = ?', [id]);
+      final file = _movedTo(r['replaces']! as Uint8List);
+      if (_live(file)) ids[hexOf(id)] = file;
+    }
+    _requeue(ids);
+  }
+
+  /// The unsealed operations with the references to [ids] replaced.
+  void _requeue(Map<String, Uint8List> ids) {
+    if (ids.isEmpty) return;
+    for (final r in _sql.select(
+      'SELECT local_id, op FROM pending_ops WHERE seq IS NULL '
+      'ORDER BY local_id',
+    )) {
+      final before = r['op']! as Uint8List;
+      final op = Op.fromCbor(cborDecode(before));
+      if (op is! KnownOp) continue;
+      final after = cborEncode(_queued(op, ids));
+      if (bytesEqual(before, after)) continue;
+      _sql.exec('UPDATE pending_ops SET op = ? WHERE local_id = ?', [
+        after,
+        r['local_id'],
+      ]);
+    }
+  }
+
+  /// SYNC-4.3-g, item 5: the families of objects with the same content tied
+  /// by pairs and later moves: hex of a member → all members. Mostly empty.
+  Map<String, List<Uint8List>> _families() {
+    final out = <String, List<Uint8List>>{};
+    for (final r in _sql.select(
+      'SELECT object_id, replaces AS other FROM own_uploads '
+      'WHERE replaces IS NOT NULL AND (abandoned = 1 OR adopted > 0) '
+      'UNION ALL SELECT object_id, moved FROM own_uploads '
+      'WHERE moved IS NOT NULL',
+    )) {
+      final a = r['object_id']! as Uint8List, b = r['other']! as Uint8List;
+      final fa = out[hexOf(a)] ?? [a], fb = out[hexOf(b)] ?? [b];
+      final all = identical(fa, fb) ? fa : [...fa, ...fb];
+      for (final m in all) {
+        out[hexOf(m)] = all;
+      }
+    }
+    return out;
+  }
+
+  /// SYNC-4.3-g, item 5: [op] as it is sent or shown: an object of
+  /// [families] it names is replaced by the member its node refers to in the
+  /// index. [node]: the node the user edited, of an operation without one.
+  /// [added]: objects registered earlier in the same record.
+  KnownOp _resolved(
+    KnownOp op,
+    Uint8List? node,
+    Map<String, List<Uint8List>> families,
+    Set<String> added,
+  ) {
+    if (families.isEmpty || _ownIds.contains(op.type)) return op;
+    final nodeId = op.has('node_id') ? op.id('node_id') : node;
+    List<Uint8List> refs(String sql) => [
+      for (final r in _sql.select(sql, [nodeId]))
+        if (r['object_id'] case final Uint8List o) o,
+    ];
+    final current = refs('SELECT object_id FROM nodes WHERE node_id = ?');
+    List<Uint8List> versions() =>
+        refs('SELECT object_id FROM versions WHERE node_id = ?');
+    List<Uint8List> conflicts() =>
+        refs('SELECT object_id FROM conflicts WHERE node_id = ?');
+
+    Uint8List content(Uint8List id) {
+      final family = families[hexOf(id)];
+      if (family == null || added.contains(hexOf(id))) return id;
+      int? state(Uint8List o) =>
+          _sql.one('SELECT state FROM objects WHERE object_id = ?', [
+                o,
+              ])?['state']
+              as int?;
+      final s = state(id);
+      if (s != null && s != 3) return id;
+      return family.where((o) => state(o) == 0).firstOrNull ?? id;
+    }
+
+    Uint8List? held(Uint8List id, List<Uint8List> refs) {
+      final family = families[hexOf(id)];
+      if (family == null) return id;
+      bool has(Uint8List o) => refs.any((r) => bytesEqual(r, o));
+      return has(id) ? id : family.where(has).firstOrNull;
+    }
+
+    final f = op.toCbor();
+    switch (op.type) {
+      case 'node.version':
+        final base = op.id('base_object_id');
+        f['base_object_id'] = held(base, current) ?? base;
+        f['object_id'] = content(op.id('object_id'));
+      case 'node.revert':
+        final id = op.id('object_id');
+        f['object_id'] = held(id, versions()) ?? content(id);
+      case 'conflict.resolve' when op.has('keep'):
+        final id = op.id('keep');
+        f['keep'] = held(id, [...current, ...conflicts()]) ?? content(id);
+      case 'conflict.resolve':
+        final open = conflicts();
+        f['split'] = [
+          for (final s in op.structs('split'))
+            {
+              ...s,
+              'object_id':
+                  held(s['object_id']! as Uint8List, open) ??
+                  content(s['object_id']! as Uint8List),
+            },
+        ];
+      case 'node.create' || 'device.send' when op.has('object_id'):
+        f['object_id'] = content(op.id('object_id'));
+      case 'media.edit' when node != null:
+        final id = op.id('object_id');
+        f['object_id'] = held(id, current) ?? held(id, versions()) ?? id;
+    }
+    return KnownOp(op.type, f);
+  }
+
+  /// SYNC-4.3-g, item 5: whether [op] must wait until the operations
+  /// [before] it are applied: it names the new object of a re-encryption
+  /// among them, or an object of [families] for a node they change.
+  bool _needsIndex(
+    KnownOp op,
+    Uint8List? node,
+    List<KnownOp> before,
+    Map<String, List<Uint8List>> families,
+  ) {
+    if (before.isEmpty) return false;
+    final named = <String>{};
+    _mapReferences(op, (id) {
+      named.add(hexOf(id));
+      return id;
+    });
+    final nodeId = op.has('node_id') ? op.id('node_id') : node;
+    final inFamily = nodeId != null && named.any(families.containsKey);
+    return before.any(
+      (b) => b.type == 'object.reencrypt'
+          ? named.contains(hexOf(b.id('new_object_id')))
+          : inFamily && b.has('node_id') && bytesEqual(b.id('node_id'), nodeId),
+    );
   }
 
   /// SYNC-4.3-g, item 4: [dropped] `object.reencrypt` operations have left
@@ -849,26 +1070,11 @@ final class SyncEngine {
       _sql.exec(
         'INSERT INTO own_uploads(object_id, abandoned, replaces) '
         'VALUES (?1, 1, ?2) ON CONFLICT(object_id) DO UPDATE SET '
-        'abandoned = 1, replaces = ?2',
+        'abandoned = 1, replaces = coalesce(replaces, ?2)',
         [op.id('new_object_id'), op.id('old_object_id')],
       );
     }
-    if (!any) return;
-    final ids = _givenUp();
-    for (final r in _sql.select(
-      'SELECT local_id, op FROM pending_ops WHERE seq IS NULL '
-      'ORDER BY local_id',
-    )) {
-      final before = r['op']! as Uint8List;
-      final op = Op.fromCbor(cborDecode(before));
-      if (op is! KnownOp) continue;
-      final after = cborEncode(_queued(op, ids));
-      if (bytesEqual(before, after)) continue;
-      _sql.exec('UPDATE pending_ops SET op = ? WHERE local_id = ?', [
-        after,
-        r['local_id'],
-      ]);
-    }
+    if (any) _requeue(_givenUp());
   }
 
   /// The writer gave up [objectId] for new keys (SYNC-4.3-e, SYNC-4.5-e):
@@ -1168,6 +1374,7 @@ final class SyncEngine {
           r['node_id'],
         ]);
       }
+      _settlePairs();
       final seen = seenOps;
       adoptSeqFromSeen(); // SYNC-5.5-o
       final renumber = <int>[];
@@ -1241,7 +1448,8 @@ final class SyncEngine {
   void _queueOwnDuplicates() {
     for (final r in _sql.select(
       'SELECT u.object_id, o.part_msg_ids FROM own_uploads u '
-      'JOIN objects o ON o.object_id = u.object_id WHERE u.abandoned = 0',
+      'JOIN objects o ON o.object_id = u.object_id '
+      'WHERE u.abandoned = 0 AND u.adopted < 2',
     )) {
       final parts = (cborDecode(r['part_msg_ids']! as Uint8List)! as List)
           .cast<int>();
@@ -1259,7 +1467,13 @@ final class SyncEngine {
           ]);
         }
       }
-      _sql.exec('DELETE FROM own_uploads WHERE object_id = ?', [
+      // A pair stays for the operations that name it (SYNC-4.3-g, item 5).
+      _sql.exec(
+        'DELETE FROM own_uploads WHERE object_id = ? AND replaces IS NULL '
+        'AND moved IS NULL',
+        [r['object_id']],
+      );
+      _sql.exec('UPDATE own_uploads SET adopted = 2 WHERE object_id = ?', [
         r['object_id'],
       ]);
     }
@@ -1307,7 +1521,9 @@ final class SyncEngine {
   /// An operation too large for one record ([maxItemsPerRecord],
   /// [maxOpBytesPerRecord]) is refused with [ArgumentError]: the caller
   /// splits it (for example a `packs.repack` into several packs).
-  void enqueue(List<KnownOp> ops, {required int nowMs}) {
+  /// [node]: the file the user edited, for a `media.edit`, which names only
+  /// an object (SYNC-4.3-g, item 5). Kept locally, never sent.
+  void enqueue(List<KnownOp> ops, {required int nowMs, Uint8List? node}) {
     for (final op in ops) {
       final c = op.toCbor();
       if (cborItemCount(c) > maxItemsPerRecord - 16 ||
@@ -1318,10 +1534,10 @@ final class SyncEngine {
     _tx(() {
       final ids = _givenUp();
       for (final op in ops) {
-        _sql.exec('INSERT INTO pending_ops(op, queued_at) VALUES (?, ?)', [
-          cborEncode(_queued(op, ids)),
-          nowMs,
-        ]);
+        _sql.exec(
+          'INSERT INTO pending_ops(op, queued_at, node) VALUES (?, ?, ?)',
+          [cborEncode(_queued(op, ids)), nowMs, node],
+        );
       }
     });
   }
@@ -1394,7 +1610,7 @@ final class SyncEngine {
   int _prepareReconnect(KnownOp register) {
     final kept = [
       for (final r in _sql.select(
-        'SELECT op, queued_at, grp FROM pending_ops ORDER BY local_id',
+        'SELECT op, queued_at, grp, node FROM pending_ops ORDER BY local_id',
       ))
         if (!reconnectDropped.contains(
           Op.fromCbor(cborDecode(r['op']! as Uint8List)).type,
@@ -1411,8 +1627,9 @@ final class SyncEngine {
     for (final r in kept) {
       // Registration groups stay groups (SYNC-4.5-h).
       _sql.exec(
-        'INSERT INTO pending_ops(op, queued_at, grp) VALUES (?, ?, ?)',
-        [r['op'], r['queued_at'], r['grp']],
+        'INSERT INTO pending_ops(op, queued_at, grp, node) '
+        'VALUES (?, ?, ?, ?)',
+        [r['op'], r['queued_at'], r['grp'], r['node']],
       );
     }
     for (final k in const ['last_seq', 'last_own_msg']) {
@@ -1485,7 +1702,7 @@ final class SyncEngine {
     );
     while (true) {
       final candidates = _sql.select(
-        'SELECT local_id, op, grp FROM pending_ops WHERE seq IS NULL '
+        'SELECT local_id, op, grp, node FROM pending_ops WHERE seq IS NULL '
         'ORDER BY local_id LIMIT ?',
         [maxOpsPerRecord],
       );
@@ -1497,6 +1714,8 @@ final class SyncEngine {
         return ops;
       }
       final pending = <Map<String, Object?>>[];
+      final families = _families();
+      final before = <KnownOp>[];
       var items = 0, bytes = 0;
       for (final r in candidates) {
         if (r['grp'] != null) break;
@@ -1507,6 +1726,9 @@ final class SyncEngine {
                 bytes + b.length > maxOpBytesPerRecord)) {
           break;
         }
+        final op = Op.fromCbor(cborDecode(b)) as KnownOp;
+        if (_needsIndex(op, r['node'] as Uint8List?, before, families)) break;
+        before.add(op);
         pending.add(r);
         items += n;
         bytes += b.length;
@@ -1569,7 +1791,8 @@ final class SyncEngine {
       return null;
     }
     final rows = _sql.select(
-      'SELECT local_id, op, grp FROM pending_ops WHERE seq IS NULL AND grp = ? '
+      'SELECT local_id, op, grp, node FROM pending_ops '
+      'WHERE seq IS NULL AND grp = ? '
       'ORDER BY local_id',
       [grp],
     );
@@ -1757,11 +1980,26 @@ final class SyncEngine {
       if (pending == null) return null;
       final seq = _nextSeq();
       _tx(() {
+        final families = _families();
+        final added = <String>{};
         for (final r in pending) {
-          _sql.exec('UPDATE pending_ops SET seq = ? WHERE local_id = ?', [
-            seq,
-            r['local_id'],
-          ]);
+          final op = Op.fromCbor(cborDecode(r['op']! as Uint8List)) as KnownOp;
+          if (op.type == 'object.add') added.add(hexOf(op.id('object_id')));
+          _sql.exec(
+            'UPDATE pending_ops SET seq = ?, op = ? WHERE local_id = ?',
+            [
+              seq,
+              cborEncode(
+                _resolved(
+                  op,
+                  r['node'] as Uint8List?,
+                  families,
+                  added,
+                ).toCbor(),
+              ),
+              r['local_id'],
+            ],
+          );
         }
         _sql.exec('INSERT INTO pending_records(seq, state) VALUES (?, ?)', [
           seq,
@@ -2122,10 +2360,14 @@ final class SyncEngine {
       // Own pending operations are shown as if in one record (a pending
       // `container.repack` follows the `object.add` of its new container).
       final added = <String>{}, repeated = <String>{};
-      for (final op in pendingOps()) {
+      final families = _families();
+      for (final r in _sql.select(
+        'SELECT op, node FROM pending_ops ORDER BY local_id',
+      )) {
+        final op = Op.fromCbor(cborDecode(r['op']! as Uint8List)) as KnownOp;
         try {
           rules.apply(
-            op,
+            _resolved(op, r['node'] as Uint8List?, families, const {}),
             ApplyContext(
               msgId: ++msg,
               date: nowSeconds,
