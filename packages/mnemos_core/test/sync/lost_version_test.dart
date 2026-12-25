@@ -1692,6 +1692,141 @@ void main() {
       expect(a.engine.pendingOps(), isEmpty);
     });
 
+    test('SYNC-12.6-e, SYNC-5.5-o: an own record confirmed by a loaded '
+        'snapshot is kept for a move, with its time', () async {
+      await a.run([
+        op('mirror.set', {'mirror_id': net.id(), 'kind': 0, 'enabled': true}),
+      ]);
+      a.engine.enqueue([folder(net.id(), null, 'папка')], nowMs: clockMs);
+      final queued = clockMs;
+      later(1);
+      final out = a.engine.nextOutgoing(caughtUp: true, nowMs: clockMs)!;
+      final msg = net.post(out.text);
+      a.engine.onSendSucceeded(out.seq, msg);
+      await b.pull();
+      final snap = openSnapshotFile(
+        sqlite: sqlite3,
+        crypto: a.engine.crypto,
+        gz: b.engine.buildSnapshot(sqlite3, appVersion: 'test'),
+      );
+      addTearDown(snap.close);
+      a.engine.loadSnapshot(snap);
+      expect(a.engine.pendingOps(), isEmpty);
+      final r = rows(a, 'SELECT * FROM own_records').last;
+      expect(r['seq'], out.seq);
+      expect(r['msg_id'], msg);
+      expect(cborDecode(r['ops']! as Uint8List), hasLength(1));
+      expect(cborDecode(r['queued']! as Uint8List), [queued]);
+      // Reading the channel again does not change what is kept.
+      final kept = rows(a, 'SELECT * FROM own_records');
+      a.engine.resetForRebuild();
+      a.lastId = 0;
+      await a.pull();
+      expect(a.hash, b.hash);
+      expect(rows(a, 'SELECT * FROM own_records'), kept);
+    });
+
+    // Two live objects have the content of the collected one: the record
+    // names one of them, the other one has the lower id.
+    for (final (how, version) in [
+      ('a file; the other object came between sealing and sending', false),
+      ('a file; the other object is in the loaded snapshot too', false),
+      ('a new version; the other object came before sending', true),
+    ]) {
+      test('SYNC-4.5-i, item 6, SYNC-5.5-o: two live objects with the content '
+          'of a collected one, and a database restored from a copy: '
+          '$how', () async {
+        final List<Uint8List> own, collected;
+        final Uint8List content;
+        final List<KnownOp> adds;
+        if (version) {
+          final (nodes, ops) = await packedVersions();
+          own = nodes;
+          adds = ops;
+          collected = [
+            for (final o in ofType(ops, 'node.version')) o.id('object_id'),
+          ];
+          content = patternBytes(700, 40);
+        } else {
+          final x = await uploadThree();
+          own = [x];
+          adds = ofType(a.engine.pendingOps(), 'object.add');
+          collected = [objectOf(x)];
+          content = patternBytes(1000, 1);
+          await newVersion(x, collected.first);
+        }
+        final restore = await copyOfA();
+        later(25);
+        if (version) {
+          for (final n in await adoptVersions(adds)) {
+            await b.run([
+              op('node.purge', {'node_id': n}),
+            ]);
+          }
+        } else {
+          await b.run(adds);
+          final tmp = net.id();
+          await b.run([fileNode(tmp, null, 'tmp.bin', collected.first)]);
+          await b.run([
+            op('node.purge', {'node_id': tmp}),
+          ]);
+        }
+        later(24 * 31);
+        await b.run([
+          for (final o in collected) op('object.gc', {'object_id': o}),
+        ]);
+        expect(collected.map(state), everyElement(3));
+        final (_, live) = await b.uploadFile('b.bin', content);
+        await b.settle();
+
+        final snapshot = how.contains('snapshot');
+        await a.pull();
+        final out = a.engine.nextOutgoing(caughtUp: true, nowMs: clockMs)!;
+        if (snapshot) a.engine.onSendSucceeded(out.seq, net.post(out.text));
+        await b.settle();
+        while (true) {
+          final (n, o) = await b.uploadFile('lower.bin', content);
+          await b.settle();
+          if (hexOf(o.objectId).compareTo(hexOf(live.objectId)) < 0) break;
+          await b.run([
+            op('node.purge', {'node_id': n}),
+          ]);
+        }
+        if (snapshot) {
+          await b.snapshots.publish();
+        } else {
+          a.engine.onSendSucceeded(out.seq, net.post(out.text));
+        }
+        await both();
+        expect(
+          b.engine.sql.select(
+            'SELECT 1 FROM versions WHERE node_id = ? AND object_id = ?',
+            [own.first, live.objectId],
+          ),
+          hasLength(1),
+          reason: 'sent under the first live object',
+        );
+        // Another device goes on from there.
+        final (_, obj) = await b.uploadFile('c.bin', patternBytes(1300, 41));
+        await b.run([
+          op('node.version', {
+            'node_id': own.first,
+            'object_id': obj.objectId,
+            'base_object_id': node(own.first)['object_id'],
+            'modified_at': 0,
+          }),
+        ]);
+        final messages = net.messages.length;
+        restore();
+        if (snapshot) await a.join();
+        await both();
+        expect(net.messages, hasLength(messages), reason: 'nothing is sent');
+        expect(sizeOf(own.first), 1300);
+        expect(rows(b, 'SELECT * FROM conflicts'), isEmpty);
+        expect(a.engine.pendingOps(), isEmpty);
+      });
+    }
+
     test('SYNC-4.5-i, item 3: collected between settling and sealing: the '
         'version names the live object with the content', () async {
       final (own, ops) = await packedVersions();

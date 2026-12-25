@@ -993,8 +993,16 @@ final class SyncEngine {
       return false;
     }
     if (_sql.exists('SELECT 1 FROM nodes WHERE node_id = ?', [own])) {
-      // A restored database: its record may name the live object (item 6).
-      _findCollected(object);
+      // A restored database: its record may name a live object (item 6), the
+      // one in the history of the node.
+      final r = _sql.one(
+        'SELECT g.object_id FROM objects f JOIN objects g ON g.cid = f.cid '
+        'JOIN versions v ON v.object_id = g.object_id AND v.node_id = ? '
+        'WHERE f.object_id = ? AND f.state = 3 AND '
+        'g.object_id <> f.object_id ORDER BY g.object_id LIMIT 1',
+        [own, object],
+      );
+      if (r != null) _setMoved(object, r['object_id']! as Uint8List);
       return true;
     }
     final to = _adoptedNode(object);
@@ -1596,7 +1604,7 @@ final class SyncEngine {
           // lost. Re-applying the same operations is harmless (their ids).
           final mine = sentAt != null && sentAt <= info.appliedUpto;
           if (mine) {
-            _confirmOwn(seq);
+            _confirmOwn(seq, msgId: sentAt);
           } else {
             renumber.add(seq);
           }
@@ -2476,14 +2484,29 @@ final class SyncEngine {
     final seq = record.seq;
     _noteOwnSeq(seq);
     final mine = _pendingOpBytes(seq);
+    if (mine.isNotEmpty && _sameOps(mine, ops)) {
+      _confirmOwn(seq, msgId: msgId);
+      return;
+    }
+    if (_keepOwnRecords) {
+      // SYNC-12.6-e: sent before the database was restored from a copy. A
+      // rebuild reads records again that are kept with their own times.
+      _sql.exec(
+        'INSERT OR IGNORE INTO own_records(seq, msg_id, ops, queued) '
+        'VALUES (?, ?, ?, ?)',
+        [
+          seq,
+          msgId,
+          cborEncode([for (final o in ops) o.toCbor()]),
+          cborEncode([for (final _ in ops) record.at]),
+        ],
+      );
+      pruneOwnRecords();
+    }
     if (mine.isNotEmpty) {
-      if (_sameOps(mine, ops)) {
-        _confirmOwn(seq, msgId: msgId);
-      } else {
-        // Another numbering of the same seq (restored database): ours are
-        // not in the channel yet; send them again under new numbers.
-        _renumberPendingFrom(seq);
-      }
+      // Another numbering of the same seq (restored database): ours are
+      // not in the channel yet; send them again under new numbers.
+      _renumberPendingFrom(seq);
       return;
     }
     // No pending record with this seq. A restored database may still hold
@@ -2505,16 +2528,18 @@ final class SyncEngine {
     ]..sort((x, y) => (x['local_id']! as int).compareTo(y['local_id']! as int));
     // The sent ones were settled by their nodes (SYNC-4.3-g, item 5): an
     // object counts as the same as any of its family.
-    final families = _families();
-    Map<String, Object?> plain(KnownOp op) =>
-        _mapReferences(op, (id) => families[hexOf(id)]?.first ?? id);
+    var families = _families();
+    Uint8List plain(KnownOp op) => cborEncode(
+      _mapReferences(op, (id) => families[hexOf(id)]?.first ?? id),
+    );
     final sent = <int>[];
     var i = 0;
     for (final r in entries) {
       if (i == ops.length) break;
       final id = r['local_id']! as int;
       final op = Op.fromCbor(cborDecode(r['op']! as Uint8List)) as KnownOp;
-      final same = bytesEqual(cborEncode(plain(op)), cborEncode(plain(ops[i])));
+      if (_sentUnderLive(op, ops[i])) families = _families();
+      final same = bytesEqual(plain(op), plain(ops[i]));
       if (live.contains(id)) {
         // Queued after the record was sealed: the same edit made again.
         if (!same || (r['queued_at']! as int) > record.at) break;
@@ -2526,6 +2551,30 @@ final class SyncEngine {
     for (final id in sent) {
       _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [id]);
     }
+  }
+
+  /// SYNC-4.5-i, item 6: whether [sent], of an own record, is [op] of the
+  /// queue with a live object in place of the collected one: then what is
+  /// queued on the collected one means that object. Inside a transaction.
+  bool _sentUnderLive(KnownOp op, KnownOp sent) {
+    if (op.type != sent.type ||
+        op.type != 'node.create' && op.type != 'node.version' ||
+        !op.has('object_id') ||
+        !sent.has('object_id') ||
+        !bytesEqual(op.id('node_id'), sent.id('node_id'))) {
+      return false;
+    }
+    final from = op.id('object_id'), to = sent.id('object_id');
+    if (!_sql.exists(
+      'SELECT 1 FROM objects f JOIN objects g ON g.cid = f.cid '
+      'WHERE f.object_id = ? AND f.state = 3 AND g.object_id = ? AND '
+      'g.object_id <> f.object_id',
+      [from, to],
+    )) {
+      return false;
+    }
+    _setMoved(from, to);
+    return true;
   }
 
   /// SYNC-5.5-o: pending records from [seq] on get fresh numbers above
