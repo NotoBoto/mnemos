@@ -139,6 +139,25 @@ void main() {
     return nodeNamed(b, name);
   }
 
+  Future<void> rotate(SimDevice d) async {
+    net.clock += 5;
+    net.masters[2] = net.bytes(32);
+    await d.run([
+      op('keys.rotate', {'new_version': 2, 'keys_hash': net.bytes(32)}),
+    ]);
+    d.enterPassword();
+    await d.pull();
+  }
+
+  Future<Uint8List> hiddenFolder(SimDevice d, String name) async {
+    final h = net.id();
+    await d.run([
+      folder(h, null, name),
+      op('node.set', {'node_id': h, 'hidden': true}),
+    ]);
+    return h;
+  }
+
   test('SYNC-10-e, item 4: an orphan older than 24 hours is adopted by its '
       'directory, each file with its node in one record; the writer that '
       'returns loses neither a file nor an edit', () async {
@@ -247,7 +266,7 @@ void main() {
 
   group('SYNC-10-e, item 2: a deleted file stays deleted,', () {
     test('deleted after the message of the orphan', () async {
-      final f = await uploadB(1, 'other.bin');
+      final f = await uploadB(1, 'f0.bin');
       final ids = await orphan([1, 2]);
       await b.run([
         op('node.purge', {'node_id': f}),
@@ -265,7 +284,7 @@ void main() {
         'deleted before it, ${rotated ? 'and a key change' : 'without a '
                   'key change: a new upload, it comes back'}',
         () async {
-          final f = await uploadB(1, 'other.bin');
+          final f = await uploadB(1, 'f0.bin');
           await b.run([
             op('node.purge', {'node_id': f}),
           ]);
@@ -284,6 +303,62 @@ void main() {
           expect(names(b), {'f1.bin', if (!rotated) 'f0.bin'});
         },
       );
+    }
+
+    for (final rotated in [false, true]) {
+      final when = rotated ? ', a key change since' : '';
+      Future<void> purgeAnd(List<KnownOp> before, Uint8List f) async {
+        await b.run([
+          ...before,
+          op('node.purge', {'node_id': f}),
+        ]);
+        if (rotated) {
+          net.clock += 5;
+          await rotate(b);
+        }
+      }
+
+      test('but at another path it comes back$when', () async {
+        final f = await uploadB(1, 'other.bin');
+        if (rotated) await purgeAnd([], f);
+        final ids = await orphan([1, 2]);
+        if (!rotated) await purgeAnd([], f);
+        later(25);
+        expect(await check(b), 2);
+        expect(names(b), {'f0.bin', 'f1.bin'});
+        expect(ids.map(state), [0, 0]);
+      });
+
+      test('renamed and then deleted: it may come back under the old '
+          'name$when', () async {
+        final f = await uploadB(1, 'f0.bin');
+        final renamed = [
+          op('node.rename', {'node_id': f, 'name': 'new.bin'}),
+        ];
+        if (rotated) await purgeAnd(renamed, f);
+        await orphan([1, 2]);
+        if (!rotated) await purgeAnd(renamed, f);
+        later(25);
+        expect(await check(b), 2);
+        expect(names(b), {'f0.bin', 'f1.bin'});
+      });
+
+      test('moved into a hidden folder and deleted there: nothing in the open '
+          'tree$when', () async {
+        final f = await uploadB(1, 'f0.bin');
+        final moved = [
+          op('node.move', {
+            'node_id': f,
+            'parent_id': await hiddenFolder(b, 'secret'),
+          }),
+        ];
+        if (rotated) await purgeAnd(moved, f);
+        await orphan([1, 2]);
+        if (!rotated) await purgeAnd(moved, f);
+        later(25);
+        expect(await check(b), 1);
+        expect(names(b), {'f1.bin'});
+      });
     }
 
     test('but an object without a file is no deleted file: the same content '
@@ -314,6 +389,50 @@ void main() {
       expect(await check(b), 0);
       expect(names(b), {'renamed.bin'});
     });
+
+    for (final (inFolder, rotated, purged) in [
+      (false, false, false),
+      (true, false, false),
+      (false, true, false),
+      (false, false, true),
+      (true, true, true),
+    ]) {
+      final how =
+          '${inFolder ? ', with its folder' : ''}'
+          '${rotated ? ', a key change since' : ''}'
+          '${purged ? ', the bin emptied before the check' : ''}';
+      // The file of B, its content uploaded again to the same path by A.
+      Future<void> binned({required bool first}) async {
+        final d = inFolder ? net.id() : null;
+        if (d != null) await b.run([folder(d, null, 'dir')]);
+        final f = await uploadB(1, 'f0.bin', parent: d);
+        final paths = inFolder ? ['dir/f0.bin', 'dir/f1.bin'] : null;
+        final trash = op('node.trash', {'node_id': d ?? f});
+        if (first) await b.run([trash]);
+        net.clock += 5;
+        if (rotated) await rotate(b);
+        net.clock += 5;
+        await orphan([1, 2], paths: paths);
+        net.clock += 5;
+        if (!first) await b.run([trash]);
+        final empty = [
+          op('node.purge', {'node_id': d ?? f}),
+        ];
+        if (purged) await b.run(empty);
+        later(25);
+        expect(await check(b), first ? 2 : 1);
+        if (!purged) await b.run(empty);
+        expect(names(b), {if (first) 'f0.bin', 'f1.bin'});
+      }
+
+      test('in the bin before the upload: a new one, it stays$how', () async {
+        await binned(first: true);
+      });
+
+      test('in the bin after the upload: no second file$how', () async {
+        await binned(first: false);
+      });
+    }
 
     test('as an older version of the file at that path', () async {
       final f = await uploadB(1, 'f0.bin');
@@ -551,25 +670,6 @@ void main() {
     return c;
   }
 
-  Future<void> rotate(SimDevice d) async {
-    net.clock += 5;
-    net.masters[2] = net.bytes(32);
-    await d.run([
-      op('keys.rotate', {'new_version': 2, 'keys_hash': net.bytes(32)}),
-    ]);
-    d.enterPassword();
-    await d.pull();
-  }
-
-  Future<Uint8List> hiddenFolder(SimDevice d, String name) async {
-    final h = net.id();
-    await d.run([
-      folder(h, null, name),
-      op('node.set', {'node_id': h, 'hidden': true}),
-    ]);
-    return h;
-  }
-
   group('SYNC-10-e: the decision is checked again at sealing:', () {
     for (final byOther in [true, false]) {
       test(
@@ -582,6 +682,7 @@ void main() {
           later(25);
           expect(await decide(b), 2);
           await c.run([
+            op('node.rename', {'node_id': f, 'name': 'f0.bin'}),
             op('node.purge', {'node_id': f}),
           ]);
           if (byOther) expect(await check(c), 1);
@@ -594,6 +695,23 @@ void main() {
         },
       );
     }
+
+    test('the bin emptied since: the file uploaded after stays', () async {
+      final f = await uploadB(1, 'f0.bin');
+      await b.run([
+        op('node.trash', {'node_id': f}),
+      ]);
+      net.clock += 5;
+      await orphan([1, 2]);
+      final c = await third();
+      later(25);
+      expect(await decide(b), 2);
+      await c.run([
+        op('node.purge', {'node_id': f}),
+      ]);
+      await b.settle();
+      expect(names(b), {'f0.bin', 'f1.bin'});
+    });
 
     test('a file moved into a hidden folder since is not shown', () async {
       final f = await uploadB(1, 'other.bin');
@@ -704,6 +822,7 @@ void main() {
       ).single['adopted'];
       expect(adopted(), 1);
       await c.run([
+        op('node.rename', {'node_id': f, 'name': 'f0.bin'}),
         op('node.purge', {'node_id': f}),
       ]);
       await b.pull();
@@ -715,7 +834,7 @@ void main() {
   group('SYNC-10-e: the date of the rotation is not known:', () {
     Future<(SimDevice, List<Uint8List>)> joined(List<int> seeds) async {
       for (final s in seeds) {
-        final f = await uploadB(s, 'old$s.bin');
+        final f = await uploadB(s, 'f${s - 1}.bin');
         await b.run([
           op('node.purge', {'node_id': f}),
         ]);
@@ -766,7 +885,7 @@ void main() {
 
   test('SYNC-10-e: only an earlier rotation is known, the last one came in a '
       'snapshot', () async {
-    final f = await uploadB(1, 'old.bin');
+    final f = await uploadB(1, 'f0.bin');
     await b.run([
       op('node.purge', {'node_id': f}),
     ]);

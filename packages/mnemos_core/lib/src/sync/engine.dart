@@ -2899,10 +2899,18 @@ final class SyncEngine {
 /// `node.create` of a file that is known by then is dropped, and for an
 /// orphan ([msgId]) the decision about its files is made again.
 final class Adoption {
-  Adoption({this.msgId, this.paths = const {}, this.twins = const {}});
+  Adoption({
+    this.msgId,
+    required this.date,
+    this.paths = const {},
+    this.twins = const {},
+  });
 
   /// Message of the orphan container; null for a recovery by captions.
   final int? msgId;
+
+  /// Date of the message of the container.
+  final int date;
 
   /// Path of each entry (hex of the object), as in the directory.
   final Map<String, String?> paths;
@@ -2913,6 +2921,7 @@ final class Adoption {
   /// For the group [record].
   Uint8List toCbor(List<KnownOp> record) => cborEncode([
     msgId,
+    date,
     [
       if (msgId != null)
         for (final op in record)
@@ -2924,9 +2933,10 @@ final class Adoption {
 
   static Adoption? fromCbor(Uint8List? b) {
     if (b == null) return null;
-    final [msgId, paths, twins] = cborDecode(b)! as List;
+    final [msgId, date, paths, twins] = cborDecode(b)! as List;
     return Adoption(
       msgId: msgId as int?,
+      date: date! as int,
       paths: {
         for (final p in paths as List)
           hexOf((p as List)[0] as Uint8List): p[1] as String?,
@@ -2948,6 +2958,7 @@ final class Adoption {
             cid: cids[hexOf(object)],
             path: paths[hexOf(object)],
             msgId: msgId!,
+            date: date,
             twins: twins,
           ) ==
           true;

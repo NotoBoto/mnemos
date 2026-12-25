@@ -320,20 +320,28 @@ final class PathPlacer {
 
 /// SYNC-10-e, items 2 and 3: whether a file with no row in the index, with
 /// the content [cid] at [path] in the directory of the container sent as
-/// message [msgId], does not come back: its content was deleted since, or it
-/// is alive and the file is there already (or was moved into a hidden
-/// folder). [twins]: the entries (hex) of the same directory with equal
-/// content; they are other files and say nothing about this one. Null: only
-/// the date of a `keys.rotate` this device does not know would tell.
+/// message [msgId] at [date], does not come back: it was deleted from that
+/// place since, or it is alive and there already (or its content is, or was,
+/// in a hidden folder). A file in the bin by [date] was uploaded again.
+/// [twins]: the entries (hex) of the same directory with equal content; they
+/// are other files and say nothing about this one. Null: only the date of a
+/// `keys.rotate` this device does not know would tell.
 bool? entryStaysOut(
   SyncEngine engine, {
   required Uint8List? cid,
   required String? path,
   required int msgId,
+  required int date,
   required Set<String> twins,
 }) {
   if (cid == null) return false;
   final sql = engine.sql;
+  final keys = _segments(path).map(nameKey).toList();
+  bool there(Uint8List o, {required bool purged}) =>
+      _nodesOf(sql, o, purged: purged).any(
+        (n) =>
+            (keys.isEmpty || _isAt(sql, n, keys)) && !_binnedBy(sql, n, date),
+      );
   bool other(Uint8List o) =>
       twins.isEmpty ||
       !twins.contains(hexOf(o)) &&
@@ -370,35 +378,33 @@ bool? entryStaysOut(
     final after = deletedAt != null && deletedAt > msgId;
     final rotated = rotation != null && r['created_at']! as int <= rotation;
     if (!after && !rotated && current) continue;
-    if (!other(r['object_id']! as Uint8List)) continue;
+    final o = r['object_id']! as Uint8List;
+    if (!other(o)) continue;
+    if (!there(o, purged: true) && !objectIsHidden(engine, o)) continue;
     if (after || rotated) return true;
     unknown = true;
   }
-  final live = [
-    for (final r in sql.select(
-      'SELECT object_id FROM objects WHERE cid = ? AND type = 1 AND state = 0',
-      [cid],
-    ))
-      if (other(r['object_id']! as Uint8List)) r['object_id']! as Uint8List,
-  ];
-  final keys = _segments(path).map(nameKey).toList();
-  if (live.isNotEmpty &&
-      (keys.isEmpty ||
-          live.any((x) => objectIsHidden(engine, x)) ||
-          live.any((x) => _nodesOf(sql, x).any((n) => _isAt(sql, n, keys))))) {
-    return true;
+  for (final r in sql.select(
+    'SELECT object_id FROM objects WHERE cid = ? AND type = 1 AND state = 0',
+    [cid],
+  )) {
+    final o = r['object_id']! as Uint8List;
+    if (other(o) && (there(o, purged: false) || objectIsHidden(engine, o))) {
+      return true;
+    }
   }
   return unknown ? null : false;
 }
 
-/// The nodes of [object], as their current or an older version, not purged.
-List<Uint8List> _nodesOf(Sql sql, Uint8List object) => [
+/// The nodes of [object], as their current or an older version: the
+/// tombstones ([purged]) or the others.
+List<Uint8List> _nodesOf(Sql sql, Uint8List object, {required bool purged}) => [
   for (final r in sql.select(
-    'SELECT n.node_id FROM nodes n WHERE n.purged = 0 AND '
+    'SELECT n.node_id FROM nodes n WHERE n.purged = ?2 AND '
     '(n.object_id = ?1 OR n.node_id IN '
     '(SELECT node_id FROM versions WHERE object_id = ?1)) '
     'ORDER BY n.node_id',
-    [object],
+    [object, purged ? 1 : 0],
   ))
     r['node_id']! as Uint8List,
 ];
@@ -449,7 +455,11 @@ final class _Neighbours {
         'state IN (3, 4) ORDER BY object_id',
         [e.cid],
       )) {
-        for (final n in _nodesOf(_sql, o['object_id']! as Uint8List)) {
+        for (final n in _nodesOf(
+          _sql,
+          o['object_id']! as Uint8List,
+          purged: false,
+        )) {
           if (_hiddenFolder(n) case final folder?) return folder;
         }
       }
@@ -505,6 +515,20 @@ bool _isAt(Sql sql, Uint8List id, List<String> path) {
     at = n['parent_id'] as Uint8List?;
   }
   return at == null;
+}
+
+/// Whether node [id] was in the bin by [date], itself or with a folder above.
+bool _binnedBy(Sql sql, Uint8List id, int date) {
+  Uint8List? at = id;
+  for (var depth = 0; at != null && depth < 10000; depth++) {
+    final n = sql.one(
+      'SELECT parent_id, trashed_at FROM nodes WHERE node_id = ?',
+      [at],
+    );
+    if (n?['trashed_at'] case final int t when t <= date) return true;
+    at = n?['parent_id'] as Uint8List?;
+  }
+  return false;
 }
 
 /// [path] as its `name_key`s, empty without one.
@@ -762,6 +786,7 @@ final class Recovery {
                 cid: e.cid,
                 path: e.path,
                 msgId: c.msgId,
+                date: c.date,
                 twins: twins,
               );
         if (stays == null && nowSeconds! - c.date < undecidedMaxAgeSeconds) {
@@ -791,6 +816,7 @@ final class Recovery {
         ),
         Adoption(
           msgId: orphans ? c.msgId : null,
+          date: c.date,
           paths: {for (final e in entries) hexOf(e.objectId): e.path},
           twins: orphans ? twins : const {},
         ),
