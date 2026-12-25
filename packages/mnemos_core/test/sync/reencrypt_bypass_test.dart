@@ -696,6 +696,81 @@ void main() {
     w.expectSame();
   });
 
+  /// A goes on from [copy] of its database, read up to [lastId].
+  void restore(Database copy, int lastId) {
+    final old = w.a;
+    addTearDown(old.dispose);
+    w.a = SimDevice(
+      w.net,
+      'A',
+      id: old.deviceId,
+      keyVersion: 2,
+      database: copy,
+      nowMs: () => w.clockMs,
+    )..lastId = lastId;
+  }
+
+  test('SYNC-4.3-g, item 5: a database restored from a copy made before the '
+      'sealing, a snapshot holds the own object.reencrypt and the old object '
+      'is live again: what is queued stays on the file', () async {
+    await w.upload(['f0']);
+    final node = w.node(w.a, 'f0')['node_id']! as Uint8List;
+    final old = w.objectOf(w.a, node);
+    await w.rotate();
+    expect(await w.reenc(w.a).run(), 1);
+    final now = w.shown(node);
+    await w.a.pull();
+    final copy = sqlite3.copyIntoMemory(w.a.db), last = w.a.lastId;
+    expect(w.a.push(), isTrue);
+    restore(copy, last);
+    w.a.enqueue([w.edit(now, 777), thumb(now)]);
+    final z = w.net.id(), v = w.net.id();
+    await w.b.run([fileNode(z, null, 'z', old)]); // deduplication
+    await w.b.snapshots.publish();
+    expect(await w.a.join(), isNotNull);
+    w.a.enqueue([objectAdd(w.net, v), w.version(node, v, now)]);
+    await w.both();
+    for (final d in [w.a, w.b]) {
+      expect(w.objectOf(d, node), v);
+      expect(w.conflicts(d, node), isEmpty);
+      expect(w.objectOf(d, z), old);
+      expect(w.taken(d, now), 777);
+      expect(w.taken(d, old), isNot(777));
+      expect(hasThumb(d, now), isTrue);
+      expect(hasThumb(d, old), isFalse);
+    }
+    w.expectSame();
+  });
+
+  test('SYNC-4.3-g, item 5: a database restored from a copy, a snapshot holds '
+      'the new object from the own recovery after a dropped group: a new '
+      'version is current, without a conflict', () async {
+    await w.upload(['f0', 'f1', 'f2'], container: true);
+    final node = w.node(w.a, 'f0')['node_id']! as Uint8List;
+    final old = w.objectOf(w.a, node);
+    await w.rotate();
+    expect(await w.reenc(w.a).run(), 3);
+    final now = w.shown(node);
+    final copy = sqlite3.copyIntoMemory(w.a.db), last = w.a.lastId;
+    w.hours(13);
+    await w.a.settle();
+    expect(await w.recover(w.a), 3);
+    await w.a.settle();
+    await w.b.pull();
+    expect(w.objectOf(w.b, node), old);
+    await w.b.snapshots.publish();
+    restore(copy, last);
+    final v = w.net.id();
+    w.a.enqueue([objectAdd(w.net, v), w.version(node, v, now)]);
+    expect(await w.a.join(), isNotNull);
+    await w.both();
+    for (final d in [w.a, w.b]) {
+      expect(w.objectOf(d, node), v);
+      expect(w.conflicts(d, node), isEmpty);
+    }
+    expectCopy(now);
+  });
+
   test('SYNC-4.3-g, item 5: a snapshot holds the own object.reencrypt and a '
       'later one: nothing queued lands on another file', () async {
     final f = await inFlight();

@@ -878,12 +878,13 @@ final class SyncEngine {
   /// already contains. Only one that created its new object moved the files:
   /// another device may have registered that object before it. Then the old
   /// object, live again, belongs to another file: [_settlePairs] must not
-  /// put the queue on it. Inside a transaction.
+  /// put the queue on it. In a database restored from a copy the operation
+  /// may be unsealed; the new object may then come from an own `object.add`
+  /// just as well, so its pair does not end. Inside a transaction.
   void _settleOwnReencrypts(SeenOps seen) {
     for (final r in _sql.select(
-      'SELECT seq, op FROM pending_ops WHERE seq IS NOT NULL ORDER BY local_id',
+      'SELECT seq, op FROM pending_ops ORDER BY local_id',
     )) {
-      if (!seen.contains(_deviceId, r['seq']! as int)) continue;
       final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
       if (op is! KnownOp || op.type != 'object.reencrypt') continue;
       final id = op.id('new_object_id');
@@ -893,7 +894,8 @@ final class SyncEngine {
       )) {
         continue;
       }
-      _noteMoved(op);
+      final seq = r['seq'] as int?;
+      if (seq != null && seen.contains(_deviceId, seq)) _noteMoved(op);
       _sql.exec('UPDATE own_uploads SET adopted = 1 WHERE object_id = ?', [id]);
     }
   }
