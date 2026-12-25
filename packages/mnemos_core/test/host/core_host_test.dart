@@ -135,6 +135,38 @@ void main() {
     s.recoveryKey!.dispose();
   });
 
+  test('SYNC-4.5-i, item 4: a profile reads the channel before it resumes a '
+      'container whose answer was lost: files another device registered '
+      'meanwhile get no second node', () async {
+    channel = _LostAnswer();
+    final s = await create();
+    s.recoveryKey!.dispose();
+    final a = await open('A', s);
+    await a.flush();
+    final batch = a.newUploadBatch();
+    for (var i = 0; i < 3; i++) {
+      files['f$i'] = MemorySource(patternBytes(1000, 1 + i));
+      a.putFile('f$i', 'f$i.bin', batch: batch);
+    }
+    (channel as _LostAnswer).loseAnswer = true;
+    expect(await a.runTransfers(), 0);
+    channel.liveEvents = false; // A learns of nothing by itself
+    final b = await open('B', await join());
+    await b.flush();
+    await Recovery(engine: b.engine, channel: channel).fromCaptions();
+    await b.flush();
+    files.remove('f2');
+    await a.runTransfers();
+    await a.flush();
+    await b.flush();
+    expect(
+      b.engine.sql.select('SELECT 1 FROM nodes WHERE kind = 2'),
+      hasLength(3),
+    );
+    expect(a.transfers.pendingUploads(), isEmpty);
+    expect(a.engine.stateHash(), b.engine.stateHash());
+  });
+
   test('CRYPTO-4.3-f: login takes the first keys.bin that opens; a planted '
       'one that does not open is not a wrong password; ATTACK', () async {
     final s = await create();
@@ -2262,4 +2294,28 @@ void main() {
       await expectLater(login(oldPw), throwsA(isA<WrongPasswordException>()));
     });
   });
+}
+
+/// The next document arrives, its answer is lost.
+final class _LostAnswer extends InMemoryChannelBackend {
+  _LostAnswer() : super(random: null);
+  bool loseAnswer = false;
+
+  @override
+  Future<SentMessage> sendPart(
+    String fileName,
+    int length,
+    Stream<List<int>> bytes, {
+    required Future<String> Function() caption,
+  }) async {
+    final sent = await super.sendPart(
+      fileName,
+      length,
+      bytes,
+      caption: caption,
+    );
+    if (!loseAnswer) return sent;
+    loseAnswer = false;
+    throw const ChannelNotFound('reported failed after it arrived');
+  }
 }

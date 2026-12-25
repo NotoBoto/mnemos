@@ -249,6 +249,12 @@ extension _ContainerWriter on FileTransfers {
   }
 
   Future<int> _uploadContainerOnce(int id) async {
+    final before = _item('upload_queue', id);
+    if (before != null && before['inflight'] != null && before['msg'] == null) {
+      // SYNC-4.5-i, item 4: the send may have arrived, and another device
+      // may have registered the container since.
+      if (!(await readChannel?.call() ?? true)) return 0;
+    }
     final item = _item('upload_queue', id);
     if (item == null) return 0;
     final coid = item['coid'] as Uint8List?;

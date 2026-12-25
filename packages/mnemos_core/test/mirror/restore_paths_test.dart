@@ -927,6 +927,50 @@ void main() {
       await containerMovedAgain(data, oldCoid, fresh, rp);
     });
 
+    test('SYNC-4.5-i, item 5, SYNC-12.6-g: the queued registration of a '
+        'container another device registered in the old channel moves: the '
+        'files and the edits behind it arrive once', () async {
+      final (_, fs) = await before();
+      final data = queueContainer();
+      channel.injectFailure(
+        const NetworkError('connection lost'),
+        op: 'sendText',
+        times: 1000,
+      );
+      try {
+        await a.runTransfers();
+      } on ChannelException {
+        // The container went up, its registration did not.
+      }
+      expect(a.engine.pendingOps(), isNotEmpty);
+      a.rename('Мелочь/f0.txt', 'новое.txt');
+      await host.closeProfile('A');
+      channel.clearFailures();
+      channel = channel.reopen();
+      final b = await open('B', await join(), channelRef: 1);
+      await b.flush();
+      await Recovery(engine: b.engine, channel: channel).fromCaptions();
+      await b.flush();
+      expect(b.stat('Мелочь/f0.txt'), isNotNull);
+      final (fresh, rp) = await switchTo(fs);
+      final a2 = await moveA(fresh);
+      await a2.runTransfers();
+      await a2.flush();
+      await rp.sync();
+      // B has no source of these files: it moves nothing, no second file.
+      expect((await b.previewChannelMove(fresh)).map((f) => f.name).toSet(), {
+        'f0.txt',
+        'f1.txt',
+      });
+      expect(
+        rp.engine.sql.select('SELECT 1 FROM nodes WHERE kind = 2'),
+        hasLength(3),
+      );
+      expect(await fetch(rp, 'Мелочь/новое.txt'), data[0]);
+      expect(await fetch(rp, 'Мелочь/f1.txt'), data[1]);
+      expect(rp.engine.stateHash(), a2.engine.stateHash());
+    });
+
     test(
       'a record the new epoch saw but this device never confirmed is not '
       'sent again; an operation queued after it is, with no seq gap',

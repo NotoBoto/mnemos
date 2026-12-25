@@ -23,7 +23,6 @@ import '../format/cbor.dart';
 import 'apply.dart';
 import 'ids.dart';
 import 'journal_record.dart';
-import 'names.dart';
 import 'ops.dart';
 import 'object_io.dart' show openPartCaption;
 import 'seen_ops.dart';
@@ -887,29 +886,65 @@ final class SyncEngine {
     };
   }
 
-  /// SYNC-4.5-i, item 1: the node the file of [object] is on, with the
-  /// object it is on now (another one after a re-encryption). [node]: only
-  /// this node. [name] decides between equal files.
-  (Uint8List, Uint8List)? _holder(
+  /// SYNC-4.5-i, item 1: the versions made together with the registration
+  /// of [object], as (file, object): the same second and device. On another
+  /// object after a re-encryption. [created]: only of files made then too.
+  List<(Uint8List, Uint8List)> _registeredWith(
     Uint8List object, {
-    Uint8List? node,
-    String name = '',
-  }) {
-    final r = _sql.one(
+    bool created = false,
+  }) => [
+    for (final r in _sql.select(
       'SELECT v.node_id, v.object_id FROM objects f '
-      'JOIN objects o ON o.object_id = f.object_id OR o.cid = f.cid '
-      'JOIN versions v ON v.object_id = o.object_id '
+      'JOIN objects o ON o.object_id = f.object_id OR '
+      'o.cid = f.cid AND o.created_at > f.created_at '
+      'JOIN versions v ON v.object_id = o.object_id AND '
+      'v.created_at = f.created_at AND v.created_by = f.created_by '
       'JOIN nodes n ON n.node_id = v.node_id '
-      'WHERE f.object_id = ?1 AND (?2 IS NULL OR v.node_id = ?2) AND '
-      '(v.object_id = ?1 OR '
-      'v.created_at = f.created_at AND o.created_at > f.created_at) '
-      'ORDER BY v.object_id = ?1 DESC, v.created_at = f.created_at DESC, '
-      'n.name_key = ?3 DESC, v.node_id LIMIT 1',
-      [object, node, nameKey(name)],
+      'WHERE f.object_id = ? AND (n.created_at = f.created_at OR ?)',
+      [object, created ? 0 : 1],
+    ))
+      (r['node_id']! as Uint8List, r['object_id']! as Uint8List),
+  ];
+
+  /// SYNC-4.5-i, item 1: the file another device made for [object], with
+  /// the object it is on now. Null unless there is exactly one: a second
+  /// file is better than an edit of a wrong one.
+  (Uint8List, Uint8List)? _adoptedNode(Uint8List object) {
+    final all = _registeredWith(object, created: true);
+    final direct = [
+      for (final h in all)
+        if (bytesEqual(h.$2, object)) h,
+    ];
+    if (direct.isNotEmpty) return direct.length == 1 ? direct.single : null;
+    // Equal files registered in one second look the same once re-encrypted.
+    final twins = _sql.exists(
+      'SELECT 1 FROM objects f JOIN objects g ON g.cid = f.cid AND '
+      'g.created_at = f.created_at AND g.object_id <> f.object_id '
+      'WHERE f.object_id = ?',
+      [object],
     );
-    return r == null
-        ? null
-        : (r['node_id']! as Uint8List, r['object_id']! as Uint8List);
+    return all.length == 1 && !twins ? all.single : null;
+  }
+
+  /// What is queued on [object] finds the same content on [now]
+  /// (SYNC-4.3-g, item 5).
+  void _setMoved(Uint8List object, Uint8List now) => _sql.exec(
+    'INSERT INTO own_uploads(object_id, moved) VALUES (?, ?) '
+    'ON CONFLICT(object_id) DO UPDATE SET moved = excluded.moved',
+    [object, now],
+  );
+
+  /// SYNC-4.5-i, item 3: [object] was collected while its registration
+  /// waited: its node operation names a live object with the same content,
+  /// if there is one.
+  void _findCollected(Uint8List object) {
+    final r = _sql.one(
+      'SELECT g.object_id FROM objects f JOIN objects g ON g.cid = f.cid '
+      'WHERE f.object_id = ? AND f.state = 3 AND g.state = 0 AND g.type = 1 '
+      'ORDER BY g.object_id LIMIT 1',
+      [object],
+    );
+    if (r != null) _setMoved(object, r['object_id']! as Uint8List);
   }
 
   /// SYNC-4.5-i: whether the node operation [op] of a container's file can
@@ -922,22 +957,33 @@ final class SyncEngine {
     if (op.type == 'node.version') {
       final file = currentNode(own);
       // Applied already: in the history, or on a copy made by apply (5.2-t,
-      // 5.4). Collected: the version would show a file without bytes.
-      return _holder(object, node: file) != null ||
-          _sql.exists('SELECT 1 FROM nodes WHERE node_id IN (?, ?)', [
-            derivedNodeId(_crypto, 'conflict', file, object),
-            derivedNodeId(_crypto, 'lost', file, object),
-          ]) ||
-          _sql.exists(
-            'SELECT 1 FROM objects WHERE object_id = ? AND state = 3',
-            [object],
-          );
+      // 5.4), also under the object it was sent with instead (item 3).
+      for (final o in [object, _movedTo(object)]) {
+        if (_sql.exists(
+              'SELECT 1 FROM versions WHERE node_id = ? AND object_id = ?',
+              [file, o],
+            ) ||
+            _sql.exists('SELECT 1 FROM nodes WHERE node_id IN (?, ?)', [
+              derivedNodeId(_crypto, 'conflict', file, o),
+              derivedNodeId(_crypto, 'lost', file, o),
+            ])) {
+          return true;
+        }
+      }
+      if (_registeredWith(object).any((h) => bytesEqual(h.$1, file))) {
+        return true;
+      }
+      _findCollected(object);
+      return false;
     }
     if (_sql.exists('SELECT 1 FROM nodes WHERE node_id = ?', [own])) {
       return true;
     }
-    final to = _holder(object, name: op.text('name'));
-    if (to == null) return false;
+    final to = _adoptedNode(object);
+    if (to == null) {
+      _findCollected(object);
+      return false;
+    }
     final (node, now) = to;
     _sql.setLocal(_nodeKey(own), node);
     _sql.exec('UPDATE pending_ops SET node = ? WHERE node = ?', [node, own]);
@@ -945,15 +991,7 @@ final class SyncEngine {
       node,
       own,
     ]);
-    if (!bytesEqual(now, object)) {
-      // Re-encrypted since: what is queued on the old object finds the file
-      // (SYNC-4.3-g, item 5).
-      _sql.exec(
-        'INSERT INTO own_uploads(object_id, moved) VALUES (?, ?) '
-        'ON CONFLICT(object_id) DO UPDATE SET moved = excluded.moved',
-        [object, now],
-      );
-    }
+    if (!bytesEqual(now, object)) _setMoved(object, now);
     return true;
   }
 
@@ -1941,10 +1979,7 @@ final class SyncEngine {
       'ORDER BY local_id',
       [grp],
     );
-    final moves = rows.any((r) {
-      final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
-      return op.type == 'container.repack' || op.type == 'object.reencrypt';
-    });
+    final moves = _movesFiles(rows);
     if (moves &&
         registrationExpired(
           nowSeconds: now,
@@ -2031,6 +2066,38 @@ final class SyncEngine {
             'WHERE seq IS NULL AND grp = ? ORDER BY local_id',
             [grp],
           );
+  }
+
+  /// SYNC-4.5-h: whether the group [rows] is of a repack or a rotation.
+  static bool _movesFiles(List<Map<String, Object?>> rows) => rows.any((r) {
+    final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
+    return op.type == 'container.repack' || op.type == 'object.reencrypt';
+  });
+
+  /// SYNC-4.5-i, item 6: settles the registration groups at the head of the
+  /// queue whose container is known, as sealing would. Inside a transaction.
+  void _settleHeadGroups() {
+    while (true) {
+      final grp =
+          _sql.one(
+                'SELECT p.grp FROM pending_ops p '
+                'JOIN pending_groups g ON g.grp = p.grp '
+                'JOIN objects o ON o.object_id = g.container '
+                'WHERE p.local_id = '
+                '(SELECT min(local_id) FROM pending_ops WHERE seq IS NULL)',
+              )?['grp']
+              as int?;
+      if (grp == null ||
+          _movesFiles(
+            _sql.select(
+              'SELECT op FROM pending_ops WHERE seq IS NULL AND grp = ?',
+              [grp],
+            ),
+          ) ||
+          _prepareGroup(grp, 0) != null) {
+        return;
+      }
+    }
   }
 
   /// An own part of [objectId] lies after the last winning rotation although
@@ -2389,6 +2456,7 @@ final class SyncEngine {
     }
     // No pending record with this seq. A restored database may still hold
     // these very operations unnumbered: they are confirmed, not resent.
+    _settleHeadGroups();
     final queued = _sql.select(
       'SELECT local_id, op FROM pending_ops WHERE seq IS NULL '
       'ORDER BY local_id LIMIT ?',

@@ -2792,6 +2792,30 @@ void main() {
       },
     );
 
+    for (final (name, queue) in [
+      ('repack', (Uint8List box) => repacker(b).repack(box)),
+      ('rotation', (Uint8List box) => repacker(b).rotate(box)),
+    ]) {
+      test('$name: a clock set back before the own send counts as expired, '
+          'the groups are dropped (SYNC-4.5-h, SYNC-5.7-b)', () async {
+        final box = await pack(a, 4);
+        if (name == 'repack') {
+          await kill(a, 'f0.bin');
+          await kill(a, 'f1.bin');
+          await b.settle();
+        } else {
+          await rotateKey();
+        }
+        await queue(box);
+        expect(b.engine.pendingOps(), isNotEmpty);
+        await b.pull();
+        clockMs -= 2 * 3600 * 1000;
+        expect(b.engine.clockTrusted(now()), isFalse);
+        expect(b.push(), isFalse);
+        expect(b.engine.pendingOps(), isEmpty);
+      });
+    }
+
     test('a container that failed three times by its content is downloaded '
         'once in 7 days, also after a restart; a clock set back does not '
         'delay it; it stays in the set and moves when it is whole again '
