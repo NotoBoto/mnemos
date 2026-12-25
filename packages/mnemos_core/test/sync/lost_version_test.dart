@@ -1250,6 +1250,204 @@ void main() {
       });
     }
 
+    group('SYNC-4.5-i, item 6, SYNC-5.5-o, a restored copy:', () {
+      late List<Uint8List> own;
+      late List<KnownOp> ops;
+      late void Function() restore;
+
+      KnownOp rename(String name) =>
+          op('node.rename', {'node_id': own[0], 'name': name});
+
+      /// Two packed versions and the renames [queued] behind them; a copy is
+      /// taken; B registers the versions as files; [since] is queued by the
+      /// original, which is cut off after settling, so that all of it goes
+      /// into one record.
+      Future<void> oneRecord({
+        List<String> queued = const [],
+        List<String> since = const [],
+      }) async {
+        (own, ops) = await packedVersions();
+        a.engine.enqueue([for (final n in queued) rename(n)], nowMs: clockMs);
+        restore = await copyOfA();
+        later(25);
+        a.engine.enqueue([for (final n in since) rename(n)], nowMs: clockMs);
+        await adoptVersions(ops);
+        await a.pull();
+        cutOff();
+        final before = net.messages.length;
+        expect(a.push(), isTrue);
+        expect(a.push(), isFalse, reason: 'one record');
+        expect(net.messages, hasLength(before + 1));
+        await both();
+        expect(own.map(sizeOf), [700, 701]);
+      }
+
+      Future<void> byB(String name) async {
+        await b.run([rename(name)]);
+        clockMs += 1000;
+      }
+
+      test('a record of settled versions and the edit behind them is '
+          'recognized', () async {
+        await oneRecord(queued: ['mine.bin']);
+        expect(node(own[0])['name'], 'mine.bin');
+        await byB('theirs.bin');
+        final messages = net.messages.length;
+        restore();
+        await both();
+        expect(node(own[0])['name'], 'theirs.bin');
+        expect(net.messages, hasLength(messages), reason: 'nothing is sent');
+        expect(a.engine.pendingOps(), isEmpty);
+      });
+
+      for (final early in [false, true]) {
+        test(
+          'a record with a version sent under the live object of a collected '
+          'one is recognized${early ? ', the group settled before the copy' : ''}',
+          () async {
+            (own, ops) = await packedVersions();
+            if (!early) restore = await copyOfA();
+            later(25);
+            await adoptVersions(ops);
+            if (early) {
+              await a.pull();
+              cutOff();
+              restore = await copyOfA();
+            }
+            final o = ofType(ops, 'node.version')[1].id('object_id');
+            await b.run([reencrypt(o)]);
+            later(24 * 31);
+            await b.run([
+              op('object.gc', {'object_id': o}),
+            ]);
+            await both();
+            expect(own.map(sizeOf), [700, 701]);
+            final (_, obj) = await b.uploadFile(
+              'b.bin',
+              patternBytes(1300, 41),
+            );
+            await b.run([
+              op('node.version', {
+                'node_id': own[1],
+                'object_id': obj.objectId,
+                'base_object_id': node(own[1])['object_id'],
+                'modified_at': 0,
+              }),
+            ]);
+            final messages = net.messages.length;
+            restore();
+            await both();
+            expect(sizeOf(own[1]), 1300);
+            expect(rows(b, 'SELECT * FROM conflicts'), isEmpty);
+            expect(
+              net.messages,
+              hasLength(messages),
+              reason: 'nothing is sent',
+            );
+          },
+        );
+      }
+
+      test('another edit made after the restore is sent, though the record '
+          'has the same versions', () async {
+        await oneRecord(since: ['original.bin']);
+        restore();
+        a.engine.enqueue([rename('restored.bin')], nowMs: clockMs);
+        await both();
+        expect(node(own[0])['name'], 'restored.bin');
+        expect(a.engine.pendingOps(), isEmpty);
+      });
+
+      test('the same edit made again after the restore is sent', () async {
+        await oneRecord(since: ['mine.bin']);
+        await byB('theirs.bin');
+        restore();
+        a.engine.enqueue([rename('mine.bin')], nowMs: clockMs);
+        await both();
+        expect(node(own[0])['name'], 'mine.bin');
+      });
+
+      test('the same edit made again behind the one that was sent is sent, '
+          'the first one not again', () async {
+        await oneRecord(queued: ['mine.bin']);
+        await byB('theirs.bin');
+        restore();
+        a.engine.enqueue([rename('mine.bin')], nowMs: clockMs);
+        final sent = net.messages.length;
+        await both();
+        expect(node(own[0])['name'], 'mine.bin');
+        expect(net.messages, hasLength(sent + 1));
+      });
+
+      test('a record that has only the first of two edits: the other one is '
+          'sent', () async {
+        (own, ops) = await packedVersions();
+        a.engine.enqueue([rename('one.bin')], nowMs: clockMs);
+        a.engine.enqueue([
+          op('node.trash', {'node_id': own[1]}),
+        ], nowMs: clockMs);
+        restore = await copyOfA();
+        // The record of the original ends before the second edit.
+        a.engine.sql.exec(
+          'DELETE FROM pending_ops WHERE local_id = '
+          '(SELECT max(local_id) FROM pending_ops)',
+        );
+        later(25);
+        await adoptVersions(ops);
+        await a.pull();
+        cutOff();
+        expect(a.push(), isTrue);
+        await both();
+        await byB('theirs.bin');
+        restore();
+        await both();
+        expect(node(own[0])['name'], 'theirs.bin');
+        expect(node(own[1])['trashed_at'], isNotNull);
+      });
+
+      test('an edit in front of the edit the record has is not passed over: '
+          'both are sent', () async {
+        await oneRecord(since: ['two.bin']);
+        await byB('theirs.bin');
+        await b.run([
+          op('node.trash', {'node_id': own[1]}),
+        ]);
+        restore();
+        // As if queued before the record was sealed, but not in it.
+        a.engine.enqueue([
+          op('node.untrash', {'node_id': own[1]}),
+          rename('two.bin'),
+        ], nowMs: 0);
+        await both();
+        expect(node(own[1])['trashed_at'], isNull);
+        expect(node(own[0])['name'], 'two.bin');
+      });
+
+      test('a record whose last edit is not in the queue is not recognized: '
+          'the edit is sent again rather than dropped', () async {
+        await oneRecord(queued: ['mine.bin'], since: ['later.bin']);
+        restore();
+        await both();
+        expect(node(own[0])['name'], 'mine.bin');
+        expect(a.engine.pendingOps(), isEmpty);
+      });
+
+      test('the record of the versions alone leaves the edit behind them in '
+          'the queue', () async {
+        (own, ops) = await packedVersions();
+        a.engine.enqueue([rename('mine.bin')], nowMs: clockMs);
+        restore = await copyOfA();
+        later(25);
+        await adoptVersions(ops);
+        await a.pull();
+        expect(a.push(), isTrue);
+        restore();
+        await both();
+        expect(node(own[0])['name'], 'mine.bin');
+        expect(own.map(sizeOf), [700, 701]);
+      });
+    });
+
     /// Two containers with two files each: [versions] of files that are
     /// there, or new files. Returns the operations queued.
     Future<List<KnownOp>> twoContainers({required bool versions}) async {
@@ -1584,6 +1782,23 @@ void main() {
       t.enqueueUpload(assetKey: k, name: name, parentId: dir, batch: batch);
     }
 
+    /// The renames and new versions queued by [d], by name and by size.
+    Set<String> edits(SimDevice d, String where) {
+      final ops = [
+        for (final r in rows(d, 'SELECT op FROM pending_ops WHERE $where'))
+          Op.fromCbor(cborDecode(r['op']! as Uint8List)) as KnownOp,
+      ];
+      return {
+        for (final o in ops)
+          if (o.type == 'node.rename')
+            o.text('name')
+          else if (o.type == 'node.version')
+            // Not registered yet: queued with its object.
+            'version of ${d.engine.sql.one('SELECT size FROM objects WHERE '
+                'object_id = ?', [o.id('object_id')])?['size'] ?? ops.firstWhere((p) => p.type == 'object.add' && bytesEqual(p.id('object_id'), o.id('object_id'))).integer('size')}',
+      };
+    }
+
     /// Passwords are entered at once after a change of the main key.
     Future<void> read(SimDevice d) async {
       await d.pull();
@@ -1788,6 +2003,31 @@ void main() {
             }
             await t.runAll();
           }
+          if (own.isNotEmpty) {
+            // New versions in a container, and an edit behind the groups.
+            final batch = t.newBatch();
+            for (var i = 0; i < 2; i++) {
+              final id = own[rnd.nextInt(own.length)], x = hexOf(id);
+              final size = 300 + n, k = 'v$n';
+              files[k] = MemorySource(patternBytes(size, n++));
+              folderOf[size] = parentOf[x];
+              (sizesOf[x] ??= {}).add(size);
+              t.enqueueUpload(
+                assetKey: k,
+                name: '$k.bin',
+                nodeId: id,
+                replaceNodeId: id,
+                baseObjectId: base[x],
+                batch: batch,
+              );
+            }
+            await t.runAll();
+            final id = own[rnd.nextInt(own.length)];
+            final name = names[hexOf(id)] = 'r${n++}';
+            a.engine.enqueue([
+              op('node.rename', {'node_id': id, 'name': name}),
+            ], nowMs: clockMs);
+          }
           note();
           final restore = await copyOfA();
           later(1 + rnd.nextInt(30));
@@ -1796,12 +2036,21 @@ void main() {
             await Recovery(engine: b.engine, channel: net).fromCaptions();
             await b.settle();
           }
-          for (var i = rnd.nextInt(4); i > 0; i--) {
+          final sent = <String>{};
+          for (var i = rnd.nextInt(6); i > 0; i--) {
             await read(a);
-            a.push();
+            if (rnd.nextBool()) {
+              cutOff();
+              a.enterPassword();
+            }
+            if (a.push()) sent.addAll(edits(a, 'seq IS NOT NULL'));
           }
           restore();
           a.enterPassword();
+          await read(a);
+          // Nothing was queued after the copy: every record is recognized.
+          final again = sent.intersection(edits(a, 'seq IS NULL'));
+          if (again.isNotEmpty) return 'sent again: $again';
       }
       note();
     }

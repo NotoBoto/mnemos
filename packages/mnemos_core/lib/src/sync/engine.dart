@@ -479,7 +479,7 @@ final class SyncEngine {
         );
         _advance(m.id);
         if (own) {
-          _confirmAppliedOwn(record.seq, ops.cast<KnownOp>(), m.id);
+          _confirmAppliedOwn(record, ops.cast<KnownOp>(), m.id);
           _noteMax('last_own_msg', m.id);
         }
       });
@@ -945,6 +945,24 @@ final class SyncEngine {
       [object],
     );
     if (r != null) _setMoved(object, r['object_id']! as Uint8List);
+  }
+
+  /// SYNC-4.5-i, item 3: the same for the ungrouped operations of [rows]
+  /// up to the first group: collected since their group was settled.
+  void _findCollectedOf(List<Map<String, Object?>> rows) {
+    for (final r in rows.takeWhile((r) => r['grp'] == null)) {
+      final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
+      if (op is KnownOp &&
+          (op.type == 'node.create' || op.type == 'node.version') &&
+          op.has('object_id') &&
+          _sql.exists(
+            'SELECT 1 FROM objects WHERE object_id = ? AND state = 3 AND '
+            'container IS NOT NULL',
+            [op.id('object_id')],
+          )) {
+        _findCollected(op.id('object_id'));
+      }
+    }
   }
 
   /// SYNC-4.5-i: whether the node operation [op] of a container's file can
@@ -1902,20 +1920,7 @@ final class SyncEngine {
         if (ops == null) continue; // dropped: look again
         return ops;
       }
-      // SYNC-4.5-i, item 3: collected since the group was settled.
-      for (final r in candidates.takeWhile((r) => r['grp'] == null)) {
-        final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
-        if (op is KnownOp &&
-            (op.type == 'node.create' || op.type == 'node.version') &&
-            op.has('object_id') &&
-            _sql.exists(
-              'SELECT 1 FROM objects WHERE object_id = ? AND state = 3 AND '
-              'container IS NOT NULL',
-              [op.id('object_id')],
-            )) {
-          _findCollected(op.id('object_id'));
-        }
-      }
+      _findCollectedOf(candidates);
       final pending = <Map<String, Object?>>[];
       final families = _families();
       final before = <KnownOp>[];
@@ -2100,28 +2105,22 @@ final class SyncEngine {
   });
 
   /// SYNC-4.5-i, item 6: settles the registration groups at the head of the
-  /// queue whose container is known, as sealing would. Inside a transaction.
-  void _settleHeadGroups() {
+  /// queue whose container is known, as sealing would. Returns their rows as
+  /// they were before. Inside a transaction.
+  List<Map<String, Object?>> _settleHeadGroups() {
+    final out = <Map<String, Object?>>[];
     while (true) {
-      final grp =
-          _sql.one(
-                'SELECT p.grp FROM pending_ops p '
-                'JOIN pending_groups g ON g.grp = p.grp '
-                'JOIN objects o ON o.object_id = g.container '
-                'WHERE p.local_id = '
-                '(SELECT min(local_id) FROM pending_ops WHERE seq IS NULL)',
-              )?['grp']
-              as int?;
-      if (grp == null ||
-          _movesFiles(
-            _sql.select(
-              'SELECT op FROM pending_ops WHERE seq IS NULL AND grp = ?',
-              [grp],
-            ),
-          ) ||
-          _prepareGroup(grp, 0) != null) {
-        return;
-      }
+      final rows = _sql.select(
+        'SELECT local_id, op, queued_at, grp FROM pending_ops '
+        'WHERE seq IS NULL AND grp = (SELECT p.grp FROM pending_ops p '
+        'JOIN pending_groups g ON g.grp = p.grp '
+        'JOIN objects o ON o.object_id = g.container WHERE p.local_id = '
+        '(SELECT min(local_id) FROM pending_ops WHERE seq IS NULL)) '
+        'ORDER BY local_id',
+      );
+      if (rows.isEmpty || _movesFiles(rows)) return out;
+      out.addAll(rows);
+      if (_prepareGroup(rows.first['grp']! as int, 0) != null) return out;
     }
   }
 
@@ -2466,7 +2465,8 @@ final class SyncEngine {
   }
 
   /// An own record was applied from the channel (SYNC-4.1-c, 5.5-o).
-  void _confirmAppliedOwn(int seq, List<KnownOp> ops, int msgId) {
+  void _confirmAppliedOwn(JournalRecord record, List<KnownOp> ops, int msgId) {
+    final seq = record.seq;
     _noteOwnSeq(seq);
     final mine = _pendingOpBytes(seq);
     if (mine.isNotEmpty) {
@@ -2480,31 +2480,44 @@ final class SyncEngine {
       return;
     }
     // No pending record with this seq. A restored database may still hold
-    // these very operations unnumbered: they are confirmed, not resent.
-    _settleHeadGroups();
+    // these very operations unnumbered: they are confirmed, not resent. The
+    // settling may have dropped some of them just now (SYNC-4.5-i, item 6).
+    final settled = _settleHeadGroups();
     final queued = _sql.select(
-      'SELECT local_id, op FROM pending_ops WHERE seq IS NULL '
+      'SELECT local_id, op, queued_at, grp FROM pending_ops '
+      'WHERE seq IS NULL '
       'ORDER BY local_id LIMIT ?',
-      [ops.length],
+      [ops.length + settled.length],
     );
+    _findCollectedOf(queued);
+    final live = {for (final r in queued) r['local_id']! as int};
+    final entries = [
+      ...queued,
+      for (final r in settled)
+        if (!live.contains(r['local_id'])) r,
+    ]..sort((x, y) => (x['local_id']! as int).compareTo(y['local_id']! as int));
     // The sent ones were settled by their nodes (SYNC-4.3-g, item 5): an
     // object counts as the same as any of its family.
     final families = _families();
-    Uint8List plain(Op op) => cborEncode(
-      _mapReferences(op as KnownOp, (id) => families[hexOf(id)]?.first ?? id),
-    );
-    if (queued.length == ops.length &&
-        [for (var i = 0; i < ops.length; i++) i].every(
-          (i) => bytesEqual(
-            plain(Op.fromCbor(cborDecode(queued[i]['op']! as Uint8List))),
-            plain(ops[i]),
-          ),
-        )) {
-      for (final r in queued) {
-        _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [
-          r['local_id'],
-        ]);
+    Map<String, Object?> plain(KnownOp op) =>
+        _mapReferences(op, (id) => families[hexOf(id)]?.first ?? id);
+    final sent = <int>[];
+    var i = 0;
+    for (final r in entries) {
+      if (i == ops.length) break;
+      final id = r['local_id']! as int;
+      final op = Op.fromCbor(cborDecode(r['op']! as Uint8List)) as KnownOp;
+      final same = bytesEqual(cborEncode(plain(op)), cborEncode(plain(ops[i])));
+      if (live.contains(id)) {
+        // Queued after the record was sealed: the same edit made again.
+        if (!same || (r['queued_at']! as int) > record.at) return;
+        sent.add(id);
       }
+      if (same) i++;
+    }
+    if (i < ops.length) return;
+    for (final id in sent) {
+      _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [id]);
     }
   }
 

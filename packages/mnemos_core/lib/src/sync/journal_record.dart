@@ -97,6 +97,7 @@ final class JournalRecord {
   final int seq;
 
   /// Device time in ms, for display only: apply never reads it (SYNC-5.7-a).
+  /// The device compares it with its own queue (SYNC-4.5-i, item 6).
   final int at;
   final List<Op>? ops;
   final JournalBlockRef? block;
