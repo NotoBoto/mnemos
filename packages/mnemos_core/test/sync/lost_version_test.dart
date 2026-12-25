@@ -74,6 +74,41 @@ void main() {
 
   void restart() => start(a);
 
+  /// The app of A dies between settling a group and sealing it.
+  void cutOff() {
+    a.db.execute(
+      'CREATE TRIGGER cut BEFORE INSERT ON pending_records '
+      "BEGIN SELECT RAISE(ABORT, 'cut'); END",
+    );
+    try {
+      a.push();
+    } on SqliteException catch (_) {}
+    a.db.execute('DROP TRIGGER cut');
+    restart();
+  }
+
+  /// A copy of the database of A as it is now; calling the result starts A
+  /// from it (SYNC-5.5-o).
+  Future<void Function()> copyOfA() async {
+    final copy = sqlite3.openInMemory();
+    await a.db.backup(copy, nPage: -1).drain<void>();
+    final lastId = a.lastId;
+    return () {
+      final old = a;
+      a = SimDevice(
+        net,
+        'A',
+        id: old.deviceId,
+        keyVersion: old.engine.keyVersion,
+        database: copy,
+        nowMs: () => clockMs,
+      )..lastId = lastId;
+      old.dispose();
+      restart();
+      a.engine.resetUnconfirmedSends();
+    };
+  }
+
   Future<void> begin(int seed) async {
     net = _Net(seed: seed);
     clockMs = net.clock * 1000;
@@ -1214,6 +1249,285 @@ void main() {
         expect(a.engine.pendingOps(), isEmpty);
       });
     }
+
+    /// Two containers with two files each: [versions] of files that are
+    /// there, or new files. Returns the operations queued.
+    Future<List<KnownOp>> twoContainers({required bool versions}) async {
+      var made = const <KnownOp>[];
+      if (versions) {
+        final batch = t.newBatch();
+        for (var i = 0; i < 4; i++) {
+          files['f$i'] = MemorySource(patternBytes(1000 + i, 1 + i));
+          t.enqueueUpload(assetKey: 'f$i', name: 'f$i.bin', batch: batch);
+        }
+        await t.runAll();
+        made = ofType(a.engine.pendingOps(), 'node.create');
+        await both();
+      }
+      for (var g = 0; g < 2; g++) {
+        final batch = t.newBatch();
+        for (final i in [2 * g, 2 * g + 1]) {
+          files['v$i'] = MemorySource(patternBytes(700 + i, 40));
+          final node = versions ? made[i].id('node_id') : null;
+          t.enqueueUpload(
+            assetKey: 'v$i',
+            name: 'f$i.bin',
+            nodeId: node,
+            replaceNodeId: node,
+            baseObjectId: versions ? made[i].id('object_id') : null,
+            batch: batch,
+          );
+        }
+        await t.runAll();
+      }
+      expect(rows(a, 'SELECT * FROM pending_groups'), hasLength(2));
+      return a.engine.pendingOps();
+    }
+
+    /// The contents of the files B shows.
+    List<Object?> shown() => [
+      for (final r in rows(
+        b,
+        'SELECT o.size FROM nodes n JOIN objects o USING (object_id) '
+        'WHERE n.purged = 0 AND o.state = 0 ORDER BY o.size',
+      ))
+        r['size'],
+    ];
+
+    for (final versions in [true, false]) {
+      for (final sent in [0, 1, 2]) {
+        test('SYNC-4.5-i, items 3 and 6, INVARIANTS rule 14: two groups of '
+            '${versions ? 'new versions' : 'new files'} settled early by a '
+            'database restored from a copy, $sent of their records sent '
+            'before: nothing is dropped', () async {
+          final ops = await twoContainers(versions: versions);
+          final restore = await copyOfA();
+          later(25);
+          if (versions) {
+            await adoptVersions(ops);
+          } else {
+            await b.run(ofType(ops, 'object.add'));
+          }
+          for (var i = 0; i < sent; i++) {
+            await a.pull();
+            expect(a.push(), isTrue);
+          }
+          restore();
+          await both();
+          if (versions) {
+            // The files, and what B made of the versions (item 5).
+            expect(shown(), [
+              for (var i = 700; i < 704; i++) ...[i, i],
+            ]);
+          } else {
+            expect(shown(), [700, 701, 702, 703]);
+          }
+          expect(a.engine.pendingOps(), isEmpty);
+          expect(rows(b, 'SELECT * FROM conflicts'), isEmpty);
+        });
+      }
+
+      test('SYNC-4.5-i, item 3, INVARIANTS rule 14: cut off again and again '
+          'between settling and sealing, '
+          '${versions ? 'new versions' : 'new files'}: nothing is '
+          'dropped', () async {
+        final ops = await twoContainers(versions: versions);
+        later(25);
+        if (versions) {
+          await adoptVersions(ops);
+        } else {
+          await b.run(ofType(ops, 'object.add'));
+        }
+        await a.pull();
+        for (var i = 0; i < 3; i++) {
+          cutOff();
+        }
+        await both();
+        expect(shown().toSet(), {700, 701, 702, 703});
+        expect(shown(), hasLength(versions ? 8 : 4));
+        expect(a.engine.pendingOps(), isEmpty);
+      });
+    }
+
+    test('SYNC-4.5-i, item 3, INVARIANTS rule 14: a group settled when only '
+        'one of its files was registered, cut off, and the other one '
+        'registered since: nothing is dropped', () async {
+      await uploadThree();
+      final adds = ofType(a.engine.pendingOps(), 'object.add');
+      later(25);
+      await b.run(adds.take(2).toList()); // the container and one file
+      await a.pull();
+      cutOff();
+      await b.run(adds.skip(2).toList());
+      await both();
+      expect(filesOf(b), 3);
+    });
+
+    test('SYNC-4.5-i, item 3, INVARIANTS rule 14: node operations of a group '
+        'without their registrations are sent, not dropped', () async {
+      await uploadThree();
+      final adds = ofType(a.engine.pendingOps(), 'object.add');
+      await b.run(adds);
+      for (final r in rows(a, 'SELECT local_id, op FROM pending_ops')) {
+        final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
+        if (op.type != 'object.add') continue;
+        a.engine.sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [
+          r['local_id'],
+        ]);
+      }
+      await both();
+      expect(filesOf(b), 3);
+    });
+
+    test('SYNC-4.5-i, items 1 and 3, SYNC-7.5-a: a settled operation sealed '
+        'with another live object and queued again by a reconnect is not '
+        'settled again: it is sent, and no edit lands on the file of that '
+        'object', () async {
+      final x = await uploadThree();
+      final ops = a.engine.pendingOps();
+      a.engine.enqueue([
+        op('node.trash', {'node_id': x}),
+      ], nowMs: clockMs);
+      final o = objectOf(x);
+      later(25);
+      // B registers the content without a node; it is collected, and the
+      // same content is in a file of its own.
+      await b.run(ofType(ops, 'object.add'));
+      final copy = net.id();
+      await b.run([fileNode(copy, null, 'tmp.bin', o)]);
+      await b.run([
+        op('node.purge', {'node_id': copy}),
+      ]);
+      later(24 * 31);
+      await b.run([
+        op('object.gc', {'object_id': o}),
+      ]);
+      expect(state(o), 3);
+      final (other, _) = await b.uploadFile('b.bin', patternBytes(1000, 1));
+      await b.settle();
+      await a.pull();
+      expect(a.push(lost: true), isFalse); // sealed, never arrived
+      await b.run([
+        op('device.retire', {'device_id': a.deviceId}),
+      ]);
+      await a.pull();
+      final id = net.id();
+      a.engine.prepareReconnect(
+        op('device.register', {
+          'device_id': id,
+          'name': 'A',
+          'platform': 'test',
+          'rules_max': 1,
+        }),
+      );
+      start(a, id);
+      await both();
+      expect(node(other)['trashed_at'], isNull);
+      expect(node(x)['trashed_at'], isNotNull);
+      expect(sizeOf(x), 1000);
+      expect(filesOf(b), 4);
+    });
+
+    test('SYNC-4.5-i, item 3: collected between settling and sealing: the '
+        'version names the live object with the content', () async {
+      final (own, ops) = await packedVersions();
+      later(25);
+      await adoptVersions(ops);
+      await a.pull();
+      cutOff();
+      files.clear();
+      final objects = [
+        for (final o in ofType(ops, 'node.version')) o.id('object_id'),
+      ];
+      await b.run([for (final o in objects) reencrypt(o)]);
+      later(24 * 31);
+      await b.run([
+        for (final o in objects) op('object.gc', {'object_id': o}),
+      ]);
+      expect(objects.map(state), [3, 3]);
+      await both();
+      expect(own.map(sizeOf), [700, 701]);
+    });
+
+    test('SYNC-7.3-b: a lost conflict version, the mode changed from "ask" to '
+        '"copy" before its source went up: it comes back as one copy, and '
+        'later syncs add nothing to the journal', () async {
+      final (own, ops) = await packedVersions();
+      later(25);
+      final extra = await adoptVersions(ops);
+      for (final o in own) {
+        final (_, obj) = await b.uploadFile('b.bin', patternBytes(1300, 41));
+        await b.run([
+          op('node.version', {
+            'node_id': o,
+            'object_id': obj.objectId,
+            'base_object_id': node(o)['object_id'],
+            'modified_at': 0,
+          }),
+        ]);
+      }
+      await b.run([
+        for (final e in extra) op('node.purge', {'node_id': e}),
+      ]);
+      later(24 * 31);
+      await b.run([
+        for (final o in ofType(ops, 'node.version'))
+          op('object.gc', {'object_id': o.id('object_id')}),
+      ]);
+      await both();
+      expect(rows(b, 'SELECT * FROM conflicts'), hasLength(2));
+      await b.run([
+        op('setting.set', {
+          'scope': 'profile',
+          'key': 'conflicts',
+          'value': 'copy',
+        }),
+      ]);
+      await both();
+      expect(t.requeueLost(), hasLength(2));
+      await t.runAll();
+      await both();
+      expect(shown().where((s) => s == 700 || s == 701), [700, 701]);
+      final messages = net.messages.length, count = filesOf(b);
+      for (var i = 0; i < 3; i++) {
+        expect(t.requeueLost(), isEmpty);
+        await t.runAll();
+        await both();
+      }
+      expect(net.messages, hasLength(messages));
+      expect(filesOf(b), count);
+    });
+
+    test('SYNC-4.5-i, item 1: a file a third device made on the object in the '
+        'second of its registration is not taken for the own one', () async {
+      final c = SimDevice(net, 'C', nowMs: () => clockMs);
+      addTearDown(c.dispose);
+      await c.run([register(c)]);
+      final x = await uploadThree();
+      final ops = a.engine.pendingOps();
+      final o = objectOf(x);
+      a.engine.enqueue([
+        op('node.trash', {'node_id': x}),
+      ], nowMs: clockMs);
+      later(25);
+      await b.run(ofType(ops, 'object.add'));
+      final date =
+          b.engine.sql.one(
+                'SELECT created_at FROM objects WHERE object_id = ?',
+                [o],
+              )!['created_at']!
+              as int;
+      final other = net.id();
+      await c.pull();
+      c.enqueue([fileNode(other, null, 'c.bin', o)]);
+      net.clock = date - 1;
+      expect(c.push(), isTrue);
+      await b.settle();
+      expect(node(other)['created_at'], date);
+      await both();
+      expect(node(other)['trashed_at'], isNull);
+      expect(node(x)['trashed_at'], isNotNull);
+    });
   });
 
   // ------------------------------------------------------- random histories
@@ -1236,6 +1550,7 @@ void main() {
     final sizesOf = <String, Set<int>>{}; // hex own node -> its contents
     final gone = <int>{}; // contents B deleted for good
     final alone = <int>{}; // contents uploaded without a container
+    final bare = <int>{}; // contents B registered without a file
 
     void note() {
       final ops = a.engine.pendingOps();
@@ -1284,7 +1599,7 @@ void main() {
     }
 
     for (var step = 0; step < 35; step++) {
-      switch (rnd.nextInt(20)) {
+      switch (rnd.nextInt(22)) {
         case 0 || 1: // new small files, one container, maybe equal ones
           final batch = t.newBatch();
           for (var i = 2 + rnd.nextInt(3); i > 0; i--) {
@@ -1443,6 +1758,50 @@ void main() {
           );
           start(a, id);
           a.enterPassword();
+        case 20: // cut off between settling a group and sealing it
+          await b.settle();
+          if (rnd.nextBool()) {
+            // B registers what is queued, without the nodes.
+            final adds = [
+              for (final o in a.engine.pendingOps())
+                if (o.type == 'object.add' &&
+                    (o.has('in') || o.integer('type') == 7) &&
+                    state(o.id('object_id')) == null)
+                  o,
+            ];
+            bare.addAll([
+              for (final o in adds)
+                if (o.has('in')) o.integer('size'),
+            ]);
+            await b.run(adds);
+          }
+          await read(a);
+          cutOff();
+          a.enterPassword();
+        case 21: // several groups; some go out; then a copy is restored
+          for (var g = 1 + rnd.nextInt(3); g > 0; g--) {
+            final batch = t.newBatch();
+            for (var i = 0; i < 2; i++) {
+              final dir = dirs[rnd.nextInt(2)], size = 300 + n;
+              folderOf[size] = hexOf(dir);
+              put(batch, dir, '$n.bin', MemorySource(patternBytes(size, n)));
+            }
+            await t.runAll();
+          }
+          note();
+          final restore = await copyOfA();
+          later(1 + rnd.nextInt(30));
+          if (rnd.nextBool()) {
+            await b.settle();
+            await Recovery(engine: b.engine, channel: net).fromCaptions();
+            await b.settle();
+          }
+          for (var i = rnd.nextInt(4); i > 0; i--) {
+            await read(a);
+            a.push();
+          }
+          restore();
+          a.enterPassword();
       }
       note();
     }
@@ -1458,6 +1817,15 @@ void main() {
       await b.settle();
     }
     await both();
+    if (gc) {
+      // SYNC-7.3-b, as the app does after every sync: once is enough.
+      for (var i = 0; i < 2; i++) {
+        t.requeueLost();
+        await t.runAll();
+        await both();
+      }
+      if (t.requeueLost().isNotEmpty) return 'uploaded again and again';
+    }
     if (a.engine.pendingOps().isNotEmpty) return 'the queue is not empty';
     if (t.pendingUploads().isNotEmpty) return 'uploads are left';
 
@@ -1482,7 +1850,19 @@ void main() {
     for (final MapEntry(key: size, value: folder) in folderOf.entries) {
       if (gone.contains(size)) continue;
       final at = held[size];
-      if (at == null) return 'the content $size is lost';
+      if (at == null) {
+        // Collected while no file had it: still a version of its file.
+        if (gc &&
+            bare.contains(size) &&
+            b.engine.sql.exists(
+              'SELECT 1 FROM versions v JOIN objects o USING (object_id) '
+              'WHERE o.size = ? AND o.state = 3',
+              [size],
+            )) {
+          continue;
+        }
+        return 'the content $size is lost';
+      }
       if (folder == null || deleted.contains(size)) continue;
       if (gc && alone.contains(size)) continue;
       if (!at.contains(folder) && !at.contains(hexOf(lostFolderId))) {

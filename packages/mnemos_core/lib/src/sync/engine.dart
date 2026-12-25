@@ -957,18 +957,16 @@ final class SyncEngine {
     if (op.type == 'node.version') {
       final file = currentNode(own);
       // Applied already: in the history, or on a copy made by apply (5.2-t,
-      // 5.4), also under the object it was sent with instead (item 3).
-      for (final o in [object, _movedTo(object)]) {
-        if (_sql.exists(
-              'SELECT 1 FROM versions WHERE node_id = ? AND object_id = ?',
-              [file, o],
-            ) ||
-            _sql.exists('SELECT 1 FROM nodes WHERE node_id IN (?, ?)', [
-              derivedNodeId(_crypto, 'conflict', file, o),
-              derivedNodeId(_crypto, 'lost', file, o),
-            ])) {
-          return true;
-        }
+      // 5.4).
+      if (_sql.exists(
+            'SELECT 1 FROM versions WHERE node_id = ? AND object_id = ?',
+            [file, object],
+          ) ||
+          _sql.exists('SELECT 1 FROM nodes WHERE node_id IN (?, ?)', [
+            derivedNodeId(_crypto, 'conflict', file, object),
+            derivedNodeId(_crypto, 'lost', file, object),
+          ])) {
+        return true;
       }
       if (_registeredWith(object).any((h) => bytesEqual(h.$1, file))) {
         return true;
@@ -1904,6 +1902,20 @@ final class SyncEngine {
         if (ops == null) continue; // dropped: look again
         return ops;
       }
+      // SYNC-4.5-i, item 3: collected since the group was settled.
+      for (final r in candidates.takeWhile((r) => r['grp'] == null)) {
+        final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
+        if (op is KnownOp &&
+            (op.type == 'node.create' || op.type == 'node.version') &&
+            op.has('object_id') &&
+            _sql.exists(
+              'SELECT 1 FROM objects WHERE object_id = ? AND state = 3 AND '
+              'container IS NOT NULL',
+              [op.id('object_id')],
+            )) {
+          _findCollected(op.id('object_id'));
+        }
+      }
       final pending = <Map<String, Object?>>[];
       final families = _families();
       final before = <KnownOp>[];
@@ -1938,8 +1950,11 @@ final class SyncEngine {
   /// (SYNC-7.3-d: `object.add` of the new container + `container.repack`)
   /// goes whole or, when its container is known, not at all. A group of a
   /// rotation by containers (CRYPTO-4.5-g: `object.reencrypt` with `in`)
-  /// loses the operations whose new object is known. Returns the operations
-  /// left, or null when the group was dropped or is left empty.
+  /// loses the operations whose new object is known. Node operations still
+  /// needed without their `object.add` leave the group at once: a cut-off
+  /// before the sealing must neither drop them nor settle them again
+  /// (SYNC-4.5-i, item 3). Returns the operations left, or null when the
+  /// group was dropped or is left empty.
   List<Map<String, Object?>>? _prepareGroup(int grp, int nowMs) {
     final g = _sql.one(
       'SELECT container, msg_date, sent_local FROM pending_groups WHERE grp = ?',
@@ -2002,13 +2017,14 @@ final class SyncEngine {
       _tx(() => dropGroups('container = ?', [g['container']]));
       return null;
     }
-    final known = <String>{};
+    final known = <String>{}, adding = <String>{};
     bool inObjects(Object? id) =>
         id is Uint8List &&
         _sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id]);
     final keep = <Map<String, Object?>>[];
     final drop = <Object?>[];
     final nodes = <(Object?, KnownOp)>[];
+    final free = <Object?>[]; // still needed, without the group
     var files = 0;
     for (final r in rows) {
       final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
@@ -2020,6 +2036,8 @@ final class SyncEngine {
         if (f['in'] != null) known.add(hexOf(id! as Uint8List));
       } else if (isNode && id is Uint8List && known.contains(hexOf(id))) {
         nodes.add((r['local_id'], op as KnownOp));
+      } else if (isNode && id is Uint8List && !adding.contains(hexOf(id))) {
+        free.add(r['local_id']);
       } else if (op.type == 'container.repack' &&
           inObjects(f['new_object_id'])) {
         // SYNC-7.3-d: the record was applied already (queued again after a
@@ -2032,7 +2050,10 @@ final class SyncEngine {
         // CRYPTO-4.5-g: applied already (the confirmation was lost).
         drop.add(r['local_id']);
       } else {
-        if (op.type == 'object.add' && f['in'] != null) files++;
+        if (op.type == 'object.add' && f['in'] != null) {
+          files++;
+          adding.add(hexOf(id! as Uint8List));
+        }
         if (op.type == 'container.repack') files++;
         if (op.type == 'object.reencrypt' && f['in'] != null) files++;
         keep.add(r);
@@ -2040,15 +2061,14 @@ final class SyncEngine {
     }
     _tx(() {
       for (final (local, op) in nodes) {
-        if (_nodeSettled(op)) {
-          drop.add(local);
-        } else {
-          files++;
-        }
+        (_nodeSettled(op) ? drop : free).add(local);
+      }
+      for (final id in free) {
+        _sql.exec('UPDATE pending_ops SET grp = NULL WHERE local_id = ?', [id]);
       }
       // Nothing left to register: the container's object.add alone would
       // leave it without holders (SYNC-4.5-b), so it goes too.
-      for (final r in files == 0 ? rows : const <Map<String, Object?>>[]) {
+      for (final r in files == 0 ? keep : const <Map<String, Object?>>[]) {
         _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [
           r['local_id'],
         ]);
@@ -2058,14 +2078,19 @@ final class SyncEngine {
       }
       if (nodes.isNotEmpty) _requeueNodes();
     });
-    if (files == 0) return null;
-    return nodes.isEmpty
-        ? keep
-        : _sql.select(
+    if (files == 0 && free.isEmpty) return null;
+    if (nodes.isEmpty && free.isEmpty) return keep;
+    // Read again: settling may have changed them.
+    final left = {if (files > 0) ...keep.map((r) => r['local_id']), ...free};
+    return [
+      for (final r in rows)
+        if (left.contains(r['local_id']))
+          _sql.one(
             'SELECT local_id, op, grp, node FROM pending_ops '
-            'WHERE seq IS NULL AND grp = ? ORDER BY local_id',
-            [grp],
-          );
+            'WHERE local_id = ?',
+            [r['local_id']],
+          )!,
+    ];
   }
 
   /// SYNC-4.5-h: whether the group [rows] is of a repack or a rotation.
