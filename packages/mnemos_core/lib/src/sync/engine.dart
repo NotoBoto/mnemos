@@ -2057,7 +2057,7 @@ final class SyncEngine {
           inObjects(f['new_object_id'])) {
         // SYNC-7.3-d: the record was applied already (queued again after a
         // reconnect): the repack without the `object.add` of its container
-        // would not be understood.
+        // would be empty.
         drop.add(r['local_id']);
       } else if (op.type == 'object.reencrypt' &&
           f['in'] != null &&

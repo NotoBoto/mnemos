@@ -282,20 +282,22 @@ final class ContainerRepacker {
 
   /// SYNC-7.3-d, SYNC-7.3-f: containers this device should repack now, in
   /// the order of `object_id`. With [beforeCompaction] (SYNC-7.4-d): every
-  /// live container with a collected file, whoever created it. A container
-  /// that is old for the last rotation is never one: the rotation moves its
+  /// live container with a collected file, whoever created it. A marked
+  /// container (`repacked`) that is live again (a late registration in it)
+  /// is one whatever its share: the files that left it are rows of another
+  /// container, so the share does not see their bytes. A container that is
+  /// old for the last rotation is never one: the rotation moves its
   /// files (CRYPTO-4.5-g).
   List<Uint8List> candidates(int nowSeconds, {bool beforeCompaction = false}) {
     final out = <Uint8List>[];
     final uploaded = _oldByUpload();
     for (final c in engine.sql.select(
-      'SELECT c.object_id, c.size, c.created_by FROM objects c '
-      'WHERE c.type = 7 AND c.state = 0 AND EXISTS (SELECT 1 FROM objects f '
-      'WHERE f.container = c.object_id AND f.state = 3) ORDER BY c.object_id',
+      'SELECT c.object_id, c.size, c.created_by, c.repacked FROM objects c '
+      'WHERE $_hasDeadBytes ORDER BY c.object_id',
     )) {
       final id = c['object_id']! as Uint8List;
       if (engine.isOldContainer(id, uploaded: uploaded)) continue;
-      if (!beforeCompaction) {
+      if (!beforeCompaction && c['repacked'] != 1) {
         final dead = engine.sql.select(
           'SELECT object_id, container_len FROM objects '
           'WHERE container = ? AND state = 3',
@@ -323,17 +325,21 @@ final class ContainerRepacker {
     return out;
   }
 
-  /// SYNC-7.4-d: a live container with a collected file is left to the
+  /// A live container `c` with a collected file or a marked one.
+  static const _hasDeadBytes =
+      'c.type = 7 AND c.state = 0 AND (c.repacked = 1 OR EXISTS '
+      '(SELECT 1 FROM objects f WHERE f.container = c.object_id '
+      'AND f.state = 3))';
+
+  /// SYNC-7.4-d: such a container ([_hasDeadBytes]) is left to the
   /// rotation; a compaction does not wait for it.
   bool get leftToRotation {
     final uploaded = _oldByUpload();
     return [
       for (final r in engine.sql.select(
-        'SELECT DISTINCT f.container AS c FROM objects f JOIN objects k '
-        'ON k.object_id = f.container WHERE f.state = 3 AND k.type = 7 AND '
-        'k.state = 0',
+        'SELECT c.object_id FROM objects c WHERE $_hasDeadBytes',
       ))
-        r['c']! as Uint8List,
+        r['object_id']! as Uint8List,
     ].any((id) => engine.isOldContainer(id, uploaded: uploaded));
   }
 

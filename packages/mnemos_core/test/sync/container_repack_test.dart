@@ -620,6 +620,99 @@ void main() {
         );
         expect(d.engine.readOnly, isFalse);
       }
+
+      // SYNC-7.3-d: marked and live again; the next repack leaves only the
+      // late file and does not come round again.
+      expect([for (final c in r.candidates(now())) hexOf(c)], [hexOf(box)]);
+      expect(await r.repack(box), RepackResult.queued);
+      await a.settle();
+      r.settle();
+      await b.settle();
+      expect(a.hash, b.hash);
+      expect(object(a, box)['state'], 2);
+      final last = object(a, f3id)['container']! as Uint8List;
+      expect((await open(a, last)).entries, hasLength(1));
+      expect(r.candidates(now()), isEmpty, reason: 'not again and again');
+    });
+
+    test('a marked container that is live again is a candidate without a '
+        'collected row and below the threshold, for its owner in the '
+        'window and for anyone before «Сжать историю» (SYNC-7.3-d, '
+        'SYNC-7.3-f, SYNC-7.4-d); its bytes leave with it', () async {
+      final box = await pack(a, 20);
+      await b.settle();
+      final late = fileObject(a, 'f19.bin');
+      final lateId = late['object_id']! as Uint8List;
+      for (final d in [a, b]) {
+        d.engine.sql.exec('DELETE FROM objects WHERE object_id = ?', [lateId]);
+      }
+      // Every registered file moves (as after a collection elsewhere).
+      final to = net.id();
+      final live = a.engine.sql.select(
+        'SELECT object_id, container_off, container_len FROM objects '
+        'WHERE container = ?',
+        [box],
+      );
+      await a.run([
+        containerAdd(net, to, size: object(a, box)['size']! as int),
+        containerRepack(box, to, [
+          for (final f in live)
+            (
+              f['object_id']! as Uint8List,
+              f['container_off']! as int,
+              f['container_len']! as int,
+            ),
+        ]),
+      ]);
+      await b.pull();
+      expect(repacker(a).candidates(now()), isEmpty, reason: 'state 2');
+      await b.run([
+        op('object.add', {
+          'object_id': lateId,
+          'type': 1,
+          'fk': late['fk'],
+          'size': late['size'],
+          'mime': late['mime'],
+          'padded': late['padded'] == 1,
+          'parts': const <Object?>[],
+          'in': {
+            'o': box,
+            'off': late['container_off'],
+            'len': late['container_len'],
+          },
+        }),
+      ]);
+      await a.settle();
+      expect(object(a, box)['state'], 0);
+      expect(
+        a.engine.sql.exists(
+          'SELECT 1 FROM objects WHERE container = ? AND state = 3',
+          [box],
+        ),
+        isFalse,
+      );
+      expect(
+        [for (final c in repacker(a).candidates(now())) hexOf(c)],
+        [hexOf(box)],
+      );
+      expect(repacker(b).candidates(now()), isEmpty, reason: 'not the owner');
+      final rb = repacker(b);
+      expect(
+        [
+          for (final c in rb.candidates(now(), beforeCompaction: true))
+            hexOf(c),
+        ],
+        [hexOf(box)],
+      );
+      expect(await rb.run(now(), beforeCompaction: true), 1);
+      await b.settle();
+      await a.settle();
+      expect(a.hash, b.hash);
+      final fresh = object(a, lateId)['container']! as Uint8List;
+      expect(fresh, isNot(box));
+      expect((await open(a, fresh)).entries, hasLength(1));
+      expect(object(a, box)['state'], 2);
+      expect(rb.candidates(now(), beforeCompaction: true), isEmpty);
     });
 
     test('an entry whose object is registered in another container is '

@@ -56,6 +56,7 @@ void main() {
     old.execute('DROP INDEX objects_container');
     old.execute('ALTER TABLE objects DROP COLUMN container_off');
     old.execute('ALTER TABLE objects DROP COLUMN container_len');
+    old.execute('ALTER TABLE objects DROP COLUMN repacked');
     createSchema(old); // the next open of the same file
     createSchema(old); // idempotent
     final row = [

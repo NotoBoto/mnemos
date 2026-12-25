@@ -539,7 +539,7 @@ void main() {
 
     for (final (label, make) in <(String, List<KnownOp> Function())>[
       (
-        'a new container from an earlier record',
+        'a new container that is not registered',
         () {
           final to = net.id();
           return [
@@ -553,31 +553,6 @@ void main() {
           final to = net.id();
           return [
             objectAdd(net, to),
-            containerRepack(box, to, [(f1, 104, 200), (f3, 304, 200)]),
-          ];
-        },
-      ),
-      (
-        'a second repack into the same new container (adversary #105)',
-        () {
-          final other = net.id(), g = net.id(), to = net.id();
-          return [
-            containerAdd(net, other, size: size),
-            fileIn(net, g, other, off: o1),
-            fileNode(net.id(), null, 'g.txt', g),
-            containerAdd(net, to, size: size),
-            containerRepack(box, to, [(f1, 104, 200), (f3, 304, 200)]),
-            containerRepack(other, to, [(g, 504, 200)]),
-          ];
-        },
-      ),
-      (
-        'a file in the new container before the repack',
-        () {
-          final g = net.id(), to = net.id();
-          return [
-            containerAdd(net, to, size: size),
-            fileIn(net, g, to, off: 504),
             containerRepack(box, to, [(f1, 104, 200), (f3, 304, 200)]),
           ];
         },
@@ -605,12 +580,6 @@ void main() {
     ]) {
       test('$label: not understood (SYNC-4.2-u)', () async {
         final ops = make();
-        if (ops.length == 1) {
-          // Registered, but in an earlier record.
-          final to = ops.single.id('new_object_id');
-          await a.run([containerAdd(net, to, size: size)]);
-          await b.pull();
-        }
         final hash = b.hash;
         await a.run(ops);
         await b.pull();
@@ -618,6 +587,114 @@ void main() {
         expect(b.hash, hash);
       });
     }
+
+    /// The repack [r] into a taken `new` did nothing to `box`.
+    Future<void> expectEmpty() async {
+      await both();
+      for (final d in [a, b]) {
+        expect(d.engine.readOnly, isFalse);
+        expect(d.stopped, isNull);
+      }
+      expect(row(f1)['container'], box);
+      expect(row(f3)['container'], box);
+      expect(state(box), 0);
+      expect(row(box)['repacked'], 0, reason: 'an empty repack marks nothing');
+    }
+
+    test('`new` registered by another device before the sealed record of '
+        'the repack arrives: empty, nobody stops (SYNC-4.1-d)', () async {
+      final to = net.id();
+      a.enqueue(repack(to, [f1, f3]));
+      a.push(lost: true); // sealed, never reached the channel
+      final add = containerAdd(net, to, size: 504);
+      await b.run([add]);
+      await expectEmpty();
+      expect(state(to), 2, reason: 'nobody holds it');
+      expect(row(to)['created_by'], b.deviceId);
+      // The other device then repacks into a container of its own.
+      await b.run(repack(net.id(), [f1, f3]));
+      await both();
+      expect(state(box), 2);
+    });
+
+    test('`new` registered earlier: empty also when it was collected, holds '
+        'a file, or its row makes the entries too long', () async {
+      final gone = net.id(), held = net.id(), small = net.id(), g = net.id();
+      await b.run([containerAdd(net, gone, size: size)]);
+      await b.run([
+        op('object.gc', {'object_id': gone}),
+      ]);
+      await b.run([
+        containerAdd(net, held, size: size),
+        fileIn(net, g, held, off: o1),
+        fileNode(net.id(), null, 'g.txt', g),
+      ]);
+      await b.run([containerAdd(net, small, size: 304)]);
+      await a.pull();
+      for (final to in [gone, held, small]) {
+        await a.run(repack(to, [f1, f3]));
+        await expectEmpty();
+      }
+      expect([state(gone), state(held), state(small)], [3, 0, 2]);
+      expect(row(g)['container'], held);
+    });
+
+    test('`new` taken earlier in the same record: empty (a second repack '
+        'into it, a file in it)', () async {
+      final g = net.id(), h = net.id(), to = net.id(), other = net.id();
+      final taken = net.id();
+      await a.run([
+        containerAdd(net, other, size: size),
+        fileIn(net, g, other, off: o1),
+        fileNode(net.id(), null, 'g.txt', g),
+        containerAdd(net, to, size: size),
+        containerRepack(other, to, [(g, 504, 200)]),
+        containerRepack(box, to, [(f1, 104, 200), (f3, 304, 200)]),
+      ]);
+      await expectEmpty();
+      expect(row(g)['container'], to);
+      expect(row(other)['repacked'], 1);
+      await a.run([
+        containerAdd(net, taken, size: size),
+        fileIn(net, h, taken, off: 504),
+        containerRepack(box, taken, [(f1, 104, 200), (f3, 304, 200)]),
+      ]);
+      await expectEmpty();
+    });
+
+    test('an applied repack marks the old container, and the mark stays: '
+        'live again by a late file, repacked again, collected, in a '
+        'snapshot (SYNC-6.1-a)', () async {
+      final x = net.id(), y = net.id(), late = net.id();
+      await a.run(repack(x, [f1, f3]));
+      expect(row(box)['repacked'], 1);
+      expect(row(x)['repacked'], 0);
+      await b.pull();
+      await b.run([
+        fileIn(net, late, box, off: o2),
+        fileNode(net.id(), null, 'late.txt', late),
+      ]);
+      await both();
+      expect(state(box), 0);
+      expect(row(box)['repacked'], 1);
+      await a.run(repack(y, [late]));
+      expect(row(late)['container'], y);
+      expect(state(box), 2);
+      await a.run([
+        op('object.gc', {'object_id': box}),
+      ]);
+      await both();
+      expect(row(box)['repacked'], 1);
+      expect(state(box), 3);
+      await a.snapshots.publish();
+      final c = SimDevice(net, 'Новый');
+      addTearDown(c.dispose);
+      expect(await c.join(), isNotNull, reason: 'from the snapshot');
+      await a.settle();
+      await c.settle();
+      expect(c.hash, a.hash);
+      expect(objectRow(c.engine.sql, box)['repacked'], 1);
+    });
 
     test('then the old container is collected; files of the new one keep '
         'it alive (SYNC-7.2-d)', () async {
@@ -652,9 +729,9 @@ void main() {
     ).apply(containerAdd(net, to, size: 304), record);
     final repack = containerRepack(box, to, [(f, 104, 200)]);
     expect(
-      () => rulesFor(1, a.engine.sql, crypto).apply(repack, ctx()),
-      throwsA(isA<StopApply>()),
-      reason: 'another record',
+      rulesFor(1, a.engine.sql, crypto).apply(repack, ctx()),
+      isFalse,
+      reason: 'another record: registered earlier',
     );
     expect(rulesFor(1, a.engine.sql, crypto).apply(repack, record), isTrue);
     expect(row(f)['container'], to);
