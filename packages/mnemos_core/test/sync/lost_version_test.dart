@@ -1851,14 +1851,24 @@ void main() {
       if (gone.contains(size)) continue;
       final at = held[size];
       if (at == null) {
-        // Collected while no file had it: still a version of its file.
+        // Collected while no file had it: still an older version of its
+        // file. A current one or one of a conflict goes up again
+        // (SYNC-7.3-b).
+        final left = [
+          for (final v in b.engine.sql.select(
+            'SELECT n.object_id = v.object_id OR EXISTS (SELECT 1 FROM '
+            'conflicts c WHERE c.node_id = v.node_id AND '
+            'c.object_id = v.object_id) AS needed '
+            'FROM versions v JOIN objects o USING (object_id) '
+            'JOIN nodes n USING (node_id) WHERE o.size = ? AND o.state = 3',
+            [size],
+          ))
+            v['needed'],
+        ];
         if (gc &&
             bare.contains(size) &&
-            b.engine.sql.exists(
-              'SELECT 1 FROM versions v JOIN objects o USING (object_id) '
-              'WHERE o.size = ? AND o.state = 3',
-              [size],
-            )) {
+            left.isNotEmpty &&
+            left.every((needed) => needed == 0)) {
           continue;
         }
         return 'the content $size is lost';
