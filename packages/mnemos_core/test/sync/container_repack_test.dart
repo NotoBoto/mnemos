@@ -2327,6 +2327,9 @@ void main() {
         }
         final log = newLog(MemoryDiagStore());
         final r = repacker(a, log: log);
+        // Noticed by the first try, not by a later one.
+        expect(await r.repack(box), RepackResult.skipped);
+        expect(r.candidates(now()), isEmpty);
         for (var i = 0; i < 3; i++) {
           expect(await r.run(now()), 0);
         }
