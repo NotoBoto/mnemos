@@ -2197,8 +2197,19 @@ final class SyncEngine {
       'ORDER BY local_id LIMIT ?',
       [ops.length],
     );
+    // The sent ones were settled by their nodes (SYNC-4.3-g, item 5): an
+    // object counts as the same as any of its family.
+    final families = _families();
+    Uint8List plain(Op op) => cborEncode(
+      _mapReferences(op as KnownOp, (id) => families[hexOf(id)]?.first ?? id),
+    );
     if (queued.length == ops.length &&
-        _sameOps([for (final r in queued) r['op']! as Uint8List], ops)) {
+        [for (var i = 0; i < ops.length; i++) i].every(
+          (i) => bytesEqual(
+            plain(Op.fromCbor(cborDecode(queued[i]['op']! as Uint8List))),
+            plain(ops[i]),
+          ),
+        )) {
       for (final r in queued) {
         _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [
           r['local_id'],

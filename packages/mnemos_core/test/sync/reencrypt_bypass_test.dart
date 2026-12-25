@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
 import '../support/crypto_env.dart';
@@ -152,6 +153,9 @@ enum _Way {
 
   /// The group of A passes 12 hours; A recovers the container itself.
   own,
+
+  /// The group of A passes 12 hours; B recovers the container afterwards.
+  late,
 }
 
 void main() {
@@ -215,6 +219,13 @@ void main() {
         await w.a.settle();
         expect(w.a.engine.pendingOps(), isEmpty);
         expect(await w.recover(w.a), 3);
+      case _Way.late:
+        w.hours(13);
+        await w.a.settle();
+        expect(w.a.engine.pendingOps(), isEmpty);
+        await w.b.settle();
+        expect(await w.recover(w.b), 3);
+        await w.b.settle();
     }
     return (node: node, old: old, now: now, cur: cur);
   }
@@ -246,6 +257,7 @@ void main() {
           _Way.file => 'another device, a stand-alone file',
           _Way.container => 'another device, a file in a container',
           _Way.own => 'own recovery, a file in a container',
+          _Way.late => 'another device after the group was dropped',
         }}${rebuild ? ', during a rebuild' : ''}:',
         () {
           /// Queues [ops]; with [rebuild] while the index is empty.
@@ -507,6 +519,38 @@ void main() {
       hasLength(1),
     );
     expect(w.a.engine.sql.select('SELECT * FROM part_deletions'), isEmpty);
+  });
+
+  test('SYNC-4.3-g, item 5, SYNC-5.5-o: a database restored from a copy finds '
+      'its settled operations in the channel and does not send them '
+      'again', () async {
+    final f = await bypassed(_Way.file);
+    await w.a.pull();
+    while (w.a.push()) {
+      await w.a.pull();
+    }
+    final v1 = w.net.id(), v2 = w.net.id();
+    w.a.enqueue([objectAdd(w.net, v1), w.version(f.node, v1, f.now)]);
+    final copy = sqlite3.copyIntoMemory(w.a.db);
+    await w.a.settle();
+    await w.a.run([objectAdd(w.net, v2), w.version(f.node, v2, v1)]);
+    final before = w.net.messages.length, old = w.a;
+    addTearDown(old.dispose);
+    w.a = SimDevice(
+      w.net,
+      'A',
+      id: old.deviceId,
+      keyVersion: 2,
+      database: copy,
+      nowMs: () => w.clockMs,
+    )..lastId = w.net.messages[before - 3].id;
+    await w.both();
+    expect(w.net.messages.length, before, reason: 'nothing is sent again');
+    for (final d in [w.a, w.b]) {
+      expect(w.objectOf(d, f.node), v2);
+      expect(w.conflicts(d, f.node), isEmpty);
+    }
+    w.expectSame();
   });
 
   // Only A edits its files and only A re-encrypts, so every edit must end up
