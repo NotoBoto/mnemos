@@ -518,13 +518,14 @@ void main() {
     expect(known(b, ownObject()), isTrue);
   });
 
-  test('SYNC-4.5-h: a late container whose registration was dropped after 12 '
-      'hours is kept in the channel for the adoption (B4)', () async {
+  test('SYNC-4.5-h: a late container is registered 13 hours later and '
+      'stays in the channel (B4)', () async {
     await uploadLate(3);
     clockMs += 13 * 3600 * 1000;
     await a.settle();
     expect(a.engine.pendingOps(), isEmpty);
     expect(a.engine.pendingPartDeletions(), isEmpty);
+    expect(rows(a, 'SELECT * FROM nodes WHERE kind = 2'), hasLength(3));
   });
 
   test('SYNC-4.3-g, item 1: a container registered late stays 13 hours later '

@@ -2573,18 +2573,14 @@ void main() {
       );
     });
 
-    test('the second registration record is dropped by the 12-hour limit: '
+    test('the writer is gone before the second registration record: '
         'its files have no row, the container is never rotated, keeps its '
         'holders and keeps the rotation from completing (CRYPTO-4.5-g «Что '
         'переносится», INVARIANTS rules 16, 20; adversary of PR #136, '
         'B2)', () async {
       final box = await halfRegistered();
       advance(13 * 3600);
-      await a.pull();
-      a.enterPassword();
-      await a.settle();
       await b.settle();
-      expect(a.engine.pendingOps(), isEmpty, reason: 'dropped by the limit');
       expect((await open(b, box)).entries, hasLength(1100));
       final r = reenc(b);
       for (var i = 0; i < 5; i++) {
@@ -2795,6 +2791,30 @@ void main() {
         expect(b.engine.pendingOps(), isEmpty);
       },
     );
+
+    for (final (name, queue) in [
+      ('repack', (Uint8List box) => repacker(b).repack(box)),
+      ('rotation', (Uint8List box) => repacker(b).rotate(box)),
+    ]) {
+      test('$name: a clock set back before the own send counts as expired, '
+          'the groups are dropped (SYNC-4.5-h, SYNC-5.7-b)', () async {
+        final box = await pack(a, 4);
+        if (name == 'repack') {
+          await kill(a, 'f0.bin');
+          await kill(a, 'f1.bin');
+          await b.settle();
+        } else {
+          await rotateKey();
+        }
+        await queue(box);
+        expect(b.engine.pendingOps(), isNotEmpty);
+        await b.pull();
+        clockMs -= 2 * 3600 * 1000;
+        expect(b.engine.clockTrusted(now()), isFalse);
+        expect(b.push(), isFalse);
+        expect(b.engine.pendingOps(), isEmpty);
+      });
+    }
 
     test('a container that failed three times by its content is downloaded '
         'once in 7 days, also after a restart; a clock set back does not '

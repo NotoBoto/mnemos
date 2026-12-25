@@ -540,6 +540,10 @@ final class Profile {
       sinks: config.sinks,
       nowMs: host.nowMs,
       onProgress: (i) => host._emit(TransferProgress(id, i)),
+      readChannel: () async {
+        await sync();
+        return _readToEnd;
+      },
     );
   }
 

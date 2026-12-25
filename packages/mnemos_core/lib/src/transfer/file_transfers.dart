@@ -103,6 +103,7 @@ final class FileTransfers {
     required this.sinks,
     required this.nowMs,
     this.onProgress,
+    this.readChannel,
   });
 
   /// Container tasks a pass is uploading now (SYNC-4.5-e).
@@ -116,6 +117,9 @@ final class FileTransfers {
 
   /// Called after every part or segment.
   final void Function(TransferInfo info)? onProgress;
+
+  /// Reads the channel; whether it was read to its end (SYNC-4.5-i, item 4).
+  final Future<bool> Function()? readChannel;
 
   // ================================================================ queue
 
@@ -517,7 +521,11 @@ final class FileTransfers {
       engine.sql.exec(
         'INSERT OR REPLACE INTO local_assets(asset_key, cid, node_id) '
         'VALUES (?, ?, ?)',
-        [item['asset'], item['cid'], item['node']],
+        [
+          item['asset'],
+          item['cid'],
+          engine.currentNode(item['node']! as Uint8List),
+        ],
       );
     });
   }
@@ -1085,17 +1093,35 @@ final class FileTransfers {
 
   /// After own records are applied: files whose object went away (a dedup
   /// reference that lost the race with GC, or any lost object) and that
-  /// have a local source are queued again as new versions (7.3-b).
+  /// have a local source are queued again as new versions (7.3-b), also the
+  /// versions of an open conflict. The source is the one with the lost
+  /// content; for a current version without it, the last one of the file.
+  /// Not again once the content came back as a conflict copy (5.4): the
+  /// version of the conflict stays lost then.
   /// Returns the queue ids.
   List<int> requeueLost() {
     final out = <int>[];
     for (final r in engine.sql.select(
-      'SELECT n.node_id, n.object_id, n.name, n.modified_at, a.asset_key '
-      'FROM nodes n JOIN objects o ON o.object_id = n.object_id '
-      'JOIN local_assets a ON a.node_id = n.node_id '
-      'WHERE n.kind = 2 AND n.purged = 0 AND o.state = 3 ORDER BY n.node_id',
+      'SELECT n.node_id, o.object_id, o.cid, n.name, n.modified_at, '
+      'n.object_id = o.object_id AS current, '
+      '(SELECT a.asset_key FROM local_assets a WHERE a.cid = o.cid OR '
+      'a.node_id = n.node_id AND n.object_id = o.object_id '
+      'ORDER BY coalesce(a.cid = o.cid, 0) DESC, '
+      'coalesce(a.node_id = n.node_id, 0) DESC, a.rowid DESC LIMIT 1) '
+      'AS asset_key '
+      'FROM (SELECT node_id, object_id FROM nodes UNION '
+      'SELECT node_id, object_id FROM conflicts) l '
+      'JOIN objects o ON o.object_id = l.object_id '
+      'JOIN nodes n ON n.node_id = l.node_id '
+      'WHERE n.kind = 2 AND n.purged = 0 AND o.state = 3 AND '
+      '(n.object_id = o.object_id OR NOT EXISTS (SELECT 1 FROM versions v '
+      'JOIN objects g ON g.object_id = v.object_id WHERE '
+      'v.node_id = n.node_id AND g.cid = o.cid AND g.state = 0)) '
+      'ORDER BY n.node_id',
     )) {
-      final asset = r['asset_key']! as String;
+      final asset = r['asset_key'] as String?;
+      if (asset == null) continue;
+      if (r['current'] != 1 && _conflictCopy(r['node_id'], r['cid'])) continue;
       final queued = engine.sql
           .select('SELECT item FROM upload_queue')
           .any(
@@ -1117,6 +1143,20 @@ final class FileTransfers {
     }
     return out;
   }
+
+  /// Whether apply made a conflict copy of file [node] with content [cid].
+  bool _conflictCopy(Object? node, Object? cid) => engine.sql
+      .select('SELECT object_id FROM objects WHERE cid = ?', [cid])
+      .any(
+        (o) => engine.sql.exists('SELECT 1 FROM nodes WHERE node_id = ?', [
+          derivedNodeId(
+            engine.crypto,
+            'conflict',
+            node! as Uint8List,
+            o['object_id']! as Uint8List,
+          ),
+        ]),
+      );
 }
 
 /// `cid` over the whole file while its parts are encrypted: only bytes

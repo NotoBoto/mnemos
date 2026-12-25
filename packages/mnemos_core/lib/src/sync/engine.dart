@@ -21,6 +21,7 @@ import '../format/part_header.dart';
 import '../db/sql.dart';
 import '../format/cbor.dart';
 import 'apply.dart';
+import 'ids.dart';
 import 'journal_record.dart';
 import 'ops.dart';
 import 'object_io.dart' show openPartCaption;
@@ -166,8 +167,8 @@ const int checkpointEvery = 1000;
 /// SYNC-5.7-b: the clock may differ from a fresh message date by this much.
 const int clockToleranceSeconds = 3600;
 
-/// SYNC-4.5-h, SYNC-4.5-e: a container is registered by its writer only
-/// within 12 hours of the date of its message.
+/// SYNC-4.5-h: the groups of a repack or a rotation are sent only within
+/// 12 hours of the date of the message of their new container.
 const int containerRegistrationLimitSeconds = 12 * 3600;
 
 /// SYNC-5.5-g: a gap is reported when not closed after this many seconds.
@@ -478,7 +479,7 @@ final class SyncEngine {
         );
         _advance(m.id);
         if (own) {
-          _confirmAppliedOwn(record.seq, ops.cast<KnownOp>(), m.id);
+          _confirmAppliedOwn(record, ops.cast<KnownOp>(), m.id);
           _noteMax('last_own_msg', m.id);
         }
       });
@@ -850,8 +851,178 @@ final class SyncEngine {
         [op.id('new_object_id'), op.id('old_object_id')],
       );
     }
-    return _replaceIds(op, ids);
+    return _followed(op, _replaceIds(op, ids));
   }
+
+  // ------------------------------------------------ SYNC-4.5-i
+
+  static String _nodeKey(Uint8List id) => 'node:${hexOf(id)}';
+
+  /// SYNC-4.5-i: the node the file of the own node [id] is on: another one
+  /// when another device registered the file first, otherwise [id].
+  Uint8List currentNode(Uint8List id) =>
+      _sql.local(_nodeKey(id)) as Uint8List? ?? id;
+
+  /// [c], the fields of [op], with the own nodes that never came to be
+  /// replaced (SYNC-4.5-i). An own `node.create` keeps its id.
+  Map<String, Object?> _followed(KnownOp op, Map<String, Object?> c) {
+    if (!_sql.exists(
+      "SELECT 1 FROM sync_state WHERE key >= 'node:' AND key < 'node;'",
+    )) {
+      return c;
+    }
+    final create = op.type == 'node.create';
+    Object? swap(Object? v) => switch (v) {
+      final Uint8List id => id.length == 16 ? currentNode(id) : id,
+      final List<Object?> l => [for (final e in l) swap(e)],
+      final Map<Object?, Object?> m => {
+        for (final e in m.entries) e.key: swap(e.value),
+      },
+      _ => v,
+    };
+    return {
+      for (final e in c.entries)
+        e.key: create && e.key == 'node_id' ? e.value : swap(e.value),
+    };
+  }
+
+  /// SYNC-4.5-i, item 1: the versions made together with the registration
+  /// of [object], as (file, object): the same second and device. On another
+  /// object after a re-encryption. [created]: only of files made then too.
+  List<(Uint8List, Uint8List)> _registeredWith(
+    Uint8List object, {
+    bool created = false,
+  }) => [
+    for (final r in _sql.select(
+      'SELECT v.node_id, v.object_id FROM objects f '
+      'JOIN objects o ON o.object_id = f.object_id OR '
+      'o.cid = f.cid AND o.created_at > f.created_at '
+      'JOIN versions v ON v.object_id = o.object_id AND '
+      'v.created_at = f.created_at AND v.created_by = f.created_by '
+      'JOIN nodes n ON n.node_id = v.node_id '
+      'WHERE f.object_id = ? AND (n.created_at = f.created_at OR ?)',
+      [object, created ? 0 : 1],
+    ))
+      (r['node_id']! as Uint8List, r['object_id']! as Uint8List),
+  ];
+
+  /// SYNC-4.5-i, item 1: the file another device made for [object], with
+  /// the object it is on now. Null unless there is exactly one: a second
+  /// file is better than an edit of a wrong one.
+  (Uint8List, Uint8List)? _adoptedNode(Uint8List object) {
+    final all = _registeredWith(object, created: true);
+    final direct = [
+      for (final h in all)
+        if (bytesEqual(h.$2, object)) h,
+    ];
+    if (direct.isNotEmpty) return direct.length == 1 ? direct.single : null;
+    // Equal files registered in one second look the same once re-encrypted.
+    final twins = _sql.exists(
+      'SELECT 1 FROM objects f JOIN objects g ON g.cid = f.cid AND '
+      'g.created_at = f.created_at AND g.object_id <> f.object_id '
+      'WHERE f.object_id = ?',
+      [object],
+    );
+    return all.length == 1 && !twins ? all.single : null;
+  }
+
+  /// What is queued on [object] finds the same content on [now]
+  /// (SYNC-4.3-g, item 5).
+  void _setMoved(Uint8List object, Uint8List now) => _sql.exec(
+    'INSERT INTO own_uploads(object_id, moved) VALUES (?, ?) '
+    'ON CONFLICT(object_id) DO UPDATE SET moved = excluded.moved',
+    [object, now],
+  );
+
+  /// SYNC-4.5-i, item 3: [object] was collected while its registration
+  /// waited: its node operation names a live object with the same content,
+  /// if there is one.
+  void _findCollected(Uint8List object) {
+    final r = _sql.one(
+      'SELECT g.object_id FROM objects f JOIN objects g ON g.cid = f.cid '
+      'WHERE f.object_id = ? AND f.state = 3 AND g.state = 0 AND g.type = 1 '
+      'ORDER BY g.object_id LIMIT 1',
+      [object],
+    );
+    if (r != null) _setMoved(object, r['object_id']! as Uint8List);
+  }
+
+  /// SYNC-4.5-i, item 3: the same for the ungrouped operations of [rows]
+  /// up to the first group: collected since their group was settled.
+  void _findCollectedOf(List<Map<String, Object?>> rows) {
+    for (final r in rows.takeWhile((r) => r['grp'] == null)) {
+      final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
+      if (op is KnownOp &&
+          (op.type == 'node.create' || op.type == 'node.version') &&
+          op.has('object_id') &&
+          _sql.exists(
+            'SELECT 1 FROM objects WHERE object_id = ? AND state = 3 AND '
+            'container IS NOT NULL',
+            [op.id('object_id')],
+          )) {
+        _findCollected(op.id('object_id'));
+      }
+    }
+  }
+
+  /// SYNC-4.5-i: whether the node operation [op] of a container's file can
+  /// go, because another device registered the file: its work is done, or
+  /// the file is on another node, remembered for what names the own one
+  /// ([_requeueNodes]). Otherwise it has to be sent without the
+  /// `object.add`. Inside a transaction.
+  bool _nodeSettled(KnownOp op) {
+    final own = op.id('node_id'), object = op.id('object_id');
+    if (op.type == 'node.version') {
+      final file = currentNode(own);
+      // Applied already: in the history, or on a copy made by apply (5.2-t,
+      // 5.4).
+      if (_sql.exists(
+            'SELECT 1 FROM versions WHERE node_id = ? AND object_id = ?',
+            [file, object],
+          ) ||
+          _sql.exists('SELECT 1 FROM nodes WHERE node_id IN (?, ?)', [
+            derivedNodeId(_crypto, 'conflict', file, object),
+            derivedNodeId(_crypto, 'lost', file, object),
+          ])) {
+        return true;
+      }
+      if (_registeredWith(object).any((h) => bytesEqual(h.$1, file))) {
+        return true;
+      }
+      _findCollected(object);
+      return false;
+    }
+    if (_sql.exists('SELECT 1 FROM nodes WHERE node_id = ?', [own])) {
+      // A restored database: its record may name a live object (item 6), the
+      // one in the history of the node.
+      final r = _sql.one(
+        'SELECT g.object_id FROM objects f JOIN objects g ON g.cid = f.cid '
+        'JOIN versions v ON v.object_id = g.object_id AND v.node_id = ? '
+        'WHERE f.object_id = ? AND f.state = 3 AND '
+        'g.object_id <> f.object_id ORDER BY g.object_id LIMIT 1',
+        [own, object],
+      );
+      if (r != null) _setMoved(object, r['object_id']! as Uint8List);
+      return true;
+    }
+    final to = _adoptedNode(object);
+    if (to == null) {
+      _findCollected(object);
+      return false;
+    }
+    final (node, now) = to;
+    _sql.setLocal(_nodeKey(own), node);
+    _sql.exec('UPDATE pending_ops SET node = ? WHERE node = ?', [node, own]);
+    _sql.exec('UPDATE local_assets SET node_id = ? WHERE node_id = ?', [
+      node,
+      own,
+    ]);
+    if (!bytesEqual(now, object)) _setMoved(object, now);
+    return true;
+  }
+
+  /// The unsealed operations after [_nodeSettled].
+  void _requeueNodes() => _rewriteUnsealed((op) => _followed(op, op.toCbor()));
 
   /// SYNC-4.3-g, item 5: an applied `object.reencrypt`. When it moved the
   /// references of its old object, an own one ends its pair, and an old
@@ -944,7 +1115,10 @@ final class SyncEngine {
 
   /// The unsealed operations with the references to [ids] replaced.
   void _requeue(Map<String, Uint8List> ids) {
-    if (ids.isEmpty) return;
+    if (ids.isNotEmpty) _rewriteUnsealed((op) => _queued(op, ids));
+  }
+
+  void _rewriteUnsealed(Map<String, Object?> Function(KnownOp op) change) {
     for (final r in _sql.select(
       'SELECT local_id, op FROM pending_ops WHERE seq IS NULL '
       'ORDER BY local_id',
@@ -952,7 +1126,7 @@ final class SyncEngine {
       final before = r['op']! as Uint8List;
       final op = Op.fromCbor(cborDecode(before));
       if (op is! KnownOp) continue;
-      final after = cborEncode(_queued(op, ids));
+      final after = cborEncode(change(op));
       if (bytesEqual(before, after)) continue;
       _sql.exec('UPDATE pending_ops SET op = ? WHERE local_id = ?', [
         after,
@@ -1430,7 +1604,7 @@ final class SyncEngine {
           // lost. Re-applying the same operations is harmless (their ids).
           final mine = sentAt != null && sentAt <= info.appliedUpto;
           if (mine) {
-            _confirmOwn(seq);
+            _confirmOwn(seq, msgId: sentAt);
           } else {
             renumber.add(seq);
           }
@@ -1575,7 +1749,11 @@ final class SyncEngine {
       for (final op in ops) {
         _sql.exec(
           'INSERT INTO pending_ops(op, queued_at, node) VALUES (?, ?, ?)',
-          [cborEncode(_queued(op, ids)), nowMs, node],
+          [
+            cborEncode(_queued(op, ids)),
+            nowMs,
+            node == null ? null : currentNode(node),
+          ],
         );
       }
     });
@@ -1752,6 +1930,7 @@ final class SyncEngine {
         if (ops == null) continue; // dropped: look again
         return ops;
       }
+      _findCollectedOf(candidates);
       final pending = <Map<String, Object?>>[];
       final families = _families();
       final before = <KnownOp>[];
@@ -1776,18 +1955,21 @@ final class SyncEngine {
     }
   }
 
-  /// SYNC-4.5-h: a registration group about to be sealed. Past the 12-hour
-  /// limit from the container message (or with a clock the device does not
-  /// trust, SYNC-5.7-b) every unsent group of that container is dropped,
-  /// without deletions: integrity checks register its files (SYNC-10-e).
-  /// Otherwise files already in `objects` (adopted, or registered by an
-  /// earlier attempt) are dropped with their node operation, and so is the
-  /// container's own `object.add` when it is known. A repack group
+  /// SYNC-4.5-h: a registration group about to be sealed. Files already in
+  /// `objects` (adopted, or registered by an earlier attempt) are dropped
+  /// with their node operation, and so is the container's own `object.add`
+  /// when it is known; what is queued behind goes on with the node the file
+  /// has (SYNC-4.5-i). Groups of a repack or a rotation past the 12-hour
+  /// limit from the container message are dropped, with every unsent group
+  /// of that container: the files are still in the old one. A repack group
   /// (SYNC-7.3-d: `object.add` of the new container + `container.repack`)
   /// goes whole or, when its container is known, not at all. A group of a
   /// rotation by containers (CRYPTO-4.5-g: `object.reencrypt` with `in`)
-  /// loses the operations whose new object is known. Returns the operations
-  /// left, or null when the group was dropped or is left empty.
+  /// loses the operations whose new object is known. Node operations still
+  /// needed without their `object.add` leave the group at once: a cut-off
+  /// before the sealing must neither drop them nor settle them again
+  /// (SYNC-4.5-i, item 3). Returns the operations left, or null when the
+  /// group was dropped or is left empty.
   List<Map<String, Object?>>? _prepareGroup(int grp, int nowMs) {
     final g = _sql.one(
       'SELECT container, msg_date, sent_local FROM pending_groups WHERE grp = ?',
@@ -1821,42 +2003,43 @@ final class SyncEngine {
       });
       return null;
     }
-    if (registrationExpired(
-      nowSeconds: now,
-      msgDate: g['msg_date']! as int,
-      sentLocal: g['sent_local'] as int?,
-    )) {
-      _tx(() => dropGroups('container = ?', [g['container']]));
-      return null;
-    }
     final rows = _sql.select(
       'SELECT local_id, op, grp, node FROM pending_ops '
       'WHERE seq IS NULL AND grp = ? '
       'ORDER BY local_id',
       [grp],
     );
+    final moves = _movesFiles(rows);
+    if (moves &&
+        registrationExpired(
+          nowSeconds: now,
+          msgDate: g['msg_date']! as int,
+          sentLocal: g['sent_local'] as int?,
+        )) {
+      _tx(() => dropGroups('container = ?', [g['container']]));
+      return null;
+    }
     // CRYPTO-4.5-g: the new container of a repack or a rotation went out
     // under the old key after a `keys.rotate` this device had not read.
     // Other devices could not tell that it is old, so it is given up: the
     // files are still in the old container. Not once a group of it was
     // applied: its other entries would stay without rows.
-    if (!_sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [
+    if (moves &&
+        !_sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [
           g['container'],
         ]) &&
-        _sentPastRotation(g['container']! as Uint8List) &&
-        rows.any((r) {
-          final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
-          return op.type == 'container.repack' || op.type == 'object.reencrypt';
-        })) {
+        _sentPastRotation(g['container']! as Uint8List)) {
       _tx(() => dropGroups('container = ?', [g['container']]));
       return null;
     }
-    final known = <String>{};
+    final known = <String>{}, adding = <String>{};
     bool inObjects(Object? id) =>
         id is Uint8List &&
         _sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id]);
     final keep = <Map<String, Object?>>[];
     final drop = <Object?>[];
+    final nodes = <(Object?, KnownOp)>[];
+    final free = <Object?>[]; // still needed, without the group
     var files = 0;
     for (final r in rows) {
       final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
@@ -1867,7 +2050,9 @@ final class SyncEngine {
         drop.add(r['local_id']);
         if (f['in'] != null) known.add(hexOf(id! as Uint8List));
       } else if (isNode && id is Uint8List && known.contains(hexOf(id))) {
-        drop.add(r['local_id']);
+        nodes.add((r['local_id'], op as KnownOp));
+      } else if (isNode && id is Uint8List && !adding.contains(hexOf(id))) {
+        free.add(r['local_id']);
       } else if (op.type == 'container.repack' &&
           inObjects(f['new_object_id'])) {
         // SYNC-7.3-d: the record was applied already (queued again after a
@@ -1880,16 +2065,25 @@ final class SyncEngine {
         // CRYPTO-4.5-g: applied already (the confirmation was lost).
         drop.add(r['local_id']);
       } else {
-        if (op.type == 'object.add' && f['in'] != null) files++;
+        if (op.type == 'object.add' && f['in'] != null) {
+          files++;
+          adding.add(hexOf(id! as Uint8List));
+        }
         if (op.type == 'container.repack') files++;
         if (op.type == 'object.reencrypt' && f['in'] != null) files++;
         keep.add(r);
       }
     }
     _tx(() {
+      for (final (local, op) in nodes) {
+        (_nodeSettled(op) ? drop : free).add(local);
+      }
+      for (final id in free) {
+        _sql.exec('UPDATE pending_ops SET grp = NULL WHERE local_id = ?', [id]);
+      }
       // Nothing left to register: the container's object.add alone would
       // leave it without holders (SYNC-4.5-b), so it goes too.
-      for (final r in files == 0 ? rows : const <Map<String, Object?>>[]) {
+      for (final r in files == 0 ? keep : const <Map<String, Object?>>[]) {
         _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [
           r['local_id'],
         ]);
@@ -1897,8 +2091,47 @@ final class SyncEngine {
       for (final id in drop) {
         _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [id]);
       }
+      if (nodes.isNotEmpty) _requeueNodes();
     });
-    return files == 0 ? null : keep;
+    if (files == 0 && free.isEmpty) return null;
+    if (nodes.isEmpty && free.isEmpty) return keep;
+    // Read again: settling may have changed them.
+    final left = {if (files > 0) ...keep.map((r) => r['local_id']), ...free};
+    return [
+      for (final r in rows)
+        if (left.contains(r['local_id']))
+          _sql.one(
+            'SELECT local_id, op, grp, node FROM pending_ops '
+            'WHERE local_id = ?',
+            [r['local_id']],
+          )!,
+    ];
+  }
+
+  /// SYNC-4.5-h: whether the group [rows] is of a repack or a rotation.
+  static bool _movesFiles(List<Map<String, Object?>> rows) => rows.any((r) {
+    final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
+    return op.type == 'container.repack' || op.type == 'object.reencrypt';
+  });
+
+  /// SYNC-4.5-i, item 6: settles the registration groups at the head of the
+  /// queue whose container is known, as sealing would. Returns their rows as
+  /// they were before. Inside a transaction.
+  List<Map<String, Object?>> _settleHeadGroups() {
+    final out = <Map<String, Object?>>[];
+    while (true) {
+      final rows = _sql.select(
+        'SELECT local_id, op, queued_at, grp FROM pending_ops '
+        'WHERE seq IS NULL AND grp = (SELECT p.grp FROM pending_ops p '
+        'JOIN pending_groups g ON g.grp = p.grp '
+        'JOIN objects o ON o.object_id = g.container WHERE p.local_id = '
+        '(SELECT min(local_id) FROM pending_ops WHERE seq IS NULL)) '
+        'ORDER BY local_id',
+      );
+      if (rows.isEmpty || _movesFiles(rows)) return out;
+      out.addAll(rows);
+      if (_prepareGroup(rows.first['grp']! as int, 0) != null) return out;
+    }
   }
 
   /// An own part of [objectId] lies after the last winning rotation although
@@ -2145,24 +2378,55 @@ final class SyncEngine {
   void _confirmOwn(int seq, {int? msgId}) {
     if (msgId != null && _keepOwnRecords) {
       // SYNC-12.6-e: kept while a mirror may not have it yet.
-      final ops = [
-        for (final r in _sql.select(
-          'SELECT op FROM pending_ops WHERE seq = ? ORDER BY local_id',
-          [seq],
-        ))
-          cborDecode(r['op']! as Uint8List),
-      ];
-      if (ops.isNotEmpty) {
+      final rows = _sql.select(
+        'SELECT op, queued_at FROM pending_ops WHERE seq = ? '
+        'ORDER BY local_id',
+        [seq],
+      );
+      if (rows.isNotEmpty) {
         _sql.exec(
-          'INSERT OR REPLACE INTO own_records(seq, msg_id, ops) '
-          'VALUES (?, ?, ?)',
-          [seq, msgId, cborEncode(ops)],
+          'INSERT OR REPLACE INTO own_records(seq, msg_id, ops, queued) '
+          'VALUES (?, ?, ?, ?)',
+          [
+            seq,
+            msgId,
+            cborEncode([
+              for (final r in rows) cborDecode(r['op']! as Uint8List),
+            ]),
+            cborEncode([for (final r in rows) r['queued_at']]),
+          ],
         );
       }
     }
+    _followConfirmed(seq);
     _sql.exec('DELETE FROM pending_ops WHERE seq = ?', [seq]);
     _sql.exec('DELETE FROM pending_records WHERE seq = ?', [seq]);
     pruneOwnRecords();
+  }
+
+  /// SYNC-4.5-i: node operations of the confirmed record [seq] were empty for
+  /// files another device had registered first. Those still needed
+  /// ([_nodeSettled]) are queued again in their place.
+  void _followConfirmed(int seq) {
+    var any = false;
+    for (final r in _sql.select(
+      'SELECT local_id, op FROM pending_ops WHERE seq = ? AND grp IS NOT NULL '
+      'ORDER BY local_id',
+      [seq],
+    )) {
+      final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
+      if (op is! KnownOp ||
+          op.type != 'node.create' && op.type != 'node.version') {
+        continue;
+      }
+      any = true;
+      if (_nodeSettled(op)) continue;
+      _sql.exec(
+        'UPDATE pending_ops SET seq = NULL, grp = NULL WHERE local_id = ?',
+        [r['local_id']],
+      );
+    }
+    if (any) _requeueNodes();
   }
 
   /// SYNC-5.5-o: the next own seq is above every own number this device
@@ -2216,45 +2480,101 @@ final class SyncEngine {
   }
 
   /// An own record was applied from the channel (SYNC-4.1-c, 5.5-o).
-  void _confirmAppliedOwn(int seq, List<KnownOp> ops, int msgId) {
+  void _confirmAppliedOwn(JournalRecord record, List<KnownOp> ops, int msgId) {
+    final seq = record.seq;
     _noteOwnSeq(seq);
     final mine = _pendingOpBytes(seq);
+    if (mine.isNotEmpty && _sameOps(mine, ops)) {
+      _confirmOwn(seq, msgId: msgId);
+      return;
+    }
+    if (_keepOwnRecords) {
+      // SYNC-12.6-e: sent before the database was restored from a copy. A
+      // rebuild reads records again that are kept with their own times.
+      _sql.exec(
+        'INSERT OR IGNORE INTO own_records(seq, msg_id, ops, queued) '
+        'VALUES (?, ?, ?, ?)',
+        [
+          seq,
+          msgId,
+          cborEncode([for (final o in ops) o.toCbor()]),
+          cborEncode([for (final _ in ops) record.at]),
+        ],
+      );
+      pruneOwnRecords();
+    }
     if (mine.isNotEmpty) {
-      if (_sameOps(mine, ops)) {
-        _confirmOwn(seq, msgId: msgId);
-      } else {
-        // Another numbering of the same seq (restored database): ours are
-        // not in the channel yet; send them again under new numbers.
-        _renumberPendingFrom(seq);
-      }
+      // Another numbering of the same seq (restored database): ours are
+      // not in the channel yet; send them again under new numbers.
+      _renumberPendingFrom(seq);
       return;
     }
     // No pending record with this seq. A restored database may still hold
-    // these very operations unnumbered: they are confirmed, not resent.
+    // these very operations unnumbered: they are confirmed, not resent. The
+    // settling may have dropped some of them just now (SYNC-4.5-i, item 6).
+    final settled = _settleHeadGroups();
     final queued = _sql.select(
-      'SELECT local_id, op FROM pending_ops WHERE seq IS NULL '
+      'SELECT local_id, op, queued_at, grp FROM pending_ops '
+      'WHERE seq IS NULL '
       'ORDER BY local_id LIMIT ?',
-      [ops.length],
+      [ops.length + settled.length],
     );
+    _findCollectedOf(queued);
+    final live = {for (final r in queued) r['local_id']! as int};
+    final entries = [
+      ...queued,
+      for (final r in settled)
+        if (!live.contains(r['local_id'])) r,
+    ]..sort((x, y) => (x['local_id']! as int).compareTo(y['local_id']! as int));
     // The sent ones were settled by their nodes (SYNC-4.3-g, item 5): an
     // object counts as the same as any of its family.
-    final families = _families();
-    Uint8List plain(Op op) => cborEncode(
-      _mapReferences(op as KnownOp, (id) => families[hexOf(id)]?.first ?? id),
+    var families = _families();
+    Uint8List plain(KnownOp op) => cborEncode(
+      _mapReferences(op, (id) => families[hexOf(id)]?.first ?? id),
     );
-    if (queued.length == ops.length &&
-        [for (var i = 0; i < ops.length; i++) i].every(
-          (i) => bytesEqual(
-            plain(Op.fromCbor(cborDecode(queued[i]['op']! as Uint8List))),
-            plain(ops[i]),
-          ),
-        )) {
-      for (final r in queued) {
-        _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [
-          r['local_id'],
-        ]);
+    final sent = <int>[];
+    var i = 0;
+    for (final r in entries) {
+      if (i == ops.length) break;
+      final id = r['local_id']! as int;
+      final op = Op.fromCbor(cborDecode(r['op']! as Uint8List)) as KnownOp;
+      if (_sentUnderLive(op, ops[i])) families = _families();
+      final same = bytesEqual(plain(op), plain(ops[i]));
+      if (live.contains(id)) {
+        // Queued after the record was sealed: the same edit made again.
+        if (!same || (r['queued_at']! as int) > record.at) break;
+        sent.add(id);
       }
+      if (same) i++;
     }
+    // What else the record holds was queued after the copy was taken.
+    for (final id in sent) {
+      _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [id]);
+    }
+  }
+
+  /// SYNC-4.5-i, item 6: whether [sent], of an own record, is [op] of the
+  /// queue with a live object in place of the collected one: then what is
+  /// queued on the collected one means that object. Inside a transaction.
+  bool _sentUnderLive(KnownOp op, KnownOp sent) {
+    if (op.type != sent.type ||
+        op.type != 'node.create' && op.type != 'node.version' ||
+        !op.has('object_id') ||
+        !sent.has('object_id') ||
+        !bytesEqual(op.id('node_id'), sent.id('node_id'))) {
+      return false;
+    }
+    final from = op.id('object_id'), to = sent.id('object_id');
+    if (!_sql.exists(
+      'SELECT 1 FROM objects f JOIN objects g ON g.cid = f.cid '
+      'WHERE f.object_id = ? AND f.state = 3 AND g.object_id = ? AND '
+      'g.object_id <> f.object_id',
+      [from, to],
+    )) {
+      return false;
+    }
+    _setMoved(from, to);
+    return true;
   }
 
   /// SYNC-5.5-o: pending records from [seq] on get fresh numbers above

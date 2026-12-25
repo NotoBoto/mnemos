@@ -374,6 +374,7 @@ void createSchema(CommonDatabase db) {
     db.execute(_localDdl2c);
     db.execute(_localDdl2d);
     db.execute(_localDdl2e);
+    _addQueued(db);
     seedSyncedState(db);
     return;
   }
@@ -384,6 +385,7 @@ void createSchema(CommonDatabase db) {
     db.execute(_localDdl2c);
     db.execute(_localDdl2d);
     db.execute(_localDdl2e);
+    _addQueued(db);
     _addPendingGroups(db);
     db.execute(
       "INSERT INTO sync_state(key, value) VALUES ('schema_version', ?)",
@@ -497,6 +499,17 @@ void _addPendingGroups(CommonDatabase db) {
     db.execute(
       'ALTER TABLE own_uploads ADD COLUMN adopted INTEGER NOT NULL DEFAULT 0',
     );
+  }
+}
+
+/// SYNC-12.6-e: when each operation of an own record was queued (CBOR list,
+/// device clock); NULL in a record confirmed before the column. Idempotent.
+void _addQueued(CommonDatabase db) {
+  final have = db.select(
+    "SELECT 1 FROM pragma_table_info('own_records') WHERE name = 'queued'",
+  );
+  if (have.isEmpty) {
+    db.execute('ALTER TABLE own_records ADD COLUMN queued BLOB');
   }
 }
 

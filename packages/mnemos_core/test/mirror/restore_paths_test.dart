@@ -927,6 +927,50 @@ void main() {
       await containerMovedAgain(data, oldCoid, fresh, rp);
     });
 
+    test('SYNC-4.5-i, item 5, SYNC-12.6-g: the queued registration of a '
+        'container another device registered in the old channel moves: the '
+        'files and the edits behind it arrive once', () async {
+      final (_, fs) = await before();
+      final data = queueContainer();
+      channel.injectFailure(
+        const NetworkError('connection lost'),
+        op: 'sendText',
+        times: 1000,
+      );
+      try {
+        await a.runTransfers();
+      } on ChannelException {
+        // The container went up, its registration did not.
+      }
+      expect(a.engine.pendingOps(), isNotEmpty);
+      a.rename('Мелочь/f0.txt', 'новое.txt');
+      await host.closeProfile('A');
+      channel.clearFailures();
+      channel = channel.reopen();
+      final b = await open('B', await join(), channelRef: 1);
+      await b.flush();
+      await Recovery(engine: b.engine, channel: channel).fromCaptions();
+      await b.flush();
+      expect(b.stat('Мелочь/f0.txt'), isNotNull);
+      final (fresh, rp) = await switchTo(fs);
+      final a2 = await moveA(fresh);
+      await a2.runTransfers();
+      await a2.flush();
+      await rp.sync();
+      // B has no source of these files: it moves nothing, no second file.
+      expect((await b.previewChannelMove(fresh)).map((f) => f.name).toSet(), {
+        'f0.txt',
+        'f1.txt',
+      });
+      expect(
+        rp.engine.sql.select('SELECT 1 FROM nodes WHERE kind = 2'),
+        hasLength(3),
+      );
+      expect(await fetch(rp, 'Мелочь/новое.txt'), data[0]);
+      expect(await fetch(rp, 'Мелочь/f1.txt'), data[1]);
+      expect(rp.engine.stateHash(), a2.engine.stateHash());
+    });
+
     test(
       'a record the new epoch saw but this device never confirmed is not '
       'sent again; an operation queued after it is, with no seq gap',
@@ -1027,6 +1071,313 @@ void main() {
         expect(a2.engine.stateHash(), rp.engine.stateHash());
       },
     );
+
+    // A moved and renamed a folder there, R renamed it again; then the
+    // database of A is a copy from before the move, which moves too.
+    for (final (how, sent) in [
+      ('made again before the move is sent', true),
+      ('made again and confirmed in the old channel is sent', true),
+      ('made again and confirmed there by an older app is sent', true),
+      (
+        'of the copy, confirmed in the old channel later, is not sent twice',
+        false,
+      ),
+    ]) {
+      test('SYNC-12.6-e, SYNC-4.5-i, item 6: a database restored from a copy '
+          'moves to the new channel: an edit $how', () async {
+        final (_, fs) = await before();
+        final folder = a.stat('Документы')!.nodeId;
+        final keys = await join();
+        await host.closeProfile('A');
+        channel = channel.reopen();
+        void rename(Database db) {
+          final e = SyncEngine(
+            db: db,
+            crypto: crypto,
+            keys: keys.keys,
+            storageId: s.storageId,
+            deviceId: devA,
+          );
+          e.enqueue([
+            KnownOp('node.rename', {'node_id': folder, 'name': 'моё'}),
+          ], nowMs: nowMs);
+          e.dispose();
+        }
+
+        Future<Database> copyOf(Database db) async {
+          final copy = newDb();
+          await db.backup(copy, nPage: -1).drain<void>();
+          return copy;
+        }
+
+        late final Database copy;
+        if (sent) {
+          copy = await copyOf(dbA);
+          rename(dbA);
+        } else {
+          rename(dbA);
+          copy = await copyOf(dbA);
+        }
+        nowMs += 60000;
+        final (fresh, rp) = await switchTo(fs);
+        Future<Profile> openA(InMemoryChannelBackend on, int ref) async {
+          final p = await open(
+            'A',
+            await join(on),
+            on: on,
+            db: dbA,
+            deviceId: devA,
+            channelRef: ref,
+          );
+          await p.flush();
+          return p;
+        }
+
+        await openA(fresh, 2);
+        await rp.sync();
+        expect(rp.stat('моё'), isNotNull);
+        rp.rename('моё', 'чужое');
+        await rp.flush();
+        await host.closeProfile('A');
+
+        dbA = copy;
+        nowMs += 60000;
+        if (sent) rename(dbA);
+        if (!how.contains('before the move')) {
+          channel.clock = nowMs ~/ 1000;
+          final old = await openA(channel, 1);
+          expect(old.stat('моё'), isNotNull);
+          expect(old.engine.pendingOps(), isEmpty);
+          await host.closeProfile('A');
+          if (how.contains('older app')) {
+            dbA.execute('UPDATE own_records SET queued = NULL');
+          }
+        }
+        nowMs += 60000;
+        final a2 = await openA(fresh.reopen(), 2);
+        await a2.sync();
+        expect(a2.engine.pendingOps(), isEmpty);
+        expect(a2.stat(sent ? 'моё' : 'чужое'), isNotNull);
+      });
+    }
+
+    Future<Database> copyOf(Database db) async {
+      final copy = newDb();
+      await db.backup(copy, nPage: -1).drain<void>();
+      return copy;
+    }
+
+    /// The app of A starts over [db] in the old channel.
+    Future<void> reopenA(Database db) async {
+      await host.closeProfile('A');
+      channel = channel.reopen()..clock = nowMs ~/ 1000;
+      dbA = db;
+      a = await open('A', await join(), db: db, deviceId: devA, channelRef: 1);
+      await a.flush();
+      await a.sync();
+    }
+
+    List<int> ownSeqs() => [
+      for (final r in dbA.select('SELECT seq FROM own_records ORDER BY seq'))
+        r['seq']! as int,
+    ];
+
+    /// How many renames by A are in the channel of [p].
+    int renames(Profile p) => p.engine.sql.select(
+      "SELECT 1 FROM action_log WHERE type = 'node.rename' AND dev = ?",
+      [devA],
+    ).length;
+
+    for (final queued in [false, true]) {
+      test('SYNC-12.6-e, SYNC-5.5-o: a database restored from a copy reads its '
+          'own later records back, then moves: they are sent again once'
+          '${queued ? ', also with an edit of the copy among them' : ''}, a '
+          'file is listed as not moved', () async {
+        final (_, fs) = await before();
+        Database? copy;
+        if (!queued) copy = await copyOf(dbA);
+        nowMs += 60000;
+        a.rename('Документы', 'Первое');
+        if (queued) copy = await copyOf(dbA);
+        await a.flush();
+        nowMs += 60000;
+        a.rename('Первое', 'Второе');
+        await a.flush();
+        await upload(a, 'late', 'late.txt', patternBytes(900, 3));
+        await a.flush();
+        // Sealed when they were queued, so even the times are the same.
+        List<List<Object?>> own() => [
+          for (final r in dbA.select('SELECT * FROM own_records ORDER BY seq'))
+            r.values,
+        ];
+        final kept = own();
+        expect(kept, isNotEmpty);
+        nowMs += 60000;
+        await reopenA(copy!);
+        expect(a.stat('Второе'), isNotNull);
+        expect(a.engine.pendingOps(), isEmpty);
+        expect(own(), kept);
+        final (fresh, rp) = await switchTo(fs);
+        final a2 = await moveA(fresh);
+        expect(
+          events.whereType<ChannelMoved>().single.notMoved,
+          hasLength(1),
+          reason: 'the copy does not know the source of the file',
+        );
+        await a2.flush();
+        await rp.sync();
+        expect(rp.stat('Второе'), isNotNull);
+        expect(renames(rp), 2);
+      });
+    }
+
+    test('SYNC-12.6-e, SYNC-5.5-o: an own record under a number the restored '
+        'database gave to another edit is kept too', () async {
+      final (_, fs) = await before();
+      final copy = await copyOf(dbA);
+      nowMs += 60000;
+      a.rename('Документы', 'Первое');
+      await a.flush();
+      final kept = ownSeqs();
+      // The copy numbers an edit of its own before it reads the channel.
+      final keys = await join();
+      final e = SyncEngine(
+        db: copy,
+        crypto: crypto,
+        keys: keys.keys,
+        storageId: s.storageId,
+        deviceId: devA,
+      );
+      e.enqueue([
+        KnownOp('node.create', {
+          'node_id': crypto.randomBytes(16),
+          'parent_id': null,
+          'kind': 1,
+          'name': 'своё',
+          'modified_at': 0,
+        }),
+      ], nowMs: nowMs);
+      final out = e.nextOutgoing(caughtUp: true, nowMs: nowMs)!;
+      e.onSendFailed(out.seq);
+      e.dispose();
+      expect(kept, contains(out.seq));
+      await reopenA(copy);
+      expect(a.stat('Первое'), isNotNull);
+      expect(a.stat('своё'), isNotNull);
+      expect(ownSeqs(), containsAll(kept));
+      final (fresh, rp) = await switchTo(fs);
+      final a2 = await moveA(fresh);
+      await a2.flush();
+      await rp.sync();
+      expect(rp.stat('Первое'), isNotNull);
+      expect(rp.stat('своё'), isNotNull);
+      expect(renames(rp), 1);
+    });
+
+    test('SYNC-12.6-e: own records read back are kept only above what the '
+        'mirror has, and not at all without a mirror', () async {
+      final (mid, fs) = await before();
+      final copy = await copyOf(dbA), other = await copyOf(dbA);
+      nowMs += 60000;
+      a.rename('Документы', 'Первое');
+      await a.flush();
+      final first = ownSeqs().last;
+      await a.runMirror(
+        mid,
+        DiskMirrorStore(fs, source: channel),
+        forceSeen: true,
+      );
+      await a.flush();
+      a.rename('Первое', 'Второе');
+      await a.flush();
+      final kept = ownSeqs();
+      expect(kept, isNot(contains(first)));
+      await reopenA(copy);
+      expect(ownSeqs(), kept);
+      await a.setMirror(mirrorId: mid, kind: MirrorKinds.disk, enabled: false);
+      await a.flush();
+      expect(ownSeqs(), isEmpty);
+      await reopenA(other);
+      // They go with the next own record.
+      a.mkdirs('ещё');
+      await a.flush();
+      expect(ownSeqs(), isEmpty);
+    });
+
+    // E3 of the check of #142: two edits of one record, queued before and
+    // after the record they are compared with was sealed.
+    test('SYNC-12.6-e, SYNC-4.5-i, item 6: a move keeps the time of each edit '
+        'of a record, not of the first one', () async {
+      final (_, fs) = await before();
+      final folder = a.stat('Документы')!.nodeId;
+      final keys = await join();
+      await host.closeProfile('A');
+      channel = channel.reopen();
+      void queue(Database db, List<String> names) {
+        final e = SyncEngine(
+          db: db,
+          crypto: crypto,
+          keys: keys.keys,
+          storageId: s.storageId,
+          deviceId: devA,
+        );
+        for (final n in names) {
+          e.enqueue([
+            KnownOp('node.rename', {'node_id': folder, 'name': n}),
+          ], nowMs: nowMs);
+        }
+        e.dispose();
+      }
+
+      Future<Profile> openA(InMemoryChannelBackend on, int ref) async {
+        on.clock = nowMs ~/ 1000;
+        final p = await open(
+          'A',
+          await join(on),
+          on: on,
+          db: dbA,
+          deviceId: devA,
+          channelRef: ref,
+        );
+        await p.flush();
+        await p.sync();
+        return p;
+      }
+
+      queue(dbA, ['раз']);
+      final copy = await copyOf(dbA);
+      queue(dbA, ['два']);
+      nowMs += 60000;
+      final (fresh, rp) = await switchTo(fs);
+      await openA(fresh, 2);
+      await rp.sync();
+      expect(renames(rp), 2);
+      await host.closeProfile('A');
+
+      // The copy: the second edit is made again, and one record with both is
+      // confirmed in the old channel before the move.
+      dbA = copy;
+      nowMs += 60000;
+      queue(dbA, ['два']);
+      channel.clock = nowMs ~/ 1000;
+      await openA(channel, 1);
+      await host.closeProfile('A');
+      final record = dbA
+          .select('SELECT ops, queued FROM own_records ORDER BY seq DESC')
+          .first;
+      expect(cborDecode(record['ops']! as Uint8List), hasLength(2));
+      expect((cborDecode(record['queued']! as Uint8List)! as List).toSet(), [
+        nowMs - 120000,
+        nowMs,
+      ]);
+      nowMs += 60000;
+      final on = fresh.reopen();
+      final a2 = await openA(on, 2);
+      expect(a2.engine.pendingOps(), isEmpty);
+      final v = await open('V', await join(on), on: on, channelRef: 2);
+      await v.sync();
+      expect(renames(v), 3, reason: 'only the edit made again is sent');
+    });
 
     // ---- SYNC-12.6-g: a re-uploaded file moves in its final state -------
 

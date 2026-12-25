@@ -186,23 +186,35 @@ Future<RelocationReport> relocate({
     // ---- own operations the new epoch has not seen --------------------
     final ops = <KnownOp>[];
     final recordOf = Map<KnownOp, int>.identity(); // op -> own record msg
+    // op -> when it was queued first (SYNC-12.6-e; SYNC-4.5-i, item 6).
+    final queuedAt = Map<KnownOp, int>.identity();
     for (final r in sql.select(
-      'SELECT seq, msg_id, ops FROM own_records ORDER BY seq',
+      'SELECT seq, msg_id, ops, queued FROM own_records ORDER BY seq',
     )) {
       if (seen.contains(dev, r['seq']! as int)) continue;
-      for (final o in cborDecode(r['ops']! as Uint8List)! as List) {
+      final msg = r['msg_id']! as int;
+      final queued = switch (r['queued']) {
+        final Uint8List q => cborDecode(q)! as List,
+        _ => null,
+      };
+      for (final (i, o)
+          in (cborDecode(r['ops']! as Uint8List)! as List).indexed) {
         final op = Op.fromCbor(o) as KnownOp;
         ops.add(op);
-        recordOf[op] = r['msg_id']! as int;
+        recordOf[op] = msg;
+        queuedAt[op] =
+            queued?[i] as int? ?? (engine.messageDate(msg) ?? 0) * 1000;
       }
     }
     for (final r in sql.select(
-      'SELECT op, seq FROM pending_ops ORDER BY coalesce(seq, 1 << 62), '
-      'local_id',
+      'SELECT op, seq, queued_at FROM pending_ops '
+      'ORDER BY coalesce(seq, 1 << 62), local_id',
     )) {
       final seq = r['seq'] as int?;
       if (seq != null && seen.contains(dev, seq)) continue;
-      ops.add(Op.fromCbor(cborDecode(r['op']! as Uint8List)) as KnownOp);
+      final op = Op.fromCbor(cborDecode(r['op']! as Uint8List)) as KnownOp;
+      ops.add(op);
+      queuedAt[op] = r['queued_at']! as int;
     }
 
     // ---- what stays behind: parts in the old channel ------------------
@@ -280,13 +292,13 @@ Future<RelocationReport> relocate({
         assetCid[e.key] = versionCids[hexOf(object)];
       }
     }
-    final keep = <KnownOp>[];
+    final keep = <(KnownOp, int)>[];
     for (final o in ops) {
       if (_epochBound.contains(o.type)) continue;
       if (o.type == 'object.add' || o.type == 'object.reencrypt') continue;
       if (refersDropped(o)) continue; // node.create / node.version: below
       final kept = _withoutNodes(o, created.keys.toSet());
-      if (kept != null) keep.add(kept);
+      if (kept != null) keep.add((kept, queuedAt[o]!));
     }
 
     final files = <NotMovedFile>[];
@@ -380,7 +392,9 @@ Future<RelocationReport> relocate({
       // gap in seq (5.5), no number reused there.
       sql.setLocal('last_seq', seen.maxSeq(dev));
       engine.channelRef = channelRef;
-      if (keep.isNotEmpty) engine.enqueue(keep, nowMs: 0);
+      for (final (op, at) in keep) {
+        engine.enqueue([op], nowMs: at);
+      }
       // Unfinished uploads sent their parts to the old channel: over.
       resetUploadsForNewChannel(sql);
       inTransaction?.call(report);
