@@ -165,6 +165,13 @@ void main() {
     ]..sort();
   }
 
+  DiagLog newLog(MemoryDiagStore store) => DiagLog(
+    crypto: crypto,
+    key: crypto.randomKey(),
+    store: store,
+    nowMs: () => clockMs,
+  );
+
   group('which containers (SYNC-7.3-d)', () {
     test('a quarter of the plaintext collected makes a candidate; a '
         'collected hidden file does without the threshold; before «Сжать '
@@ -412,13 +419,6 @@ void main() {
         box,
       )).entries.singleWhere((e) => hexOf(e.objectId) == hexOf(id));
     }
-
-    DiagLog newLog(MemoryDiagStore store) => DiagLog(
-      crypto: crypto,
-      key: crypto.randomKey(),
-      store: store,
-      nowMs: () => clockMs,
-    );
 
     /// Replaces container [box] of [d] (document and index) by one whose
     /// directory is made by [tweak] from the old entries: the nested bytes
@@ -2064,6 +2064,205 @@ void main() {
       expect(liveContainers(a), [box]);
       expect(a.engine.sql.local('compact_repack_rounds'), isNull);
     });
+  });
+
+  group('the new container of an empty repack (SYNC-7.3-d)', () {
+    /// A container of six files; `f5.bin` has no row anywhere (its writer
+    /// is gone), `f0.bin` and `f1.bin` are collected.
+    Future<(Uint8List, Uint8List)> partial() async {
+      final box = await pack(a, 6);
+      await b.settle();
+      final id = fileObject(a, 'f5.bin')['object_id']! as Uint8List;
+      for (final d in [a, b]) {
+        for (final t in ['nodes', 'versions', 'objects']) {
+          d.engine.sql.exec('DELETE FROM $t WHERE object_id = ?', [id]);
+        }
+      }
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      await b.settle();
+      expect(a.hash, b.hash);
+      return (box, id);
+    }
+
+    Future<void> recover() async {
+      expect(
+        await Recovery(engine: b.engine, channel: net).fromCaptions(),
+        greaterThan(0),
+      );
+      for (var i = 0; i < 2; i++) {
+        await b.settle();
+        await a.settle();
+      }
+      expect(a.hash, b.hash);
+    }
+
+    Future<void> compactAndExpectClean(Uint8List carried) async {
+      final c = CompactionService(
+        engine: a.engine,
+        snapshots: a.snapshots,
+        repacker: repacker(a),
+      )..beginWindow();
+      var done = false;
+      for (var i = 0; i < 12 && !done; i++) {
+        done = await c.start();
+        await a.settle();
+      }
+      await b.settle();
+      expect(done, isTrue);
+      expect(c.containersLeft, isFalse);
+      expect(a.hash, b.hash);
+      final seen = <String>{};
+      for (final box in liveContainers(a)) {
+        for (final e in (await open(a, box)).entries) {
+          seen.add(hexOf(e.objectId));
+          expect(object(a, e.objectId)['state'], isNot(3));
+        }
+      }
+      expect(seen, contains(hexOf(carried)), reason: 'no live file is lost');
+      expect(object(a, carried)['state'], 0);
+    }
+
+    test('another device registered it first: a file deleted for good is in '
+        'no live container after «Сжать историю» (SYNC-7.4-d)', () async {
+      final (box, carried) = await partial();
+      expect(await repacker(a).repack(box), RepackResult.queued);
+      await a.pull();
+      a.push(lost: true); // sealed, arrives days later
+      advance(3 * day);
+      await recover();
+      final fresh = object(a, carried)['container']! as Uint8List;
+      expect(fresh, isNot(box));
+      expect(object(a, fresh)['repacked'], 1);
+      await kill(a, 'f2.bin');
+      await compactAndExpectClean(carried);
+    });
+
+    test('object.gc of a file came first: the same (SYNC-7.4-d)', () async {
+      final (box, carried) = await partial();
+      expect(await repacker(a).repack(box), RepackResult.queued);
+      await kill(b, 'f2.bin');
+      await a.settle();
+      await b.settle();
+      await recover();
+      final fresh = object(a, carried)['container']! as Uint8List;
+      expect(fresh, isNot(box));
+      expect(object(a, fresh)['repacked'], 1);
+      await compactAndExpectClean(carried);
+    });
+
+    test('the container the other files lie in is gone from the channel: '
+        'their copies are carried, a deleted one is not (item 2)', () async {
+      final (box, carried) = await partial();
+      expect(await repacker(a).repack(box), RepackResult.queued);
+      await kill(b, 'f2.bin');
+      await a.settle();
+      await b.settle();
+      await recover();
+      final fresh = object(a, carried)['container']! as Uint8List;
+      net.documents.remove(partOf(a, box));
+      a.engine.sql.exec(
+        'INSERT INTO integrity_marks(object_id, missing_parts, noticed_at) '
+        'VALUES (?, ?, 0)',
+        [box, object(a, box)['part_msg_ids']],
+      );
+      expect(await repacker(a).repack(fresh), RepackResult.queued);
+      await a.settle();
+      final last = object(a, carried)['container']! as Uint8List;
+      expect(last, isNot(fresh));
+      expect(
+        {for (final e in (await open(a, last)).entries) hexOf(e.objectId)},
+        {
+          hexOf(carried),
+          for (final n in ['f3.bin', 'f4.bin'])
+            hexOf(fileObject(a, n)['object_id']! as Uint8List),
+        },
+      );
+    });
+
+    test('marked with nothing to drop: repacked once, then no window '
+        'downloads anything (SYNC-7.3-g)', () async {
+      final box = await pack(a, 3);
+      await a.run([
+        // Empty: `box` is held and registered earlier.
+        containerAdd(net, box, size: 1000),
+        containerRepack(net.id(), box, [(net.id(), 104, 200)]),
+      ]);
+      expect(object(a, box)['repacked'], 1);
+      var downloads = 0;
+      net.onDownload = (id, bytes) {
+        downloads++;
+        return bytes;
+      };
+      final r = repacker(a);
+      var queued = 0;
+      for (var i = 0; i < 4; i++) {
+        advance(day);
+        r.beginWindow();
+        queued += await r.run(now());
+        await a.settle();
+      }
+      net.onDownload = null;
+      expect(queued, 1);
+      expect(downloads, 2, reason: 'the old one and the check of the new one');
+      expect(object(a, liveContainers(a).single)['repacked'], 0);
+      expect(r.candidates(now(), beforeCompaction: true), isEmpty);
+    });
+  });
+
+  group('the message of the old container is gone (SYNC-7.3-d, SYNC-10-a)', () {
+    for (final late in [false, true]) {
+      test('${late ? 'between the caption and the download' : 'already'}: a '
+          'mark, one line, no more tries in this window; the compaction does '
+          'not wait (SYNC-7.4-d)', () async {
+        final box = await pack(a, 4);
+        await kill(a, 'f0.bin');
+        await kill(a, 'f1.bin');
+        final hash = a.hash;
+        final msg = partOf(a, box);
+        final saved = net.documents[msg]!;
+        void lose() => net.documents.remove(msg);
+        if (late) {
+          net.onDownload = (id, bytes) =>
+              id == msg ? throw const ChannelNotFound() : bytes;
+        } else {
+          lose();
+        }
+        final log = newLog(MemoryDiagStore());
+        final r = repacker(a, log: log);
+        for (var i = 0; i < 3; i++) {
+          expect(await r.run(now()), 0);
+        }
+        expect(a.hash, hash, reason: 'a local mark');
+        expect(
+          a.engine.sql.exists(
+            'SELECT 1 FROM integrity_marks WHERE object_id = ?',
+            [box],
+          ),
+          isTrue,
+        );
+        final line = log.entries().single;
+        expect((line.event, line.fields.isEmpty), ('repack.missing', true));
+        final c = CompactionService(
+          engine: a.engine,
+          snapshots: a.snapshots,
+          repacker: r,
+        )..beginWindow();
+        var done = false;
+        for (var i = 0; i < 12 && !done; i++) {
+          done = await c.start();
+          expect(c.repackPending, isFalse);
+          await a.settle();
+        }
+        expect(done, isTrue);
+        expect(c.containersLeft, isFalse);
+        // Back in a later window: repacked as usual.
+        net.onDownload = null;
+        net.documents[msg] = saved;
+        r.beginWindow();
+        expect(await r.run(now()), 1);
+      });
+    }
   });
 
   group('rotation by containers (CRYPTO-4.5-g)', () {

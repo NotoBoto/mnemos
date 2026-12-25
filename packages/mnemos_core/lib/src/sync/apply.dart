@@ -1099,7 +1099,8 @@ final class RulesV1 implements Rules {
   /// another device, while the sealed record waited) or already holds a
   /// file, when `old` is not live, or when the entries are not exactly its
   /// files in `state` 0 or 2 (a concurrent repack or a file collected
-  /// since). The order of the checks is part of the rules.
+  /// since). An empty one marks `new` instead, whatever the reason and its
+  /// state. The order of the checks is part of the rules.
   bool _containerRepack(KnownOp op, ApplyContext c) {
     final oldId = op.id('old_object_id');
     final newId = op.id('new_object_id');
@@ -1110,11 +1111,17 @@ final class RulesV1 implements Rules {
     if (box == null || box['type'] != 7) {
       throw const StopApply('container.repack into an unregistered container');
     }
+    // The copies in `new` have rows elsewhere: no threshold sees them.
+    bool empty() {
+      _sql.exec('UPDATE objects SET repacked = 1 WHERE object_id = ?', [newId]);
+      return false;
+    }
+
     // A second repack or a file `in` `new` would mix two sets of offsets in
     // one container.
     if (!c.addedInRecord.contains(hexOf(newId)) ||
         _sql.exists('SELECT 1 FROM objects WHERE container = ?', [newId])) {
-      return false;
+      return empty();
     }
     final size = box['size']! as int;
     for (final e in entries) {
@@ -1134,7 +1141,7 @@ final class RulesV1 implements Rules {
     final old = _sql.one('SELECT state FROM objects WHERE object_id = ?', [
       oldId,
     ]);
-    if (old == null || old['state'] != 0) return false;
+    if (old == null || old['state'] != 0) return empty();
     final live = {
       for (final r in _sql.select(
         'SELECT object_id FROM objects WHERE container = ? AND state IN (0, 2)',
@@ -1146,7 +1153,7 @@ final class RulesV1 implements Rules {
       for (final e in entries) hexOf(e['object_id']! as Uint8List),
     };
     if (live.length != moving.length || !live.containsAll(moving)) {
-      return false;
+      return empty();
     }
     for (final e in entries) {
       _sql.exec(

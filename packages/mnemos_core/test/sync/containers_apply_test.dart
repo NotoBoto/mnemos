@@ -588,8 +588,8 @@ void main() {
       });
     }
 
-    /// The repack [r] into a taken `new` did nothing to `box`.
-    Future<void> expectEmpty() async {
+    /// The repack into [to] did nothing to `box` and marked [to].
+    Future<void> expectEmpty(Uint8List to) async {
       await both();
       for (final d in [a, b]) {
         expect(d.engine.readOnly, isFalse);
@@ -598,7 +598,8 @@ void main() {
       expect(row(f1)['container'], box);
       expect(row(f3)['container'], box);
       expect(state(box), 0);
-      expect(row(box)['repacked'], 0, reason: 'an empty repack marks nothing');
+      expect(row(box)['repacked'], 0, reason: 'only `new` is marked');
+      expect(row(to)['repacked'], 1);
     }
 
     test('`new` registered by another device before the sealed record of '
@@ -608,7 +609,8 @@ void main() {
       a.push(lost: true); // sealed, never reached the channel
       final add = containerAdd(net, to, size: 504);
       await b.run([add]);
-      await expectEmpty();
+      expect(objectRow(b.engine.sql, to)['repacked'], 0);
+      await expectEmpty(to);
       expect(state(to), 2, reason: 'nobody holds it');
       expect(row(to)['created_by'], b.deviceId);
       // The other device then repacks into a container of its own.
@@ -633,7 +635,7 @@ void main() {
       await a.pull();
       for (final to in [gone, held, small]) {
         await a.run(repack(to, [f1, f3]));
-        await expectEmpty();
+        await expectEmpty(to);
       }
       expect([state(gone), state(held), state(small)], [3, 0, 2]);
       expect(row(g)['container'], held);
@@ -651,7 +653,7 @@ void main() {
         containerRepack(other, to, [(g, 504, 200)]),
         containerRepack(box, to, [(f1, 104, 200), (f3, 304, 200)]),
       ]);
-      await expectEmpty();
+      await expectEmpty(to);
       expect(row(g)['container'], to);
       expect(row(other)['repacked'], 1);
       await a.run([
@@ -659,7 +661,30 @@ void main() {
         fileIn(net, h, taken, off: 504),
         containerRepack(box, taken, [(f1, 104, 200), (f3, 304, 200)]),
       ]);
-      await expectEmpty();
+      await expectEmpty(taken);
+    });
+
+    test('an empty repack marks `new` for the other reasons too: a file '
+        'collected first, a file missing, `old` not live', () async {
+      final late = net.id(), less = net.id(), dead = net.id();
+      await a.run(repack(less, [f1]));
+      await expectEmpty(less);
+      await a.run(repack(late, [f1, f2, f3]));
+      await expectEmpty(late);
+      await a.run(repack(net.id(), [f1, f3]));
+      expect(state(box), 2);
+      await a.run(repack(dead, [f1, f3]));
+      await both();
+      expect(row(dead)['repacked'], 1);
+      expect([state(late), state(less), state(dead)], [2, 2, 2]);
+      // Live by a late file: still marked, on both devices.
+      final g = net.id();
+      await b.run([
+        fileIn(net, g, late, off: o1),
+        fileNode(net.id(), null, 'g.txt', g),
+      ]);
+      await both();
+      expect((state(late), row(late)['repacked']), (0, 1));
     });
 
     test('an applied repack marks the old container, and the mark stays: '

@@ -26,7 +26,7 @@ import 'package:test/test.dart';
 import '../support/crypto_env.dart';
 import '../support/sync_sim.dart';
 
-int _repacks = 0, _emptyRepacks = 0, _containerGcs = 0;
+int _repacks = 0, _emptyRepacks = 0, _containerGcs = 0, _markedNew = 0;
 int _rotations = 0, _splitRotations = 0;
 int _takenNew = 0, _marked = 0, _revived = 0;
 
@@ -63,6 +63,7 @@ void main() {
         expect(_rotations, greaterThan(0));
         expect(_splitRotations, greaterThan(0));
         expect(_takenNew, greaterThan(0));
+        expect(_markedNew, greaterThan(0));
         expect(_marked, greaterThan(0));
         expect(_revived, greaterThan(0));
       }
@@ -80,6 +81,7 @@ Future<void> _run(int seed) async {
     for (var i = 0; i < 2 + rnd.nextInt(3); i++) SimDevice(net, 'D$i'),
   ];
   final online = {for (final d in devices) d: true};
+  final lateIds = <String>{}; // files registered late
   final contested = <Uint8List, SimDevice>{}; // `new` and its repacker
   try {
     for (final d in devices) {
@@ -256,6 +258,7 @@ Future<void> _run(int seed) async {
           final from = moved.isEmpty ? boxes : moved;
           final box = from[rnd.nextInt(from.length)]['object_id']! as Uint8List;
           final late = net.id();
+          lateIds.add(hexOf(late));
           d.enqueue([
             fileIn(net, late, box, off: _off(0)),
             fileNode(net.id(), null, 'late ${hexOf(late)}', late),
@@ -313,9 +316,15 @@ Future<void> _run(int seed) async {
       final row = objectRow(sql, to);
       if (hexOf(row['created_by']! as Uint8List) == hexOf(d.deviceId)) continue;
       _takenNew++;
+      // Only late files; the repack moved none.
+      if (row['repacked'] == 1) _markedNew++;
       expect(
-        sql.exists('SELECT 1 FROM objects WHERE container = ?', [to]),
-        isFalse,
+        sql
+            .select('SELECT object_id FROM objects WHERE container = ?', [to])
+            .every(
+              (f) => lateIds.contains(hexOf(f['object_id']! as Uint8List)),
+            ),
+        isTrue,
         reason: 'seed $seed: files moved into a container registered earlier',
       );
     }

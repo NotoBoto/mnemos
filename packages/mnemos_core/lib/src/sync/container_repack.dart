@@ -121,7 +121,29 @@ final class ContainerRepacker {
 
   /// A new maintenance window begins: attempts count from zero
   /// (SYNC-7.3-g).
-  void beginWindow() => _attempts.clear();
+  void beginWindow() {
+    _attempts.clear();
+    _gone.clear();
+  }
+
+  /// Containers whose message was not in the channel in this window: not
+  /// candidates until the next one asks again (SYNC-7.3-d).
+  final Set<String> _gone = {};
+
+  /// SYNC-7.3-d, SYNC-10-a: the message of container [old] is not in the
+  /// channel. A local mark; [IntegrityChecker.checkParts] clears it.
+  RepackResult _missing(Map<String, Object?> old) {
+    final id = old['object_id']! as Uint8List;
+    _gone.add(hexOf(id));
+    engine.sql.exec(
+      'INSERT INTO integrity_marks(object_id, missing_parts, noticed_at) '
+      'VALUES (?, ?, ?) ON CONFLICT(object_id) DO UPDATE SET '
+      'missing_parts = excluded.missing_parts',
+      [id, old['part_msg_ids'], nowMs() ~/ 1000],
+    );
+    log?.warning('repack.missing');
+    return RepackResult.skipped;
+  }
 
   // ====================================================== rotation tries
 
@@ -283,9 +305,10 @@ final class ContainerRepacker {
   /// SYNC-7.3-d, SYNC-7.3-f: containers this device should repack now, in
   /// the order of `object_id`. With [beforeCompaction] (SYNC-7.4-d): every
   /// live container with a collected file, whoever created it. A marked
-  /// container (`repacked`) that is live again (a late registration in it)
-  /// is one whatever its share: the files that left it are rows of another
-  /// container, so the share does not see their bytes. A container that is
+  /// container (`repacked`) that is live (a late registration in an old
+  /// one, the new one of an empty repack) is one whatever its share: files
+  /// it has copies of are rows of another container, so the share does not
+  /// see their bytes. A container that is
   /// old for the last rotation is never one: the rotation moves its
   /// files (CRYPTO-4.5-g).
   List<Uint8List> candidates(int nowSeconds, {bool beforeCompaction = false}) {
@@ -296,6 +319,7 @@ final class ContainerRepacker {
       'WHERE $_hasDeadBytes ORDER BY c.object_id',
     )) {
       final id = c['object_id']! as Uint8List;
+      if (_gone.contains(hexOf(id))) continue;
       if (engine.isOldContainer(id, uploaded: uploaded)) continue;
       if (!beforeCompaction && c['repacked'] != 1) {
         final dead = engine.sql.select(
@@ -417,6 +441,12 @@ final class ContainerRepacker {
     [objectId, objectId],
   );
 
+  /// This device saw that the message of container [id] is gone.
+  bool _lost(Uint8List id) => engine.sql.exists(
+    'SELECT 1 FROM integrity_marks WHERE object_id = ?',
+    [id],
+  );
+
   Future<RepackResult> _repack(Uint8List oldId) async {
     if (engine.readOnly) return RepackResult.skipped;
     final key = hexOf(oldId);
@@ -435,15 +465,21 @@ final class ContainerRepacker {
         engine.isOldContainer(oldId)) {
       return RepackResult.skipped;
     }
-    if (await _oldCaption(old)) return RepackResult.skipped;
+    try {
+      if (await _oldCaption(old)) return RepackResult.skipped;
+    } on ChannelNotFound {
+      return _missing(old);
+    }
     final crypto = engine.crypto;
     _attempts[key] = (_attempts[key] ?? 0) + 1;
 
     // Step 1: the whole old container, checked against its part_hash
     // (CRYPTO-5.3-c). SYNC-7.3-g: a download that failed for any reason
-    // (gone, network, flood) is a spent attempt, as in step 3; it must not
+    // (network, flood) is a spent attempt, as in step 3; it must not
     // end the maintenance window of the caller.
-    final plain = await _open(old);
+    var gone = false;
+    final plain = await _open(old, missing: () => gone = true);
+    if (gone) return _missing(old);
     if (plain == null) return RepackResult.failed;
 
     // Step 2: what stays (SYNC-7.3-d, «Записи оглавления и индекс»). Every
@@ -486,7 +522,10 @@ final class ContainerRepacker {
         return _refuse(RepackRefusal.notInContainer); // item 4
       }
       if (!bytesEqual(r['container']! as Uint8List, oldId)) {
-        if ((r['state'] == 3 || r['state'] == 4) && _referenced(e.objectId)) {
+        if ((r['state'] == 3 ||
+                r['state'] == 4 ||
+                _lost(r['container']! as Uint8List)) &&
+            _referenced(e.objectId)) {
           // Item 2, the exception: that container has no bytes in the
           // channel, this copy may be the last one of a live file.
           if (!nestedShapeOk(plain, e)) return _refuse(RepackRefusal.shape);
@@ -894,10 +933,12 @@ final class ContainerRepacker {
 
   /// The whole container of row [old], checked against its `part_hash`
   /// (CRYPTO-5.3-c) and opened; null when it does not download or open.
-  /// [spoiled] is called when it downloaded and did not open.
+  /// [spoiled] is called when it downloaded and did not open, [missing]
+  /// when its message is not in the channel.
   Future<ContainerPlaintext?> _open(
     Map<String, Object?> old, {
     void Function()? spoiled,
+    void Function()? missing,
   }) async {
     final crypto = engine.crypto;
     final oldFk = crypto.secureCopy(
@@ -921,6 +962,9 @@ final class ContainerRepacker {
     } on MnemosCryptoException {
       spoiled?.call();
       return null;
+    } on ChannelNotFound {
+      missing?.call();
+      return null;
     } on ChannelException {
       return null;
     } finally {
@@ -932,18 +976,21 @@ final class ContainerRepacker {
   /// channel has an older key version. A device that joined from a snapshot
   /// made after the rotation has no `key_rotations` and learns only here
   /// that the container is old. Not verified (no answer, no caption that
-  /// opens) counts as old: it is not taken this time.
+  /// opens) counts as old: it is not taken this time. Throws
+  /// [ChannelNotFound] when the message is not in the channel.
   Future<bool> _oldCaption(Map<String, Object?> old) async {
     final msgs = cborDecode(old['part_msg_ids']! as Uint8List)! as List;
     try {
       final e = (await channel.getMessages([msgs.single as int])).first;
-      if (e == null) return true;
+      if (e == null) throw const ChannelNotFound();
       final c = openPartCaption(
         crypto: engine.crypto,
         keys: engine.keys,
         entry: e,
       );
       return c == null || c.keyVersion < engine.keyVersion;
+    } on ChannelNotFound {
+      rethrow;
     } on ChannelException {
       return true;
     }
