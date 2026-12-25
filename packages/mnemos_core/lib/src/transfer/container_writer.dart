@@ -592,7 +592,7 @@ extension _ContainerWriter on FileTransfers {
     });
     final records = <List<KnownOp>>[];
     var current = <KnownOp>[containerAdd];
-    var cost = _RecordCost()..add(containerAdd);
+    var cost = RecordCost()..add(containerAdd);
     final assets = <List<Object?>>[];
     for (var i = 0; i < files.length; i++) {
       final f = files[i];
@@ -619,7 +619,7 @@ extension _ContainerWriter on FileTransfers {
       if (!next.fits && current.length > 1) {
         records.add(current);
         current = [];
-        cost = _RecordCost();
+        cost = RecordCost();
       }
       current.addAll(pair);
       cost.addAll(pair);
@@ -702,29 +702,4 @@ final class _BuiltContainer {
 
   /// Directory entries (offsets and lengths of the nested objects).
   final List<ContainerEntry> entries;
-}
-
-/// Running size of a record being filled (same bounds as
-/// [SyncEngine.fitsOneRecord]).
-final class _RecordCost {
-  int ops = 0, items = 0, bytes = 0;
-
-  void add(KnownOp op) {
-    final c = op.toCbor();
-    ops++;
-    items += cborItemCount(c);
-    bytes += cborEncode(c).length;
-  }
-
-  void addAll(Iterable<KnownOp> ops) => ops.forEach(add);
-
-  _RecordCost copy() => _RecordCost()
-    ..ops = ops
-    ..items = items
-    ..bytes = bytes;
-
-  bool get fits =>
-      ops <= maxOpsPerRecord &&
-      items <= maxItemsPerRecord &&
-      bytes <= maxOpBytesPerRecord;
 }

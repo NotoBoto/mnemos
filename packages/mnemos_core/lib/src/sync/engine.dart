@@ -833,10 +833,16 @@ final class SyncEngine {
   /// SYNC-4.3-g, item 4: [op] as it is queued, with the references to the
   /// objects of [ids] replaced. An `object.add` ends that for its object:
   /// this device registers it itself, and what is queued behind means it.
-  /// An `object.reencrypt` leaves its pair (item 5). Called in the order of
-  /// the queue, inside a transaction.
-  Map<String, Object?> _queued(KnownOp op, Map<String, Uint8List> ids) {
+  /// Not one without a node ([bare], SYNC-10-e): the file stays on the old
+  /// object. An `object.reencrypt` leaves its pair (item 5). Called in the
+  /// order of the queue, inside a transaction.
+  Map<String, Object?> _queued(
+    KnownOp op,
+    Map<String, Uint8List> ids, {
+    bool bare = false,
+  }) {
     if (op.type == 'object.add') {
+      if (bare) return op.toCbor();
       final id = op.id('object_id');
       if (ids.remove(hexOf(id)) != null) {
         _sql.exec('UPDATE own_uploads SET adopted = 1 WHERE object_id = ?', [
@@ -1975,22 +1981,26 @@ final class SyncEngine {
       'SELECT container, msg_date, sent_local FROM pending_groups WHERE grp = ?',
       [grp],
     );
-    void dropGroups(String where, List<Object?> args) {
-      final dropped = [
-        for (final r in _sql.select(
-          'SELECT op FROM pending_ops WHERE seq IS NULL AND grp IN '
-          '(SELECT grp FROM pending_groups WHERE $where)',
-          args,
-        ))
-          Op.fromCbor(cborDecode(r['op']! as Uint8List)),
-      ];
-      _sql.exec(
-        'DELETE FROM pending_ops WHERE seq IS NULL AND grp IN '
-        '(SELECT grp FROM pending_groups WHERE $where)',
-        args,
-      );
-      _sql.exec('DELETE FROM pending_groups WHERE $where', args);
-      _giveUpReencrypts(dropped);
+    // Not the groups of a recovery by captions of the same container: they
+    // register files, however late.
+    void dropMoves() {
+      for (final r in _sql.select(
+        'SELECT grp FROM pending_groups WHERE container = ?',
+        [g!['container']],
+      )) {
+        final rows = _sql.select(
+          'SELECT op FROM pending_ops WHERE seq IS NULL AND grp = ?',
+          [r['grp']],
+        );
+        if (!_movesFiles(rows)) continue;
+        _sql.exec('DELETE FROM pending_ops WHERE seq IS NULL AND grp = ?', [
+          r['grp'],
+        ]);
+        _sql.exec('DELETE FROM pending_groups WHERE grp = ?', [r['grp']]);
+        _giveUpReencrypts([
+          for (final o in rows) Op.fromCbor(cborDecode(o['op']! as Uint8List)),
+        ]);
+      }
     }
 
     final now = nowMs ~/ 1000;
@@ -2016,7 +2026,7 @@ final class SyncEngine {
           msgDate: g['msg_date']! as int,
           sentLocal: g['sent_local'] as int?,
         )) {
-      _tx(() => dropGroups('container = ?', [g['container']]));
+      _tx(dropMoves);
       return null;
     }
     // CRYPTO-4.5-g: the new container of a repack or a rotation went out
@@ -2029,7 +2039,7 @@ final class SyncEngine {
           g['container'],
         ]) &&
         _sentPastRotation(g['container']! as Uint8List)) {
-      _tx(() => dropGroups('container = ?', [g['container']]));
+      _tx(dropMoves);
       return null;
     }
     final known = <String>{}, adding = <String>{};
@@ -2188,12 +2198,14 @@ final class SyncEngine {
   /// groups, each sealed alone and whole into one record, in this order.
   /// The first must begin with the container's `object.add` and hold at
   /// least one file. Each group must fit one record ([fitsOneRecord]).
+  /// [bare]: the `object.add`s of files without a node (SYNC-10-e).
   void enqueueRegistration({
     required Uint8List containerId,
     required int msgDate,
     required List<List<KnownOp>> records,
     required int nowMs,
     int? sentLocal,
+    Set<KnownOp> bare = const {},
   }) {
     for (final r in records) {
       if (r.isEmpty || !fitsOneRecord(r)) {
@@ -2212,7 +2224,7 @@ final class SyncEngine {
         for (final op in r) {
           _sql.exec(
             'INSERT INTO pending_ops(op, queued_at, grp) VALUES (?, ?, ?)',
-            [cborEncode(_queued(op, ids)), nowMs, grp],
+            [cborEncode(_queued(op, ids, bare: bare.contains(op))), nowMs, grp],
           );
         }
       }
@@ -2221,14 +2233,7 @@ final class SyncEngine {
 
   /// Whether [ops] fit one record (operation count, CBOR items and size).
   static bool fitsOneRecord(List<KnownOp> ops) {
-    if (ops.length > maxOpsPerRecord) return false;
-    var items = 0, bytes = 0;
-    for (final op in ops) {
-      final c = op.toCbor();
-      items += cborItemCount(c);
-      bytes += cborEncode(c).length;
-    }
-    return items <= maxItemsPerRecord && bytes <= maxOpBytesPerRecord;
+    return (RecordCost()..addAll(ops)).fits;
   }
 
   /// SYNC-4.1-c: the next record to send, or null. Only one record is in
@@ -2810,4 +2815,28 @@ final class SyncEngine {
   }
 
   void dispose() => _sql.dispose();
+}
+
+/// Running size of a record being filled ([SyncEngine.fitsOneRecord]).
+final class RecordCost {
+  int ops = 0, items = 0, bytes = 0;
+
+  void add(KnownOp op) {
+    final c = op.toCbor();
+    ops++;
+    items += cborItemCount(c);
+    bytes += cborEncode(c).length;
+  }
+
+  void addAll(Iterable<KnownOp> ops) => ops.forEach(add);
+
+  RecordCost copy() => RecordCost()
+    ..ops = ops
+    ..items = items
+    ..bytes = bytes;
+
+  bool get fits =>
+      ops <= maxOpsPerRecord &&
+      items <= maxItemsPerRecord &&
+      bytes <= maxOpBytesPerRecord;
 }

@@ -40,16 +40,26 @@ final class IntegrityReport {
 }
 
 final class IntegrityChecker {
-  IntegrityChecker({required this.engine, required this.channel});
+  IntegrityChecker({
+    required this.engine,
+    required this.channel,
+    this.readToEnd = true,
+  });
 
   final SyncEngine engine;
   final StorageChannel channel;
+
+  /// Whether the last read of the channel applied everything up to its last
+  /// message. While it did not, containers are left alone (SYNC-10-e): the
+  /// registration or the deletion of a file may lie past the stop.
+  final bool readToEnd;
 
   /// Step 1 (SYNC-10-a): checks that every part message of the objects
   /// with parts exists, [StorageChannel.batch] messages per request,
   /// resuming after the last checked object. Missing parts give a LOCAL
   /// mark (`integrity_marks`, not in `state_hash`); a complete object loses
-  /// its mark. Returns true when the pass reached the end.
+  /// its mark. Files in containers have no parts: the mark of the container
+  /// is theirs ([damaged]). Returns true when the pass reached the end.
   Future<bool> checkParts({
     required int nowSeconds,
     int maxRequests = 1 << 30,
@@ -59,7 +69,7 @@ final class IntegrityChecker {
         (engine.sql.local('integrity_cursor') as Uint8List?) ?? Uint8List(0);
     final rows = engine.sql.select(
       'SELECT object_id, part_msg_ids FROM objects WHERE state IN (0, 2) '
-      'AND object_id > ? ORDER BY object_id',
+      'AND container IS NULL AND object_id > ? ORDER BY object_id',
       [after],
     );
     var requests = 0;
@@ -114,10 +124,14 @@ final class IntegrityChecker {
     return true;
   }
 
-  /// Objects marked as damaged by this device.
+  /// Objects marked as damaged by this device, with the files of marked
+  /// containers (SYNC-10-e).
   List<Uint8List> damaged() => [
     for (final r in engine.sql.select(
-      'SELECT object_id FROM integrity_marks ORDER BY object_id',
+      'SELECT object_id FROM integrity_marks UNION '
+      'SELECT o.object_id FROM objects o JOIN integrity_marks m '
+      'ON m.object_id = o.container WHERE o.state IN (0, 2) '
+      'ORDER BY object_id',
     ))
       r['object_id']! as Uint8List,
   ];
@@ -161,11 +175,11 @@ final class IntegrityChecker {
     leftovers = queue.length;
     engine.queuePartDeletions(queue);
     queueLeftoverParts(engine);
-    // SYNC-10-b
+    // SYNC-10-b, SYNC-10-e
     final adopted = await Recovery(
       engine: engine,
       channel: channel,
-    ).adoptOrphans(nowSeconds);
+    ).adoptOrphans(nowSeconds, containers: readToEnd);
     // SYNC-10-d
     final stale = await staleKeysCopies(engine, channel);
     await deleteInBatches(channel, stale);

@@ -962,28 +962,6 @@ void main() {
     });
   });
 
-  group('orphan containers (SYNC-10-e, session 3b)', () {
-    // Placeholders: the integrity check that adopts orphan containers is
-    // written in session 3b (tools/spec_trace_deferred.txt).
-    const later = 'session 3b: integrity check of containers (SYNC-10-e)';
-    test('an orphan container never brings back a file deleted after its '
-        'message, without a rotation (adversary #108, important 3)', () {
-      // A abandons a sent container, stays offline > 24 h; the user
-      // deletes f0 (state 2, unref_since_msg > the orphan's msg_id) and
-      // B adopts the orphan: no object.add or node for f0's entry.
-    }, skip: later);
-    test('an orphan container gives no node in the open tree to a file '
-        'moved into a hidden folder (adversary #108, important 3)', () {
-      // As above, f1 moved into a hidden folder: its entry gets no node.
-    }, skip: later);
-    test('the files of a known container whose groups were dropped (clock '
-        'not trusted, 12 hours) are registered by the integrity check '
-        '(adversary #108, minor 4)', () {
-      // The writer seals group 1 and drops groups 2..n; after 24 hours
-      // the check registers the rest by the directory.
-    }, skip: later);
-  });
-
   group('deletions', () {
     test('the own-deletions queue never deletes a message of an object in '
         'objects in state 0, 1, 2 or 4 (SYNC-4.3-f)', () async {
