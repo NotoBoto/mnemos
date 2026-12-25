@@ -810,12 +810,17 @@ void main() {
 
   /// Two profiles; the storage password entered on a security screen of the
   /// first one, then another section opened.
-  Future<ProviderContainer> passed(WidgetTester tester) async {
+  Future<ProviderContainer> passed(
+    WidgetTester tester, {
+    double width = 412,
+  }) async {
     final (:file, :opener, :vault, :c) = await start(
       tester,
       strict: false,
       other: other,
     );
+    tester.view.physicalSize = Size(width, 915);
+    await settle(tester);
     c.read(routerProvider).go('/more/settings/new-recovery-key');
     await settle(tester);
     await tester.enterText(gate, 'correct horse battery');
@@ -844,31 +849,40 @@ void main() {
     await closeAll();
   });
 
-  testWidgets('a switch that ends before any frame is drawn drops them too', (
-    tester,
-  ) async {
-    final c = await passed(tester);
-    await tester.runAsync(
-      () => c.read(profilesProvider.notifier).setDefault(other.id),
+  // With a change of layout too: check of PR 140, N1.
+  for (final (how, from, to) in [
+    ('', 412.0, 412.0),
+    (', also when it turns wide meanwhile', 412.0, 1000.0),
+    (', also when it turns narrow meanwhile', 1000.0, 412.0),
+  ]) {
+    testWidgets(
+      'a switch that ends before any frame is drawn drops them too$how',
+      (tester) async {
+        final c = await passed(tester, width: from);
+        await tester.runAsync(
+          () => c.read(profilesProvider.notifier).setDefault(other.id),
+        );
+        // Real I/O and microtasks, but no pump: no frame.
+        for (var i = 0; i < 50 && c.read(startupProvider).isLoading; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.idle();
+        }
+        expect(c.read(startupProvider).value, other.id);
+        expect(c.read(startupProvider).isLoading, isFalse);
+        tester.view.physicalSize = Size(to, 915);
+        await settle(tester);
+        expect(content, findsOneWidget);
+        c.read(routerProvider).go('/more/settings/new-recovery-key');
+        await settle(tester);
+        expect(gate, findsOneWidget, reason: 'asked for the next profile');
+        // Opened in the test's fake time: closed in it too.
+        unawaited(c.read(sessionsProvider).value!.closeAll());
+        await settle(tester);
+      },
     );
-    // Real I/O and microtasks, but no pump: no frame.
-    for (var i = 0; i < 50 && c.read(startupProvider).isLoading; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 20)),
-      );
-      await tester.idle();
-    }
-    expect(c.read(startupProvider).value, other.id);
-    expect(c.read(startupProvider).isLoading, isFalse);
-    await settle(tester);
-    expect(content, findsOneWidget);
-    c.read(routerProvider).go('/more/settings/new-recovery-key');
-    await settle(tester);
-    expect(gate, findsOneWidget, reason: 'asked for the next profile');
-    // Opened in the test's fake time: closed in it too.
-    unawaited(c.read(sessionsProvider).value!.closeAll());
-    await settle(tester);
-  });
+  }
 
   testWidgets('the current profile removed: its screens are dropped', (
     tester,

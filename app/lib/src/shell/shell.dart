@@ -43,9 +43,12 @@ class AppShell extends ConsumerWidget {
     final wide = MediaQuery.sizeOf(context).width >= compactWidth;
     // The recovery key put off with «Позже» (requirements 4.1).
     final dot = recoveryKeyDotLabel(context, ref);
+    // One for both layouts: it remembers whose screens [shell] holds, and
+    // those live through a change of layout (check of PR 140, N1).
+    final areaKey = GlobalObjectKey(shell.key!);
     if (!wide) {
       return Scaffold(
-        body: AccountBannerArea(child: shell),
+        body: AccountBannerArea(key: areaKey, child: shell),
         bottomNavigationBar: NavigationBar(
           selectedIndex: shell.currentIndex,
           onDestinationSelected: _go,
@@ -79,6 +82,7 @@ class AppShell extends ConsumerWidget {
           const VerticalDivider(width: 1),
           Expanded(
             child: AccountBannerArea(
+              key: areaKey,
               child: DropZone(spec: DropTargetSpec.none, child: shell),
             ),
           ),
