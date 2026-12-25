@@ -517,7 +517,11 @@ final class FileTransfers {
       engine.sql.exec(
         'INSERT OR REPLACE INTO local_assets(asset_key, cid, node_id) '
         'VALUES (?, ?, ?)',
-        [item['asset'], item['cid'], item['node']],
+        [
+          item['asset'],
+          item['cid'],
+          engine.currentNode(item['node']! as Uint8List),
+        ],
       );
     });
   }

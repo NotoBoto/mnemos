@@ -446,10 +446,8 @@ void main() {
       );
     });
 
-    test('past 12 hours from the container message (by the device clock '
-        'since the own send when the clock is not trusted), the queued '
-        'groups are dropped when sealed, without deletions; within the '
-        'limit they are sent (SYNC-4.5-h, SYNC-5.7-b)', () async {
+    test('the queued groups are sent however late, with a trusted clock or '
+        'not (SYNC-4.5-h, SYNC-5.7-b)', () async {
       final t = transfers(a);
       queue(t, 3);
       await t.runAll();
@@ -457,50 +455,29 @@ void main() {
       advance(12 * 3600 + 60);
       fresh(a);
       await a.settle();
-      expect(objects(a), isEmpty);
+      expect(objects(a, type: 7), hasLength(1));
+      expect(fileObject(a, 'f2.bin')['state'], 0);
       expect(a.engine.pendingOps(), isEmpty);
       expect(a.engine.pendingPartDeletions(), isEmpty);
       expect(t.pendingUploads(), isEmpty);
-      // The container message stays for integrity checks (SYNC-10-e).
       expect(net.sentParts, hasLength(1));
-      expect(await net.getMessages([net.sentParts.single.$2]), [isNotNull]);
 
-      // An untrusted clock (SYNC-5.7-b: no fresh message for two hours)
-      // still measures the time since the own send: within 12 hours the
-      // groups are sent.
-      queue(t, 2, prefix: 'u', seed: 20);
-      await t.runAll();
-      clockMs += 2 * 3600 * 1000;
-      expect(a.engine.clockTrusted(clockMs ~/ 1000), isFalse);
-      await a.settle();
-      expect(objects(a, type: 7), hasLength(1));
-
-      // Untrusted, and 12 hours since the own send by the device clock, or
-      // the clock set back before the send: dropped.
+      // An untrusted clock, far ahead or set back before the own send.
+      var n = 1;
       for (final shift in [12 * 3600 + 60, -60]) {
-        queue(t, 2, prefix: 's$shift', seed: 40);
+        queue(t, 2, prefix: 's$shift', seed: 40 + 10 * n);
         await t.runAll();
         clockMs += shift * 1000;
         a.engine.sql.setLocal('fresh_msg', null);
         await a.settle();
-        expect(objects(a, type: 7), hasLength(1), reason: 'shift $shift');
+        expect(objects(a, type: 7), hasLength(++n), reason: 'shift $shift');
         clockMs -= shift * 1000;
       }
-
-      // Within the limit and with a trusted clock: registered.
-      net.clock = clockMs ~/ 1000; // the server clock agrees again
-      queue(t, 2, prefix: 'w', seed: 30);
-      await t.runAll();
-      advance(11 * 3600);
-      fresh(a);
-      await a.settle();
-      expect(objects(a, type: 7), hasLength(2));
     });
 
     test('a writer back after a crash between the container upload and its '
-        'registration: within 12 hours it registers without uploading '
-        'again; past 12 hours (by the device clock when it is not trusted) '
-        'the task is dropped without deletions (SYNC-4.5-h)', () async {
+        'registration registers without uploading again, however '
+        'late (SYNC-4.5-h)', () async {
       Future<void> crashAfterSend(FileTransfers t) async {
         setCrashHook((p) {
           if (p == 'container.sent') throw StateError('killed');
@@ -533,28 +510,17 @@ void main() {
       await transfers(a).runAll();
       await a.settle();
       expect(net.sentParts, hasLength(2));
-      expect(objects(a, type: 7), hasLength(1));
-      expect(t.pendingUploads(), isEmpty);
-      expect(a.engine.pendingPartDeletions(), isEmpty);
-
-      // A clock not trusted any more measures the time since the own send
-      // (SYNC-4.5-h): two hours, registered; past 12 hours, dropped.
-      queue(t, 3, prefix: 'm', seed: 30);
-      await crashAfterSend(t);
-      clockMs += 2 * 3600 * 1000;
-      expect(a.engine.clockTrusted(clockMs ~/ 1000), isFalse);
-      await transfers(a).runAll();
-      await a.settle();
       expect(objects(a, type: 7), hasLength(2));
       expect(t.pendingUploads(), isEmpty);
+      expect(a.engine.pendingPartDeletions(), isEmpty);
 
       queue(t, 3, prefix: 'n', seed: 40);
       await crashAfterSend(t);
       clockMs += (12 * 3600 + 60) * 1000;
-      a.engine.sql.setLocal('fresh_msg', null);
+      a.engine.sql.setLocal('fresh_msg', null); // not trusted
       await transfers(a).runAll();
       await a.settle();
-      expect(objects(a, type: 7), hasLength(2));
+      expect(objects(a, type: 7), hasLength(3));
       expect(t.pendingUploads(), isEmpty);
     });
 

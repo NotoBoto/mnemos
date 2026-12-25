@@ -2573,18 +2573,14 @@ void main() {
       );
     });
 
-    test('the second registration record is dropped by the 12-hour limit: '
+    test('the writer is gone before the second registration record: '
         'its files have no row, the container is never rotated, keeps its '
         'holders and keeps the rotation from completing (CRYPTO-4.5-g «Что '
         'переносится», INVARIANTS rules 16, 20; adversary of PR #136, '
         'B2)', () async {
       final box = await halfRegistered();
       advance(13 * 3600);
-      await a.pull();
-      a.enterPassword();
-      await a.settle();
       await b.settle();
-      expect(a.engine.pendingOps(), isEmpty, reason: 'dropped by the limit');
       expect((await open(b, box)).entries, hasLength(1100));
       final r = reenc(b);
       for (var i = 0; i < 5; i++) {

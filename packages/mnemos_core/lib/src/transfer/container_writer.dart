@@ -211,8 +211,8 @@ extension _ContainerWriter on FileTransfers {
   ];
 
   /// Removes container task [id]; its members go back to stand-alone
-  /// uploads ([unlink]) or are removed with it (they were registered or
-  /// left to integrity checks, SYNC-4.5-h).
+  /// uploads ([unlink]) or are removed with it (their registration is
+  /// queued, SYNC-4.5-h).
   void _dropContainerTask(
     int id,
     Map<String, Object?> item, {
@@ -257,10 +257,14 @@ extension _ContainerWriter on FileTransfers {
           coid,
         ])) {
       // Already known (adopted by an integrity check, or registered from
-      // a record of an earlier run): nothing left to upload or register;
-      // nothing registered is deleted (SYNC-4.5-h).
-      _dropContainerTask(id, item, unlink: false);
-      return 0;
+      // a record of an earlier run): nothing is uploaded again, and nothing
+      // registered is deleted (SYNC-4.5-h). The registration still goes
+      // through the queue: it settles the nodes (SYNC-4.5-i).
+      if (item['msg'] == null && item['files'] == null) {
+        _dropContainerTask(id, item, unlink: false);
+        return 0;
+      }
+      if (item['msg'] == null) _adoptedContainer(id, item, coid);
     }
     if (item['msg'] != null) return _register(id, item);
     if (item['kv'] != engine.keys.currentVersion) {
@@ -400,6 +404,41 @@ extension _ContainerWriter on FileTransfers {
     return _register(id, item);
   }
 
+  /// SYNC-4.5-i: container [coid] of the task was registered by another
+  /// device while the answer to its send was lost: the task gets what the
+  /// answer would have given from `objects`. A file not registered from it
+  /// (SYNC-10-e, items 2 and 3) goes up on its own.
+  void _adoptedContainer(int id, Map<String, Object?> item, Uint8List coid) {
+    final files = (item['files']! as List).cast<Map<Object?, Object?>>();
+    Map<String, Object?>? row(Object? object) =>
+        engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [object]);
+    final box = row(coid)!;
+    engine.transaction(() {
+      final known = <Map<Object?, Object?>>[];
+      final places = <Object?>[];
+      for (final f in files) {
+        final r = row(f['oid']);
+        if (r != null && r['container'] != null) {
+          known.add(f);
+          places.add([r['container_off'], r['container_len']]);
+        } else if (_item('upload_queue', f['t']! as int) case final mi?) {
+          mi
+            ..remove('c')
+            ..['nopack'] = true;
+          _save('upload_queue', f['t']! as int, mi);
+        }
+      }
+      item
+        ..['files'] = known
+        ..['places'] = places
+        ..['msg'] = (cborDecode(box['part_msg_ids']! as Uint8List)! as List)[0]
+        ..['h'] = (cborDecode(box['part_hashes']! as Uint8List)! as List)[0]
+        ..['size'] = box['size']
+        ..['date'] = box['created_at'];
+      _save('upload_queue', id, item);
+    });
+  }
+
   /// New random keys for the container and every nested object
   /// (INVARIANTS.md rule 5). Nothing of an abandoned attempt is known to be
   /// in the channel (its message id came back only with a send that
@@ -528,20 +567,9 @@ extension _ContainerWriter on FileTransfers {
 
   /// SYNC-4.5-b, SYNC-4.5-h: queues the registration records of the
   /// uploaded container and removes the task with its members, in one
-  /// transaction. Past the 12-hour limit ([SyncEngine.registrationExpired])
-  /// the task is removed without registering and without deletions:
-  /// integrity checks register the files (SYNC-10-e).
+  /// transaction, however long ago the container went up.
   int _register(int id, Map<String, Object?> item) {
-    final now = nowMs() ~/ 1000;
     final date = item['date']! as int;
-    if (engine.registrationExpired(
-      nowSeconds: now,
-      msgDate: date,
-      sentLocal: item['sl'] as int?,
-    )) {
-      _dropContainerTask(id, item, unlink: false);
-      return 0;
-    }
     final coid = item['coid']! as Uint8List;
     final files = (item['files']! as List).cast<Map<Object?, Object?>>();
     final places = (item['places']! as List).cast<List<Object?>>();
@@ -628,7 +656,7 @@ extension _ContainerWriter on FileTransfers {
         engine.sql.exec(
           'INSERT OR REPLACE INTO local_assets(asset_key, cid, node_id) '
           'VALUES (?, ?, ?)',
-          a,
+          [a[0], a[1], engine.currentNode(a[2]! as Uint8List)],
         );
       }
       _dropContainerTask(id, item, unlink: false);
