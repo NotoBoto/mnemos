@@ -269,7 +269,7 @@ void main() {
       [index.directory.entries.firstWhere((e) => _same(e.objectId, f1.id))],
       registered: false,
       dropped: (_) => false,
-      bare: {},
+      beside: (_) => null,
     );
     await a.run(records.single);
     expect(_known(a.engine.sql, f2.id), isFalse, reason: 'not registered');

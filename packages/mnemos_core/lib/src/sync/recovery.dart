@@ -17,6 +17,7 @@ import '../db/sql.dart';
 import '../format/cbor.dart';
 import '../format/container.dart';
 import '../format/part_header.dart';
+import '../transfer/file_transfers.dart' show queueItemMaxItems;
 import 'engine.dart';
 import 'names.dart';
 import 'object_io.dart';
@@ -28,6 +29,10 @@ const String recoveredFolderName = 'Восстановленные';
 
 /// SYNC-10-b: orphans younger than this (by message date) are left alone.
 const int orphanMinAgeSeconds = 24 * 3600;
+
+/// SYNC-10-e: how long an entry is left to a device that knows the date of
+/// the rotation. Less than the 30 days of a garbage collection.
+const int undecidedMaxAgeSeconds = 14 * 24 * 3600;
 
 /// A file object put together from its part captions.
 final class FoundFile {
@@ -138,6 +143,22 @@ final class PathPlacer {
   final ops = <KnownOp>[];
   final _made = <String, Uint8List>{};
 
+  /// SYNC-10-e: the content (hex) registered with a node so far, with its
+  /// paths ([_pathKey]).
+  final _placed = <String, Set<String>>{};
+
+  void _note(Uint8List? cid, String? path) {
+    if (cid != null) (_placed[hexOf(cid)] ??= {}).add(_pathKey(path));
+  }
+
+  /// SYNC-10-e: whether the same file was placed already, from another
+  /// orphan of this check.
+  bool placed(ContainerEntry e) {
+    final at = e.cid == null ? null : _placed[hexOf(e.cid!)];
+    final path = _pathKey(e.path);
+    return at != null && (path.isEmpty || at.contains(path));
+  }
+
   Sql get _sql => engine.sql;
 
   Uint8List _newId() => engine.crypto.randomBytes(16);
@@ -188,6 +209,7 @@ final class PathPlacer {
   void addFile(FoundFile f) {
     final c = f.first.caption;
     final (folder, name) = place(c.path, c.pathTruncated, c.objectId);
+    _note(c.cid, c.pathTruncated ? null : c.path);
     ops
       ..add(
         KnownOp('object.add', {
@@ -218,8 +240,8 @@ final class PathPlacer {
 
   /// SYNC-6.5-b, SYNC-10-e: the registration of [entries] of container [c]
   /// as records (SYNC-4.5-b): `object.add` with `in` and, unless the entry
-  /// is [dropped] (then the operation goes to [bare]), `node.create` by its path `p` (`modified_at` = `m`), the
-  /// two always in one record. The folders of the paths go to [ops], ahead
+  /// is [dropped], `node.create` by its path `p` (`modified_at` = `m`) or in
+  /// the folder [beside] gives, the two always in one record. The folders of the paths go to [ops], ahead
   /// of the records. The first record begins with the `object.add` of the
   /// container, unless the index knows it already ([registered]).
   List<List<KnownOp>> containerRecords(
@@ -228,7 +250,7 @@ final class PathPlacer {
     List<ContainerEntry> entries, {
     required bool registered,
     required bool Function(ContainerEntry e) dropped,
-    required Set<KnownOp> bare,
+    required Uint8List? Function(ContainerEntry e) beside,
   }) {
     final box = c.caption;
     final records = <List<KnownOp>>[];
@@ -270,11 +292,13 @@ final class PathPlacer {
         'in': {'o': box.objectId, 'off': e.off, 'len': e.len},
       });
       if (dropped(e)) {
-        bare.add(file);
         add([file]);
         continue;
       }
-      final (folder, name) = place(e.path, false, e.objectId);
+      final by = beside(e);
+      final (folder, name) = by == null
+          ? place(e.path, false, e.objectId)
+          : (by, _segments(e.path).lastOrNull ?? hexOf(e.objectId));
       add([
         file,
         KnownOp('node.create', {
@@ -287,47 +311,184 @@ final class PathPlacer {
         }),
       ]);
     }
+    for (final e in entries) {
+      if (!dropped(e)) _note(e.cid, e.path);
+    }
     return records;
   }
 }
 
-/// SYNC-10-e, items 2 and 3: whether the file of entry [e], which has no row
-/// in the index, does not come back from a container sent as message
-/// [msgId]: its content was deleted since, or it is alive and the file is
-/// there already (or was moved into a hidden folder).
-bool entryStaysOut(SyncEngine engine, ContainerEntry e, int msgId) {
-  final cid = e.cid;
+/// SYNC-10-e, items 2 and 3: whether a file with no row in the index, with
+/// the content [cid] at [path] in the directory of the container sent as
+/// message [msgId], does not come back: its content was deleted since, or it
+/// is alive and the file is there already (or was moved into a hidden
+/// folder). [twins]: the entries (hex) of the same directory with equal
+/// content; they are other files and say nothing about this one. Null: only
+/// the date of a `keys.rotate` this device does not know would tell.
+bool? entryStaysOut(
+  SyncEngine engine, {
+  required Uint8List? cid,
+  required String? path,
+  required int msgId,
+  required Set<String> twins,
+}) {
   if (cid == null) return false;
   final sql = engine.sql;
-  if (sql.exists(
+  bool other(Uint8List o) =>
+      twins.isEmpty ||
+      !twins.contains(hexOf(o)) &&
+          !sql
+              // Re-encrypted since: the version kept its date and device.
+              .select(
+                'SELECT t.object_id FROM versions v JOIN objects t ON '
+                't.cid = ? AND t.created_at = v.created_at AND '
+                't.created_by = v.created_by WHERE v.object_id = ?',
+                [cid, o],
+              )
+              .any((t) => twins.contains(hexOf(t['object_id']! as Uint8List)));
+  // The last rotation read here; a later one may have come in a snapshot.
+  final last = sql.one(
+    'SELECT key_version, date FROM key_rotations '
+    'ORDER BY msg_id DESC LIMIT 1',
+  );
+  final rotation = last?['date'] as int?;
+  final current = (last?['key_version'] ?? 1) == engine.keyVersion;
+  var unknown = false;
+  for (final r in sql.select(
     // A version stays when its file is purged and moves on when the object
-    // is re-encrypted: without one the object was never a deleted file.
-    'SELECT 1 FROM objects o WHERE cid = ? AND type = 1 AND state IN (2, 3) '
-    'AND (unref_since_msg > ? OR created_at <= ?) AND EXISTS '
-    '(SELECT 1 FROM versions v WHERE v.object_id = o.object_id)',
-    [cid, msgId, engine.lastRotation()?.$2 ?? -1],
+    // is re-encrypted: without one the object was never a deleted file. With
+    // a live node it is a file whose bytes are gone.
+    'SELECT object_id, created_at, unref_since_msg FROM objects o '
+    'WHERE cid = ? AND type = 1 AND state IN (2, 3) AND EXISTS '
+    '(SELECT 1 FROM versions v WHERE v.object_id = o.object_id) '
+    'AND NOT EXISTS (SELECT 1 FROM versions v JOIN nodes n '
+    'ON n.node_id = v.node_id WHERE v.object_id = o.object_id '
+    'AND n.purged = 0)',
+    [cid],
   )) {
-    return true;
+    final deletedAt = r['unref_since_msg'] as int?;
+    final after = deletedAt != null && deletedAt > msgId;
+    final rotated = rotation != null && r['created_at']! as int <= rotation;
+    if (!after && !rotated && current) continue;
+    if (!other(r['object_id']! as Uint8List)) continue;
+    if (after || rotated) return true;
+    unknown = true;
   }
   final live = [
     for (final r in sql.select(
       'SELECT object_id FROM objects WHERE cid = ? AND type = 1 AND state = 0',
       [cid],
     ))
-      r['object_id']! as Uint8List,
+      if (other(r['object_id']! as Uint8List)) r['object_id']! as Uint8List,
   ];
-  if (live.isEmpty) return false;
-  final path = _segments(e.path).map(nameKey).toList();
-  if (path.isEmpty || live.any((x) => objectIsHidden(engine, x))) return true;
-  return live.any(
-    (x) => sql
-        .select(
-          'SELECT n.node_id FROM nodes n WHERE n.purged = 0 AND '
-          '(n.object_id = ?1 OR n.node_id IN '
-          '(SELECT node_id FROM versions WHERE object_id = ?1))',
-          [x],
-        )
-        .any((n) => _isAt(sql, n['node_id']! as Uint8List, path)),
+  final keys = _segments(path).map(nameKey).toList();
+  if (live.isNotEmpty &&
+      (keys.isEmpty ||
+          live.any((x) => objectIsHidden(engine, x)) ||
+          live.any((x) => _nodesOf(sql, x).any((n) => _isAt(sql, n, keys))))) {
+    return true;
+  }
+  return unknown ? null : false;
+}
+
+/// The nodes of [object], as their current or an older version, not purged.
+List<Uint8List> _nodesOf(Sql sql, Uint8List object) => [
+  for (final r in sql.select(
+    'SELECT n.node_id FROM nodes n WHERE n.purged = 0 AND '
+    '(n.object_id = ?1 OR n.node_id IN '
+    '(SELECT node_id FROM versions WHERE object_id = ?1)) '
+    'ORDER BY n.node_id',
+    [object],
+  ))
+    r['node_id']! as Uint8List,
+];
+
+/// SYNC-10-e, «Остаток скрытого контейнера»: the registered files of a
+/// container that show where its missing ones belong.
+final class _Neighbours {
+  _Neighbours(this._sql, List<ContainerEntry> entries) {
+    for (final e in entries) {
+      final nodes = [
+        for (final r in _sql.select(
+          // Also on another object after a re-encryption (SYNC-4.5-i).
+          'SELECT DISTINCT n.node_id FROM objects f JOIN objects o ON '
+          'o.object_id = f.object_id OR '
+          'o.cid = f.cid AND o.created_at > f.created_at '
+          'JOIN versions v ON v.object_id = o.object_id AND '
+          '(o.object_id = f.object_id OR v.created_at = f.created_at AND '
+          'v.created_by = f.created_by) '
+          'JOIN nodes n ON n.node_id = v.node_id AND n.purged = 0 '
+          'WHERE f.object_id = ? ORDER BY n.node_id',
+          [e.objectId],
+        ))
+          r['node_id']! as Uint8List,
+      ];
+      if (nodes.isNotEmpty) {
+        _found.add((e, [for (final n in nodes) _hiddenFolder(n)]));
+      }
+    }
+  }
+
+  final Sql _sql;
+
+  /// Registered entries, and for each of their nodes the hidden folder the
+  /// missing files would go to, null when the node is in the open tree.
+  final _found = <(ContainerEntry, List<Uint8List?>)>[];
+
+  static String _dir(ContainerEntry e) {
+    final s = _segments(e.path);
+    return _pathKey(s.isEmpty ? null : s.sublist(0, s.length - 1).join('/'));
+  }
+
+  /// The hidden folder for [e], or null: by its path.
+  Uint8List? hiddenFor(ContainerEntry e) {
+    // A hidden file with this content whose own bytes are gone.
+    if (e.cid != null) {
+      for (final o in _sql.select(
+        'SELECT object_id FROM objects WHERE cid = ? AND type = 1 AND '
+        'state IN (3, 4) ORDER BY object_id',
+        [e.cid],
+      )) {
+        for (final n in _nodesOf(_sql, o['object_id']! as Uint8List)) {
+          if (_hiddenFolder(n) case final folder?) return folder;
+        }
+      }
+    }
+    if (_found.isEmpty) return null;
+    for (final near in <bool Function(ContainerEntry)>[
+      (x) => _eqOpt(x.cid, e.cid) && e.cid != null,
+      (x) => _dir(x) == _dir(e),
+      (_) => true,
+    ]) {
+      final at = [
+        for (final (x, folders) in _found)
+          if (near(x)) ...folders,
+      ];
+      if (at.isNotEmpty) return at.contains(null) ? null : at.first;
+    }
+    return null;
+  }
+
+  /// The folder of node [id] when it lies in a hidden one: the nearest above
+  /// that is hidden and not in the bin, otherwise its own.
+  Uint8List? _hiddenFolder(Uint8List id) {
+    final chain = <(Uint8List, bool, bool)>[]; // from the node's folder up
+    Uint8List? at = _row(id)?['parent_id'] as Uint8List?;
+    while (at != null && chain.length < 10000) {
+      final n = _row(at);
+      if (n == null) break;
+      chain.add((at, n['hidden'] == 1, n['trashed_at'] != null));
+      at = n['parent_id'] as Uint8List?;
+    }
+    final top = chain.lastIndexWhere((f) => f.$2); // the outermost hidden one
+    if (top < 0) return null;
+    final binned = chain.lastIndexWhere((f) => f.$3);
+    return chain[binned < top ? binned + 1 : 0].$1;
+  }
+
+  Map<String, Object?>? _row(Uint8List id) => _sql.one(
+    'SELECT parent_id, hidden, trashed_at FROM nodes WHERE node_id = ?',
+    [id],
   );
 }
 
@@ -345,6 +506,9 @@ bool _isAt(Sql sql, Uint8List id, List<String> path) {
   }
   return at == null;
 }
+
+/// [path] as its `name_key`s, empty without one.
+String _pathKey(String? path) => _segments(path).map(nameKey).join('/');
 
 /// The names of a caption or directory path.
 List<String> _segments(String? path) => [
@@ -383,17 +547,31 @@ final class Recovery {
   /// or `object.add` still pending (SYNC-10-b, `upload_queue`), or a send
   /// begun (`own_uploads`).
   bool _ownUploading(Uint8List id) {
-    if (engine.pendingOps().any(
-      (o) => o.type == 'object.add' && bytesEqual(o.id('object_id'), id),
-    )) {
-      return true;
-    }
+    if (_queuedAdds.contains(hexOf(id))) return true;
     return engine.sql.exists('SELECT 1 FROM own_parts WHERE object_id = ?', [
           id,
         ]) ||
         engine.sql.exists('SELECT 1 FROM own_uploads WHERE object_id = ?', [
           id,
         ]);
+  }
+
+  /// The queues of this device as one pass finds them (hex ids): objects with
+  /// an own `object.add`, and containers of upload tasks.
+  Set<String> _queuedAdds = const {}, _queuedBoxes = const {};
+
+  void _readQueues() {
+    _queuedAdds = {
+      for (final o in engine.pendingOps())
+        if (o.type == 'object.add') hexOf(o.id('object_id')),
+    };
+    _queuedBoxes = {
+      for (final r in engine.sql.select('SELECT item FROM upload_queue'))
+        if ((cborDecode(r['item']! as Uint8List, maxItems: queueItemMaxItems)!
+                as Map)['coid']
+            case final Uint8List id)
+          hexOf(id),
+    };
   }
 
   /// Message ids of containers skipped because their directory could not be
@@ -422,6 +600,7 @@ final class Recovery {
   Future<int> _adopt({required int? nowSeconds, bool containers = true}) async {
     final placer = PathPlacer(engine);
     _abandonedMsgs.clear();
+    if (nowSeconds != null) _readQueues();
     var n = 0;
     final taken = <String>{};
     for (final f in await scanFiles(engine, channel)) {
@@ -439,14 +618,13 @@ final class Recovery {
       taken.add(hexOf(f.objectId));
       n++;
     }
-    final boxes = <(FoundCaption, List<List<KnownOp>>)>[];
-    final bare = <KnownOp>{};
+    final boxes = <(FoundCaption, List<List<KnownOp>>, Adoption)>[];
     if (containers) {
-      n += await _containers(placer, taken, boxes, bare, nowSeconds);
+      n += await _containers(placer, taken, boxes, nowSeconds);
     }
     engine.transaction(() {
       if (placer.ops.isNotEmpty) engine.enqueue(placer.ops, nowMs: 0);
-      for (final (c, records) in boxes) {
+      for (final (c, records, adoption) in boxes) {
         if (records.first.length == 1 && !records.first.single.has('in')) {
           // Nothing to register in it (SYNC-10-e): a group without a file
           // is not sent.
@@ -458,7 +636,7 @@ final class Recovery {
           msgDate: c.date,
           records: records,
           nowMs: 0,
-          bare: bare,
+          adoption: adoption,
         );
       }
     });
@@ -475,10 +653,7 @@ final class Recovery {
       engine.sql.exists('SELECT 1 FROM pending_groups WHERE container = ?', [
         id,
       ]) ||
-      engine.sql.select('SELECT item FROM upload_queue').any((r) {
-        final coid = (cborDecode(r['item']! as Uint8List)! as Map)['coid'];
-        return coid is Uint8List && bytesEqual(coid, id);
-      });
+      _queuedBoxes.contains(hexOf(id));
 
   /// SYNC-6.5-b: a container's directory stands for the captions of its
   /// files. Newest container first, so a file in several containers (a
@@ -493,8 +668,7 @@ final class Recovery {
   Future<int> _containers(
     PathPlacer placer,
     Set<String> taken,
-    List<(FoundCaption, List<List<KnownOp>>)> boxes,
-    Set<KnownOp> bare,
+    List<(FoundCaption, List<List<KnownOp>>, Adoption)> boxes,
     int? nowSeconds,
   ) async {
     final orphans = nowSeconds != null;
@@ -563,15 +737,48 @@ final class Recovery {
           if (!_known(e.objectId) && taken.add(hexOf(e.objectId))) e,
       ];
       if (entries.isEmpty && (row != null || !orphans)) {
-        if (index.directory.entries.every((e) => _known(e.objectId))) {
+        if (row != null &&
+            index.directory.entries.every((e) => _known(e.objectId))) {
           whole[hex] = box.objectId;
         }
         continue;
       }
-      final out = {
-        for (final e in entries)
-          if (orphans && entryStaysOut(engine, e, c.msgId)) e,
+      final count = <String, int>{};
+      for (final e in index.directory.entries) {
+        if (e.cid case final c?) {
+          count.update(hexOf(c), (n) => n + 1, ifAbsent: () => 1);
+        }
+      }
+      final twins = {
+        for (final e in index.directory.entries)
+          if (e.cid != null && count[hexOf(e.cid!)]! > 1) hexOf(e.objectId),
       };
+      final out = <ContainerEntry>{}, left = <ContainerEntry>{};
+      for (final e in orphans ? entries : const <ContainerEntry>[]) {
+        final stays = placer.placed(e)
+            ? true
+            : entryStaysOut(
+                engine,
+                cid: e.cid,
+                path: e.path,
+                msgId: c.msgId,
+                twins: twins,
+              );
+        if (stays == null && nowSeconds! - c.date < undecidedMaxAgeSeconds) {
+          left.add(e);
+        }
+        if (stays ?? false) out.add(e);
+      }
+      entries.removeWhere(left.contains);
+      // Left to a device that knows the date; a container without a file would be
+      // collected with what is left in it.
+      if (left.isNotEmpty &&
+          (entries.isEmpty || row == null && entries.length == out.length)) {
+        continue;
+      }
+      final near = orphans
+          ? _Neighbours(engine.sql, index.directory.entries)
+          : null;
       boxes.add((
         c,
         placer.containerRecords(
@@ -580,7 +787,12 @@ final class Recovery {
           entries,
           registered: row != null,
           dropped: out.contains,
-          bare: bare,
+          beside: (e) => near?.hiddenFor(e),
+        ),
+        Adoption(
+          msgId: orphans ? c.msgId : null,
+          paths: {for (final e in entries) hexOf(e.objectId): e.path},
+          twins: orphans ? twins : const {},
         ),
       ));
       n += entries.length - out.length;

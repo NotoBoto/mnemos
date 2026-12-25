@@ -525,14 +525,548 @@ void main() {
           containerId: box,
           msgDate: 0,
           records: [
-            [add],
+            [add, if (!bare) fileNode(net.id(), null, 'z', fresh)],
           ],
           nowMs: 0,
-          bare: {if (bare) add},
         )
         ..enqueue([fileNode(net.id(), null, 'y', fresh)], nowMs: 0);
       expect(a.engine.pendingOps().last.id('object_id'), bare ? old : fresh);
       a.engine.sql.exec('DELETE FROM pending_ops');
     }
+  });
+
+  /// [d] decides; its operations stay in the queue.
+  Future<int> decide(SimDevice d) async {
+    await d.pull();
+    return Recovery(
+      engine: d.engine,
+      channel: net,
+    ).adoptOrphans(clockMs ~/ 1000);
+  }
+
+  Future<SimDevice> third() async {
+    final c = SimDevice(net, 'C', nowMs: () => clockMs);
+    addTearDown(c.dispose);
+    await c.run([register(c)]);
+    return c;
+  }
+
+  Future<void> rotate(SimDevice d) async {
+    net.clock += 5;
+    net.masters[2] = net.bytes(32);
+    await d.run([
+      op('keys.rotate', {'new_version': 2, 'keys_hash': net.bytes(32)}),
+    ]);
+    d.enterPassword();
+    await d.pull();
+  }
+
+  Future<Uint8List> hiddenFolder(SimDevice d, String name) async {
+    final h = net.id();
+    await d.run([
+      folder(h, null, name),
+      op('node.set', {'node_id': h, 'hidden': true}),
+    ]);
+    return h;
+  }
+
+  group('SYNC-10-e: the decision is checked again at sealing:', () {
+    for (final byOther in [true, false]) {
+      test(
+        'a file purged since stays deleted${byOther ? ', registered by '
+                  'another check' : ''}',
+        () async {
+          final f = await uploadB(1, 'other.bin');
+          final ids = await orphan([1, 2]);
+          final c = await third();
+          later(25);
+          expect(await decide(b), 2);
+          await c.run([
+            op('node.purge', {'node_id': f}),
+          ]);
+          if (byOther) expect(await check(c), 1);
+          await b.settle();
+          await c.pull();
+          expect(names(b), {'f1.bin'});
+          expect(names(c), {'f1.bin'});
+          expect(state(ids[0]), 2);
+          expect(b.hash, c.hash);
+        },
+      );
+    }
+
+    test('a file moved into a hidden folder since is not shown', () async {
+      final f = await uploadB(1, 'other.bin');
+      await orphan([1, 2]);
+      final c = await third();
+      later(25);
+      await decide(b);
+      final h = await hiddenFolder(c, 'secret');
+      await c.run([
+        op('node.move', {'node_id': f, 'parent_id': h}),
+      ]);
+      await b.settle();
+      expect(names(b), {'other.bin', 'f1.bin'});
+    });
+
+    // The writer's file is a new version of z.bin.
+    Future<void> versionOrphan() async {
+      final z = await uploadB(9, 'z.bin');
+      final base =
+          rows(b, 'SELECT object_id FROM nodes WHERE node_id = ?', [
+                z,
+              ]).single['object_id']!
+              as Uint8List;
+      await a.pull();
+      final batch = t.newBatch();
+      for (final s in [1, 2]) {
+        files['v$s'] = MemorySource(patternBytes(1000, s));
+      }
+      t
+        ..enqueueUpload(
+          assetKey: 'v1',
+          name: 'z.bin',
+          replaceNodeId: z,
+          baseObjectId: base,
+          batch: batch,
+        )
+        ..enqueueUpload(assetKey: 'v2', name: 'n.bin', batch: batch);
+      await t.runAll();
+      later(25);
+    }
+
+    for (final captions in [false, true]) {
+      test('SYNC-4.5-i: the writer registered a new version since, no second '
+          'file${captions ? ' (SYNC-6.5-b)' : ''}', () async {
+        await versionOrphan();
+        await b.pull();
+        final r = Recovery(engine: b.engine, channel: net);
+        expect(
+          await (captions ? r.fromCaptions() : r.adoptOrphans(clockMs ~/ 1000)),
+          2,
+        );
+        await a.settle();
+        await b.settle();
+        expect(names(b), {'z.bin', 'n.bin'});
+      });
+    }
+
+    test('the same when the record of the writer comes first to the channel '
+        'but after the sealing', () async {
+      await versionOrphan();
+      expect(await decide(b), 2);
+      expect(
+        b.engine.nextOutgoing(caughtUp: true, nowMs: clockMs)?.text,
+        isNotNull,
+      );
+      await a.settle();
+      b.engine.resetUnconfirmedSends();
+      await both();
+      expect(names(b), {'z.bin', 'n.bin'});
+    });
+
+    test('a file the user edited meanwhile keeps its node', () async {
+      final f = await uploadB(1, 'other.bin');
+      await orphan([1, 2]);
+      final c = await third();
+      later(25);
+      await decide(b);
+      final own = b.engine
+          .pendingOps()
+          .firstWhere((o) => o.fields['name'] == 'f0.bin')
+          .id('node_id');
+      b.engine.enqueue([
+        op('node.rename', {'node_id': own, 'name': 'mine.bin'}),
+      ], nowMs: clockMs);
+      await c.run([
+        op('node.purge', {'node_id': f}),
+      ]);
+      await b.settle();
+      expect(names(b), {'mine.bin', 'f1.bin'});
+    });
+
+    test('SYNC-4.3-g: a file that loses its node leaves the pair', () async {
+      final f = await uploadB(1, 'other.bin');
+      final ids = await orphan([1, 2]);
+      final c = await third();
+      later(25);
+      await b.pull();
+      final old = net.id();
+      await b.run([objectAdd(net, old), fileNode(net.id(), null, 'x', old)]);
+      b.engine
+        ..noteOwnUpload(ids[0], net.bytes(32), replaces: old)
+        ..abandonOwnUpload(ids[0]);
+      await decide(b);
+      Object? adopted() => rows(
+        b,
+        'SELECT adopted FROM own_uploads WHERE object_id = ?',
+        [ids[0]],
+      ).single['adopted'];
+      expect(adopted(), 1);
+      await c.run([
+        op('node.purge', {'node_id': f}),
+      ]);
+      await b.pull();
+      b.engine.nextOutgoing(caughtUp: true, nowMs: clockMs);
+      expect(adopted(), 0);
+    });
+  });
+
+  group('SYNC-10-e: the date of the rotation is not known:', () {
+    Future<(SimDevice, List<Uint8List>)> joined(List<int> seeds) async {
+      for (final s in seeds) {
+        final f = await uploadB(s, 'old$s.bin');
+        await b.run([
+          op('node.purge', {'node_id': f}),
+        ]);
+      }
+      await rotate(b);
+      final ids = await orphan([1, 2]);
+      await b.snapshots.publish();
+      await b.settle();
+      final c = SimDevice(net, 'C', keyVersion: 2, nowMs: () => clockMs);
+      addTearDown(c.dispose);
+      expect(await c.join(), isNotNull);
+      await c.run([register(c)]);
+      expect(c.engine.lastRotation(), isNull);
+      later(25);
+      return (c, ids);
+    }
+
+    test('left to a device that knows it', () async {
+      final (c, ids) = await joined([1]);
+      expect(await check(c), 1);
+      expect(names(c), {'f1.bin'});
+      await b.pull();
+      expect(state(ids[0]), isNull);
+      expect(await check(b), 0);
+      expect(state(ids[0]), 2);
+      expect(names(b), {'f1.bin'});
+    });
+
+    test('a container with nothing else is left as a whole', () async {
+      final (c, ids) = await joined([1, 2]);
+      expect(await check(c), 0);
+      expect(c.engine.pendingOps(), isEmpty);
+      expect(rows(c, 'SELECT 1 FROM objects WHERE type = 7'), isEmpty);
+      expect(await check(b), 0);
+      expect(ids.map(state), [2, 2]);
+    });
+
+    test('after 14 days decided without it: nothing is lost', () async {
+      final (c, _) = await joined([1]);
+      expect(await check(c), 1);
+      later(12 * 24);
+      expect(await check(c), 0);
+      later(24);
+      expect(await check(c), 1);
+      expect(names(c), {'f0.bin', 'f1.bin'});
+    });
+  });
+
+  test('SYNC-10-e: only an earlier rotation is known, the last one came in a '
+      'snapshot', () async {
+    final f = await uploadB(1, 'old.bin');
+    await b.run([
+      op('node.purge', {'node_id': f}),
+    ]);
+    await rotate(b);
+    await orphan([1, 2]);
+    await b.snapshots.publish();
+    await b.settle();
+    final c = SimDevice(net, 'C', keyVersion: 2, nowMs: () => clockMs);
+    addTearDown(c.dispose);
+    expect(await c.join(), isNotNull);
+    c.engine.sql.exec(
+      'INSERT INTO key_rotations(msg_id, key_version, date) VALUES (1, 1, 1)',
+    );
+    await c.run([register(c)]);
+    later(25);
+    expect(await check(c), 1);
+    expect(names(c), {'f1.bin'});
+  });
+
+  for (final hidden in [false, true]) {
+    test(
+      'SYNC-10-e, item 2: a live file whose bytes are gone is no deleted '
+      'one${hidden ? '; in a hidden folder the copy goes there too' : ''}',
+      () async {
+        final ids = await orphan([1, 2]);
+        final cid =
+            a.engine
+                    .pendingOps()
+                    .firstWhere(
+                      (o) =>
+                          o.type == 'object.add' &&
+                          bytesEqual(o.id('object_id'), ids[0]),
+                    )
+                    .fields['cid']!
+                as Uint8List;
+        final box = net.id(), first = net.id(), late = net.id(), n = net.id();
+        final home = hidden ? await hiddenFolder(b, 'secret') : null;
+        await b.run([
+          containerAdd(net, box),
+          fileIn(net, first, box, off: 10),
+          fileNode(n, null, 'gone', first),
+        ]);
+        await b.run([
+          op('node.purge', {'node_id': n}),
+        ]);
+        later(24 * 31);
+        await b.run([
+          op('object.gc', {'object_id': first}),
+        ]);
+        await b.run([
+          op('object.gc', {'object_id': box}),
+        ]);
+        await b.run([
+          fileIn(net, late, box, off: 300, cid: cid),
+          fileNode(net.id(), home, 'live.bin', late),
+        ]);
+        expect(state(late), 3);
+        await rotate(b);
+        await check(b);
+        expect(state(ids[0]), 0);
+        expect(
+          rows(b, 'SELECT parent_id FROM nodes WHERE object_id = ?', [
+            ids[0],
+          ]).single['parent_id'],
+          home,
+        );
+      },
+    );
+  }
+
+  group('SYNC-10-e: equal files of one directory are different files:', () {
+    for (final moved in [false, true]) {
+      test('one is deleted${moved ? ' after a re-encryption' : ''}, the other '
+          'comes back', () async {
+        final ids = await orphan([1, 1], paths: ['one/a.bin', 'two/b.bin']);
+        await b.run(a.engine.pendingOps().sublist(0, 3));
+        final f = nodeNamed(b, 'f0.bin');
+        if (moved) {
+          net.clock += 5;
+          await b.run([
+            op('object.reencrypt', {
+              'old_object_id': ids[0],
+              'new_object_id': net.id(),
+              'fk': net.bytes(32),
+              'parts': [
+                {'msg_id': 1, 'part_hash': net.bytes(32)},
+              ],
+            }),
+          ]);
+        }
+        await b.run([
+          op('node.purge', {'node_id': f}),
+        ]);
+        later(25);
+        expect(await check(b), 1);
+        expect(names(b), {'b.bin'});
+        expect(state(ids[1]), 0);
+      });
+    }
+
+    test('at one path too', () async {
+      await orphan([1, 1], paths: ['f.bin', 'f.bin']);
+      later(25);
+      expect(await check(b), 2);
+      expect(names(b), {'f.bin', 'f (2).bin'});
+    });
+  });
+
+  group('SYNC-10-e: two orphans of one upload in one check give each file '
+      'once:', () {
+    test('two containers', () async {
+      final old = await orphan([1, 2]);
+      final fresh = await orphan([1, 2]);
+      later(25);
+      expect(await check(b), 2);
+      expect(names(b), {'f0.bin', 'f1.bin'});
+      expect(old.map(state), [2, 2]);
+      expect(fresh.skip(2).map(state), [0, 0]);
+    });
+
+    test('though their names are taken', () async {
+      await uploadB(8, 'f0.bin');
+      await orphan([1, 2]);
+      await orphan([1, 2]);
+      later(25);
+      expect(await check(b), 2);
+      expect(names(b), {'f0.bin', 'f0 (2).bin', 'f1.bin'});
+    });
+
+    test('a stand-alone file and a container', () async {
+      // The caption has `c` when a file of the same size is known.
+      await uploadB(8, 'z.bin');
+      await a.pull();
+      files['s'] = MemorySource(patternBytes(1000, 1));
+      t.enqueueUpload(assetKey: 's', name: 'f0.bin', path: 'f0.bin');
+      await t.runAll();
+      await orphan([1, 2]);
+      later(25);
+      expect(await check(b), 2);
+      expect(names(b), {'z.bin', 'f0.bin', 'f1.bin'});
+    });
+  });
+
+  group('SYNC-10-e: the rest of a container whose files are hidden now', () {
+    /// `Trip/f0.bin` is registered, `Trip/f1.bin` is not; B hides `Trip`.
+    Future<Uint8List> hideTrip() async {
+      await orphan([1, 2], paths: ['Trip/f0.bin', 'Trip/f1.bin']);
+      final ops = a.engine.pendingOps();
+      final trip = net.id();
+      await b.run([
+        folder(trip, null, 'Trip'),
+        ops[0],
+        ops[1],
+        fileNode(net.id(), trip, 'f0.bin', ops[1].id('object_id')),
+      ]);
+      final h = await hiddenFolder(b, 'secret');
+      await b.run([
+        op('node.move', {'node_id': trip, 'parent_id': h}),
+      ]);
+      later(25);
+      return trip;
+    }
+
+    Uint8List? parentOf(String name) =>
+        rows(b, 'SELECT parent_id FROM nodes WHERE name = ?', [
+              name,
+            ]).single['parent_id']
+            as Uint8List?;
+
+    test('goes next to them', () async {
+      final trip = await hideTrip();
+      await check(b);
+      expect(rows(b, "SELECT 1 FROM nodes WHERE name = 'Trip'"), hasLength(1));
+      expect(parentOf('f1.bin'), trip);
+    });
+
+    test('goes to the hidden folder above when theirs is in the bin', () async {
+      final trip = await hideTrip();
+      await b.run([
+        op('node.trash', {'node_id': trip}),
+      ]);
+      await check(b);
+      expect(
+        parentOf('f1.bin'),
+        rows(
+          b,
+          "SELECT node_id FROM nodes WHERE name = 'secret'",
+        ).single['node_id'],
+      );
+    });
+
+    test('goes by its path when one of them is in the open tree', () async {
+      final ids = await orphan([1, 2, 3], paths: ['d/a', 'd/b', 'd/c']);
+      final ops = a.engine.pendingOps();
+      final d = net.id();
+      await b.run([
+        folder(d, null, 'd'),
+        ...ops.take(2),
+        fileNode(net.id(), d, 'a', ids[0]),
+        ops[3],
+        fileNode(net.id(), d, 'b', ids[1]),
+      ]);
+      final h = await hiddenFolder(b, 'secret');
+      await b.run([
+        op('node.move', {'node_id': nodeNamed(b, 'a'), 'parent_id': h}),
+      ]);
+      later(25);
+      await check(b);
+      expect(
+        rows(b, 'SELECT parent_id FROM nodes WHERE object_id = ?', [
+          ids[2],
+        ]).single['parent_id'],
+        d,
+      );
+    });
+  });
+
+  test('SYNC-10-e: a container without a row is not remembered as read by a '
+      'recovery', () async {
+    await orphan([1, 2]);
+    await both();
+    final repacker = ContainerRepacker(
+      engine: a.engine,
+      channel: net,
+      nowMs: () => clockMs,
+    );
+    await a.run([
+      op('node.purge', {'node_id': nodeNamed(a, 'f0.bin')}),
+    ]);
+    later(24 * 31);
+    await a.run([
+      op('object.gc', {
+        'object_id': rows(
+          a,
+          'SELECT object_id FROM objects WHERE type = 1 AND state = 2',
+        ).single['object_id'],
+      }),
+    ]);
+    expect(await repacker.run(clockMs ~/ 1000), 1);
+    final fresh = boxOf(a);
+    later(25);
+    await b.pull();
+    expect(await Recovery(engine: b.engine, channel: net).fromCaptions(), 0);
+    expect(await check(b), 0);
+    expect(state(fresh), 2);
+  });
+
+  test('SYNC-10-e: an upload task larger than the usual CBOR limit does not '
+      'stop the check', () async {
+    await orphan([1, 2]);
+    b.engine.sql.exec('INSERT INTO upload_queue(item) VALUES (?)', [
+      cborEncode({
+        'm': [for (var i = 0; i < 100001; i++) 0],
+      }),
+    ]);
+    later(25);
+    expect(await decide(b), 2);
+  });
+
+  test('SYNC-10-e, SYNC-4.3-g: a sweep of the queue leaves the pair of an '
+      'object.add without a node', () async {
+    final old = net.id(), fresh = net.id();
+    final old2 = net.id(), fresh2 = net.id();
+    await a.run([objectAdd(net, old), fileNode(net.id(), null, 'x', old)]);
+    a.engine
+      ..noteOwnUpload(fresh, net.bytes(32), replaces: old)
+      ..abandonOwnUpload(fresh)
+      ..enqueueRegistration(
+        containerId: net.id(),
+        msgDate: 0,
+        records: [
+          [
+            op('object.reencrypt', {
+              'old_object_id': old2,
+              'new_object_id': fresh2,
+              'fk': net.bytes(32),
+              'parts': <Object?>[],
+              'in': {'o': net.id(), 'off': 10, 'len': 200},
+            }),
+          ],
+        ],
+        nowMs: 0,
+        sentLocal: 0,
+      )
+      ..enqueueRegistration(
+        containerId: net.id(),
+        msgDate: 0,
+        records: [
+          [fileIn(net, fresh, net.id(), off: 10)],
+        ],
+        nowMs: 0,
+      );
+    later(13);
+    a.engine.nextOutgoing(caughtUp: true, nowMs: clockMs);
+    expect(a.engine.pendingOps().map((o) => o.type), ['object.add']);
+    expect(
+      rows(a, 'SELECT adopted FROM own_uploads WHERE object_id = ?', [
+        fresh,
+      ]).single['adopted'],
+      0,
+    );
   });
 }

@@ -458,6 +458,10 @@ void _addPendingGroups(CommonDatabase db) {
     // SYNC-4.5-h: device time when the container send returned.
     db.execute('ALTER TABLE pending_groups ADD COLUMN sent_local INTEGER');
   }
+  if (!groupCols.contains('adoption')) {
+    // SYNC-10-e: set for a group queued by an adoption or a recovery.
+    db.execute('ALTER TABLE pending_groups ADD COLUMN adoption BLOB');
+  }
   // SYNC-7.3-c: the container a nested file was checked in; the check
   // counts only while it is the file's `objects.container`.
   final verifiedCols = {

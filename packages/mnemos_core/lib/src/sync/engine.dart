@@ -25,6 +25,7 @@ import 'ids.dart';
 import 'journal_record.dart';
 import 'ops.dart';
 import 'object_io.dart' show openPartCaption;
+import 'recovery.dart' show entryStaysOut;
 import 'seen_ops.dart';
 import 'snapshot_file.dart';
 import 'state_hash.dart' as sh;
@@ -833,17 +834,17 @@ final class SyncEngine {
   /// SYNC-4.3-g, item 4: [op] as it is queued, with the references to the
   /// objects of [ids] replaced. An `object.add` ends that for its object:
   /// this device registers it itself, and what is queued behind means it.
-  /// Not one without a node ([bare], SYNC-10-e): the file stays on the old
-  /// object. An `object.reencrypt` leaves its pair (item 5). Called in the
+  /// Not one without a node (its id is in [bare], SYNC-10-e): the file stays
+  /// on the old object. An `object.reencrypt` leaves its pair (item 5). Called in the
   /// order of the queue, inside a transaction.
   Map<String, Object?> _queued(
     KnownOp op,
     Map<String, Uint8List> ids, {
-    bool bare = false,
+    Set<String> bare = const {},
   }) {
     if (op.type == 'object.add') {
-      if (bare) return op.toCbor();
       final id = op.id('object_id');
+      if (bare.contains(hexOf(id))) return op.toCbor();
       if (ids.remove(hexOf(id)) != null) {
         _sql.exec('UPDATE own_uploads SET adopted = 1 WHERE object_id = ?', [
           id,
@@ -1121,7 +1122,30 @@ final class SyncEngine {
 
   /// The unsealed operations with the references to [ids] replaced.
   void _requeue(Map<String, Uint8List> ids) {
-    if (ids.isNotEmpty) _rewriteUnsealed((op) => _queued(op, ids));
+    if (ids.isEmpty) return;
+    final groups = <int, List<Op>>{};
+    for (final r in _sql.select(
+      'SELECT grp, op FROM pending_ops WHERE seq IS NULL AND grp IS NOT NULL',
+    )) {
+      (groups[r['grp']! as int] ??= []).add(
+        Op.fromCbor(cborDecode(r['op']! as Uint8List)),
+      );
+    }
+    final bare = {for (final g in groups.values) ..._bareAdds(g)};
+    _rewriteUnsealed((op) => _queued(op, ids, bare: bare));
+  }
+
+  /// SYNC-10-e: the objects (hex) the registration [group] adds without a
+  /// node.
+  static Set<String> _bareAdds(Iterable<Op> group) {
+    final adds = <String>{}, named = <String>{};
+    for (final op in group.whereType<KnownOp>()) {
+      if (op.type == 'object.add') adds.add(hexOf(op.id('object_id')));
+      if (op.type == 'node.create' || op.type == 'node.version') {
+        named.add(hexOf(op.id('object_id')));
+      }
+    }
+    return adds.difference(named);
   }
 
   void _rewriteUnsealed(Map<String, Object?> Function(KnownOp op) change) {
@@ -1974,11 +1998,14 @@ final class SyncEngine {
   /// loses the operations whose new object is known. Node operations still
   /// needed without their `object.add` leave the group at once: a cut-off
   /// before the sealing must neither drop them nor settle them again
-  /// (SYNC-4.5-i, item 3). Returns the operations left, or null when the
-  /// group was dropped or is left empty.
+  /// (SYNC-4.5-i, item 3). In a group of an adoption they are dropped
+  /// instead, and so are those of files that must not come back any more
+  /// (SYNC-10-e). Returns the operations left, or null when the group was
+  /// dropped or is left empty.
   List<Map<String, Object?>>? _prepareGroup(int grp, int nowMs) {
     final g = _sql.one(
-      'SELECT container, msg_date, sent_local FROM pending_groups WHERE grp = ?',
+      'SELECT container, msg_date, sent_local, adoption FROM pending_groups '
+      'WHERE grp = ?',
       [grp],
     );
     // Not the groups of a recovery by captions of the same container: they
@@ -2084,9 +2111,32 @@ final class SyncEngine {
         keep.add(r);
       }
     }
+    final adoption = Adoption.fromCbor(g['adoption'] as Uint8List?);
+    final out = <KnownOp>[]; // SYNC-10-e: registered without a node after all
+    if (adoption != null) {
+      final cids = <String, Uint8List?>{};
+      keep.removeWhere((r) {
+        final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
+        if (op is! KnownOp) return false;
+        if (op.type == 'object.add') {
+          cids[hexOf(op.id('object_id'))] = op.fields['cid'] as Uint8List?;
+        }
+        if (op.type != 'node.create' ||
+            !adoption.staysOut(this, op.id('object_id'), cids) ||
+            _named(op.id('node_id'))) {
+          return false;
+        }
+        out.add(op);
+        drop.add(r['local_id']);
+        return true;
+      });
+    }
     _tx(() {
       for (final (local, op) in nodes) {
-        (_nodeSettled(op) ? drop : free).add(local);
+        (_nodeSettled(op) || adoption != null && !_named(op.id('node_id'))
+                ? drop
+                : free)
+            .add(local);
       }
       for (final id in free) {
         _sql.exec('UPDATE pending_ops SET grp = NULL WHERE local_id = ?', [id]);
@@ -2102,6 +2152,15 @@ final class SyncEngine {
         _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [id]);
       }
       if (nodes.isNotEmpty) _requeueNodes();
+      // SYNC-4.3-g, item 4: without its node the object ends no pair.
+      for (final op in out) {
+        _sql.exec(
+          'UPDATE own_uploads SET adopted = 0 WHERE object_id = ? AND '
+          'abandoned = 1 AND replaces IS NOT NULL',
+          [op.id('object_id')],
+        );
+      }
+      if (out.isNotEmpty) _requeue(_givenUp());
     });
     if (files == 0 && free.isEmpty) return null;
     if (nodes.isEmpty && free.isEmpty) return keep;
@@ -2117,6 +2176,16 @@ final class SyncEngine {
           )!,
     ];
   }
+
+  /// SYNC-10-e: whether something the user did since names the own node
+  /// [id] of an adoption still queued: an operation or an upload task.
+  bool _named(Uint8List id) => _sql.exists(
+    'SELECT 1 FROM pending_ops WHERE seq IS NULL AND '
+    '(instr(op, ?1) > 0 OR node = ?1) AND (grp IS NULL OR grp NOT IN '
+    '(SELECT grp FROM pending_groups WHERE adoption IS NOT NULL)) '
+    'UNION ALL SELECT 1 FROM upload_queue WHERE instr(item, ?1) > 0',
+    [id],
+  );
 
   /// SYNC-4.5-h: whether the group [rows] is of a repack or a rotation.
   static bool _movesFiles(List<Map<String, Object?>> rows) => rows.any((r) {
@@ -2198,14 +2267,16 @@ final class SyncEngine {
   /// groups, each sealed alone and whole into one record, in this order.
   /// The first must begin with the container's `object.add` and hold at
   /// least one file. Each group must fit one record ([fitsOneRecord]).
-  /// [bare]: the `object.add`s of files without a node (SYNC-10-e).
+  /// An `object.add` whose record has no node operation for it registers a
+  /// file without a node (SYNC-10-e). [adoption]: the groups are not the
+  /// writer's, see [Adoption].
   void enqueueRegistration({
     required Uint8List containerId,
     required int msgDate,
     required List<List<KnownOp>> records,
     required int nowMs,
     int? sentLocal,
-    Set<KnownOp> bare = const {},
+    Adoption? adoption,
   }) {
     for (final r in records) {
       if (r.isEmpty || !fitsOneRecord(r)) {
@@ -2216,15 +2287,16 @@ final class SyncEngine {
       final ids = _givenUp();
       for (final r in records) {
         _sql.exec(
-          'INSERT INTO pending_groups(container, msg_date, sent_local) '
-          'VALUES (?, ?, ?)',
-          [containerId, msgDate, sentLocal],
+          'INSERT INTO pending_groups(container, msg_date, sent_local, '
+          'adoption) VALUES (?, ?, ?, ?)',
+          [containerId, msgDate, sentLocal, adoption?.toCbor(r)],
         );
         final grp = _db.lastInsertRowId;
+        final bare = _bareAdds(r);
         for (final op in r) {
           _sql.exec(
             'INSERT INTO pending_ops(op, queued_at, grp) VALUES (?, ?, ?)',
-            [cborEncode(_queued(op, ids, bare: bare.contains(op))), nowMs, grp],
+            [cborEncode(_queued(op, ids, bare: bare)), nowMs, grp],
           );
         }
       }
@@ -2411,11 +2483,14 @@ final class SyncEngine {
 
   /// SYNC-4.5-i: node operations of the confirmed record [seq] were empty for
   /// files another device had registered first. Those still needed
-  /// ([_nodeSettled]) are queued again in their place.
+  /// ([_nodeSettled]) are queued again in their place; not those of an
+  /// adoption (SYNC-10-e).
   void _followConfirmed(int seq) {
     var any = false;
     for (final r in _sql.select(
-      'SELECT local_id, op FROM pending_ops WHERE seq = ? AND grp IS NOT NULL '
+      'SELECT local_id, op, grp IN (SELECT grp FROM pending_groups WHERE '
+      'adoption IS NOT NULL) AS adopted '
+      'FROM pending_ops WHERE seq = ? AND grp IS NOT NULL '
       'ORDER BY local_id',
       [seq],
     )) {
@@ -2425,7 +2500,9 @@ final class SyncEngine {
         continue;
       }
       any = true;
-      if (_nodeSettled(op)) continue;
+      if (_nodeSettled(op) || r['adopted'] == 1 && !_named(op.id('node_id'))) {
+        continue;
+      }
       _sql.exec(
         'UPDATE pending_ops SET seq = NULL, grp = NULL WHERE local_id = ?',
         [r['local_id']],
@@ -2815,6 +2892,65 @@ final class SyncEngine {
   }
 
   void dispose() => _sql.dispose();
+}
+
+/// SYNC-10-e: what marks the registration groups queued by an adoption or a
+/// recovery by captions. They are not the writer's: at sealing the
+/// `node.create` of a file that is known by then is dropped, and for an
+/// orphan ([msgId]) the decision about its files is made again.
+final class Adoption {
+  Adoption({this.msgId, this.paths = const {}, this.twins = const {}});
+
+  /// Message of the orphan container; null for a recovery by captions.
+  final int? msgId;
+
+  /// Path of each entry (hex of the object), as in the directory.
+  final Map<String, String?> paths;
+
+  /// Entries of the directory (hex) with the content of another one.
+  final Set<String> twins;
+
+  /// For the group [record].
+  Uint8List toCbor(List<KnownOp> record) => cborEncode([
+    msgId,
+    [
+      if (msgId != null)
+        for (final op in record)
+          if (op.type == 'node.create')
+            [op.id('object_id'), paths[hexOf(op.id('object_id'))]],
+    ],
+    [for (final t in twins) hexDecode(t)],
+  ]);
+
+  static Adoption? fromCbor(Uint8List? b) {
+    if (b == null) return null;
+    final [msgId, paths, twins] = cborDecode(b)! as List;
+    return Adoption(
+      msgId: msgId as int?,
+      paths: {
+        for (final p in paths as List)
+          hexOf((p as List)[0] as Uint8List): p[1] as String?,
+      },
+      twins: {for (final t in twins as List) hexOf(t as Uint8List)},
+    );
+  }
+
+  /// Whether the file [object] must not come back any more. [cids]: the
+  /// content of the files of the group.
+  bool staysOut(
+    SyncEngine engine,
+    Uint8List object,
+    Map<String, Uint8List?> cids,
+  ) =>
+      msgId != null &&
+      entryStaysOut(
+            engine,
+            cid: cids[hexOf(object)],
+            path: paths[hexOf(object)],
+            msgId: msgId!,
+            twins: twins,
+          ) ==
+          true;
 }
 
 /// Running size of a record being filled ([SyncEngine.fitsOneRecord]).
