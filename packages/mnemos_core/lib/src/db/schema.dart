@@ -32,6 +32,7 @@ const List<SyncedTable> syncedTables = [
       'object_id', 'type', 'fk', 'size', 'cid', 'mime', 'padded', //
       'part_msg_ids', 'part_hashes', 'container', 'container_off',
       'container_len', 'created_at', 'created_by', 'state', 'unref_since_msg',
+      'repacked',
     ],
     ['object_id'],
   ),
@@ -157,7 +158,7 @@ CREATE TABLE objects (
   part_hashes BLOB NOT NULL, container BLOB, container_off INTEGER,
   container_len INTEGER, created_at INTEGER NOT NULL,
   created_by BLOB NOT NULL, state INTEGER NOT NULL DEFAULT 0,
-  unref_since_msg INTEGER
+  unref_since_msg INTEGER, repacked INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX objects_cid ON objects(cid);
 CREATE INDEX objects_container ON objects(container);
@@ -400,7 +401,8 @@ void createSchema(CommonDatabase db) {
 }
 
 /// A profile made before containers (stage 2, session 2 of 3) has
-/// `objects` without `container_off` and `container_len` (section 3.1).
+/// `objects` without `container_off` and `container_len` (section 3.1), one
+/// made before 3b-3 without `repacked` (SYNC-7.3-d).
 /// Idempotent; the column order of the profile table is not part of the
 /// state: hashes and snapshots name the columns (SYNC-6.6-a, SYNC-6.1-d).
 void _addContainerPlace(CommonDatabase db) {
@@ -412,6 +414,11 @@ void _addContainerPlace(CommonDatabase db) {
     if (!have.contains(c)) {
       db.execute('ALTER TABLE objects ADD COLUMN $c INTEGER');
     }
+  }
+  if (!have.contains('repacked')) {
+    db.execute(
+      'ALTER TABLE objects ADD COLUMN repacked INTEGER NOT NULL DEFAULT 0',
+    );
   }
   db.execute(
     'CREATE INDEX IF NOT EXISTS objects_container ON objects(container)',

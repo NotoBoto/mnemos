@@ -282,20 +282,22 @@ final class ContainerRepacker {
 
   /// SYNC-7.3-d, SYNC-7.3-f: containers this device should repack now, in
   /// the order of `object_id`. With [beforeCompaction] (SYNC-7.4-d): every
-  /// live container with a collected file, whoever created it. A container
-  /// that is old for the last rotation is never one: the rotation moves its
+  /// live container with a collected file, whoever created it. A marked
+  /// container (`repacked`) that is live again (a late registration in it)
+  /// is one whatever its share: the files that left it are rows of another
+  /// container, so the share does not see their bytes. A container that is
+  /// old for the last rotation is never one: the rotation moves its
   /// files (CRYPTO-4.5-g).
   List<Uint8List> candidates(int nowSeconds, {bool beforeCompaction = false}) {
     final out = <Uint8List>[];
     final uploaded = _oldByUpload();
     for (final c in engine.sql.select(
-      'SELECT c.object_id, c.size, c.created_by FROM objects c '
-      'WHERE c.type = 7 AND c.state = 0 AND EXISTS (SELECT 1 FROM objects f '
-      'WHERE f.container = c.object_id AND f.state = 3) ORDER BY c.object_id',
+      'SELECT c.object_id, c.size, c.created_by, c.repacked FROM objects c '
+      'WHERE $_hasDeadBytes ORDER BY c.object_id',
     )) {
       final id = c['object_id']! as Uint8List;
       if (engine.isOldContainer(id, uploaded: uploaded)) continue;
-      if (!beforeCompaction) {
+      if (!beforeCompaction && c['repacked'] != 1) {
         final dead = engine.sql.select(
           'SELECT object_id, container_len FROM objects '
           'WHERE container = ? AND state = 3',
@@ -323,17 +325,21 @@ final class ContainerRepacker {
     return out;
   }
 
-  /// SYNC-7.4-d: a live container with a collected file is left to the
+  /// A live container `c` with a collected file or a marked one.
+  static const _hasDeadBytes =
+      'c.type = 7 AND c.state = 0 AND (c.repacked = 1 OR EXISTS '
+      '(SELECT 1 FROM objects f WHERE f.container = c.object_id '
+      'AND f.state = 3))';
+
+  /// SYNC-7.4-d: such a container ([_hasDeadBytes]) is left to the
   /// rotation; a compaction does not wait for it.
   bool get leftToRotation {
     final uploaded = _oldByUpload();
     return [
       for (final r in engine.sql.select(
-        'SELECT DISTINCT f.container AS c FROM objects f JOIN objects k '
-        'ON k.object_id = f.container WHERE f.state = 3 AND k.type = 7 AND '
-        'k.state = 0',
+        'SELECT c.object_id FROM objects c WHERE $_hasDeadBytes',
       ))
-        r['c']! as Uint8List,
+        r['object_id']! as Uint8List,
     ].any((id) => engine.isOldContainer(id, uploaded: uploaded));
   }
 
@@ -401,6 +407,15 @@ final class ContainerRepacker {
       _working.remove(key);
     }
   }
+
+  /// A node that is not a tombstone names [objectId], itself or in its
+  /// history.
+  bool _referenced(Uint8List objectId) => engine.sql.exists(
+    'SELECT 1 FROM nodes WHERE object_id = ? AND purged = 0 UNION ALL '
+    'SELECT 1 FROM versions v JOIN nodes n ON n.node_id = v.node_id '
+    'WHERE v.object_id = ? AND n.purged = 0',
+    [objectId, objectId],
+  );
 
   Future<RepackResult> _repack(Uint8List oldId) async {
     if (engine.readOnly) return RepackResult.skipped;
@@ -471,6 +486,13 @@ final class ContainerRepacker {
         return _refuse(RepackRefusal.notInContainer); // item 4
       }
       if (!bytesEqual(r['container']! as Uint8List, oldId)) {
+        if ((r['state'] == 3 || r['state'] == 4) && _referenced(e.objectId)) {
+          // Item 2, the exception: that container has no bytes in the
+          // channel, this copy may be the last one of a live file.
+          if (!nestedShapeOk(plain, e)) return _refuse(RepackRefusal.shape);
+          keep.add(e);
+          continue;
+        }
         dropped++; // item 2: the registered bytes are in another container
         continue;
       }
@@ -522,7 +544,11 @@ final class ContainerRepacker {
       moving.add(hexOf(e.objectId));
       keep.add(e);
     }
-    if (moving.isEmpty || dropped == 0) return RepackResult.skipped;
+    // A marked container goes even with nothing to drop: it would stay a
+    // candidate and be downloaded in every window.
+    if (moving.isEmpty || (dropped == 0 && old['repacked'] != 1)) {
+      return RepackResult.skipped;
+    }
     keep.sort((x, y) => x.off.compareTo(y.off));
 
     // The same bytes in the order of the old offsets (the keys of the items

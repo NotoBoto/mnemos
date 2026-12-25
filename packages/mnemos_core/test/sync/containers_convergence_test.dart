@@ -28,6 +28,7 @@ import '../support/sync_sim.dart';
 
 int _repacks = 0, _emptyRepacks = 0, _containerGcs = 0;
 int _rotations = 0, _splitRotations = 0;
+int _takenNew = 0, _marked = 0, _revived = 0;
 
 void main() {
   setUpAll(initCrypto);
@@ -61,6 +62,9 @@ void main() {
         expect(_containerGcs, greaterThan(0));
         expect(_rotations, greaterThan(0));
         expect(_splitRotations, greaterThan(0));
+        expect(_takenNew, greaterThan(0));
+        expect(_marked, greaterThan(0));
+        expect(_revived, greaterThan(0));
       }
     },
     timeout: Timeout(Duration(seconds: max(300, seeds.length * 3))),
@@ -76,6 +80,7 @@ Future<void> _run(int seed) async {
     for (var i = 0; i < 2 + rnd.nextInt(3); i++) SimDevice(net, 'D$i'),
   ];
   final online = {for (final d in devices) d: true};
+  final contested = <Uint8List, SimDevice>{}; // `new` and its repacker
   try {
     for (final d in devices) {
       await d.run([register(d)]);
@@ -109,7 +114,7 @@ Future<void> _run(int seed) async {
         ))
           Map.of(r),
       ];
-      switch (rnd.nextInt(10)) {
+      switch (rnd.nextInt(12)) {
         case 0 || 1:
           // Upload: a container and its files, in one or two records.
           final n = 2 + rnd.nextInt(3);
@@ -161,8 +166,16 @@ Future<void> _run(int seed) async {
           if (keep.isEmpty) break;
           if (rnd.nextInt(5) == 0 && keep.length > 1) keep.removeLast();
           final to = net.id();
+          final add = containerAdd(net, to, size: _off(keep.length));
+          if (rnd.nextInt(4) == 0) {
+            // Another device registers `new` too (SYNC-6.5-b): when it is
+            // first in the channel, the repack is empty (SYNC-7.3-d).
+            final other = devices[(devices.indexOf(d) + 1) % devices.length];
+            other.enqueue([add]);
+            contested[to] = d;
+          }
           d.enqueue([
-            containerAdd(net, to, size: _off(keep.length)),
+            add,
             containerRepack(old, to, [
               for (var i = 0; i < keep.length; i++)
                 (keep[i]['object_id']! as Uint8List, _off(i), 200),
@@ -232,6 +245,21 @@ Future<void> _run(int seed) async {
           final f =
               waiting[rnd.nextInt(waiting.length)]['object_id']! as Uint8List;
           d.enqueue([fileNode(net.id(), null, 'back ${hexOf(f)}', f)]);
+        case 9 || 10:
+          // A late file in a container whose files a repack may have moved.
+          final boxes = rows('type = 7 AND (state = 0 OR repacked = 1)');
+          if (boxes.isEmpty) break;
+          final moved = [
+            for (final r in boxes)
+              if (r['repacked'] == 1) r,
+          ];
+          final from = moved.isEmpty ? boxes : moved;
+          final box = from[rnd.nextInt(from.length)]['object_id']! as Uint8List;
+          final late = net.id();
+          d.enqueue([
+            fileIn(net, late, box, off: _off(0)),
+            fileNode(net.id(), null, 'late ${hexOf(late)}', late),
+          ]);
         default:
           online[d] = !online[d]!;
       }
@@ -265,6 +293,10 @@ Future<void> _run(int seed) async {
       final state = box['state']! as int;
       expect(state == 0, held, reason: 'seed $seed: container ${hexOf(id)}');
       if (state == 3) _containerGcs++;
+      if (box['repacked'] == 1) {
+        _marked++;
+        if (state == 0) _revived++;
+      }
       for (final f in sql.select(
         'SELECT container_off, container_len FROM objects WHERE container = ?',
         [id],
@@ -275,6 +307,22 @@ Future<void> _run(int seed) async {
         );
       }
     }
+    // SYNC-7.3-d: a repack into a container that another device registered
+    // first moved nothing.
+    for (final MapEntry(key: to, value: d) in contested.entries) {
+      final row = objectRow(sql, to);
+      if (hexOf(row['created_by']! as Uint8List) == hexOf(d.deviceId)) continue;
+      _takenNew++;
+      expect(
+        sql.exists('SELECT 1 FROM objects WHERE container = ?', [to]),
+        isFalse,
+        reason: 'seed $seed: files moved into a container registered earlier',
+      );
+    }
+    expect(
+      sql.exists('SELECT 1 FROM objects WHERE repacked = 1 AND type != 7'),
+      isFalse,
+    );
     // A container no file ever lay in: an empty repack (or re-encryption).
     _emptyRepacks += sql
         .select(

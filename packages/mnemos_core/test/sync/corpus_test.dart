@@ -892,6 +892,9 @@ Future<SimNet> _channelSwitchScenario() async {
 /// rotation, `object.reencrypt` with `in` in two records (the old container
 /// dies with its last file at the latest `unref_since_msg` of its files,
 /// SYNC-7.1-r, SYNC-7.2-d), a file registered into a collected container.
+/// SYNC-7.3-d (25.12.2026): repacks into a container registered by an
+/// earlier record and into one taken in the same record (both empty), and
+/// a late file that makes a marked old container live, repacked again.
 Future<SimNet> _containersScenario() async {
   final net = SimNet(seed: 2029);
   final a = SimDevice(net, 'ПК');
@@ -1028,9 +1031,64 @@ Future<SimNet> _containersScenario() async {
       op('object.gc', {'object_id': u}),
     ]);
     await a.pull();
+    // SYNC-7.3-d: a sealed repack (b) reaches the channel after another
+    // device (a) registered its new container: empty.
+    final p = net.id(), q = net.id(), s = net.id(), t = net.id();
+    final h = [for (var i = 0; i < 4; i++) net.id()];
+    KnownOp file(int i, Uint8List box, int at) =>
+        fileIn(net, h[i], box, off: off(at));
+    KnownOp late(int i) => fileNode(net.id(), dir, 'поздняя $i.txt', h[i]);
+    await a.run([
+      containerAdd(net, p, size: off(3)),
+      for (final i in [0, 1]) ...[file(i, p, i), late(i)],
+    ]);
+    await b.pull();
+    final moves = [(h[0], off(0), 200), (h[1], off(1), 200)];
+    final addQ = containerAdd(net, q, size: off(2));
+    b.enqueue([addQ, containerRepack(p, q, moves)]);
+    b.push(lost: true);
+    await a.run([addQ]);
+    await b.settle();
+    // `new` taken in the same record by a file: empty.
+    await b.run([
+      containerAdd(net, s, size: off(3)),
+      file(3, s, 2),
+      late(3),
+      containerRepack(p, s, moves),
+    ]);
+    // Applied: p is marked. A late file makes it live; repacked again.
+    await b.run([
+      containerAdd(net, t, size: off(2)),
+      containerRepack(p, t, moves),
+    ]);
+    await a.pull();
+    await a.run([file(2, p, 2), late(2)]);
+    expect(objectState(a.engine.sql, p), 0);
+    final t2 = net.id();
+    await a.run([
+      containerAdd(net, t2, size: off(1)),
+      containerRepack(p, t2, [(h[2], off(0), 200)]),
+    ]);
+    // And a marked container that stays live.
+    final t3 = net.id();
+    await a.run([
+      containerAdd(net, t3, size: off(2)),
+      containerRepack(t, t3, moves),
+    ]);
+    await a.run([fileIn(net, f[5], t, off: off(1)), node(5)]);
     await a.run([a.engine.makeCheckpoint()]);
     await b.pull();
     expect(a.hash, b.hash);
+    expect(
+      [
+        for (final o in [p, q, s, t, t2, t3])
+          (
+            objectState(a.engine.sql, o),
+            objectRow(a.engine.sql, o)['repacked'],
+          ),
+      ],
+      [(2, 1), (2, 0), (0, 0), (0, 1), (0, 0), (0, 0)],
+    );
     final st = {
       for (final row in a.engine.sql.select(
         'SELECT object_id, state FROM objects',

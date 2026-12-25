@@ -1093,11 +1093,13 @@ final class RulesV1 implements Rules {
   }
 
   /// SYNC-7.3-d: files of container `old` move to container `new` with the
-  /// same bytes. `new` is registered with `type = 7` earlier in this record
-  /// and every entry fits it, otherwise not understood (SYNC-4.2-u). Empty
-  /// when `old` is not live or the entries are not exactly its files in
-  /// `state` 0 or 2 (a concurrent repack or a file collected since): `new`
-  /// then stays without holders and goes to GC.
+  /// same bytes, and `old` is marked (`repacked`). `new` is a registered
+  /// container and every entry fits it, otherwise not understood
+  /// (SYNC-4.2-u). Empty when `new` was registered before this record (by
+  /// another device, while the sealed record waited) or already holds a
+  /// file, when `old` is not live, or when the entries are not exactly its
+  /// files in `state` 0 or 2 (a concurrent repack or a file collected
+  /// since). The order of the checks is part of the rules.
   bool _containerRepack(KnownOp op, ApplyContext c) {
     final oldId = op.id('old_object_id');
     final newId = op.id('new_object_id');
@@ -1105,15 +1107,14 @@ final class RulesV1 implements Rules {
     final box = _sql.one('SELECT type, size FROM objects WHERE object_id = ?', [
       newId,
     ]);
-    if (box == null ||
-        box['type'] != 7 ||
-        !c.addedInRecord.contains(hexOf(newId))) {
+    if (box == null || box['type'] != 7) {
       throw const StopApply('container.repack into an unregistered container');
     }
-    // `new` holds nothing yet (`state = 2`): a second repack or a file `in`
-    // it would mix two sets of offsets in one container.
-    if (_sql.exists('SELECT 1 FROM objects WHERE container = ?', [newId])) {
-      throw const StopApply('container.repack into a held container');
+    // A second repack or a file `in` `new` would mix two sets of offsets in
+    // one container.
+    if (!c.addedInRecord.contains(hexOf(newId)) ||
+        _sql.exists('SELECT 1 FROM objects WHERE container = ?', [newId])) {
+      return false;
     }
     final size = box['size']! as int;
     for (final e in entries) {
@@ -1154,6 +1155,7 @@ final class RulesV1 implements Rules {
         [newId, e['off'], e['len'], e['object_id']],
       );
     }
+    _sql.exec('UPDATE objects SET repacked = 1 WHERE object_id = ?', [oldId]);
     _touch(oldId);
     _touch(newId);
     return true;
