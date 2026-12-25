@@ -2051,6 +2051,92 @@ void main() {
       expect(sinks['out']!.bytes, patternBytes(5000, 7));
     });
 
+    test('SYNC-4.3-g, item 2: the maintenance window re-encrypts what only '
+        'this device knows to be old, nothing else', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      files['old'] = MemorySource(patternBytes(5000, 7));
+      files['late'] = MemorySource(patternBytes(6000, 8));
+      a.putFile('old', 'old.bin');
+      await a.runTransfers();
+      final r = await a.rotate(pw(newPw), keysService: fastKeys());
+      expect(r.won, isTrue);
+      r.recoveryKey!.dispose();
+      a.putFile('late', 'late.bin');
+      await a.runTransfers();
+      await a.flush();
+      // As if the caption had been sealed before the switch of the key.
+      a.engine.sql.exec(
+        'UPDATE own_parts SET sent_version = 1 WHERE msg_id = '
+        '(SELECT max(msg_id) FROM own_parts)',
+      );
+      expect(a.rotationStatus().remaining, 2);
+      await a.runMaintenance(unmeteredOrPc: true);
+      expect(a.rotationStatus().remaining, 1);
+      expect(await a.reencrypt(), 1);
+      expect(a.rotationStatus().remaining, 0);
+    });
+
+    test('CRYPTO-4.5-g: Profile.reencrypt moves the files of a container '
+        'into a new one with new keys; the other device reads them from '
+        'there and the old container is left without live files', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      final b = await open('B', await login(oldPw));
+      final batch = a.newUploadBatch();
+      for (var i = 0; i < 3; i++) {
+        files['s$i'] = MemorySource(patternBytes(700 + i, 20 + i));
+        a.putFile('s$i', 'Мелкие/s$i.bin', batch: batch);
+      }
+      await a.runTransfers();
+      await b.flush();
+      Map<String, Object?> box() => a.engine.sql.one(
+        'SELECT object_id, fk FROM objects WHERE type = 7 AND state = 0 AND '
+        'EXISTS (SELECT 1 FROM objects f WHERE f.container = '
+        'objects.object_id AND f.state = 0)',
+      )!;
+      final before = box();
+      final fks = a.engine.sql
+          .select('SELECT fk FROM objects WHERE type = 1 AND state = 0')
+          .map((r) => hexOf(r['fk']! as Uint8List))
+          .toSet();
+      expect(fks, hasLength(3));
+
+      final r = await a.rotate(pw(newPw), keysService: fastKeys());
+      expect(r.won, isTrue);
+      r.recoveryKey!.dispose();
+      await b.flush();
+      await b.unlock(password: pw(newPw), keysService: fastKeys());
+      expect(a.rotationStatus().remaining, 3);
+      expect(await a.reencrypt(), 3);
+      expect(a.rotationStatus().remaining, 0);
+      expect(await a.reencrypt(), 0);
+      await b.flush();
+      await a.flush();
+      expect(hexOf(a.engine.stateHash()), hexOf(b.engine.stateHash()));
+      final after = box();
+      expect(after['object_id'], isNot(before['object_id']));
+      expect(after['fk'], isNot(before['fk']));
+      final live = b.engine.sql.select(
+        'SELECT fk, container FROM objects WHERE type = 1 AND state = 0',
+      );
+      expect(live, hasLength(3));
+      for (final f in live) {
+        expect(f['container'], after['object_id']);
+        expect(fks, isNot(contains(hexOf(f['fk']! as Uint8List))));
+      }
+      expect(a.repacker.hasJobs, isFalse);
+      for (var i = 0; i < 3; i++) {
+        b.download('Мелкие/s$i.bin', 'out$i');
+      }
+      await b.runTransfers();
+      for (var i = 0; i < 3; i++) {
+        expect(sinks['out$i']!.bytes, patternBytes(700 + i, 20 + i));
+      }
+    });
+
     test('CRYPTO-4.5-d: two rotations at once: the first wins, the loser '
         'drops its file and key and enters the winner password', () async {
       final s = await create();

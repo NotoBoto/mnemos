@@ -263,6 +263,13 @@ extension _ContainerWriter on FileTransfers {
       return 0;
     }
     if (item['msg'] != null) return _register(id, item);
+    if (item['kv'] != engine.keys.currentVersion) {
+      // SYNC-4.3-g, item 3: an attempt whose answer was lost may have shown
+      // these keys to the old main key; under a new caption nobody could tell.
+      item
+        ..remove('files')
+        ..remove('inflight');
+    }
 
     // SYNC-4.5-e: the container is built again from the sources, with the
     // same keys if nothing changed, otherwise with new ones.
@@ -331,7 +338,7 @@ extension _ContainerWriter on FileTransfers {
       _save('upload_queue', id, item);
       return _uploadContainerOnce(id);
     }
-    engine.noteOwnUpload(item['coid']! as Uint8List);
+    engine.noteOwnUpload(item['coid']! as Uint8List, item['cfk']! as Uint8List);
     item['inflight'] = hash;
     _save('upload_queue', id, item);
     // Killed here, or after the send arrived and before its message id is
@@ -340,13 +347,18 @@ extension _ContainerWriter on FileTransfers {
     crashPoint('container.sending');
 
     final header = ObjectHeader.decode(item['chdr']! as Uint8List);
-    final sent = await scheduler.request(
-      () => backend.sendPart(
-        partFileName(header.objectId, 0),
-        built.part.length,
-        Stream.value(built.part),
-        caption: () async =>
-            EnvelopeCodec(engine.crypto, engine.keys).sealCaption(
+    final kv = item['kv']! as int;
+    final SentMessage sent;
+    try {
+      sent = await scheduler.request(
+        () => backend.sendPart(
+          partFileName(header.objectId, 0),
+          built.part.length,
+          Stream.value(built.part),
+          caption: () async {
+            // The send may be a repeated one (SYNC-4.3-g, item 3).
+            if (engine.keys.currentVersion != kv) throw const _KeyChanged();
+            return EnvelopeCodec(engine.crypto, engine.keys).sealCaption(
               objectId: header.objectId,
               partIndex: 0,
               plaintext: Caption(
@@ -360,10 +372,13 @@ extension _ContainerWriter on FileTransfers {
                 partHash: hash,
                 fk: item['cfk']! as Uint8List,
               ).encode(),
-            ),
-      ),
-    );
-    final kv = engine.keys.currentVersion;
+            );
+          },
+        ),
+      );
+    } on _KeyChanged {
+      return _uploadContainerOnce(id); // with new keys
+    }
     engine.transaction(() {
       engine.recordOwnPart(header.objectId, 0, sent.id, kv);
       item
@@ -399,6 +414,7 @@ extension _ContainerWriter on FileTransfers {
     // document is deleted when read (SYNC-4.3-e, SYNC-4.5-e).
     final old = item['coid'] as Uint8List?;
     if (old != null) engine.abandonOwnUpload(old);
+    item['kv'] = engine.keys.currentVersion;
     final enc = ObjectEncryptor(engine.crypto);
     final files = <Map<String, Object?>>[];
     for (var i = 0; i < keep.length; i++) {
@@ -634,6 +650,11 @@ extension on FileTransfers {
       engine.pendingOps().any(
         (o) => o.type == 'object.add' && bytesEqual(o.id('object_id'), coid),
       );
+}
+
+/// The main key changed since the keys of the container were made.
+final class _KeyChanged implements Exception {
+  const _KeyChanged();
 }
 
 final class _BuiltContainer {

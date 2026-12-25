@@ -345,7 +345,7 @@ void main() {
         'inflight': crypto.randomBytes(32),
       }),
     ]);
-    engine.noteOwnUpload(coid);
+    engine.noteOwnUpload(coid, crypto.randomBytes(32));
     engine.sql.exec(
       'INSERT INTO pending_groups(container, msg_date) VALUES (?, ?)',
       [coid, 1700000000],

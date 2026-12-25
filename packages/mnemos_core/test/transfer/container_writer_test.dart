@@ -888,9 +888,9 @@ void main() {
     });
   });
 
-  test('until rotation by containers is written, a rotation never takes a '
-      'file in a container as a stand-alone object and does not complete '
-      'while one has the old FK (CRYPTO-4.5-g, interim)', () async {
+  test('a rotation never takes a file in a container as a stand-alone '
+      'object: its container is the unit, and the rotation does not '
+      'complete while one has the old FK (CRYPTO-4.5-g)', () async {
     final t = transfers(a);
     queue(t, 3);
     await runAndSettle(a, t);
@@ -913,7 +913,9 @@ void main() {
     expect(r.candidates().map(hexOf), [
       hexOf(fileObject(a, 'solo.bin')['object_id']! as Uint8List),
     ]);
-    expect(r.skipped().map(hexOf).toSet(), nested);
+    expect(r.skipped(), isEmpty);
+    expect(r.containerCandidates(), hasLength(1));
+    expect(r.status().remaining, 1 + nested.length);
     expect(r.status().complete, isFalse);
   });
 

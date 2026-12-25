@@ -67,7 +67,8 @@ final class CompactionService {
   }
 
   /// SYNC-7.4-d: the last compaction began although containers with
-  /// collected files were left after three rounds of repacking («Часть
+  /// collected files were left after three rounds of repacking or to an
+  /// unfinished rotation («Часть
   /// удалённых файлов останется в Telegram до следующего обслуживания»).
   bool get containersLeft => engine.sql.local('compact_containers_left') == 1;
 
@@ -84,7 +85,10 @@ final class CompactionService {
       final left = r.candidates(0, beforeCompaction: true);
       if (r.hasJobs) return false; // queued, not applied yet
       if (left.isEmpty) {
-        engine.sql.setLocal('compact_containers_left', null);
+        engine.sql.setLocal(
+          'compact_containers_left',
+          r.leftToRotation ? 1 : null,
+        );
         return true;
       }
       final rounds = _repackRounds;

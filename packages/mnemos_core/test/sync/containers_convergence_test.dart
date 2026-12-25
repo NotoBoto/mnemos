@@ -2,9 +2,10 @@
 // devices upload containers (registration in one or two records), delete
 // and bring back files, collect files and containers, repack containers
 // (often at the same time on two devices, or racing an `object.gc`),
-// re-encrypt files into new containers (CRYPTO-4.5-g, SYNC-4.5-c), with a
-// key rotation in some runs and random offline periods. After everyone
-// syncs:
+// re-encrypt files into new containers (CRYPTO-4.5-g, SYNC-4.5-c; also a
+// whole container as the rotator queues it: groups of one or two records),
+// with a key rotation in some runs and random offline periods. After
+// everyone syncs:
 //   - all state_hash are equal, nobody is read-only (SYNC-6.6-a);
 //   - a container with a file in state 0 or 2 is live (state 0), and no
 //     collected container (state 3) holds one (SYNC-7.1-r, SYNC-7.2-d,
@@ -26,6 +27,7 @@ import '../support/crypto_env.dart';
 import '../support/sync_sim.dart';
 
 int _repacks = 0, _emptyRepacks = 0, _containerGcs = 0;
+int _rotations = 0, _splitRotations = 0;
 
 void main() {
   setUpAll(initCrypto);
@@ -57,6 +59,8 @@ void main() {
         expect(_repacks, greaterThan(0));
         expect(_emptyRepacks, greaterThan(0), reason: 'races were reached');
         expect(_containerGcs, greaterThan(0));
+        expect(_rotations, greaterThan(0));
+        expect(_splitRotations, greaterThan(0));
       }
     },
     timeout: Timeout(Duration(seconds: max(300, seeds.length * 3))),
@@ -169,6 +173,43 @@ Future<void> _run(int seed) async {
           // Re-encrypt files of a container into a new one (CRYPTO-4.5-g).
           final files = rows('state = 0 AND container IS NOT NULL');
           if (files.isEmpty) break;
+          if (rnd.nextBool()) {
+            // As the rotator does it: every live file of one container
+            // (from this device's maybe stale view), queued as groups that
+            // are sealed alone, one or two records (SYNC-4.5-c, SYNC-4.5-h).
+            final old = files[rnd.nextInt(files.length)]['container'];
+            final unit = rows('state = 0 AND container = ?', [old]);
+            final to = net.id();
+            final moves = [
+              for (var i = 0; i < unit.length; i++)
+                op('object.reencrypt', {
+                  'old_object_id': unit[i]['object_id'],
+                  'new_object_id': net.id(),
+                  'fk': net.bytes(32),
+                  'parts': <Object?>[],
+                  'in': {'o': to, 'off': _off(i), 'len': 200},
+                }),
+            ];
+            final cut = unit.length > 1 && rnd.nextBool()
+                ? 1 + rnd.nextInt(unit.length - 1)
+                : unit.length;
+            d.engine.enqueueRegistration(
+              containerId: to,
+              msgDate: 0,
+              records: [
+                [
+                  containerAdd(net, to, size: _off(unit.length)),
+                  ...moves.sublist(0, cut),
+                ],
+                if (cut < moves.length) moves.sublist(cut),
+              ],
+              nowMs: 0,
+              sentLocal: 0,
+            );
+            _rotations++;
+            if (cut < moves.length) _splitRotations++;
+            break;
+          }
           final pick = files
               .take(1 + rnd.nextInt(min(3, files.length)))
               .toList();

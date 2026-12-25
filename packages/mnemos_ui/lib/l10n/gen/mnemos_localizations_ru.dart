@@ -2454,7 +2454,8 @@ class MnemosL10nRu extends MnemosL10n {
   }
 
   @override
-  String get secComplete => 'Старый ключ больше ничего не открывает.';
+  String get secComplete =>
+      'Старых копий больше нет. Насколько известно этому устройству, старый ключ больше ничего не открывает.';
 
   @override
   String get secRunning => 'Перешифровка идёт, пока открыт этот экран.';
