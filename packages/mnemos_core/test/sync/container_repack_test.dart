@@ -743,6 +743,82 @@ void main() {
       expect(object(b, f3)['container'], other);
     });
 
+    for (final (state, history) in [(3, false), (3, true), (4, false)]) {
+      test('a file registered in another container that has no bytes any '
+          'more (state $state) but is named by a live node'
+          '${history ? "'s history" : ''} is carried as it is, from a marked '
+          'container that has nothing to drop too; a purged one is dropped '
+          '(SYNC-7.3-d item 2, INVARIANTS.md rules 14, 17)', () async {
+        final other = await packOther();
+        final box = await pack(a, 4);
+        await b.settle();
+        final f3 = fileObject(a, 'f3.bin')['object_id']! as Uint8List;
+        final was = await entryOf(a, box, 'f3.bin');
+        for (final d in [a, b]) {
+          final sql = d.engine.sql;
+          sql.exec(
+            'UPDATE objects SET container = ?, container_off = 0, state = ? '
+            'WHERE object_id = ?',
+            [other, state, f3],
+          );
+          sql.exec('UPDATE objects SET repacked = 1 WHERE object_id = ?', [
+            box,
+          ]);
+          if (history) {
+            sql.exec(
+              'UPDATE nodes SET object_id = (SELECT object_id FROM nodes '
+              "WHERE name = 'f2.bin') WHERE object_id = ?",
+              [f3],
+            );
+          }
+        }
+        expect(
+          a.engine.sql.exists('SELECT 1 FROM versions WHERE object_id = ?', [
+            f3,
+          ]),
+          isTrue,
+        );
+        Future<ContainerPlaintext> again(Uint8List from) async {
+          final r = repacker(a);
+          expect(await r.repack(from), RepackResult.queued);
+          await a.settle();
+          r.settle();
+          await b.settle();
+          expect(a.hash, b.hash);
+          expect(object(a, from)['state'], 2);
+          expect([
+            for (final c in r.candidates(now())) hexOf(c),
+          ], isNot(contains(hexOf(from))));
+          return open(b, fileObject(b, 'f0.bin')['container']! as Uint8List);
+        }
+
+        final old = await open(a, box);
+        final plain = await again(box);
+        expect(plain.entries, hasLength(4));
+        final e3 = plain.entries.singleWhere(
+          (e) => hexOf(e.objectId) == hexOf(f3),
+        );
+        expect(plain.nestedBytes(e3), old.nestedBytes(was));
+        expect(object(b, f3)['container'], other, reason: 'not in entries');
+
+        // Deleted for good: nothing names the file, its copy is dropped.
+        for (final d in [a, b]) {
+          d.engine.sql.exec(
+            'UPDATE nodes SET purged = 1 WHERE node_id IN '
+            '(SELECT node_id FROM versions WHERE object_id = ?)',
+            [f3],
+          );
+        }
+        final last = await again(
+          fileObject(a, 'f0.bin')['container']! as Uint8List,
+        );
+        expect(
+          last.entries.map((e) => hexOf(e.objectId)),
+          isNot(contains(hexOf(f3))),
+        );
+      });
+    }
+
     test('the index contradicts the directory: not repacked, a line in the '
         'log without names, paths or ids; the attempt is spent '
         '(SYNC-7.3-d item 3, SYNC-7.3-g)', () async {
@@ -1428,6 +1504,29 @@ void main() {
       expect(net.documents.length, documents, reason: 'nothing uploaded');
       expect(r.hasJobs, isFalse);
       expect(a.engine.pendingOps(), isEmpty);
+    });
+
+    test('a marked live container without a collected row that is old for '
+        'the rotation is left to it and the compaction is told so '
+        '(SYNC-7.4-d, SYNC-7.3-d)', () async {
+      final box = await pack(a, 4);
+      await b.settle();
+      for (final d in [a, b]) {
+        d.engine.sql.exec(
+          'UPDATE objects SET repacked = 1 WHERE object_id = ?',
+          [box],
+        );
+      }
+      final r = repacker(a);
+      expect(r.candidates(now()), [box]);
+      expect(r.leftToRotation, isFalse);
+      await rotateOnB();
+      await a.settle();
+      a.enterPassword();
+      await a.settle();
+      expect(object(a, box)['state'], 0);
+      expect(r.candidates(now(), beforeCompaction: true), isEmpty);
+      expect(r.leftToRotation, isTrue);
     });
 
     test('a rotation applied while the new container of a repack is checked: '
