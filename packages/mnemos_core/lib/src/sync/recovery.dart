@@ -379,9 +379,9 @@ bool? entryStaysOut(
     final rotated = rotation != null && r['created_at']! as int <= rotation;
     if (!after && !rotated && current) continue;
     final o = r['object_id']! as Uint8List;
-    if (!other(o)) continue;
     final hidden = objectIsHidden(engine, o);
     if (!hidden && !there(o, purged: true)) continue;
+    if (!other(o)) continue; // last: it walks all objects with this content
     // A hidden one is not shown even when the date is unknown.
     if (after || rotated || hidden) return true;
     unknown = true;
@@ -391,7 +391,7 @@ bool? entryStaysOut(
     [cid],
   )) {
     final o = r['object_id']! as Uint8List;
-    if (other(o) && (there(o, purged: false) || objectIsHidden(engine, o))) {
+    if ((there(o, purged: false) || objectIsHidden(engine, o)) && other(o)) {
       return true;
     }
   }
@@ -431,21 +431,37 @@ final class _Neighbours {
         ))
           r['node_id']! as Uint8List,
       ];
-      if (nodes.isNotEmpty) {
-        _found.add((e, [for (final n in nodes) _hiddenFolder(n)]));
+      if (nodes.isEmpty) continue;
+      final keys = _groups(e);
+      for (final n in nodes) {
+        final folder = _hiddenFolder(n);
+        for (final k in keys) {
+          _at.update(
+            k,
+            (first) => folder == null ? null : first,
+            ifAbsent: () => folder,
+          );
+        }
       }
     }
   }
 
   final Sql _sql;
 
-  /// Registered entries, and for each of their nodes the hidden folder the
-  /// missing files would go to, null when the node is in the open tree.
-  final _found = <(ContainerEntry, List<Uint8List?>)>[];
+  /// For each group of registered entries ([_groups]) the hidden folder the
+  /// missing files would go to: of its first node, null when any of its
+  /// nodes is in the open tree.
+  final _at = <String, Uint8List?>{};
 
-  static String _dir(ContainerEntry e) {
+  /// The groups of [e], nearest first: equal content, same folder, any.
+  static List<String> _groups(ContainerEntry e) {
     final s = _segments(e.path);
-    return _pathKey(s.isEmpty ? null : s.sublist(0, s.length - 1).join('/'));
+    final dir = s.isEmpty ? null : s.sublist(0, s.length - 1).join('/');
+    return [
+      if (e.cid case final cid?) 'cid:${hexOf(cid)}',
+      'dir:${_pathKey(dir)}',
+      '',
+    ];
   }
 
   /// The hidden folder for [e], or null: by its path.
@@ -466,17 +482,8 @@ final class _Neighbours {
         }
       }
     }
-    if (_found.isEmpty) return null;
-    for (final near in <bool Function(ContainerEntry)>[
-      (x) => _eqOpt(x.cid, e.cid) && e.cid != null,
-      (x) => _dir(x) == _dir(e),
-      (_) => true,
-    ]) {
-      final at = [
-        for (final (x, folders) in _found)
-          if (near(x)) ...folders,
-      ];
-      if (at.isNotEmpty) return at.contains(null) ? null : at.first;
+    for (final k in _groups(e)) {
+      if (_at.containsKey(k)) return _at[k];
     }
     return null;
   }
