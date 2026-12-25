@@ -893,7 +893,8 @@ Future<SimNet> _channelSwitchScenario() async {
 /// dies with its last file at the latest `unref_since_msg` of its files,
 /// SYNC-7.1-r, SYNC-7.2-d), a file registered into a collected container.
 /// SYNC-7.3-d (25.12.2026): repacks into a container registered by an
-/// earlier record and into one taken in the same record (both empty), and
+/// earlier record and into one taken in the same record (both empty, `new`
+/// is marked), and
 /// a late file that makes a marked old container live, repacked again.
 Future<SimNet> _containersScenario() async {
   final net = SimNet(seed: 2029);
@@ -1087,7 +1088,8 @@ Future<SimNet> _containersScenario() async {
             objectRow(a.engine.sql, o)['repacked'],
           ),
       ],
-      [(2, 1), (2, 0), (0, 0), (0, 1), (0, 0), (0, 0)],
+      // q and s are the `new` of empty repacks: marked, s is live.
+      [(2, 1), (2, 1), (0, 1), (0, 1), (0, 0), (0, 0)],
     );
     final st = {
       for (final row in a.engine.sql.select(

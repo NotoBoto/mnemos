@@ -165,6 +165,13 @@ void main() {
     ]..sort();
   }
 
+  DiagLog newLog(MemoryDiagStore store) => DiagLog(
+    crypto: crypto,
+    key: crypto.randomKey(),
+    store: store,
+    nowMs: () => clockMs,
+  );
+
   group('which containers (SYNC-7.3-d)', () {
     test('a quarter of the plaintext collected makes a candidate; a '
         'collected hidden file does without the threshold; before «Сжать '
@@ -413,13 +420,6 @@ void main() {
       )).entries.singleWhere((e) => hexOf(e.objectId) == hexOf(id));
     }
 
-    DiagLog newLog(MemoryDiagStore store) => DiagLog(
-      crypto: crypto,
-      key: crypto.randomKey(),
-      store: store,
-      nowMs: () => clockMs,
-    );
-
     /// Replaces container [box] of [d] (document and index) by one whose
     /// directory is made by [tweak] from the old entries: the nested bytes
     /// stay, so a changed `k` or a dropped `c` is a file the old writer
@@ -654,7 +654,12 @@ void main() {
         [box],
       );
       await a.run([
-        containerAdd(net, to, size: object(a, box)['size']! as int),
+        containerAdd(
+          net,
+          to,
+          size: object(a, box)['size']! as int,
+          msg: net.postDocument(),
+        ),
         containerRepack(box, to, [
           for (final f in live)
             (
@@ -2064,6 +2069,338 @@ void main() {
       expect(liveContainers(a), [box]);
       expect(a.engine.sql.local('compact_repack_rounds'), isNull);
     });
+  });
+
+  group('the new container of an empty repack (SYNC-7.3-d)', () {
+    /// A container of six files; `f5.bin` has no row anywhere (its writer
+    /// is gone), `f0.bin` and `f1.bin` are collected.
+    Future<(Uint8List, Uint8List)> partial() async {
+      final box = await pack(a, 6);
+      await b.settle();
+      final id = fileObject(a, 'f5.bin')['object_id']! as Uint8List;
+      for (final d in [a, b]) {
+        for (final t in ['nodes', 'versions', 'objects']) {
+          d.engine.sql.exec('DELETE FROM $t WHERE object_id = ?', [id]);
+        }
+      }
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      await b.settle();
+      expect(a.hash, b.hash);
+      return (box, id);
+    }
+
+    Future<void> recover() async {
+      expect(
+        await Recovery(engine: b.engine, channel: net).fromCaptions(),
+        greaterThan(0),
+      );
+      for (var i = 0; i < 2; i++) {
+        await b.settle();
+        await a.settle();
+      }
+      expect(a.hash, b.hash);
+    }
+
+    Future<void> compactAndExpectClean(Uint8List carried) async {
+      final c = CompactionService(
+        engine: a.engine,
+        snapshots: a.snapshots,
+        repacker: repacker(a),
+      )..beginWindow();
+      var done = false;
+      for (var i = 0; i < 12 && !done; i++) {
+        done = await c.start();
+        await a.settle();
+      }
+      await b.settle();
+      expect(done, isTrue);
+      expect(c.containersLeft, isFalse);
+      expect(a.hash, b.hash);
+      final seen = <String>{};
+      for (final box in liveContainers(a)) {
+        for (final e in (await open(a, box)).entries) {
+          seen.add(hexOf(e.objectId));
+          expect(object(a, e.objectId)['state'], isNot(3));
+        }
+      }
+      expect(seen, contains(hexOf(carried)), reason: 'no live file is lost');
+      expect(object(a, carried)['state'], 0);
+    }
+
+    test('another device registered it first: a file deleted for good is in '
+        'no live container after «Сжать историю» (SYNC-7.4-d)', () async {
+      final (box, carried) = await partial();
+      expect(await repacker(a).repack(box), RepackResult.queued);
+      await a.pull();
+      a.push(lost: true); // sealed, arrives days later
+      advance(3 * day);
+      await recover();
+      final fresh = object(a, carried)['container']! as Uint8List;
+      expect(fresh, isNot(box));
+      expect(object(a, fresh)['repacked'], 1);
+      await kill(a, 'f2.bin');
+      await compactAndExpectClean(carried);
+    });
+
+    test('object.gc of a file came first: the same (SYNC-7.4-d)', () async {
+      final (box, carried) = await partial();
+      expect(await repacker(a).repack(box), RepackResult.queued);
+      await kill(b, 'f2.bin');
+      await a.settle();
+      await b.settle();
+      await recover();
+      final fresh = object(a, carried)['container']! as Uint8List;
+      expect(fresh, isNot(box));
+      expect(object(a, fresh)['repacked'], 1);
+      await compactAndExpectClean(carried);
+    });
+
+    /// The marked `new` of an empty repack of A; [byB]: B registered it
+    /// first, else A owns both containers.
+    Future<(Uint8List, Uint8List, Uint8List)> markedNew({
+      required bool byB,
+    }) async {
+      final (box, carried) = await partial();
+      expect(await repacker(a).repack(box), RepackResult.queued);
+      if (byB) {
+        await a.pull();
+        a.push(lost: true); // sealed, arrives days later
+        advance(3 * day);
+      } else {
+        await kill(b, 'f2.bin');
+        await a.settle();
+        await b.settle();
+      }
+      await recover();
+      final fresh = object(a, carried)['container']! as Uint8List;
+      expect(object(a, fresh)['repacked'], 1);
+      expect(object(a, fresh)['created_by'], (byB ? b : a).deviceId);
+      return (box, fresh, carried);
+    }
+
+    /// Live containers whose document is in the channel and holds [name].
+    Future<int> copies(SimDevice d, String name) async {
+      final id = hexOf(fileObject(d, name)['object_id']! as Uint8List);
+      var n = 0;
+      for (final box in liveContainers(d)) {
+        if (!net.documents.containsKey(partOf(d, box))) continue;
+        if ((await open(d, box)).entries.any((e) => hexOf(e.objectId) == id)) {
+          n++;
+        }
+      }
+      return n;
+    }
+
+    bool marked(SimDevice d, Uint8List id) => d.engine.sql.exists(
+      'SELECT 1 FROM integrity_marks WHERE object_id = ?',
+      [id],
+    );
+
+    for (final byB in [true, false]) {
+      test('the container the other files lie in is gone and nobody noticed '
+          '(${byB ? 'two owners' : 'one owner'}): their copies are carried, '
+          'a deleted one is not (item 2, INVARIANTS.md rule 17)', () async {
+        final (box, fresh, carried) = await markedNew(byB: byB);
+        final d = byB ? b : a;
+        if (byB) await kill(a, 'f2.bin');
+        await b.settle();
+        net.deleteExternally(partOf(d, box));
+        expect(marked(d, box), isFalse);
+        final log = newLog(MemoryDiagStore());
+        final r = repacker(d, log: log)..beginWindow();
+        if (byB) {
+          expect(r.candidates(now()).map(hexOf), [hexOf(fresh)]);
+          expect(await r.run(now()), 1);
+        } else {
+          // The order of the random ids that loses: `new` before `old`.
+          expect(await r.repack(fresh), RepackResult.queued);
+          expect(await r.run(now()), 0);
+        }
+        await d.settle();
+        await a.settle();
+        await b.settle();
+        expect(a.hash, b.hash);
+        expect(marked(d, box), isTrue);
+        expect(log.entries().single.event, 'repack.missing');
+        final last = object(d, carried)['container']! as Uint8List;
+        expect(last, isNot(fresh));
+        expect(
+          {for (final e in (await open(d, last)).entries) hexOf(e.objectId)},
+          {
+            hexOf(carried),
+            for (final n in ['f3.bin', 'f4.bin'])
+              hexOf(fileObject(d, n)['object_id']! as Uint8List),
+          },
+        );
+      });
+    }
+
+    test('the channel does not tell whether the other container is there: a '
+        'failed attempt, nothing is dropped (item 2)', () async {
+      final (_, fresh, _) = await markedNew(byB: false);
+      final r = repacker(a)..settle(); // the job of the empty repack
+      for (final error in const [
+        NetworkError('offline'),
+        ChannelNotFound('Chat not found'),
+      ]) {
+        net.onDownload = (id, bytes) {
+          net.onDownload = null; // only the question after this download
+          net.injectFailure(error, op: 'getMessages');
+          return bytes;
+        };
+        final sent = net.calls['sendDocument'];
+        expect(await r.repack(fresh), RepackResult.failed);
+        expect(net.calls['sendDocument'], sent, reason: 'nothing is built');
+        expect(r.hasJobs, isFalse);
+        expect(object(a, fresh)['state'], 0);
+        expect(await copies(a, 'f3.bin'), 2);
+      }
+      expect(a.engine.sql.exists('SELECT 1 FROM integrity_marks'), isFalse);
+      expect(await r.repack(fresh), RepackResult.queued);
+    });
+
+    test('a stale mark of the other container is cleared and keeps no copy '
+        '(SYNC-10-a)', () async {
+      final (box, fresh, _) = await markedNew(byB: false);
+      a.engine.sql.exec(
+        'INSERT INTO integrity_marks(object_id, missing_parts, noticed_at) '
+        'VALUES (?, ?, 0)',
+        [box, object(a, box)['part_msg_ids']],
+      );
+      expect(await repacker(a).repack(fresh), RepackResult.queued);
+      expect(marked(a, box), isFalse);
+      await a.settle();
+      expect(await copies(a, 'f3.bin'), 1);
+    });
+
+    test('marked with nothing to drop: repacked once, then no window '
+        'downloads anything (SYNC-7.3-g)', () async {
+      final box = await pack(a, 3);
+      await a.run([
+        // Empty: `box` is held and registered earlier.
+        containerAdd(net, box, size: 1000),
+        containerRepack(net.id(), box, [(net.id(), 104, 200)]),
+      ]);
+      expect(object(a, box)['repacked'], 1);
+      var downloads = 0;
+      net.onDownload = (id, bytes) {
+        downloads++;
+        return bytes;
+      };
+      final r = repacker(a);
+      var queued = 0;
+      for (var i = 0; i < 4; i++) {
+        advance(day);
+        r.beginWindow();
+        queued += await r.run(now());
+        await a.settle();
+      }
+      net.onDownload = null;
+      expect(queued, 1);
+      expect(downloads, 2, reason: 'the old one and the check of the new one');
+      expect(object(a, liveContainers(a).single)['repacked'], 0);
+      expect(r.candidates(now(), beforeCompaction: true), isEmpty);
+    });
+  });
+
+  group('the message of the old container is gone (SYNC-7.3-d, SYNC-10-a)', () {
+    for (final late in [false, true]) {
+      test('${late ? 'between the caption and the download' : 'already'}: a '
+          'mark, one line, no more tries in this window; the compaction does '
+          'not wait (SYNC-7.4-d)', () async {
+        final box = await pack(a, 4);
+        await kill(a, 'f0.bin');
+        await kill(a, 'f1.bin');
+        final hash = a.hash;
+        final msg = partOf(a, box);
+        final saved = net.documents[msg]!;
+        final message = net.byId(msg)!;
+        if (late) {
+          net.onDownload = (id, bytes) {
+            if (id != msg) return bytes;
+            net.deleteExternally(msg);
+            throw const ChannelNotFound();
+          };
+        } else {
+          net.deleteExternally(msg);
+        }
+        final log = newLog(MemoryDiagStore());
+        final r = repacker(a, log: log);
+        // Noticed by the first try, not by a later one.
+        expect(await r.repack(box), RepackResult.skipped);
+        expect(r.candidates(now()), isEmpty);
+        for (var i = 0; i < 3; i++) {
+          expect(await r.run(now()), 0);
+        }
+        expect(a.hash, hash, reason: 'a local mark');
+        expect(
+          a.engine.sql.exists(
+            'SELECT 1 FROM integrity_marks WHERE object_id = ?',
+            [box],
+          ),
+          isTrue,
+        );
+        final line = log.entries().single;
+        expect((line.event, line.fields.isEmpty), ('repack.missing', true));
+        final c = CompactionService(
+          engine: a.engine,
+          snapshots: a.snapshots,
+          repacker: r,
+        )..beginWindow();
+        var done = false;
+        for (var i = 0; i < 12 && !done; i++) {
+          done = await c.start();
+          expect(c.repackPending, isFalse);
+          await a.settle();
+        }
+        expect(done, isTrue);
+        expect(c.containersLeft, isFalse);
+        // Back in a later window: repacked as usual.
+        net.onDownload = null;
+        net.documents[msg] = saved;
+        net.messages
+          ..add(message)
+          ..sort((x, y) => x.id.compareTo(y.id));
+        r.beginWindow();
+        expect(await r.run(now()), 1);
+        expect(
+          a.engine.sql.exists('SELECT 1 FROM integrity_marks'),
+          isFalse,
+          reason: 'found: the mark is cleared',
+        );
+      });
+    }
+
+    for (final op in ['getMessages', 'download']) {
+      test('"not found" thrown by $op while the message is there (the chat was '
+          'not found) is no mark; the compaction tells that containers are '
+          'left', () async {
+        final box = await pack(a, 4);
+        await kill(a, 'f0.bin');
+        final log = newLog(MemoryDiagStore());
+        final r = repacker(a, log: log);
+        const error = ChannelNotFound('Chat not found');
+        net.injectFailure(error, op: op);
+        expect(
+          await r.repack(box),
+          op == 'download' ? RepackResult.failed : RepackResult.skipped,
+        );
+        expect(a.engine.sql.exists('SELECT 1 FROM integrity_marks'), isFalse);
+        expect(log.entries(), isEmpty);
+        expect(r.candidates(now(), beforeCompaction: true), hasLength(1));
+        final c = CompactionService(
+          engine: a.engine,
+          snapshots: a.snapshots,
+          repacker: r,
+        )..beginWindow();
+        await c.start(); // asks for a checkpoint first
+        await a.settle();
+        net.injectFailure(error, op: op, times: maxRepackAttempts);
+        await c.start();
+        expect(c.containersLeft, isTrue);
+      });
+    }
   });
 
   group('rotation by containers (CRYPTO-4.5-g)', () {

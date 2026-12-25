@@ -80,6 +80,7 @@ final class CompactionService {
   Future<bool> _containersReady() async {
     final r = repacker;
     if (r == null) return true;
+    if (_repackRounds == 0) r.beginWindow();
     while (true) {
       r.settle();
       final left = r.candidates(0, beforeCompaction: true);
@@ -97,7 +98,6 @@ final class CompactionService {
         return true;
       }
       _repackRounds = rounds + 1;
-      if (rounds == 0) r.beginWindow();
       if (await r.run(0, beforeCompaction: true) > 0) return false;
     }
   }
