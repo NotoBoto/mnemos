@@ -458,6 +458,10 @@ void _addPendingGroups(CommonDatabase db) {
     // SYNC-4.5-h: device time when the container send returned.
     db.execute('ALTER TABLE pending_groups ADD COLUMN sent_local INTEGER');
   }
+  if (!groupCols.contains('adoption')) {
+    // SYNC-10-e: set for a group queued by an adoption or a recovery.
+    db.execute('ALTER TABLE pending_groups ADD COLUMN adoption BLOB');
+  }
   // SYNC-7.3-c: the container a nested file was checked in; the check
   // counts only while it is the file's `objects.container`.
   final verifiedCols = {
@@ -538,6 +542,8 @@ void clearSyncedState(CommonDatabase db) {
   db.execute('DELETE FROM action_log');
   db.execute('DELETE FROM seq_gaps');
   db.execute('DELETE FROM fts_names');
+  // SYNC-10-e: containers whose files all had rows.
+  db.execute("DELETE FROM sync_state WHERE key = 'whole_containers'");
   // msg_dates, key_rotations and journal_blocks are facts about the channel
   // (dates, winning rotations, which records use which block parts) that a
   // snapshot cannot give back: they survive loads and rebuilds.

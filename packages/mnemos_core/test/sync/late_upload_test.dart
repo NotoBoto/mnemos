@@ -1157,8 +1157,8 @@ void main() {
             containerId: net.id(),
             msgDate: net.clock,
             records: [
-              [add],
-              references(node, n),
+              // SYNC-4.5-b: a file and its node are in one record.
+              [add, ...references(node, n)],
             ],
             nowMs: 0,
           );

@@ -3006,6 +3006,7 @@ final class Profile {
         await IntegrityChecker(
           engine: engine,
           channel: _Paced(backend, scheduler),
+          readToEnd: _readToEnd,
         ).scan(
           nowSeconds: _nowSeconds,
           channelTopMsgId: await scheduler.request(backend.topMessageId),

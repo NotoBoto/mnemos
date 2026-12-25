@@ -640,65 +640,89 @@ void main() {
       ['LICENSE', 'LICENSE'],
       ['a.bin', 'b.bin'],
     ]) {
-      test('SYNC-4.5-i, item 1: equal files $names of one container, '
-          'registered in one second and re-encrypted: no edit lands on '
-          'another file', () async {
-        for (var seed = 0; seed < 4; seed++) {
-          if (seed > 0) {
-            end();
-            await begin(100 + seed);
-          }
-          final dirs = [net.id(), net.id()];
-          await a.run([
-            folder(dirs[0], null, 'one'),
-            folder(dirs[1], null, 'two'),
-          ]);
-          final batch = t.newBatch();
-          for (var i = 0; i < 2; i++) {
-            files['f$i'] = MemorySource(patternBytes(1000, 1));
-            t.enqueueUpload(
-              assetKey: 'f$i',
-              name: names[i],
-              parentId: dirs[i],
-              batch: batch,
-            );
-          }
-          await t.runAll();
-          final ops = a.engine.pendingOps();
-          final own = ofType(ops, 'node.create');
-          a.engine.enqueue([
-            op('node.trash', {'node_id': own[0].id('node_id')}),
-            op('node.rename', {
-              'node_id': own[1].id('node_id'),
-              'name': 'kept.txt',
-            }),
-          ], nowMs: clockMs);
-          later(25);
-          final made = await adopt(ops);
-          net.clock += 60;
-          await b.run([for (final o in own) reencrypt(o.id('object_id'))]);
-          if (seed.isOdd) {
-            // Item 3: the own files name the content that is alive.
-            later(24 * 31);
-            await b.run([
-              for (final o in own)
-                op('object.gc', {'object_id': o.id('object_id')}),
+      test(
+        'SYNC-4.5-i, item 1, SYNC-10-e: equal files $names of one container, '
+        'registered in one second and re-encrypted: no edit lands on '
+        'another file',
+        () async {
+          for (var seed = 0; seed < 8; seed++) {
+            if (seed > 0) {
+              end();
+              await begin(100 + seed);
+            }
+            final dirs = [net.id(), net.id()];
+            await a.run([
+              folder(dirs[0], null, 'one'),
+              folder(dirs[1], null, 'two'),
             ]);
+            final batch = t.newBatch();
+            for (var i = 0; i < 2; i++) {
+              files['f$i'] = MemorySource(patternBytes(1000, 1));
+              t.enqueueUpload(
+                assetKey: 'f$i',
+                name: names[i],
+                parentId: dirs[i],
+                path: '${['one', 'two'][i]}/${names[i]}',
+                batch: batch,
+              );
+            }
+            await t.runAll();
+            final ops = a.engine.pendingOps();
+            final own = ofType(ops, 'node.create');
+            a.engine.enqueue([
+              op('node.trash', {'node_id': own[0].id('node_id')}),
+              op('node.rename', {
+                'node_id': own[1].id('node_id'),
+                'name': 'kept.txt',
+              }),
+            ], nowMs: clockMs);
+            later(25);
+            final List<Uint8List> made;
+            if (seed < 4) {
+              made = await adopt(ops);
+            } else {
+              // By the integrity check itself (SYNC-10-e).
+              await b.pull();
+              await Recovery(
+                engine: b.engine,
+                channel: net,
+              ).adoptOrphans(clockMs ~/ 1000);
+              await b.settle();
+              made = [
+                for (final o in own)
+                  b.engine.sql.one(
+                        'SELECT node_id FROM nodes WHERE '
+                        'object_id = ?',
+                        [o.id('object_id')],
+                      )!['node_id']!
+                      as Uint8List,
+              ];
+            }
+            net.clock += 60;
+            await b.run([for (final o in own) reencrypt(o.id('object_id'))]);
+            if (seed.isOdd) {
+              // Item 3: the own files name the content that is alive.
+              later(24 * 31);
+              await b.run([
+                for (final o in own)
+                  op('object.gc', {'object_id': o.id('object_id')}),
+              ]);
+            }
+            await both();
+            for (final o in own) {
+              expect(sizeOf(o.id('node_id')), 1000);
+            }
+            // The edits are on the own files; those of B are as they were.
+            for (var i = 0; i < 2; i++) {
+              expect(node(made[i])['trashed_at'], isNull);
+              expect(node(made[i])['name'], names[i]);
+            }
+            expect(node(own[0].id('node_id'))['trashed_at'], isNotNull);
+            expect(node(own[1].id('node_id'))['name'], 'kept.txt');
+            expect(node(own[1].id('node_id'))['trashed_at'], isNull);
           }
-          await both();
-          for (final o in own) {
-            expect(sizeOf(o.id('node_id')), 1000);
-          }
-          // The edits are on the own files; those of B are as they were.
-          for (var i = 0; i < 2; i++) {
-            expect(node(made[i])['trashed_at'], isNull);
-            expect(node(made[i])['name'], names[i]);
-          }
-          expect(node(own[0].id('node_id'))['trashed_at'], isNotNull);
-          expect(node(own[1].id('node_id'))['name'], 'kept.txt');
-          expect(node(own[1].id('node_id'))['trashed_at'], isNull);
-        }
-      });
+        },
+      );
     }
 
     test('SYNC-4.5-i, item 1: a file deduplicated later onto an object '

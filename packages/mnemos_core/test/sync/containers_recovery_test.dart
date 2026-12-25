@@ -263,11 +263,15 @@ void main() {
     } finally {
       fk.dispose();
     }
-    final first = PathPlacer(a.engine)
-      ..addContainer(c, index, [
-        index.directory.entries.firstWhere((e) => _same(e.objectId, f1.id)),
-      ]);
-    await a.run(first.ops);
+    final records = PathPlacer(a.engine).containerRecords(
+      c,
+      index,
+      [index.directory.entries.firstWhere((e) => _same(e.objectId, f1.id))],
+      registered: false,
+      dropped: (_) => false,
+      beside: (_) => null,
+    );
+    await a.run(records.single);
     expect(_known(a.engine.sql, f2.id), isFalse, reason: 'not registered');
 
     final r = Recovery(engine: a.engine, channel: net);
