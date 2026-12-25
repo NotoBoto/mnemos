@@ -2510,12 +2510,12 @@ final class SyncEngine {
       final same = bytesEqual(cborEncode(plain(op)), cborEncode(plain(ops[i])));
       if (live.contains(id)) {
         // Queued after the record was sealed: the same edit made again.
-        if (!same || (r['queued_at']! as int) > record.at) return;
+        if (!same || (r['queued_at']! as int) > record.at) break;
         sent.add(id);
       }
       if (same) i++;
     }
-    if (i < ops.length) return;
+    // What else the record holds was queued after the copy was taken.
     for (final id in sent) {
       _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [id]);
     }

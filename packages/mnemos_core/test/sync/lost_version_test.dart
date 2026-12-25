@@ -1423,13 +1423,27 @@ void main() {
         expect(node(own[0])['name'], 'two.bin');
       });
 
-      test('a record whose last edit is not in the queue is not recognized: '
-          'the edit is sent again rather than dropped', () async {
+      test('a record that also has edits made after the copy: the edits of '
+          'the copy are recognized', () async {
         await oneRecord(queued: ['mine.bin'], since: ['later.bin']);
+        final messages = net.messages.length;
         restore();
         await both();
-        expect(node(own[0])['name'], 'mine.bin');
+        expect(node(own[0])['name'], 'later.bin');
+        expect(net.messages, hasLength(messages), reason: 'nothing is sent');
         expect(a.engine.pendingOps(), isEmpty);
+      });
+
+      test('a record that also has edits made after the copy: one of them made '
+          'again after the restore is sent', () async {
+        await oneRecord(queued: ['mine.bin'], since: ['later.bin']);
+        await byB('theirs.bin');
+        restore();
+        a.engine.enqueue([rename('later.bin')], nowMs: clockMs);
+        final messages = net.messages.length;
+        await both();
+        expect(node(own[0])['name'], 'later.bin');
+        expect(net.messages, hasLength(messages + 1));
       });
 
       test('the record of the versions alone leaves the edit behind them in '
@@ -2037,7 +2051,17 @@ void main() {
             await b.settle();
           }
           final sent = <String>{};
+          // Edits that only the original makes, and the same ones made again
+          // after the restore.
+          void star() {
+            if (own.isEmpty) return;
+            a.engine.enqueue([
+              op('node.set', {'node_id': own.first, 'starred': true}),
+            ], nowMs: clockMs);
+          }
+
           for (var i = rnd.nextInt(6); i > 0; i--) {
+            if (rnd.nextBool()) star();
             await read(a);
             if (rnd.nextBool()) {
               cutOff();
@@ -2047,10 +2071,19 @@ void main() {
           }
           restore();
           a.enterPassword();
+          clockMs += 1000;
+          int queue() => rows(
+            a,
+            'SELECT 1 FROM pending_ops WHERE seq IS NULL AND queued_at = $clockMs',
+          ).length;
+          for (var i = rnd.nextInt(3); i > 0; i--) {
+            star();
+          }
+          final made = queue();
           await read(a);
-          // Nothing was queued after the copy: every record is recognized.
           final again = sent.intersection(edits(a, 'seq IS NULL'));
           if (again.isNotEmpty) return 'sent again: $again';
+          if (queue() != made) return 'an edit made after the restore is gone';
       }
       note();
     }
