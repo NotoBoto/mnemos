@@ -9,6 +9,7 @@ import '../account/relogin_screen.dart';
 import '../core/core_providers.dart';
 import '../core/profiles.dart' show ProfileRecord;
 import '../diag/diag_providers.dart';
+import '../security/key_changes.dart';
 import '../security/recovery_key_state.dart';
 import '../core/profile_keys.dart' show ProfileKeyMissing;
 import '../core/profile_opener.dart';
@@ -42,9 +43,12 @@ class AppShell extends ConsumerWidget {
     final wide = MediaQuery.sizeOf(context).width >= compactWidth;
     // The recovery key put off with «Позже» (requirements 4.1).
     final dot = recoveryKeyDotLabel(context, ref);
+    // One for both layouts: it remembers whose screens [shell] holds, and
+    // those live through a change of layout (check of PR 140, N1).
+    final areaKey = GlobalObjectKey(shell.key!);
     if (!wide) {
       return Scaffold(
-        body: AccountBannerArea(child: shell),
+        body: AccountBannerArea(key: areaKey, child: shell),
         bottomNavigationBar: NavigationBar(
           selectedIndex: shell.currentIndex,
           onDestinationSelected: _go,
@@ -78,6 +82,7 @@ class AppShell extends ConsumerWidget {
           const VerticalDivider(width: 1),
           Expanded(
             child: AccountBannerArea(
+              key: areaKey,
               child: DropZone(spec: DropTargetSpec.none, child: shell),
             ),
           ),
@@ -90,13 +95,36 @@ class AppShell extends ConsumerWidget {
 /// [child] with the banner of an account problem above it, if a profile
 /// has one (SYNC-13-c; requirements 3.9). «Подробнее» opens the full
 /// message: what happened, what works, what to do.
-class AccountBannerArea extends ConsumerWidget {
+class AccountBannerArea extends ConsumerStatefulWidget {
   const AccountBannerArea({super.key, required this.child});
 
   final Widget child;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<AccountBannerArea> createState() => _AccountBannerAreaState();
+}
+
+class _AccountBannerAreaState extends ConsumerState<AccountBannerArea> {
+  /// The profile whose screens are in the tree; null: of none.
+  String? _shown;
+
+  @override
+  Widget build(BuildContext context) {
+    final locks = ref.watch(profileLocksProvider);
+    // Around every state, so that the child keeps its place in the tree.
+    return ListenableBuilder(
+      // Read again: the value kept meanwhile is disposed already.
+      listenable: Listenable.merge([
+        if (!locks.isLoading && !locks.hasError) locks.value,
+      ]),
+      builder: (context, _) => _gate(context, locks),
+    );
+  }
+
+  Widget _gate(BuildContext context, AsyncValue<ProfileLocks> state) {
+    final before = _shown;
+    _shown = null;
+    const wait = Scaffold(key: ValueKey('profile-locks-wait'));
     final startup = ref.watch(startupProvider);
     // A strict profile: its password first (requirements 8.5).
     if (startup.error case final ProfileLocked locked) {
@@ -109,13 +137,30 @@ class AccountBannerArea extends ConsumerWidget {
     }
     // A profile with its own lock: its PIN or password first (8.5). Shut
     // while the locks are read or cannot be (never open by failure), and
-    // while a switch is under way (review).
-    final id = startup.value;
+    // while a switch is under way (review): that also drops the screens of
+    // the profile being left, with a storage password already entered there.
     final list = ref.watch(profilesProvider).value;
+    // The open session decides: it is there a little before the start-up
+    // path ends, and also when that path fails after it (review A of PR
+    // 140, B1).
+    var id = ref.watch(keyChangesProvider) != null
+        ? list?.defaultId
+        : startup.value;
+    // Switched, but the next profile did not open: nothing is open, the
+    // value is of the one before. Its banner says why, as at a start.
+    if (startup.hasError && !startup.isLoading && id != list?.defaultId) {
+      id = null;
+    }
     final record = id == null ? null : list?.byId(id);
+    // The current profile was removed: a switch as well.
+    if (id != null && record == null && startup.isLoading) return wait;
     if (record != null) {
-      final state = ref.watch(profileLocksProvider);
-      if (state.hasError && !state.isLoading) {
+      final locks = state.value;
+      final switching = list?.defaultId != id;
+      // Also while «Повторить» reads again; or this profile's own lock was
+      // not read (added after the others were).
+      if (state.hasError ||
+          (locks != null && !switching && !locks.known(id!))) {
         SplashRelease.ready();
         final l = MnemosL10n.of(context);
         return Scaffold(
@@ -134,22 +179,29 @@ class AccountBannerArea extends ConsumerWidget {
           ),
         );
       }
-      if (state.isLoading || list?.defaultId != id) {
-        return const Scaffold(key: ValueKey('profile-locks-wait'));
+      if (locks == null || state.isLoading || switching) {
+        return wait;
       }
       SplashRelease.ready();
-      final locks = state.requireValue;
-      return ListenableBuilder(
-        listenable: locks,
-        builder: (context, _) => locks.locked(record.id)
-            ? ProfilePinScreen(
-                key: ValueKey('pin-${record.id}'),
-                profile: record,
-                locks: locks,
-              )
-            : _content(context, ref, startup),
-      );
+      if (locks.locked(record.id)) {
+        return ProfilePinScreen(
+          key: ValueKey('pin-${record.id}'),
+          profile: record,
+          locks: locks,
+        );
+      }
+      // Switched with no frame drawn meanwhile: one without the screens of
+      // the profile left, so that they are dropped all the same.
+      if (before != null && before != record.id) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) setState(() {});
+        });
+        return wait;
+      }
+      _shown = record.id;
+      return _content(context, startup);
     }
+    _shown = before;
     // Still opening (it may take long, a network wait): the interface
     // stays, but the splash is let go only once it is known which screen
     // comes, so that no empty frame shows between (the user's check of
@@ -157,14 +209,14 @@ class AccountBannerArea extends ConsumerWidget {
     if (!startup.isLoading || startup.hasValue || startup.hasError) {
       SplashRelease.ready();
     }
-    return _content(context, ref, startup);
+    return _content(context, startup);
   }
 
-  Widget _content(
-    BuildContext context,
-    WidgetRef ref,
-    AsyncValue<String?> startup,
-  ) => BannerHost(banners: shellBanners(context, ref, startup), child: child);
+  Widget _content(BuildContext context, AsyncValue<String?> startup) =>
+      BannerHost(
+        banners: shellBanners(context, ref, startup),
+        child: widget.child,
+      );
 }
 
 /// The banners of the app, in their order (requirements 8.1): the profile

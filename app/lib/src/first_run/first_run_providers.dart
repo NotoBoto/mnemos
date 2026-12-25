@@ -14,6 +14,7 @@ import '../core/profiles.dart';
 import '../core/strict_mode.dart';
 import '../lock/app_lock.dart';
 import '../lock/lock_providers.dart';
+import '../lock/profile_lock.dart';
 import '../providers.dart';
 import '../security/recovery_key_state.dart' show publishedUnlistedProvider;
 import 'first_run.dart';
@@ -248,6 +249,9 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
   ref.listen(appLockProvider, (_, next) {
     if (next case AsyncData(:final value)) follow(value);
   }, fireImmediately: true);
+  // Read before the profile opens, so that the shell knows at once whether
+  // to ask for its lock: no empty frame between (requirements 8.5).
+  final locksRead = ref.read(profileLocksProvider.future)..ignore();
   // One switch at a time, each with the list as it is when its turn
   // comes: the last switch wins (review of 4d-1).
   return sessions.exclusive(() async {
@@ -260,6 +264,12 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
       if (o.record.id != record?.id) await sessions.closeProfile(o.record.id);
     }
     if (record == null) return null;
+    try {
+      await (await locksRead).load(record.id);
+    } on Object {
+      // The profile still opens (its work goes on); the shell keeps it
+      // shut and says so.
+    }
     if (sessions[record.id] != null) return record.id;
     final secret = strictSecrets.remove(record.id);
     final locked = ref.read(appLockProvider).value?.locked ?? false;
