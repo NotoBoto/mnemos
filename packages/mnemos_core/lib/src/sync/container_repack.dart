@@ -76,8 +76,8 @@ enum RepackResult {
   /// in flight, or a container this code must not repack.
   skipped,
 
-  /// An attempt was spent: the old container did not download or open, or
-  /// the new one did not come back from the server as uploaded
+  /// An attempt was spent: the old container did not download or open, the
+  /// channel did not tell whether another container is there, or the new one did not come back from the server as uploaded
   /// (SYNC-7.3-e). Nothing is queued; the new container is deleted.
   failed,
 }
@@ -130,19 +130,28 @@ final class ContainerRepacker {
   /// candidates until the next one asks again (SYNC-7.3-d).
   final Set<String> _gone = {};
 
-  /// SYNC-7.3-d, SYNC-10-a: the message of container [old] is not in the
-  /// channel. A local mark; [IntegrityChecker.checkParts] clears it.
-  RepackResult _missing(Map<String, Object?> old) {
-    final id = old['object_id']! as Uint8List;
-    _gone.add(hexOf(id));
+  /// SYNC-7.3-d, SYNC-10-a: asks the channel for the message of container
+  /// [box] (a row of `objects`). Only an empty answer means that it is gone:
+  /// null, a local mark and one diagnostic line per window. A found message
+  /// clears the mark. Every exception, [ChannelNotFound] too (the chat may
+  /// be what was not found), means not known.
+  Future<ChannelEntry?> _message(Map<String, Object?> box) async {
+    final id = box['object_id']! as Uint8List;
+    final msg =
+        (cborDecode(box['part_msg_ids']! as Uint8List)! as List).single as int;
+    final e = (await channel.getMessages([msg])).first;
+    if (e != null) {
+      engine.sql.exec('DELETE FROM integrity_marks WHERE object_id = ?', [id]);
+      return e;
+    }
     engine.sql.exec(
       'INSERT INTO integrity_marks(object_id, missing_parts, noticed_at) '
       'VALUES (?, ?, ?) ON CONFLICT(object_id) DO UPDATE SET '
       'missing_parts = excluded.missing_parts',
-      [id, old['part_msg_ids'], nowMs() ~/ 1000],
+      [id, box['part_msg_ids'], nowMs() ~/ 1000],
     );
-    log?.warning('repack.missing');
-    return RepackResult.skipped;
+    if (_gone.add(hexOf(id))) log?.warning('repack.missing');
+    return null;
   }
 
   // ====================================================== rotation tries
@@ -441,12 +450,6 @@ final class ContainerRepacker {
     [objectId, objectId],
   );
 
-  /// This device saw that the message of container [id] is gone.
-  bool _lost(Uint8List id) => engine.sql.exists(
-    'SELECT 1 FROM integrity_marks WHERE object_id = ?',
-    [id],
-  );
-
   Future<RepackResult> _repack(Uint8List oldId) async {
     if (engine.readOnly) return RepackResult.skipped;
     final key = hexOf(oldId);
@@ -466,9 +469,10 @@ final class ContainerRepacker {
       return RepackResult.skipped;
     }
     try {
-      if (await _oldCaption(old)) return RepackResult.skipped;
-    } on ChannelNotFound {
-      return _missing(old);
+      final e = await _message(old);
+      if (e == null || _oldCaption(e)) return RepackResult.skipped;
+    } on ChannelException {
+      return RepackResult.skipped; // the age is not verified
     }
     final crypto = engine.crypto;
     _attempts[key] = (_attempts[key] ?? 0) + 1;
@@ -479,7 +483,13 @@ final class ContainerRepacker {
     // end the maintenance window of the caller.
     var gone = false;
     final plain = await _open(old, missing: () => gone = true);
-    if (gone) return _missing(old);
+    if (gone) {
+      try {
+        if (await _message(old) == null) return RepackResult.skipped;
+      } on ChannelException {
+        // Not known: a failed attempt.
+      }
+    }
     if (plain == null) return RepackResult.failed;
 
     // Step 2: what stays (SYNC-7.3-d, «Записи оглавления и индекс»). Every
@@ -508,6 +518,7 @@ final class ContainerRepacker {
     final moving = <String>{}; // keep, minus carried ones (item 5)
     final ok = <Uint8List>[]; // moving files that opened and match their cid
     var dropped = 0;
+    final there = <String, bool>{}; // other containers: message in the channel
     for (final e in plain.entries) {
       final r = byId[hexOf(e.objectId)];
       if (r == null) {
@@ -522,15 +533,33 @@ final class ContainerRepacker {
         return _refuse(RepackRefusal.notInContainer); // item 4
       }
       if (!bytesEqual(r['container']! as Uint8List, oldId)) {
-        if ((r['state'] == 3 ||
-                r['state'] == 4 ||
-                _lost(r['container']! as Uint8List)) &&
-            _referenced(e.objectId)) {
+        if (_referenced(e.objectId)) {
           // Item 2, the exception: that container has no bytes in the
-          // channel, this copy may be the last one of a live file.
-          if (!nestedShapeOk(plain, e)) return _refuse(RepackRefusal.shape);
-          keep.add(e);
-          continue;
+          // channel, this copy may be the last one of a live file. The
+          // channel is asked now: a mark of this device may be absent or
+          // stale (INVARIANTS.md rule 17).
+          var last = r['state'] == 3 || r['state'] == 4;
+          if (!last) {
+            final other = r['container']! as Uint8List;
+            try {
+              last = !(there[hexOf(other)] ??=
+                  await _message(
+                    engine.sql.one(
+                      'SELECT object_id, part_msg_ids FROM objects '
+                      'WHERE object_id = ?',
+                      [other],
+                    )!,
+                  ) !=
+                  null);
+            } on ChannelException {
+              return RepackResult.failed; // not known: nothing is dropped
+            }
+          }
+          if (last) {
+            if (!nestedShapeOk(plain, e)) return _refuse(RepackRefusal.shape);
+            keep.add(e);
+            continue;
+          }
         }
         dropped++; // item 2: the registered bytes are in another container
         continue;
@@ -934,7 +963,7 @@ final class ContainerRepacker {
   /// The whole container of row [old], checked against its `part_hash`
   /// (CRYPTO-5.3-c) and opened; null when it does not download or open.
   /// [spoiled] is called when it downloaded and did not open, [missing]
-  /// when its message is not in the channel.
+  /// when the channel said "not found" (of the message or of the chat).
   Future<ContainerPlaintext?> _open(
     Map<String, Object?> old, {
     void Function()? spoiled,
@@ -972,28 +1001,18 @@ final class ContainerRepacker {
     }
   }
 
-  /// SYNC-7.3-d, «Ротация»: whether the caption of container [old] in the
-  /// channel has an older key version. A device that joined from a snapshot
+  /// SYNC-7.3-d, «Ротация»: whether the caption of the container message [e]
+  /// has an older key version. A device that joined from a snapshot
   /// made after the rotation has no `key_rotations` and learns only here
-  /// that the container is old. Not verified (no answer, no caption that
-  /// opens) counts as old: it is not taken this time. Throws
-  /// [ChannelNotFound] when the message is not in the channel.
-  Future<bool> _oldCaption(Map<String, Object?> old) async {
-    final msgs = cborDecode(old['part_msg_ids']! as Uint8List)! as List;
-    try {
-      final e = (await channel.getMessages([msgs.single as int])).first;
-      if (e == null) throw const ChannelNotFound();
-      final c = openPartCaption(
-        crypto: engine.crypto,
-        keys: engine.keys,
-        entry: e,
-      );
-      return c == null || c.keyVersion < engine.keyVersion;
-    } on ChannelNotFound {
-      rethrow;
-    } on ChannelException {
-      return true;
-    }
+  /// that the container is old. Not verified (no caption that opens)
+  /// counts as old: it is not taken this time.
+  bool _oldCaption(ChannelEntry e) {
+    final c = openPartCaption(
+      crypto: engine.crypto,
+      keys: engine.keys,
+      entry: e,
+    );
+    return c == null || c.keyVersion < engine.keyVersion;
   }
 
   /// Encrypts [plain] as a new container: a new FK and `object_id`

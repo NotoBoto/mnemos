@@ -310,18 +310,23 @@ int objectState(Sql sql, Uint8List id) =>
 
 /// `object.add` of a container (type 7): one part, padded, no `cid`/`media`
 /// (INDEX_SYNC_SPEC.md 4.5, SYNC-4.5-b).
-KnownOp containerAdd(SimNet net, Uint8List box, {int size = 1 << 20}) =>
-    KnownOp('object.add', {
-      'object_id': box,
-      'type': 7,
-      'fk': net.bytes(32),
-      'size': size,
-      'mime': 'application/octet-stream',
-      'padded': true,
-      'parts': [
-        {'msg_id': 1, 'part_hash': net.bytes(32)},
-      ],
-    });
+/// Its document is message [msg].
+KnownOp containerAdd(
+  SimNet net,
+  Uint8List box, {
+  int size = 1 << 20,
+  int msg = 1,
+}) => KnownOp('object.add', {
+  'object_id': box,
+  'type': 7,
+  'fk': net.bytes(32),
+  'size': size,
+  'mime': 'application/octet-stream',
+  'padded': true,
+  'parts': [
+    {'msg_id': msg, 'part_hash': net.bytes(32)},
+  ],
+});
 
 /// `object.add` of a file inside container [box] at [off] (SYNC-4.5-b).
 KnownOp fileIn(
