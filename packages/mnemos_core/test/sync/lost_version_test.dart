@@ -1640,6 +1640,58 @@ void main() {
       expect(filesOf(b), 4);
     });
 
+    test('SYNC-4.5-i, items 3 and 6, SYNC-5.5-o: a file sent under the live '
+        'object of a collected one, and its new version: a database restored '
+        'from a copy recognizes both', () async {
+      final x = await uploadThree();
+      final adds = ofType(a.engine.pendingOps(), 'object.add');
+      final o = objectOf(x);
+      await newVersion(x, o);
+      final restore = await copyOfA();
+      later(25);
+      // B registers the contents without nodes; the one of the file is
+      // collected, and a file of B has the same content.
+      await b.run(adds);
+      final tmp = net.id();
+      await b.run([fileNode(tmp, null, 'tmp.bin', o)]);
+      await b.run([
+        op('node.purge', {'node_id': tmp}),
+      ]);
+      later(24 * 31);
+      await b.run([
+        op('object.gc', {'object_id': o}),
+      ]);
+      expect(state(o), 3);
+      final (_, live) = await b.uploadFile('b.bin', patternBytes(1000, 1));
+      await b.settle();
+      await both();
+      expect(sizeOf(x), 1234);
+      expect(
+        b.engine.sql.select(
+          'SELECT 1 FROM versions WHERE node_id = ? AND object_id = ?',
+          [x, live.objectId],
+        ),
+        hasLength(1),
+        reason: 'sent under the live object',
+      );
+      final (_, obj) = await b.uploadFile('c.bin', patternBytes(1300, 41));
+      await b.run([
+        op('node.version', {
+          'node_id': x,
+          'object_id': obj.objectId,
+          'base_object_id': node(x)['object_id'],
+          'modified_at': 0,
+        }),
+      ]);
+      final messages = net.messages.length;
+      restore();
+      await both();
+      expect(net.messages, hasLength(messages), reason: 'nothing is sent');
+      expect(sizeOf(x), 1300);
+      expect(rows(b, 'SELECT * FROM conflicts'), isEmpty);
+      expect(a.engine.pendingOps(), isEmpty);
+    });
+
     test('SYNC-4.5-i, item 3: collected between settling and sealing: the '
         'version names the live object with the content', () async {
       final (own, ops) = await packedVersions();

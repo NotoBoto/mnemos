@@ -1072,6 +1072,95 @@ void main() {
       },
     );
 
+    // A moved and renamed a folder there, R renamed it again; then the
+    // database of A is a copy from before the move, which moves too.
+    for (final (how, sent) in [
+      ('made again before the move is sent', true),
+      ('made again and confirmed in the old channel is sent', true),
+      ('made again and confirmed there by an older app is sent', true),
+      (
+        'of the copy, confirmed in the old channel later, is not sent twice',
+        false,
+      ),
+    ]) {
+      test('SYNC-12.6-e, SYNC-4.5-i, item 6: a database restored from a copy '
+          'moves to the new channel: an edit $how', () async {
+        final (_, fs) = await before();
+        final folder = a.stat('Документы')!.nodeId;
+        final keys = await join();
+        await host.closeProfile('A');
+        channel = channel.reopen();
+        void rename(Database db) {
+          final e = SyncEngine(
+            db: db,
+            crypto: crypto,
+            keys: keys.keys,
+            storageId: s.storageId,
+            deviceId: devA,
+          );
+          e.enqueue([
+            KnownOp('node.rename', {'node_id': folder, 'name': 'моё'}),
+          ], nowMs: nowMs);
+          e.dispose();
+        }
+
+        Future<Database> copyOf(Database db) async {
+          final copy = newDb();
+          await db.backup(copy, nPage: -1).drain<void>();
+          return copy;
+        }
+
+        late final Database copy;
+        if (sent) {
+          copy = await copyOf(dbA);
+          rename(dbA);
+        } else {
+          rename(dbA);
+          copy = await copyOf(dbA);
+        }
+        nowMs += 60000;
+        final (fresh, rp) = await switchTo(fs);
+        Future<Profile> openA(InMemoryChannelBackend on, int ref) async {
+          final p = await open(
+            'A',
+            await join(on),
+            on: on,
+            db: dbA,
+            deviceId: devA,
+            channelRef: ref,
+          );
+          await p.flush();
+          return p;
+        }
+
+        await openA(fresh, 2);
+        await rp.sync();
+        expect(rp.stat('моё'), isNotNull);
+        rp.rename('моё', 'чужое');
+        await rp.flush();
+        await host.closeProfile('A');
+
+        dbA = copy;
+        nowMs += 60000;
+        if (sent) rename(dbA);
+        if (!how.contains('before the move')) {
+          channel.clock = nowMs ~/ 1000;
+          final old = await openA(channel, 1);
+          expect(old.stat('моё'), isNotNull);
+          expect(old.engine.pendingOps(), isEmpty);
+          await host.closeProfile('A');
+          if (how.contains('older app')) {
+            dbA.execute('UPDATE own_records SET queued = NULL');
+          }
+        }
+        nowMs += 60000;
+        final a2 = await openA(fresh.reopen(), 2);
+        await a2.sync();
+        expect(a2.engine.pendingOps(), isEmpty);
+        expect(a2.stat(sent ? 'моё' : 'чужое'), isNotNull);
+      });
+    }
+
     // ---- SYNC-12.6-g: a re-uploaded file moves in its final state -------
 
     Future<void> queueOps(Profile p, List<KnownOp> ops) async {

@@ -993,6 +993,8 @@ final class SyncEngine {
       return false;
     }
     if (_sql.exists('SELECT 1 FROM nodes WHERE node_id = ?', [own])) {
+      // A restored database: its record may name the live object (item 6).
+      _findCollected(object);
       return true;
     }
     final to = _adoptedNode(object);
@@ -2368,18 +2370,23 @@ final class SyncEngine {
   void _confirmOwn(int seq, {int? msgId}) {
     if (msgId != null && _keepOwnRecords) {
       // SYNC-12.6-e: kept while a mirror may not have it yet.
-      final ops = [
-        for (final r in _sql.select(
-          'SELECT op FROM pending_ops WHERE seq = ? ORDER BY local_id',
-          [seq],
-        ))
-          cborDecode(r['op']! as Uint8List),
-      ];
-      if (ops.isNotEmpty) {
+      final rows = _sql.select(
+        'SELECT op, queued_at FROM pending_ops WHERE seq = ? '
+        'ORDER BY local_id',
+        [seq],
+      );
+      if (rows.isNotEmpty) {
         _sql.exec(
-          'INSERT OR REPLACE INTO own_records(seq, msg_id, ops) '
-          'VALUES (?, ?, ?)',
-          [seq, msgId, cborEncode(ops)],
+          'INSERT OR REPLACE INTO own_records(seq, msg_id, ops, queued) '
+          'VALUES (?, ?, ?, ?)',
+          [
+            seq,
+            msgId,
+            cborEncode([
+              for (final r in rows) cborDecode(r['op']! as Uint8List),
+            ]),
+            cborEncode([for (final r in rows) r['queued_at']]),
+          ],
         );
       }
     }
