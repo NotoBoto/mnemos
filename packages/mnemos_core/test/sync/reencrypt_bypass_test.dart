@@ -401,6 +401,7 @@ void main() {
       'the next re-encryption of the file', () async {
     final f = await bypassed(_Way.file);
     await w.both();
+    w.a.engine.pendingPartDeletions(); // ends what is no longer watched
     expect(await w.reenc(w.a).run(), 1);
     await w.both();
     expect(w.objectOf(w.a, f.node), isNot(f.old));
@@ -501,15 +502,74 @@ void main() {
     w.expectSame();
   });
 
+  test('SYNC-4.3-g, item 5: a new file with the content of a collected copy '
+      'names the object of the file', () async {
+    final f = await bypassed(_Way.file);
+    await w.both();
+    final copy = w.a.engine.sql.one(
+      'SELECT node_id FROM nodes WHERE object_id = ?',
+      [f.now],
+    )!['node_id'];
+    await w.a.run([
+      op('node.trash', {'node_id': copy}),
+      op('node.purge', {'node_id': copy}),
+    ]);
+    await w.a.run([
+      op('object.gc', {'object_id': f.now}),
+    ]);
+    expect(objectState(w.a.engine.sql, f.now), 3);
+    final n = w.net.id(), z = w.net.id(), v = w.net.id();
+    w.a.enqueue([
+      fileNode(n, null, 'y', f.now),
+      fileNode(z, null, 'z', f.now),
+      objectAdd(w.net, v),
+      w.version(z, v, f.now), // on top of what the line above gives z
+    ]);
+    await w.both();
+    for (final d in [w.a, w.b]) {
+      expect(w.objectOf(d, n), f.old);
+      expect(w.objectOf(d, z), v);
+      expect(w.conflicts(d, z), isEmpty);
+    }
+    w.expectSame();
+  });
+
+  test('SYNC-4.3-g, item 5: the registration comes with a snapshot: what was '
+      'queued before means the file, what is queued after, the copy', () async {
+    final f = await bypassed(_Way.file);
+    w.a.enqueue([w.edit(f.now, 777)]);
+    await w.b.snapshots.publish();
+    expect(await w.a.join(), isNotNull);
+    expect(objectState(w.a.engine.sql, f.now), 0);
+    w.a.enqueue([w.edit(f.now, 888)]);
+    await w.both();
+    for (final d in [w.a, w.b]) {
+      expect(w.taken(d, f.old), 777);
+      expect(w.taken(d, f.now), 888);
+    }
+    w.expectSame();
+  });
+
   test('SYNC-4.3-g, item 5, SYNC-10-b: the new object of an adopted pair is '
       'recovered after the journal is lost, not deleted', () async {
     final f = await bypassed(_Way.file);
     await w.both();
     expect(w.a.engine.pendingPartDeletions(), isEmpty);
     expect(w.a.engine.pendingPartDeletions(), isEmpty);
-    // The index is empty and nothing gives it back.
+    // The journal ends before the adoption.
+    final at =
+        w.a.engine.sql.one(
+              "SELECT msg_id FROM action_log WHERE type = 'object.add' "
+              'AND subject = ?',
+              [f.now],
+            )!['msg_id']!
+            as int;
     w.a.engine.resetForRebuild();
-    expect(await w.reenc(w.a).run(), 0); // looks for interrupted uploads
+    for (final m in w.net.messages.where((m) => m.id < at)) {
+      await w.a.engine.ingest(m);
+    }
+    // Looks for interrupted uploads.
+    await Reencryptor(engine: w.a.engine, channel: w.net).runHidden();
     await w.recover(w.a);
     expect(
       w.a.engine.pendingOps().where(
