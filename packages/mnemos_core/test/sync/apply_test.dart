@@ -282,6 +282,64 @@ void main() {
       }
     });
 
+    test(
+      'hidden and the earliest date in the bin are recorded, once',
+      () async {
+        final p = net.id(), q = net.id(), shown = net.id();
+        final x = net.id(), y = net.id(), z = net.id(), o = net.id();
+        await a.run([
+          folder(p, null, 'P'),
+          folder(q, p, 'Q'),
+          folder(shown, null, 'shown'),
+          objectAdd(net, o),
+          fileNode(x, q, 'x', o),
+          fileNode(y, q, 'y', o),
+          fileNode(z, shown, 'z', o),
+          op('node.set', {'node_id': q, 'hidden': true}),
+        ]);
+        Object? date(Uint8List n) => nodeRow(a.engine.sql, n)!['trashed_at'];
+        Future<int> trash(Uint8List n) async {
+          net.clock += 100;
+          await a.run([
+            op('node.trash', {'node_id': n}),
+          ]);
+          return date(n)! as int;
+        }
+
+        Future<void> purge(Uint8List n) => a.run([
+          op('node.purge', {'node_id': n}),
+        ]);
+        final ofX = await trash(x);
+        final ofP = await trash(p);
+        expect(ofP, greaterThan(ofX));
+        await purge(x);
+        await purge(z);
+        await a.run([
+          op('node.untrash', {'node_id': p}),
+          op('node.set', {'node_id': q, 'hidden': false}),
+        ]);
+        await purge(y);
+        await a.run([
+          op('node.set', {'node_id': q, 'hidden': true}),
+        ]);
+        final again = await trash(p);
+        await purge(p);
+        await both();
+        for (final d in [a, b]) {
+          (Object?, Object?) mark(Uint8List n) {
+            final r = nodeRow(d.engine.sql, n)!;
+            return (r['hidden'], r['trashed_at']);
+          }
+
+          expect(mark(x), (1, ofX)); // the earliest, hidden by the folder
+          expect(mark(z), (0, null)); // neither
+          expect(mark(y), (0, null)); // shown and restored before the purge
+          expect(mark(q), (1, again));
+          expect(mark(p), (0, again));
+        }
+      },
+    );
+
     for (final purgeFirst in [true, false]) {
       test('a purge and a rename of the folder race, '
           '${purgeFirst ? 'the purge' : 'the rename'} first: the order of '

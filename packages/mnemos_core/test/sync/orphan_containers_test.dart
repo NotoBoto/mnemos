@@ -464,6 +464,127 @@ void main() {
       expect(names(b), {'f1.bin'});
     });
 
+    for (final (how, change)
+        in <(String, List<KnownOp> Function(Uint8List h, Uint8List sub))>[
+          ('nothing since', (h, sub) => []),
+          (
+            'the folder shown since',
+            (h, sub) => [
+              op('node.set', {'node_id': h, 'hidden': false}),
+            ],
+          ),
+          (
+            'moved out of the hidden one since',
+            (h, sub) => [
+              op('node.move', {'node_id': sub, 'parent_id': null}),
+            ],
+          ),
+        ]) {
+      for (final bySnapshot in [false, true]) {
+        test('in a hidden folder, $how${bySnapshot ? ', joined by a '
+                      'snapshot' : ''}: it does not come back at its old open '
+            'path', () async {
+          final h = net.id(), sub = net.id(), dir = net.id();
+          await b.run([
+            folder(h, null, 'H'),
+            folder(sub, h, 'sub'),
+            op('node.set', {'node_id': h, 'hidden': true}),
+            folder(dir, null, 'dir'),
+          ]);
+          final f = await uploadB(1, 'f0.bin', parent: dir);
+          await orphan([1, 2], paths: ['dir/f0.bin', 'x/f1.bin']);
+          await b.run([
+            op('node.move', {'node_id': f, 'parent_id': sub}),
+            op('node.trash', {'node_id': f}),
+            op('node.purge', {'node_id': f}),
+          ]);
+          await b.run(change(h, sub));
+          var d = b;
+          if (bySnapshot) {
+            await b.snapshots.publish();
+            await b.settle();
+            d = SimDevice(net, 'C', nowMs: () => clockMs);
+            addTearDown(d.dispose);
+            expect(await d.join(), isNotNull);
+            await d.run([register(d)]);
+          }
+          later(25);
+          expect(await check(d), 1);
+          expect(names(d), {'f1.bin'});
+        });
+      }
+    }
+
+    for (final (how, change)
+        in <(String, List<KnownOp> Function(Uint8List dir, Uint8List old))>[
+          (
+            'trashed',
+            (dir, old) => [
+              op('node.trash', {'node_id': dir}),
+            ],
+          ),
+          (
+            'trashed and purged',
+            (dir, old) => [
+              op('node.trash', {'node_id': dir}),
+              op('node.purge', {'node_id': dir}),
+            ],
+          ),
+          (
+            'moved into the bin',
+            (dir, old) => [
+              op('node.move', {'node_id': dir, 'parent_id': old}),
+            ],
+          ),
+        ]) {
+      test('its folder $how since, then a key change and the orphan: it '
+          'stays deleted', () async {
+        final dir = net.id(), old = net.id();
+        await b.run([
+          folder(dir, null, 'dir'),
+          folder(old, null, 'old'),
+          op('node.trash', {'node_id': old}),
+        ]);
+        final f = await uploadB(1, 'f0.bin', parent: dir);
+        await b.run([
+          op('node.purge', {'node_id': f}),
+        ]);
+        later(1);
+        await b.run(change(dir, old));
+        await rotate(b);
+        later(1);
+        await orphan([1, 2], paths: ['dir/f0.bin', 'x/f1.bin']);
+        later(25);
+        expect(await check(b), 1);
+        expect(names(b), {'f1.bin'});
+      });
+    }
+
+    for (final purgeFolder in [false, true]) {
+      test('its folder in the bin, uploaded again, then '
+          '${purgeFolder ? 'the folder' : 'the file'} purged and what is '
+          'above restored: the new upload comes back', () async {
+        final top = net.id(), dir = net.id();
+        await b.run([folder(top, null, 'top'), folder(dir, top, 'dir')]);
+        final f = await uploadB(1, 'f0.bin', parent: dir);
+        await b.run([
+          op('node.trash', {'node_id': top}),
+        ]);
+        later(1);
+        await orphan([1, 2], paths: ['top/dir/f0.bin', 'x/f1.bin']);
+        later(1);
+        await b.run([
+          op('node.purge', {'node_id': purgeFolder ? dir : f}),
+        ]);
+        await b.run([
+          op('node.untrash', {'node_id': top}),
+        ]);
+        later(25);
+        expect(await check(b), 2);
+        expect(names(b), {'f0.bin', 'f1.bin'});
+      });
+    }
+
     test('another folder that gets the path of the orphan later says '
         'nothing: the file comes back', () async {
       final other = net.id();

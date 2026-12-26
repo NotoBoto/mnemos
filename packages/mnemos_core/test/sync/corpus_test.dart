@@ -970,7 +970,8 @@ Future<SimNet> _hiddenScenario() async {
 /// The place of a tombstone (SYNC-5.3-p): a file and a folder with what lies
 /// in it, purged before and after the folders above are renamed and moved, a
 /// purge and a rename that race, a purge out of the bin and of a file in
-/// «Потерянные», an edit of a tombstone.
+/// «Потерянные», an edit of a tombstone; purges in a hidden folder that is
+/// shown later and in a folder of the bin that is restored later.
 Future<SimNet> _purgedPlaceScenario() async {
   final net = SimNet(seed: 2033);
   final a = SimDevice(net, 'ПК');
@@ -1027,9 +1028,37 @@ Future<SimNet> _purgedPlaceScenario() async {
         'modified_at': 1,
       }),
     ]);
+    final secret = net.id(), inner = net.id(), bin = net.id();
+    final hid = net.id(), binned = net.id();
+    await b.run([
+      folder(secret, null, 'Скрытое'),
+      folder(inner, secret, 'Внутри'),
+      folder(bin, null, 'Корзина'),
+      op('node.set', {'node_id': secret, 'hidden': true}),
+      fileNode(hid, inner, 'Файл 6.TXT', late),
+      fileNode(binned, bin, 'Файл 7.TXT', late),
+      op('node.trash', {'node_id': bin}),
+    ]);
+    final binnedAt = nodeRow(b.engine.sql, bin)!['trashed_at'];
+    expect(binnedAt, isNotNull);
+    net.clock += 100;
+    await b.run([
+      purge(inner),
+      purge(binned),
+      op('node.set', {'node_id': secret, 'hidden': false}),
+      op('node.untrash', {'node_id': bin}),
+    ]);
     await b.run([b.engine.makeCheckpoint()]);
     await a.pull();
     expect(a.hash, b.hash);
+    for (final (id, hidden, date) in [
+      (hid, 1, null),
+      (inner, 1, null),
+      (binned, 0, binnedAt),
+    ]) {
+      final r = nodeRow(a.engine.sql, id)!;
+      expect((r['hidden'], r['trashed_at']), (hidden, date));
+    }
     Uint8List place(List<String> path) =>
         path.map(nameKey).fold(rootPlace, (p, k) => placeIn(crypto, p, k));
     final want = {

@@ -713,15 +713,18 @@ bool _isAt(Sql sql, Uint8List id, List<String> path) {
   return at == null;
 }
 
-/// Whether node [id] was in the bin by [date], itself or with a folder above.
+/// Whether node [id] was in the bin by [date], itself or with a folder above;
+/// a tombstone recorded the earliest date when purged (SYNC-5.3-p).
 bool _binnedBy(Sql sql, Uint8List id, int date) {
   Uint8List? at = id;
   for (var depth = 0; at != null && depth < 10000; depth++) {
     final n = sql.one(
-      'SELECT parent_id, trashed_at FROM nodes WHERE node_id = ?',
+      'SELECT parent_id, trashed_at, purged_place FROM nodes '
+      'WHERE node_id = ?',
       [at],
     );
     if (n?['trashed_at'] case final int t when t <= date) return true;
+    if (n?['purged_place'] != null) return false;
     at = n?['parent_id'] as Uint8List?;
   }
   return false;
