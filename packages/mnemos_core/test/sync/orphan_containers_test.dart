@@ -560,6 +560,25 @@ void main() {
       });
     }
 
+    test('in the open, its folder hidden since: a copy at another path comes '
+        'back, one at the same path does not', () async {
+      final dir = net.id();
+      await b.run([folder(dir, null, 'dir')]);
+      final f = await uploadB(1, 'f0.bin', parent: dir);
+      final g = await uploadB(2, 'f1.bin', parent: dir);
+      await orphan([1, 2], paths: ['other/f0.bin', 'dir/f1.bin']);
+      await b.run([
+        for (final n in [f, g]) ...[
+          op('node.trash', {'node_id': n}),
+          op('node.purge', {'node_id': n}),
+        ],
+        op('node.set', {'node_id': dir, 'hidden': true}),
+      ]);
+      later(25);
+      expect(await check(b), 1);
+      expect(names(b), {'f0.bin'});
+    });
+
     for (final purgeFolder in [false, true]) {
       test('its folder in the bin, uploaded again, then '
           '${purgeFolder ? 'the folder' : 'the file'} purged and what is '
