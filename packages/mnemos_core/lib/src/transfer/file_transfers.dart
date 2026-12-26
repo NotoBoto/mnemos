@@ -12,6 +12,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
 import '../backend/channel_backend.dart';
@@ -304,13 +305,20 @@ final class FileTransfers {
 
     // SYNC-4.5-f: small files of a batch go into containers first.
     var n = uploads ? await _packSmallFiles() : 0;
+    final downloads = [
+      for (final id in pendingDownloads())
+        if (allowedNow('download_queue', id)) id,
+    ];
+    final whole = _wholeContainers(downloads);
+    final together = {for (final ids in whole) ...ids};
     final futures = <Future<int>>[
       if (uploads)
         for (final id in pendingUploads())
           if (allowedNow('upload_queue', id) && !_inContainer(id))
             _count(() async => (await runUpload(id))?.files ?? 0),
-      for (final id in pendingDownloads())
-        if (allowedNow('download_queue', id))
+      for (final ids in whole) _count(() => _runContainerDownload(ids)),
+      for (final id in downloads)
+        if (!together.contains(id))
           _count(() async => await runDownload(id) ? 1 : 0),
     ];
     for (final k in await Future.wait(futures)) {
@@ -1029,6 +1037,151 @@ final class FileTransfers {
     }
   }
 
+  /// SYNC-4.5-d: the downloads of [ids] to take by one download of their
+  /// container: at least two files whose ranges cover at least half of its
+  /// segments. The others are read by range.
+  List<List<int>> _wholeContainers(List<int> ids) {
+    final groups = <String, List<int>>{};
+    final segments = <String, Set<int>>{};
+    final sizes = <String, int>{};
+    for (final id in ids) {
+      final o = engine.sql.one(
+        'SELECT o.container, o.container_off, o.container_len, c.size '
+        'FROM objects o JOIN objects c ON c.object_id = o.container '
+        'WHERE o.object_id = ? AND o.state = 0 AND c.state != 3',
+        [_item('download_queue', id)!['obj']],
+      );
+      if (o == null) continue;
+      final key = hexOf(o['container']! as Uint8List);
+      final off = o['container_off']! as int;
+      final end = off + (o['container_len']! as int) - 1;
+      groups.putIfAbsent(key, () => []).add(id);
+      sizes[key] = o['size']! as int;
+      segments.putIfAbsent(key, () => {}).addAll([
+        for (
+          var s = off ~/ ObjectFormat.chunkSize;
+          s <= end ~/ ObjectFormat.chunkSize;
+          s++
+        )
+          s,
+      ]);
+    }
+    return [
+      for (final MapEntry(:key, value: ids) in groups.entries)
+        if (ids.length > 1 &&
+            segments[key]!.length * 2 >= ObjectLayout(sizes[key]!).chunkCount)
+          ids,
+    ];
+  }
+
+  /// SYNC-4.5-d: runs the downloads [ids] of files in one container as one
+  /// task, with the highest priority among them. Returns how many finished.
+  Future<int> _runContainerDownload(List<int> ids) {
+    final prio = [
+      for (final id in ids) _item('download_queue', id)!['prio']! as int,
+    ].reduce(min);
+    return scheduler.run(
+      TransferPriority.values[prio],
+      () => _downloadContainer(ids),
+    );
+  }
+
+  Future<int> _downloadContainer(List<int> ids) async {
+    // The rows as they are before the download: a file that moves to
+    // another container meanwhile (SYNC-7.3-d) is still in these bytes.
+    final rows = <int, Map<String, Object?>>{};
+    for (final id in ids) {
+      final item = _item('download_queue', id);
+      if (item == null) continue;
+      final o = engine.sql.one(
+        'SELECT * FROM objects WHERE object_id = ? AND state = 0',
+        [item['obj']],
+      );
+      if (o != null) rows[id] = o;
+    }
+    if (rows.isEmpty) return 0;
+    // Waiting for a slot, a file may have moved already: read next time.
+    final boxId = rows.values.first['container'] as Uint8List?;
+    rows.removeWhere((_, o) {
+      final c = o['container'] as Uint8List?;
+      return boxId == null || c == null || !bytesEqual(c, boxId);
+    });
+    final c = boxId == null
+        ? null
+        : engine.sql.one(
+            'SELECT * FROM objects WHERE object_id = ? AND state != 3',
+            [boxId],
+          );
+    if (c == null) throw const ChannelNotFound('container is not available');
+    final cfk = engine.crypto.secureCopy(
+      Uint8List.fromList(c['fk']! as Uint8List),
+    );
+    final WholeContainer box;
+    try {
+      box = await WholeContainer.read(
+        engine.crypto,
+        source: _WholeParts(
+          this,
+          (cborDecode(c['part_msg_ids']! as Uint8List)! as List).cast<int>(),
+        ),
+        containerObjectId: boxId!,
+        containerFk: cfk,
+        containerSize: c['size']! as int,
+        partHash:
+            (cborDecode(c['part_hashes']! as Uint8List)! as List).single
+                as Uint8List,
+      );
+    } finally {
+      cfk.dispose();
+    }
+    // As with separate downloads, a file that fails does not stop the
+    // others; the first failure is reported at the end.
+    var n = 0;
+    (Object, StackTrace)? failed;
+    for (final MapEntry(key: id, value: o) in rows.entries) {
+      final item = _item('download_queue', id);
+      if (item == null) continue;
+      try {
+        final file = await box.file(
+          engine.crypto,
+          off: o['container_off']! as int,
+          len: o['container_len']! as int,
+          objectId: o['object_id']! as Uint8List,
+          fk: o['fk']! as Uint8List,
+          size: o['size']! as int,
+        );
+        await _writeNested(id, item, file);
+        n++;
+      } catch (e, st) {
+        failed ??= (e, st);
+      }
+    }
+    if (failed != null) Error.throwWithStackTrace(failed.$1, failed.$2);
+    return n;
+  }
+
+  /// Writes a checked file of a container and takes download [id] off the
+  /// queue.
+  Future<void> _writeNested(
+    int id,
+    Map<String, Object?> item,
+    ContainedFile file,
+  ) async {
+    final size = file.data.length;
+    final sink = await sinks(item['dest']! as String, resumeAt: 0);
+    try {
+      await sink.write(0, file.data);
+      await sink.finish(size);
+      item
+        ..['size'] = size
+        ..['written'] = size;
+      engine.sql.exec('DELETE FROM download_queue WHERE id = ?', [id]);
+      onProgress?.call(_info(id, false, item));
+    } finally {
+      await sink.close();
+    }
+  }
+
   /// SYNC-4.5-d: a file in a container is read by a range of the
   /// container's segments (CRYPTO-5.7-f) and checked as a nested object
   /// (CRYPTO-5.7-d); the rest of the container is not downloaded. Small
@@ -1050,9 +1203,9 @@ final class FileTransfers {
     final cfk = engine.crypto.secureCopy(
       Uint8List.fromList(c['fk']! as Uint8List),
     );
-    final sink = await sinks(item['dest']! as String, resumeAt: 0);
+    final ContainedFile file;
     try {
-      final file = await readContainedFile(
+      file = await readContainedFile(
         engine.crypto,
         source: _BackendParts(backend, scheduler, msgIds),
         containerObjectId: c['object_id']! as Uint8List,
@@ -1064,17 +1217,12 @@ final class FileTransfers {
         fk: o['fk']! as Uint8List,
         size: size,
       );
-      _traffic(upload: false, bytes: file.nestedBytes.length);
-      await sink.write(0, file.data);
-      await sink.finish(size);
-      item['written'] = size;
-      engine.sql.exec('DELETE FROM download_queue WHERE id = ?', [id]);
-      onProgress?.call(_info(id, false, item));
-      return true;
     } finally {
       cfk.dispose();
-      await sink.close();
     }
+    _traffic(upload: false, bytes: file.nestedBytes.length);
+    await _writeNested(id, item, file);
+    return true;
   }
 
   // ============================================================== traffic
@@ -1246,6 +1394,33 @@ final class _BackendParts implements PartSource {
   @override
   Future<Uint8List> read(int partIndex, int offset, int length) => scheduler
       .request(() => backend.readRange(_msg(partIndex), offset, length));
+}
+
+/// The part of a container read whole (SYNC-4.5-d), one segment per
+/// request: the speed limit, the traffic count and the retries work as in
+/// the download of a big file.
+final class _WholeParts implements PartSource {
+  _WholeParts(this.t, List<int> msgIds)
+    : inner = _BackendParts(t.backend, t.scheduler, msgIds);
+  final FileTransfers t;
+  final PartSource inner;
+
+  @override
+  Future<int> partLength(int partIndex) => inner.partLength(partIndex);
+
+  @override
+  Future<Uint8List> read(int partIndex, int offset, int length) async {
+    final out = Uint8List(length);
+    for (var at = 0; at < length;) {
+      final n = min(length - at, ObjectFormat.encryptedChunkSize);
+      final startedMs = t.nowMs();
+      out.setAll(at, await inner.read(partIndex, offset + at, n));
+      at += n;
+      t._traffic(upload: false, bytes: n);
+      await t.scheduler.pace(upload: false, bytes: n, startedMs: startedMs);
+    }
+    return out;
+  }
 }
 
 /// CRYPTO-5.3-c (review B2): hashes each part as it is read, in order,

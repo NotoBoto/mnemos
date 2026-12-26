@@ -2,7 +2,7 @@
 // CRYPTO_SPEC.md 5.7): what is packed (SYNC-4.5-a, SYNC-4.5-g), batches and
 // closing (SYNC-4.5-f), registration in groups (SYNC-4.5-b), resuming the
 // upload (SYNC-4.5-e) and the registration (SYNC-4.5-h), reading a file by
-// range (SYNC-4.5-d), the own-deletions guard (SYNC-4.3-f) and own GC of a
+// range or with its container (SYNC-4.5-d), the own-deletions guard (SYNC-4.3-f) and own GC of a
 // nested file (SYNC-7.2-d).
 import 'dart:convert';
 import 'dart:io';
@@ -1278,4 +1278,181 @@ void main() {
     expect(utf8.encode('${'ж' * 2049}0').length, greaterThan(4096));
     expect(objects(a, type: 7), isEmpty);
   });
+
+  group('several files of one container (SYNC-4.5-d, CRYPTO-5.3-c)', () {
+    const count = 8;
+    const size = 900000;
+    late FileTransfers tb;
+    late TransferScheduler scheduler;
+    late Map<String, Object?> box;
+    late int length;
+
+    setUp(() async {
+      final t = transfers(a);
+      queue(t, count, size: size);
+      await runAndSettle(a, t);
+      await b.settle();
+      box = objects(b, type: 7).single;
+      length = containerPartLength(box['size']! as int);
+      scheduler = TransferScheduler(
+        nowMs: () => clockMs,
+        sleep: (d) async => clockMs += d.inMilliseconds,
+      );
+      tb = FileTransfers(
+        engine: b.engine,
+        backend: net,
+        scheduler: scheduler,
+        sources: (k) => null,
+        sinks: (k, {required resumeAt}) async =>
+            sinks.putIfAbsent(k, MemorySink.new),
+        nowMs: () => clockMs,
+      );
+      net.bytesRead = 0;
+    });
+
+    void download(
+      int i, [
+      TransferPriority priority = TransferPriority.interactive,
+    ]) => tb.enqueueDownload(
+      nodeId:
+          b.engine.sql.one('SELECT node_id FROM nodes WHERE name = ?', [
+                'f$i.bin',
+              ])!['node_id']!
+              as Uint8List,
+      destKey: '$i',
+      priority: priority,
+    );
+
+    void expectFile(int i) {
+      expect(sinks['$i']?.finished, isTrue, reason: 'file $i');
+      expect(sinks['$i']!.bytes, patternBytes(size, 1 + i), reason: 'file $i');
+    }
+
+    int boxMessage() =>
+        (cborDecode(box['part_msg_ids']! as Uint8List)! as List).single as int;
+
+    test('are read by one download of the whole container', () async {
+      for (var i = 0; i < count; i++) {
+        download(i);
+      }
+      expect(await tb.runAll(), count);
+      for (var i = 0; i < count; i++) {
+        expectFile(i);
+      }
+      expect(net.bytesRead, length);
+      expect(tb.trafficSince(1).values.single, length);
+      expect(tb.pendingDownloads(), isEmpty);
+    });
+
+    test('that cover less than half of it are read by ranges', () async {
+      download(0);
+      download(1);
+      expect(await tb.runAll(), 2);
+      expectFile(0);
+      expectFile(1);
+      expect(net.bytesRead, lessThan(length ~/ 2));
+    });
+
+    test(
+      'a file held for Wi-Fi does not count and is not downloaded',
+      () async {
+        scheduler.setNetwork(NetworkType.mobile);
+        download(0);
+        for (var i = 1; i < count; i++) {
+          download(i, TransferPriority.backup);
+        }
+        expect(await tb.runAll(), 1);
+        expectFile(0);
+        expect(net.bytesRead, lessThan(length ~/ 2));
+        expect(tb.pendingDownloads(), hasLength(count - 1));
+      },
+    );
+
+    test('a container with another part_hash gives no file, also one whose '
+        'own segments are intact', () async {
+      final part = Uint8List.fromList(net.documents[boxMessage()]!);
+      part[part.length - 1] ^= 1; // the padding after the last file
+      net.documents[boxMessage()] = part;
+      for (var i = 0; i < count; i++) {
+        download(i);
+      }
+      await expectLater(
+        tb.runAll(),
+        throwsA(
+          isA<IntegrityException>().having(
+            (e) => e.message,
+            'message',
+            contains('part_hash'),
+          ),
+        ),
+      );
+      expect(sinks, isEmpty);
+      expect(tb.pendingDownloads(), hasLength(count));
+    });
+
+    test('one file that does not open does not stop the others', () async {
+      b.engine.sql.exec('UPDATE objects SET fk = ? WHERE object_id = ?', [
+        Uint8List(32),
+        fileObject(b, 'f2.bin')['object_id'],
+      ]);
+      for (var i = 0; i < count; i++) {
+        download(i);
+      }
+      await expectLater(tb.runAll(), throwsA(isA<WrongKeyException>()));
+      for (var i = 0; i < count; i++) {
+        if (i != 2) expectFile(i);
+      }
+      expect(sinks['2'], isNull);
+      expect(tb.pendingDownloads(), hasLength(1));
+    });
+
+    test('a download that broke off starts again; files already written '
+        'are not downloaded twice', () async {
+      for (var i = 0; i < count; i++) {
+        download(i);
+      }
+      var reads = 0;
+      net.onDownload = (_, bytes) {
+        if (++reads == 3) throw const ChannelNotFound('lost');
+        return bytes;
+      };
+      expect(await tb.runAll(), 0);
+      expect(tb.pendingDownloads(), hasLength(count));
+      net.onDownload = null;
+
+      final full = _FullDisk();
+      sinks['5'] = MemorySink();
+      final inner = tb;
+      tb = FileTransfers(
+        engine: b.engine,
+        backend: net,
+        scheduler: scheduler,
+        sources: (k) => null,
+        sinks: (k, {required resumeAt}) async =>
+            k == '5' ? full : sinks.putIfAbsent(k, MemorySink.new),
+        nowMs: () => clockMs,
+      );
+      await expectLater(tb.runAll(), throwsStateError);
+      expect(tb.pendingDownloads(), hasLength(1));
+      expect(full.closed, isTrue);
+      tb = inner;
+      net.bytesRead = 0;
+      expect(await tb.runAll(), 1);
+      for (var i = 0; i < count; i++) {
+        expectFile(i);
+      }
+      expect(net.bytesRead, lessThan(length ~/ 2));
+    });
+  });
+}
+
+final class _FullDisk implements LocalSink {
+  bool closed = false;
+  @override
+  Future<void> write(int offset, List<int> bytes) async =>
+      throw StateError('disk full');
+  @override
+  Future<void> finish(int length) async {}
+  @override
+  Future<void> close() async => closed = true;
 }

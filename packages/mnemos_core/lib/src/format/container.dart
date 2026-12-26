@@ -612,6 +612,26 @@ Future<ContainerPlaintext> openContainer(
   required SecureKey containerFk,
   required int containerSize,
   required Uint8List partHash,
+}) async => ContainerPlaintext.parse(
+  await _readWholeContainer(
+    crypto,
+    source: source,
+    containerObjectId: containerObjectId,
+    containerFk: containerFk,
+    containerSize: containerSize,
+    partHash: partHash,
+  ),
+);
+
+/// The plaintext of a whole container without padding, checked against its
+/// `part_hash` (CRYPTO-5.3-c), not parsed.
+Future<Uint8List> _readWholeContainer(
+  CryptoPrimitives crypto, {
+  required PartSource source,
+  required Uint8List containerObjectId,
+  required SecureKey containerFk,
+  required int containerSize,
+  required Uint8List partHash,
 }) async {
   final length = containerPartLength(containerSize);
   if (await source.partLength(0) != length) {
@@ -633,9 +653,68 @@ Future<ContainerPlaintext> openContainer(
     await for (final piece in reader.readAll()) {
       out.add(piece);
     }
-    return ContainerPlaintext.parse(out.takeBytes());
+    return out.takeBytes();
   } finally {
     reader.close();
+  }
+}
+
+/// A container downloaded whole to read several of its files (SYNC-4.5-d).
+/// Files are cut out by `off` and `len` of the index, as
+/// [readContainedFile] does, so both ways give the same file and the
+/// directory is not needed.
+final class WholeContainer {
+  WholeContainer._(this._plaintext);
+  final Uint8List _plaintext;
+
+  /// Reads the container and checks it against its `part_hash`
+  /// (CRYPTO-5.3-c); parameters and checks as in [openContainer].
+  static Future<WholeContainer> read(
+    CryptoPrimitives crypto, {
+    required PartSource source,
+    required Uint8List containerObjectId,
+    required SecureKey containerFk,
+    required int containerSize,
+    required Uint8List partHash,
+  }) async => WholeContainer._(
+    await _readWholeContainer(
+      crypto,
+      source: source,
+      containerObjectId: containerObjectId,
+      containerFk: containerFk,
+      containerSize: containerSize,
+      partHash: partHash,
+    ),
+  );
+
+  /// One file, checked as a nested object before anything of it is given
+  /// out (CRYPTO-5.7-d); parameters as in [readContainedFile].
+  Future<ContainedFile> file(
+    CryptoPrimitives crypto, {
+    required int off,
+    required int len,
+    required Uint8List objectId,
+    required Uint8List fk,
+    required int size,
+  }) async {
+    _checkNestedRange(off, len, _plaintext.length);
+    final nested = Uint8List.sublistView(_plaintext, off, off + len);
+    final data = await openNestedObject(
+      crypto,
+      bytes: nested,
+      objectId: objectId,
+      fk: fk,
+      size: size,
+    );
+    return ContainedFile._(nested, data);
+  }
+}
+
+void _checkNestedRange(int off, int len, int containerSize) {
+  if (off < ContainerFormat.dirLenSize + 1 ||
+      len < ContainerFormat.minNestedLength ||
+      off + len > containerSize) {
+    throw const MalformedDataException('nested range outside the container');
   }
 }
 
@@ -769,11 +848,7 @@ Future<ContainedFile> readContainedFile(
   required int size,
 }) async {
   final expectedLength = containerPartLength(containerSize);
-  if (off < ContainerFormat.dirLenSize + 1 ||
-      len < ContainerFormat.minNestedLength ||
-      off + len > containerSize) {
-    throw const MalformedDataException('nested range outside the container');
-  }
+  _checkNestedRange(off, len, containerSize);
   if (await source.partLength(0) != expectedLength) {
     throw const MalformedDataException('container part has a wrong length');
   }
