@@ -115,6 +115,35 @@ void main() {
     expect(await reenc(a).runHidden(), 0);
   });
 
+  test('SYNC-4.3-g, item 2: so is one of a device that read no rotation at '
+      'all, and nothing that lies before the snapshot (adversary of PR #152, '
+      'M3)', () async {
+    final (_, early) = await a.uploadFile('early', patternBytes(1000, 1));
+    await a.settle();
+    await rotateOnB(2);
+    final snap = snapshotOfB();
+    final (_, late) = await a.uploadFile('late', patternBytes(1000, 2));
+    load(snap);
+    await a.settle();
+    await b.settle();
+    expect(a.engine.rotationBound(), isNull);
+    expect(a.engine.oldByUpload(), [late.objectId]);
+    expect(await reenc(a).runHidden(), 1);
+    await a.settle();
+    await b.settle();
+    expect(a.hash, b.hash);
+    for (final (o, state) in [(early, 0), (late, 2)]) {
+      expect(
+        b.engine.sql.one('SELECT state FROM objects WHERE object_id = ?', [
+          o.objectId,
+        ])!['state'],
+        state,
+      );
+    }
+    expect(await reenc(a).runHidden(), 0);
+    expect(reenc(b).status().remaining, 1, reason: 'the early one');
+  });
+
   test('CRYPTO-4.5-e: after the snapshot nothing older than its key version '
       'is accepted, though an earlier rotation is known', () async {
     await firstRotation();

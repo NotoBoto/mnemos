@@ -1408,16 +1408,16 @@ void main() {
       expect(strayDocuments(a), isEmpty);
     });
 
-    /// B starts a rotation to version 2 and its `keys.rotate` lands.
-    Future<void> rotateOnB() async {
+    /// B starts a rotation to version [to] and its `keys.rotate` lands.
+    Future<void> rotateOnB([int to = 2]) async {
       await b.pull();
-      net.masters[2] = net.bytes(32);
+      net.masters[to] = net.bytes(32);
       b.enqueue([
-        op('keys.rotate', {'new_version': 2, 'keys_hash': net.bytes(32)}),
+        op('keys.rotate', {'new_version': to, 'keys_hash': net.bytes(32)}),
       ]);
       expect(b.push(), isTrue);
       await b.pull();
-      expect(b.engine.keyVersion, 2, reason: 'rotation won');
+      expect(b.engine.keyVersion, to, reason: 'rotation won');
       b.enterPassword();
     }
 
@@ -1545,6 +1545,57 @@ void main() {
       expect(object(a, box)['state'], 0);
       expect(r.candidates(now(), beforeCompaction: true), isEmpty);
       expect(r.leftToRotation, isTrue);
+    });
+
+    test('the last rotation came inside a snapshot: what is old by the '
+        'earlier one stays old, and the own container uploaded between the '
+        'two moves in the window (CRYPTO-4.5-g, SYNC-7.4-d, SYNC-4.3-g, '
+        'item 2; review of PR #152, finding 4)', () async {
+      final (_, single) = await a.uploadFile('x', patternBytes(1000, 9));
+      final early = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      await rotateOnB();
+      await a.settle();
+      a.enterPassword();
+      await a.settle();
+      advance(10);
+      final between = await pack(a, 3, size: 900);
+      await b.settle();
+      advance(10);
+      await rotateOnB(3);
+      loadFromB();
+      await a.settle();
+      expect(a.engine.lastRotation(), isNull);
+      a.engine.sql.exec(
+        'INSERT INTO integrity_marks(object_id, missing_parts, noticed_at) '
+        'VALUES (?, ?, 0)',
+        [
+          single.objectId,
+          cborEncode([0]),
+        ],
+      );
+
+      final r = repacker(a);
+      expect(a.engine.isOldContainer(early), isTrue);
+      expect(r.candidates(now(), beforeCompaction: true), isEmpty);
+      expect(r.leftToRotation, isTrue);
+      final re = Reencryptor(engine: a.engine, channel: net, containers: r);
+      expect(re.skipped(), [single.objectId]);
+      expect(
+        {for (final c in re.containerCandidates()) hexOf(c)},
+        {hexOf(early), hexOf(between)},
+      );
+      expect(await re.runHidden(), 3);
+      await a.settle();
+      await b.settle();
+      expect(a.hash, b.hash);
+      bool holdsLive(Uint8List box) => b.engine.sql.exists(
+        'SELECT 1 FROM objects WHERE container = ? AND state = 0',
+        [box],
+      );
+      expect(holdsLive(between), isFalse);
+      expect(holdsLive(early), isTrue, reason: 'left to the rotation');
     });
 
     for (final bySnapshot in [false, true]) {

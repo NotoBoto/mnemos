@@ -138,9 +138,7 @@ final class Reencryptor {
   /// of PR #136, B1). [run] takes those after the pass above the cursor and
   /// [status] counts them.
   List<Uint8List> candidates({bool fromStart = false}) {
-    final rot = engine.rotationBound();
-    if (rot == null) return const [];
-    final (rotMsg, _) = rot;
+    final rotMsg = engine.rotationBound()?.$1 ?? engine.afterRotation;
     // The cursor counts only when it was written after this rotation (a
     // previous rotation leaves its own cursor in meta). Without the cursor
     // nothing is redone: re-encrypted objects are no longer in state 0.
@@ -175,7 +173,7 @@ final class Reencryptor {
       'hex($a.object_id) IN (SELECT value FROM json_each(?2)))';
 
   List<Object?> _oldArgs() => [
-    engine.rotationBound()!.$2,
+    engine.rotationBound()?.$2 ?? -1, // none is old by its date
     jsonEncode([
       for (final id in engine.oldByUpload()) hexOf(id).toUpperCase(),
     ]),
@@ -205,7 +203,6 @@ final class Reencryptor {
   /// CRYPTO-4.5-g: the unit of rotation is a container with such a file;
   /// the rotation does not complete while this set is not empty.
   List<Uint8List> containerCandidates() {
-    if (engine.rotationBound() == null) return const [];
     return [
       for (final r in _sql.select(
         'SELECT DISTINCT f.container AS c $_oldInContainers ORDER BY c',
@@ -221,7 +218,6 @@ final class Reencryptor {
   /// Objects the re-encryption cannot handle (warning; the rotation does
   /// not complete with them).
   List<Uint8List> skipped() {
-    if (engine.rotationBound() == null) return const [];
     return [
       for (final r in _sql.select(
         'SELECT object_id FROM objects WHERE type IN (1, 3, 6) AND '

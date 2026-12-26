@@ -791,7 +791,8 @@ final class ContainerRepacker {
     // container is not rotated at all and stays in the set, and is not
     // downloaded again before the last such entry has a row (the writer
     // registers in the order of the offsets). The integrity check gives one
-    // to every entry, also to a file that does not come back (SYNC-10-e).
+    // also to a file that does not come back (SYNC-10-e); an entry that
+    // waits for an unread container gets it later (SYNC-10-f).
     ContainerEntry? wait;
     for (final e in plain.entries) {
       if ((wait == null || e.off > wait.off) &&

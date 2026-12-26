@@ -1535,11 +1535,13 @@ final class SyncEngine {
   // rotation, keep the first part id in a column if the screen gets slow.
   ///
   /// [hidden]: only those no other device can tell are old, all their parts
-  /// lie after the rotation (SYNC-4.3-g).
+  /// lie after the rotation (SYNC-4.3-g). With no rotation read, only those
+  /// after the loaded snapshot can be told, and they are hidden ones.
   List<Uint8List> oldByUpload({Uint8List? only, bool hidden = false}) {
     final rot = rotationBound();
-    if (rot == null) return const [];
-    final (msg, date) = rot;
+    final base = loadedSnapshotUpto;
+    if (rot == null && (base == null || keyVersion == 1)) return const [];
+    final (msg, date) = rot ?? (base! + 1, 0);
     return [
       for (final r in _sql.select(
         'SELECT object_id, part_msg_ids, object_id IN (SELECT object_id FROM '
@@ -1551,7 +1553,7 @@ final class SyncEngine {
         if ((cborDecode(r['part_msg_ids']! as Uint8List)! as List)
                 .cast<int>()
                 .any((p) => p < msg)
-            ? !hidden
+            ? !hidden && rot != null
             : r['own'] == 1)
           r['object_id']! as Uint8List,
     ];
@@ -1563,12 +1565,12 @@ final class SyncEngine {
   /// [uploaded]: hex ids of [oldByUpload], for a caller that asks about many.
   bool isOldContainer(Uint8List id, {Set<String>? uploaded}) {
     final rot = rotationBound();
-    if (rot == null) return false;
-    return _sql.exists(
-          'SELECT 1 FROM objects WHERE object_id = ? AND type = 7 AND '
-          'created_at <= ?',
-          [id, rot.$2],
-        ) ||
+    return rot != null &&
+            _sql.exists(
+              'SELECT 1 FROM objects WHERE object_id = ? AND type = 7 AND '
+              'created_at <= ?',
+              [id, rot.$2],
+            ) ||
         (uploaded?.contains(hexOf(id)) ?? oldByUpload(only: id).isNotEmpty);
   }
 
