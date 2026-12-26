@@ -856,7 +856,7 @@ void verifyRepackedCopies(
 }
 
 /// Everything of a directory row but `off` (review A of PR #103): a repack
-/// that changed `s`, `m`, `mi`, `p` or `c` would make recovery by the
+/// that changed `s`, `m`, `mi`, `p`, `hd` or `c` would make recovery by the
 /// directory (SYNC-6.5-b) refuse or mislabel the file.
 bool _sameEntryFields(ContainerEntry a, ContainerEntry b) =>
     a.len == b.len &&
@@ -864,5 +864,6 @@ bool _sameEntryFields(ContainerEntry a, ContainerEntry b) =>
     a.mtime == b.mtime &&
     a.mime == b.mime &&
     a.path == b.path &&
+    a.hidden == b.hidden &&
     ((a.cid == null && b.cid == null) ||
         (a.cid != null && b.cid != null && bytesEqual(a.cid!, b.cid!)));

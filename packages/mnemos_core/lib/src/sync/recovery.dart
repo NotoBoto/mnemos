@@ -27,6 +27,9 @@ import 'packs.dart';
 /// Root folder for files without a usable path (rules of recovery v1).
 const String recoveredFolderName = 'Восстановленные';
 
+/// SYNC-10-f: hidden root folder for hidden files whose place is not known.
+const String recoveredHiddenFolderName = 'Восстановленные скрытые';
+
 /// SYNC-10-b: orphans younger than this (by message date) are left alone.
 const int orphanMinAgeSeconds = 24 * 3600;
 
@@ -48,6 +51,13 @@ final class FoundFile {
   /// [readPadded].
   bool padded = false;
 
+  /// SYNC-10-f: any of its captions has `hd`.
+  bool hidden = false;
+
+  /// The oldest key version of its captions.
+  int get keyVersion =>
+      parts.map((p) => p.keyVersion).reduce((a, b) => a < b ? a : b);
+
   /// Date of the newest part message.
   int get date => parts.map((p) => p.date).reduce((a, b) => a > b ? a : b);
 }
@@ -55,7 +65,15 @@ final class FoundFile {
 /// Opens every part caption of the channel with any known key version
 /// (no journal: rotation positions are unknown) and returns complete type-1
 /// objects: all `pc` parts with equal `t`, `s`, `k`, `m`, `mi`, `c`.
-Future<List<FoundFile>> scanFiles(SyncEngine engine, StorageChannel ch) async {
+/// [hiddenCids] gets the content (hex) of the objects with `hd` that are not
+/// in the index, incomplete ones too (SYNC-10-f).
+Future<List<FoundFile>> scanFiles(
+  SyncEngine engine,
+  StorageChannel ch, {
+  Set<String>? hiddenCids,
+}) async {
+  final hidden = <String>{};
+  final cids = <String, Set<String>>{};
   final byObject = <String, Map<int, FoundCaption>>{};
   await for (final e in readWholeChannel(ch)) {
     final c = openPartCaption(
@@ -64,10 +82,17 @@ Future<List<FoundFile>> scanFiles(SyncEngine engine, StorageChannel ch) async {
       entry: e,
     );
     if (c == null || c.caption.type != ObjectType.file) continue;
-    byObject.putIfAbsent(
-      hexOf(c.caption.objectId),
-      () => {},
-    )[c.caption.partIndex] = c;
+    final id = hexOf(c.caption.objectId);
+    if (c.caption.hidden) hidden.add(id);
+    if (c.caption.cid case final cid?) (cids[id] ??= {}).add(hexOf(cid));
+    (byObject[id] ??= {})[c.caption.partIndex] = c;
+  }
+  for (final id in hidden) {
+    if (!engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [
+      hexDecode(id),
+    ])) {
+      hiddenCids?.addAll(cids[id] ?? const {});
+    }
   }
   final out = <FoundFile>[];
   for (final key in byObject.keys.toList()..sort()) {
@@ -93,7 +118,7 @@ Future<List<FoundFile>> scanFiles(SyncEngine engine, StorageChannel ch) async {
           _eqOpt(c.cid, f.cid);
       ordered.add(p);
     }
-    if (same) out.add(FoundFile(ordered));
+    if (same) out.add(FoundFile(ordered)..hidden = hidden.contains(key));
   }
   return out;
 }
@@ -137,10 +162,25 @@ bool _eqOpt(Uint8List? a, Uint8List? b) =>
 /// Places files by path: existing live folders are reused by `name_key`,
 /// missing ones are created with new random ids (one operation each).
 final class PathPlacer {
-  PathPlacer(this.engine);
+  PathPlacer(this.engine, {this.sealing = false});
 
   final SyncEngine engine;
+
+  /// SYNC-10-f: a place chosen again at sealing: own operations still queued
+  /// come after it.
+  final bool sealing;
+
+  /// Folders to create, after [hiddenRoot].
   final ops = <KnownOp>[];
+
+  /// SYNC-10-f: «Восстановленные скрытые» when it has to be created. One
+  /// group, sent before everything else: never seen in the open.
+  final hiddenRoot = <KnownOp>[];
+  Uint8List? _hiddenRoot;
+
+  /// Records of the stand-alone files ([addFile]).
+  final fileRecords = <List<KnownOp>>[];
+  var _fileCost = RecordCost();
   final _made = <String, Uint8List>{};
 
   /// SYNC-10-e: the content (hex) registered with a node so far, with its
@@ -163,17 +203,19 @@ final class PathPlacer {
 
   Uint8List _newId() => engine.crypto.randomBytes(16);
 
+  Map<String, Object?>? _existing(Uint8List? parent, String name) => _sql.one(
+    'SELECT node_id, hidden FROM nodes WHERE kind = 1 AND purged = 0 '
+    'AND trashed_at IS NULL AND name_key = ? AND '
+    '${parent == null ? 'parent_id IS NULL' : 'parent_id = ?'} '
+    'ORDER BY node_id LIMIT 1',
+    [nameKey(name), ?parent],
+  );
+
   Uint8List _folder(Uint8List? parent, String name) {
     final key = '${parent == null ? '' : hexOf(parent)}/${nameKey(name)}';
     final made = _made[key];
     if (made != null) return made;
-    final existing = _sql.one(
-      'SELECT node_id FROM nodes WHERE kind = 1 AND purged = 0 '
-      'AND trashed_at IS NULL AND name_key = ? AND '
-      '${parent == null ? 'parent_id IS NULL' : 'parent_id = ?'} '
-      'ORDER BY node_id LIMIT 1',
-      [nameKey(name), ?parent],
-    );
+    final existing = _existing(parent, name);
     if (existing != null) {
       return _made[key] = existing['node_id']! as Uint8List;
     }
@@ -205,44 +247,127 @@ final class PathPlacer {
     return (parent, segs.last);
   }
 
-  /// `object.add` + `node.create` of a found file.
-  void addFile(FoundFile f) {
+  /// SYNC-10-f, items 2 and 3: the place of a hidden file: by its path when
+  /// that leads into a hidden folder, otherwise the same path inside
+  /// «Восстановленные скрытые».
+  (Uint8List?, String) placeHidden(
+    String? path,
+    bool truncated,
+    Uint8List objectId,
+  ) {
+    final segs = _segments(path);
+    final name = segs.isEmpty ? hexOf(objectId) : segs.last;
+    var dirs = truncated || segs.isEmpty
+        ? const <String>[]
+        : segs.sublist(0, segs.length - 1);
+    Uint8List? parent;
+    if (!_leadsToHidden(dirs)) {
+      parent = _recoveredHidden();
+      if (dirs.isNotEmpty && _isRecoveredHidden(nameKey(dirs.first))) {
+        dirs = dirs.sublist(1);
+      }
+    }
+    for (final s in dirs) {
+      parent = _folder(parent, s);
+    }
+    return (parent, name);
+  }
+
+  /// Whether one of the existing folders on the way [dirs] is hidden.
+  bool _leadsToHidden(List<String> dirs) {
+    Uint8List? at;
+    for (final s in dirs) {
+      final n = _existing(at, s);
+      if (n == null) return false;
+      if (n['hidden'] == 1) return true;
+      at = n['node_id']! as Uint8List;
+    }
+    return false;
+  }
+
+  static bool _isRecoveredHidden(String key) {
+    final base = nameKey(recoveredHiddenFolderName);
+    return key == base ||
+        key.startsWith(base) &&
+            RegExp(r'^ \(\d+\)$').hasMatch(key.substring(base.length));
+  }
+
+  Uint8List _recoveredHidden() {
+    if (_hiddenRoot case final id?) return id;
+    Uint8List? find(Sql sql) =>
+        sql
+                .select(
+                  'SELECT node_id, name_key FROM nodes WHERE kind = 1 AND purged = 0 '
+                  'AND trashed_at IS NULL AND hidden = 1 AND parent_id IS NULL '
+                  'ORDER BY node_id',
+                )
+                .where((r) => _isRecoveredHidden(r['name_key']! as String))
+                .firstOrNull?['node_id']
+            as Uint8List?;
+    final found = sealing
+        ? find(_sql)
+        : engine.optimisticNodes(find, nowSeconds: 0);
+    if (found != null) return _hiddenRoot = found;
+    final id = _newId();
+    hiddenRoot.addAll([
+      KnownOp('node.create', {
+        'node_id': id,
+        'parent_id': null,
+        'kind': 1,
+        'name': recoveredHiddenFolderName,
+        'modified_at': 0,
+      }),
+      KnownOp('node.set', {'node_id': id, 'hidden': true}),
+    ]);
+    return _hiddenRoot = id;
+  }
+
+  /// `object.add` + `node.create` of a found file, in one record.
+  void addFile(FoundFile f, {required bool hidden}) {
     final c = f.first.caption;
-    final (folder, name) = place(c.path, c.pathTruncated, c.objectId);
+    final (folder, name) = (hidden ? placeHidden : place)(
+      c.path,
+      c.pathTruncated,
+      c.objectId,
+    );
     _note(c.cid, c.pathTruncated ? null : c.path);
-    ops
-      ..add(
-        KnownOp('object.add', {
-          'object_id': c.objectId,
-          'type': ObjectType.file.code,
-          'fk': c.fk!,
-          'size': c.size,
-          'cid': ?c.cid,
-          'mime': c.mime,
-          'padded': f.padded,
-          'parts': [
-            for (final p in f.parts)
-              {'msg_id': p.msgId, 'part_hash': p.caption.partHash},
-          ],
-        }),
-      )
-      ..add(
-        KnownOp('node.create', {
-          'node_id': _newId(),
-          'parent_id': folder,
-          'kind': 2,
-          'name': name,
-          'object_id': c.objectId,
-          'modified_at': c.mtime,
-        }),
-      );
+    final unit = [
+      KnownOp('object.add', {
+        'object_id': c.objectId,
+        'type': ObjectType.file.code,
+        'fk': c.fk!,
+        'size': c.size,
+        'cid': ?c.cid,
+        'mime': c.mime,
+        'padded': f.padded,
+        'parts': [
+          for (final p in f.parts)
+            {'msg_id': p.msgId, 'part_hash': p.caption.partHash},
+        ],
+      }),
+      KnownOp('node.create', {
+        'node_id': _newId(),
+        'parent_id': folder,
+        'kind': 2,
+        'name': name,
+        'object_id': c.objectId,
+        'modified_at': c.mtime,
+      }),
+    ];
+    if (fileRecords.isEmpty || !(_fileCost.copy()..addAll(unit)).fits) {
+      fileRecords.add([]);
+      _fileCost = RecordCost();
+    }
+    fileRecords.last.addAll(unit);
+    _fileCost.addAll(unit);
   }
 
   /// SYNC-6.5-b, SYNC-10-e: the registration of [entries] of container [c]
   /// as records (SYNC-4.5-b): `object.add` with `in` and, unless the entry
   /// is [dropped], `node.create` by its path `p` (`modified_at` = `m`) or in
-  /// the folder [beside] gives, the two always in one record. The folders of the paths go to [ops], ahead
-  /// of the records. The first record begins with the `object.add` of the
+  /// the folder [beside] gives, the two always in one record. A [hidden] file
+  /// goes by [placeHidden] instead of its path (SYNC-10-f). The folders of
+  /// the paths go to [ops], ahead of the records. The first record begins with the `object.add` of the
   /// container, unless the index knows it already ([registered]).
   List<List<KnownOp>> containerRecords(
     FoundCaption c,
@@ -251,6 +376,7 @@ final class PathPlacer {
     required bool registered,
     required bool Function(ContainerEntry e) dropped,
     required Uint8List? Function(ContainerEntry e) beside,
+    bool Function(ContainerEntry e)? hidden,
   }) {
     final box = c.caption;
     final records = <List<KnownOp>>[];
@@ -297,7 +423,11 @@ final class PathPlacer {
       }
       final by = beside(e);
       final (folder, name) = by == null
-          ? place(e.path, false, e.objectId)
+          ? (hidden?.call(e) ?? false ? placeHidden : place)(
+              e.path,
+              false,
+              e.objectId,
+            )
           : (by, _segments(e.path).lastOrNull ?? hexOf(e.objectId));
       add([
         file,
@@ -316,6 +446,33 @@ final class PathPlacer {
     }
     return records;
   }
+}
+
+/// SYNC-10-f: whether an object of the index with this content is hidden now.
+bool contentIsHidden(SyncEngine engine, Uint8List? cid) =>
+    cid != null &&
+    engine.sql
+        .select('SELECT object_id FROM objects WHERE cid = ? AND type = 1', [
+          cid,
+        ])
+        .any((o) => objectIsHidden(engine, o['object_id']! as Uint8List));
+
+/// SYNC-10-f: whether [folder] exists, is hidden (itself or by a folder
+/// above) and neither it nor a folder above is in the bin.
+bool isHiddenPlace(Sql sql, Uint8List? folder) {
+  var hidden = false;
+  Uint8List? at = folder;
+  for (var depth = 0; at != null && depth < 10000; depth++) {
+    final n = sql.one(
+      'SELECT parent_id, hidden, trashed_at, purged FROM nodes '
+      'WHERE node_id = ?',
+      [at],
+    );
+    if (n == null || n['purged'] == 1 || n['trashed_at'] != null) return false;
+    hidden |= n['hidden'] == 1;
+    at = n['parent_id'] as Uint8List?;
+  }
+  return hidden;
 }
 
 /// SYNC-10-e, items 2 and 3: whether a file with no row in the index, with
@@ -434,6 +591,14 @@ final class _Neighbours {
       if (nodes.isEmpty) continue;
       final keys = _groups(e);
       for (final n in nodes) {
+        final kept = _hiddenFolder(n, binned: false);
+        if (kept != null) {
+          for (final k in keys) {
+            _hiddenAt.putIfAbsent(k, () => kept);
+          }
+        }
+        // SYNC-10-f: written by a rotation, which put the others in the open.
+        if (e.hidden) continue;
         final folder = _hiddenFolder(n);
         for (final k in keys) {
           _at.update(
@@ -453,6 +618,10 @@ final class _Neighbours {
   /// nodes is in the open tree.
   final _at = <String, Uint8List?>{};
 
+  /// SYNC-10-f, item 1: the same for a hidden file: of its first node in a
+  /// hidden folder not in the bin.
+  final _hiddenAt = <String, Uint8List>{};
+
   /// The groups of [e], nearest first: equal content, same folder, any.
   static List<String> _groups(ContainerEntry e) {
     final s = _segments(e.path);
@@ -464,8 +633,9 @@ final class _Neighbours {
     ];
   }
 
-  /// The hidden folder for [e], or null: by its path.
-  Uint8List? hiddenFor(ContainerEntry e) {
+  /// The hidden folder for [e], or null: by its path. [hidden]: for a hidden
+  /// file (SYNC-10-f).
+  Uint8List? hiddenFor(ContainerEntry e, {required bool hidden}) {
     // A hidden file with this content whose own bytes are gone.
     if (e.cid != null) {
       for (final o in _sql.select(
@@ -478,19 +648,22 @@ final class _Neighbours {
           o['object_id']! as Uint8List,
           purged: false,
         )) {
-          if (_hiddenFolder(n) case final folder?) return folder;
+          if (_hiddenFolder(n, binned: !hidden) case final folder?) {
+            return folder;
+          }
         }
       }
     }
+    final at = hidden ? _hiddenAt : _at;
     for (final k in _groups(e)) {
-      if (_at.containsKey(k)) return _at[k];
+      if (at.containsKey(k)) return at[k];
     }
     return null;
   }
 
   /// The folder of node [id] when it lies in a hidden one: the nearest above
-  /// that is hidden and not in the bin, otherwise its own.
-  Uint8List? _hiddenFolder(Uint8List id) {
+  /// that is hidden and not in the bin, otherwise its own ([binned]) or null.
+  Uint8List? _hiddenFolder(Uint8List id, {bool binned = true}) {
     final chain = <(Uint8List, bool, bool)>[]; // from the node's folder up
     Uint8List? at = _row(id)?['parent_id'] as Uint8List?;
     while (at != null && chain.length < 10000) {
@@ -501,8 +674,9 @@ final class _Neighbours {
     }
     final top = chain.lastIndexWhere((f) => f.$2); // the outermost hidden one
     if (top < 0) return null;
-    final binned = chain.lastIndexWhere((f) => f.$3);
-    return chain[binned < top ? binned + 1 : 0].$1;
+    final bin = chain.lastIndexWhere((f) => f.$3);
+    if (bin >= top && !binned) return null;
+    return chain[bin < top ? bin + 1 : 0].$1;
   }
 
   Map<String, Object?>? _row(Uint8List id) => _sql.one(
@@ -616,8 +790,13 @@ final class Recovery {
   final List<int> newerContainers = [];
 
   /// Message ids of containers the channel did not give (a network or
-  /// server error): worth another recovery later; the rest goes on.
+  /// server error): worth another recovery later; the rest goes on, except
+  /// [waiting] files.
   final List<int> unreadContainers = [];
+
+  /// SYNC-10-f: files left for the next run: an unread container of a newer
+  /// key version may say that they are hidden.
+  int waiting = 0;
 
   /// SYNC-6.5-b: registers every complete file found by captions that the
   /// index does not know, and the files of containers by their directories
@@ -633,10 +812,24 @@ final class Recovery {
   Future<int> _adopt({required int? nowSeconds, bool containers = true}) async {
     final placer = PathPlacer(engine);
     _abandonedMsgs.clear();
+    waiting = 0;
     if (nowSeconds != null) _readQueues();
+    // SYNC-10-f: what is hidden is known only after everything was read.
+    final hiddenCids = <String>{};
+    final files = await scanFiles(engine, channel, hiddenCids: hiddenCids);
+    final (read, waitFor) = await _readContainers(
+      hiddenCids,
+      nowSeconds,
+      adopt: containers,
+    );
+    bool hidden(bool marked, Uint8List? cid) =>
+        marked ||
+        cid != null && hiddenCids.contains(hexOf(cid)) ||
+        contentIsHidden(engine, cid);
     var n = 0;
     final taken = <String>{};
-    for (final f in await scanFiles(engine, channel)) {
+    final found = <FoundFile>[];
+    for (final f in files) {
       if (_known(f.objectId)) continue;
       if (_abandoned(f.objectId)) {
         _abandonedMsgs.addAll(f.parts.map((p) => p.msgId));
@@ -646,17 +839,47 @@ final class Recovery {
         if (nowSeconds - f.date < orphanMinAgeSeconds) continue;
         if (_ownUploading(f.objectId)) continue;
       }
+      final hides = hidden(f.hidden, f.first.caption.cid);
+      if (!hides && f.keyVersion < waitFor) {
+        waiting++;
+        continue;
+      }
       await readPadded(channel, f);
-      placer.addFile(f);
+      placer.addFile(f, hidden: hides);
+      found.add(f);
       taken.add(hexOf(f.objectId));
       n++;
     }
     final boxes = <(FoundCaption, List<List<KnownOp>>, Adoption)>[];
-    if (containers) {
-      n += await _containers(placer, taken, boxes, nowSeconds);
-    }
+    n += _containers(placer, taken, boxes, read, waitFor, hidden, nowSeconds);
     engine.transaction(() {
+      void group(List<List<KnownOp>> records, {Adoption? adoption}) =>
+          engine.enqueueRegistration(
+            containerId: Uint8List(0), // of no container
+            msgDate: 0,
+            records: records,
+            nowMs: 0,
+            adoption: adoption,
+          );
+      if (placer.hiddenRoot.isNotEmpty) group([placer.hiddenRoot]);
       if (placer.ops.isNotEmpty) engine.enqueue(placer.ops, nowMs: 0);
+      group(
+        placer.fileRecords,
+        adoption: Adoption(
+          date: 0,
+          paths: {
+            for (final f in found) hexOf(f.objectId): f.first.caption.path,
+          },
+          truncated: {
+            for (final f in found)
+              if (f.first.caption.pathTruncated) hexOf(f.objectId),
+          },
+          hidden: {
+            for (final f in found)
+              if (f.hidden) hexOf(f.objectId),
+          },
+        ),
+      );
       for (final (c, records, adoption) in boxes) {
         if (records.first.length == 1 && !records.first.single.has('in')) {
           // Nothing to register in it (SYNC-10-e): a group without a file
@@ -689,21 +912,21 @@ final class Recovery {
       _queuedBoxes.contains(hexOf(id));
 
   /// SYNC-6.5-b: a container's directory stands for the captions of its
-  /// files. Newest container first, so a file in several containers (a
-  /// repack whose old container is not collected yet) comes from the one
-  /// with the largest `msg_id`; a container none of whose entries is taken
-  /// is not registered; a damaged one is skipped with a warning.
+  /// files. Reads the directories with files the index does not know and
+  /// returns those to register, newest container first; a damaged one is
+  /// skipped with a warning.
   ///
   /// SYNC-10-e ([nowSeconds] given): only containers older than 24 hours
-  /// that no upload or registration of this device waits for; an unknown one
-  /// is always registered, and an entry that must not come back
-  /// ([entryStaysOut]) is registered without a node.
-  Future<int> _containers(
-    PathPlacer placer,
-    Set<String> taken,
-    List<(FoundCaption, List<List<KnownOp>>, Adoption)> boxes,
-    int? nowSeconds,
-  ) async {
+  /// that no upload or registration of this device waits for are registered,
+  /// and none without [adopt]; the others are read all the same for the
+  /// content of their hidden files, which goes to [hiddenCids] (SYNC-10-f).
+  /// The second result: files of an older key version without `hd` wait, 0
+  /// when none do.
+  Future<(List<(FoundCaption, ContainerIndex, bool)>, int)> _readContainers(
+    Set<String> hiddenCids,
+    int? nowSeconds, {
+    required bool adopt,
+  }) async {
     final orphans = nowSeconds != null;
     final whole = {
       for (final id in (engine.sql.local(_wholeKey) as List?) ?? const [])
@@ -711,7 +934,8 @@ final class Recovery {
     };
     final wholeBefore = whole.length;
     final read = <String>{};
-    var n = 0;
+    final out = <(FoundCaption, ContainerIndex, bool)>[];
+    var waitFor = 0;
     for (final c in await scanContainers(engine, channel)) {
       final box = c.caption;
       final hex = hexOf(box.objectId);
@@ -735,13 +959,13 @@ final class Recovery {
         _abandonedMsgs.add(c.msgId);
         continue;
       }
-      if (orphans &&
-          (nowSeconds - c.date < orphanMinAgeSeconds ||
-              whole.containsKey(hex) ||
-              _ownBox(box.objectId) ||
-              row == null && _ownUploading(box.objectId))) {
-        continue;
-      }
+      if (orphans && whole.containsKey(hex)) continue;
+      final take =
+          adopt &&
+          !(orphans &&
+              (nowSeconds - c.date < orphanMinAgeSeconds ||
+                  _ownBox(box.objectId) ||
+                  row == null && _ownUploading(box.objectId)));
       final ContainerIndex index;
       final fk = engine.crypto.secureCopy(Uint8List.fromList(box.fk!));
       try {
@@ -753,29 +977,62 @@ final class Recovery {
           containerSize: box.size,
         );
       } on NeedsNewerVersionException {
-        newerContainers.add(c.msgId);
+        if (take) newerContainers.add(c.msgId);
         continue;
       } on MnemosCryptoException {
-        damagedContainers.add(c.msgId);
+        if (take) damagedContainers.add(c.msgId);
         continue;
       } on ChannelException {
         unreadContainers.add(c.msgId);
+        if (row == null && c.keyVersion > waitFor) waitFor = c.keyVersion;
         continue;
       } finally {
         fk.dispose();
       }
       read.add(hex);
+      final unknown = [
+        for (final e in index.directory.entries)
+          if (!_known(e.objectId)) e,
+      ];
+      for (final e in unknown) {
+        if (e.hidden && e.cid != null) hiddenCids.add(hexOf(e.cid!));
+      }
+      if (row != null && unknown.isEmpty) {
+        whole[hex] = box.objectId;
+      } else if (take) {
+        out.add((c, index, row != null));
+      }
+    }
+    if (whole.length != wholeBefore) {
+      engine.sql.setLocal(_wholeKey, whole.values.toList());
+    }
+    return (out, waitFor);
+  }
+
+  /// SYNC-6.5-b, SYNC-10-e: the registration of the containers [read] (from
+  /// [_readContainers]) goes to [boxes]; returns how many files. A file in
+  /// several containers (a repack whose old container is not collected yet)
+  /// comes from the one with the largest `msg_id`. In a recovery a container
+  /// none of whose entries is taken is not registered; for orphans
+  /// ([nowSeconds] given) an unknown one is always registered, and an entry
+  /// that must not come back ([entryStaysOut]) is registered without a node.
+  int _containers(
+    PathPlacer placer,
+    Set<String> taken,
+    List<(FoundCaption, List<List<KnownOp>>, Adoption)> boxes,
+    List<(FoundCaption, ContainerIndex, bool)> read,
+    int waitFor,
+    bool Function(bool marked, Uint8List? cid) hidden,
+    int? nowSeconds,
+  ) {
+    final orphans = nowSeconds != null;
+    var n = 0;
+    for (final (c, index, registered) in read) {
       final entries = [
         for (final e in index.directory.entries)
           if (!_known(e.objectId) && taken.add(hexOf(e.objectId))) e,
       ];
-      if (entries.isEmpty && (row != null || !orphans)) {
-        if (row != null &&
-            index.directory.entries.every((e) => _known(e.objectId))) {
-          whole[hex] = box.objectId;
-        }
-        continue;
-      }
+      if (entries.isEmpty && (registered || !orphans)) continue;
       final count = <String, int>{};
       for (final e in index.directory.entries) {
         if (e.cid case final c?) {
@@ -786,8 +1043,20 @@ final class Recovery {
         for (final e in index.directory.entries)
           if (e.cid != null && count[hexOf(e.cid!)]! > 1) hexOf(e.objectId),
       };
-      final out = <ContainerEntry>{}, left = <ContainerEntry>{};
+      final hides = {
+        for (final e in entries)
+          if (hidden(e.hidden, e.cid)) e,
+      };
+      final out = <ContainerEntry>{};
+      // SYNC-10-f: an unread container may say that they are hidden.
+      final left = {
+        if (c.keyVersion < waitFor)
+          for (final e in entries)
+            if (!hides.contains(e)) e,
+      };
+      waiting += left.length;
       for (final e in orphans ? entries : const <ContainerEntry>[]) {
+        if (left.contains(e)) continue;
         final stays = placer.placed(e)
             ? true
             : entryStaysOut(
@@ -804,36 +1073,38 @@ final class Recovery {
         if (stays ?? false) out.add(e);
       }
       entries.removeWhere(left.contains);
-      // Left to a device that knows the date; a container without a file would be
+      // Left to a device that knows the date, or to the next run; a container without a file would be
       // collected with what is left in it.
       if (left.isNotEmpty &&
-          (entries.isEmpty || row == null && entries.length == out.length)) {
+          (entries.isEmpty || !registered && entries.length == out.length)) {
         continue;
       }
-      final near = orphans
-          ? _Neighbours(engine.sql, index.directory.entries)
-          : null;
+      final near = _Neighbours(engine.sql, index.directory.entries);
       boxes.add((
         c,
         placer.containerRecords(
           c,
           index,
           entries,
-          registered: row != null,
+          registered: registered,
           dropped: out.contains,
-          beside: (e) => near?.hiddenFor(e),
+          beside: (e) => orphans || hides.contains(e)
+              ? near.hiddenFor(e, hidden: hides.contains(e))
+              : null,
+          hidden: hides.contains,
         ),
         Adoption(
           msgId: orphans ? c.msgId : null,
           date: c.date,
           paths: {for (final e in entries) hexOf(e.objectId): e.path},
           twins: orphans ? twins : const {},
+          hidden: {
+            for (final e in entries)
+              if (e.hidden) hexOf(e.objectId),
+          },
         ),
       ));
       n += entries.length - out.length;
-    }
-    if (whole.length != wholeBefore) {
-      engine.sql.setLocal(_wholeKey, whole.values.toList());
     }
     return n;
   }

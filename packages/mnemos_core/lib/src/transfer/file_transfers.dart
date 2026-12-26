@@ -306,6 +306,10 @@ final class FileTransfers {
     for (final k in await Future.wait(futures)) {
       n += k;
     }
+    if (_splitAgain) {
+      _splitAgain = false;
+      n += await runAll(uploads: uploads);
+    }
     return n;
   }
 
@@ -323,6 +327,9 @@ final class FileTransfers {
     }
     return false;
   }
+
+  /// SYNC-10-f: a container task was given up, its files are packed again.
+  var _splitAgain = false;
 
   /// A file queued inside a container task: uploaded by that task.
   bool _inContainer(int id) => _item('upload_queue', id)?['c'] != null;
@@ -922,6 +929,7 @@ final class FileTransfers {
       fk: rawFk,
       cid: item['cid'] as Uint8List?,
       path: item['path'] as String?,
+      hidden: _destHidden([item]).single, // SYNC-10-f: anew for each part
     );
     return EnvelopeCodec(engine.crypto, engine.keys).sealCaption(
       objectId: header.objectId,

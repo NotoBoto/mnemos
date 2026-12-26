@@ -165,6 +165,7 @@ Future<List<UploadedPart>> sendObjectParts({
   Uint8List? fkWrapped,
   Uint8List? cid,
   String? path,
+  bool hidden = false,
 }) async {
   final codec = EnvelopeCodec(crypto, keys);
   final parts = <UploadedPart>[];
@@ -183,6 +184,7 @@ Future<List<UploadedPart>> sendObjectParts({
       fkWrapped: fkWrapped,
       cid: cid,
       path: path,
+      hidden: hidden,
     );
     final kv = keys.currentVersion; // of this caption (CRYPTO-4.5-g)
     final text = codec.sealCaption(

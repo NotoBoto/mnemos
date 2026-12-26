@@ -226,6 +226,20 @@ describe('corpus journal-v1-rules1-containers (INDEX_SYNC_SPEC.md 4.5, SYNC-5.8-
   });
 });
 
+describe('hidden files corpus (SYNC-10-f)', () => {
+  it('every record opens; each hidden folder is made and hidden in one record', () => {
+    const res = readCorpus(V.corpusHidden as unknown as Corpus);
+    expect(res.filter((r) => r.error)).toEqual([]);
+    const made = res.filter((r) =>
+      r.rec?.ops?.some((o) => o.get('t') === 'node.create' && o.get('name') === 'Восстановленные скрытые'),
+    );
+    expect(made.map((r) => r.rec!.ops!.map((o) => o.get('t')))).toEqual([
+      ['node.create', 'node.set'],
+      ['node.create', 'node.set'],
+    ]);
+  });
+});
+
 describe('corpus journal-v1-rules1-channel-switch (CRYPTO-6-d, question Q19)', () => {
   let res: Outcome[] = [];
   beforeAll(() => {
