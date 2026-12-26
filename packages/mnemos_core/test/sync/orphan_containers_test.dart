@@ -373,6 +373,133 @@ void main() {
     });
   });
 
+  group('SYNC-5.3-p, SYNC-10-e: a file is deleted at a place,', () {
+    /// `top/dir/f0.bin` on B and an orphan of A with that path.
+    Future<(Uint8List, Uint8List, Uint8List)> scene() async {
+      final top = net.id(), dir = net.id();
+      await b.run([folder(top, null, 'top'), folder(dir, top, 'dir')]);
+      final f = await uploadB(1, 'f0.bin', parent: dir);
+      await orphan([1, 2], paths: ['top/dir/f0.bin', 'x/f1.bin']);
+      return (top, dir, f);
+    }
+
+    final changes = <String, List<KnownOp> Function(Uint8List, Uint8List)>{
+      'its folder renamed': (top, dir) => [
+        op('node.rename', {'node_id': dir, 'name': 'dir2'}),
+      ],
+      'its folder moved': (top, dir) => [
+        op('node.move', {'node_id': dir, 'parent_id': null}),
+      ],
+      'a folder above renamed': (top, dir) => [
+        op('node.rename', {'node_id': top, 'name': 'top2'}),
+      ],
+      'the folder above deleted, renamed before': (top, dir) => [
+        op('node.rename', {'node_id': top, 'name': 'top2'}),
+        op('node.purge', {'node_id': top}),
+      ],
+    };
+    for (final MapEntry(key: what, value: change) in changes.entries) {
+      test('$what since: it stays deleted', () async {
+        final (top, dir, f) = await scene();
+        await b.run([
+          op('node.purge', {'node_id': f}),
+        ]);
+        await b.run(change(top, dir));
+        later(25);
+        expect(await check(b), 1);
+        expect(names(b), {'f1.bin'});
+        expect(await check(b), 0);
+        await a.pull();
+        expect(a.hash, b.hash);
+      });
+
+      test('$what since, a key change before the orphan: it stays '
+          'deleted', () async {
+        final top = net.id(), dir = net.id();
+        await b.run([folder(top, null, 'top'), folder(dir, top, 'dir')]);
+        final f = await uploadB(1, 'f0.bin', parent: dir);
+        await b.run([
+          op('node.purge', {'node_id': f}),
+        ]);
+        await b.run(change(top, dir));
+        await rotate(b);
+        await orphan([1, 2], paths: ['top/dir/f0.bin', 'x/f1.bin']);
+        later(25);
+        expect(await check(b), 1);
+        expect(names(b), {'f1.bin'});
+      });
+
+      test('$what since: a device joined by a snapshot decides the '
+          'same', () async {
+        final (top, dir, f) = await scene();
+        await b.run([
+          op('node.purge', {'node_id': f}),
+        ]);
+        await b.run(change(top, dir));
+        await b.snapshots.publish();
+        await b.settle();
+        final c = SimDevice(net, 'C', nowMs: () => clockMs);
+        addTearDown(c.dispose);
+        expect(await c.join(), isNotNull);
+        await c.run([register(c)]);
+        await b.pull();
+        expect(c.hash, b.hash);
+        later(25);
+        expect(await check(c), 1);
+        expect(names(c), {'f1.bin'});
+      });
+    }
+
+    test('its folder deleted as a whole, the one above renamed since: it '
+        'stays deleted', () async {
+      final (top, dir, _) = await scene();
+      await b.run([
+        op('node.purge', {'node_id': dir}),
+      ]);
+      await b.run([
+        op('node.rename', {'node_id': top, 'name': 'top2'}),
+      ]);
+      later(25);
+      expect(await check(b), 1);
+      expect(names(b), {'f1.bin'});
+    });
+
+    test('another folder that gets the path of the orphan later says '
+        'nothing: the file comes back', () async {
+      final other = net.id();
+      await b.run([folder(other, null, 'other')]);
+      final f = await uploadB(1, 'f0.bin', parent: other);
+      await orphan([1, 2], paths: ['dir/f0.bin', 'x/f1.bin']);
+      await b.run([
+        op('node.purge', {'node_id': f}),
+      ]);
+      await b.run([
+        op('node.rename', {'node_id': other, 'name': 'dir'}),
+      ]);
+      later(25);
+      expect(await check(b), 2);
+      expect(names(b), {'f0.bin', 'f1.bin'});
+    });
+
+    test('a tombstone without a place (made by an older build) is compared '
+        'by the present folders', () async {
+      for (final renamed in [false, true]) {
+        final dir = net.id(), d = 'dir$renamed', seed = renamed ? 3 : 1;
+        await b.run([folder(dir, null, d)]);
+        final f = await uploadB(seed, 'f$renamed', parent: dir);
+        await orphan([seed, seed + 1], paths: ['$d/f$renamed', 'x/$renamed']);
+        await b.run([
+          op('node.purge', {'node_id': f}),
+          if (renamed) op('node.rename', {'node_id': dir, 'name': 'new'}),
+        ]);
+      }
+      b.engine.sql.exec('UPDATE nodes SET purged_place = NULL');
+      later(25);
+      await check(b);
+      expect(names(b), {'false', 'true', 'ftrue'});
+    });
+  });
+
   group('SYNC-10-e, item 3: the content is alive,', () {
     test('at the same path: no second file, not after a rename either; at '
         'another path: a file of its own', () async {

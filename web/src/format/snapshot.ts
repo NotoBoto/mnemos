@@ -16,7 +16,7 @@ export const SYNCED_TABLES: { name: string; columns: string[]; pk: string[] }[] 
   },
   {
     name: 'nodes',
-    columns: ['node_id', 'parent_id', 'kind', 'name', 'name_key', 'object_id', 'target_id', 'created_at', 'modified_at', 'starred', 'color', 'description', 'hidden', 'archived', 'trashed_at', 'purged', 'conflict_of'],
+    columns: ['node_id', 'parent_id', 'kind', 'name', 'name_key', 'object_id', 'target_id', 'created_at', 'modified_at', 'starred', 'color', 'description', 'hidden', 'archived', 'trashed_at', 'purged', 'conflict_of', 'purged_place'],
     pk: ['node_id'],
   },
   { name: 'versions', columns: ['node_id', 'object_id', 'created_at', 'created_by'], pk: ['node_id', 'object_id'] },

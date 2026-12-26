@@ -912,11 +912,28 @@ final class RulesV1 implements Rules {
     return true;
   }
 
+  /// SYNC-5.3-p: the place of [id] by the present names of the folders.
+  Uint8List _placeOf(Uint8List id) {
+    final keys = <String>[];
+    Uint8List? at = id;
+    while (at != null) {
+      final n = _sql.one(
+        'SELECT parent_id, name_key FROM nodes WHERE node_id = ?',
+        [at],
+      );
+      if (n == null) break;
+      keys.add(n['name_key']! as String);
+      at = n['parent_id'] as Uint8List?;
+    }
+    return keys.reversed.fold(rootPlace, (p, k) => placeIn(_crypto, p, k));
+  }
+
   /// SYNC-5.3-k: a folder and all its descendants become tombstones.
   bool _nodePurge(KnownOp op) {
     final n = _node(op.id('node_id'));
     if (n == null || n.purged || _isLost(n.id)) return false;
     final ids = <Uint8List>[
+      // A folder always comes before what lies in it.
       for (final r in _sql.select(
         'WITH RECURSIVE sub(id) AS (SELECT ? UNION ALL SELECT node_id FROM '
         'nodes JOIN sub ON nodes.parent_id = sub.id) SELECT id FROM sub',
@@ -924,18 +941,32 @@ final class RulesV1 implements Rules {
       ))
         r['id']! as Uint8List,
     ];
+    final places = {if (n.parent case final p?) hexOf(p): _placeOf(p)};
     for (final id in ids) {
-      final row = _sql.one('SELECT object_id FROM nodes WHERE node_id = ?', [
-        id,
-      ]);
-      _touch(row?['object_id'] as Uint8List?);
+      final row = _sql.one(
+        'SELECT object_id, parent_id, name_key FROM nodes WHERE node_id = ?',
+        [id],
+      )!;
+      _touch(row['object_id'] as Uint8List?);
+      final parent = row['parent_id'] as Uint8List?;
+      final place = placeIn(
+        _crypto,
+        parent == null ? rootPlace : places[hexOf(parent)]!,
+        row['name_key']! as String,
+      );
+      places[hexOf(id)] = place;
       for (final v in _sql.select(
         'SELECT object_id FROM versions WHERE node_id = ?',
         [id],
       )) {
         _touch(v['object_id'] as Uint8List?);
       }
-      _sql.exec('UPDATE nodes SET purged = 1 WHERE node_id = ?', [id]);
+      // SYNC-5.3-p: a tombstone below keeps the place it was purged at.
+      _sql.exec(
+        'UPDATE nodes SET purged = 1, purged_place = ? '
+        'WHERE node_id = ? AND purged = 0',
+        [place, id],
+      );
       _sql.exec('DELETE FROM conflicts WHERE node_id = ?', [id]);
       _sql.exec('DELETE FROM album_items WHERE node_id = ?', [id]);
       _ftsSet(id, null);

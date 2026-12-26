@@ -230,6 +230,85 @@ void main() {
     expect(unref, lessThanOrEqualTo(purgeMsg));
   });
 
+  group('place of a tombstone (SYNC-5.3-p):', () {
+    Uint8List placeOf(List<String> path) =>
+        path.map(nameKey).fold(rootPlace, (p, k) => placeIn(crypto, p, k));
+    Object? place(SimDevice d, Uint8List n) =>
+        nodeRow(d.engine.sql, n)!['purged_place'];
+
+    test('the hash, computed apart from this code', () {
+      expect(
+        [
+          for (var i = 1; i <= 3; i++)
+            hexOf(placeOf(['Дом', 'Фото', 'A.jpg'].sublist(0, i))),
+        ],
+        [
+          '2e07c1830488963f01e5cdd0076a8863',
+          'f8e1ccb3e9217fedf7fa4069a866b9ec',
+          '6c0f1f552a355d9604e1604fc1faa17c',
+        ],
+      );
+    });
+
+    test('purge of a folder writes it for every descendant, once', () async {
+      final p = net.id(), q = net.id(), x = net.id(), y = net.id();
+      final o = net.id(), live = net.id();
+      await a.run([
+        folder(p, null, 'P'),
+        folder(q, p, 'Q'),
+        folder(live, null, 'live'),
+        objectAdd(net, o),
+        fileNode(x, q, 'x', o),
+        fileNode(y, q, 'y', o),
+      ]);
+      await a.run([
+        op('node.purge', {'node_id': x}),
+      ]);
+      await a.run([
+        op('node.rename', {'node_id': p, 'name': 'P2'}),
+        op('node.move', {'node_id': q, 'parent_id': live}),
+        op('node.trash', {'node_id': q}),
+        op('node.purge', {'node_id': q}),
+        op('node.rename', {'node_id': live, 'name': 'later'}),
+        op('node.purge', {'node_id': x}), // empty: a tombstone already
+      ]);
+      await both();
+      for (final d in [a, b]) {
+        expect(place(d, x), placeOf(['P', 'Q', 'x']));
+        expect(place(d, q), placeOf(['live', 'Q']));
+        expect(place(d, y), placeOf(['live', 'Q', 'y']));
+        expect(place(d, p), isNull);
+        expect(place(d, live), isNull);
+      }
+    });
+
+    for (final purgeFirst in [true, false]) {
+      test('a purge and a rename of the folder race, '
+          '${purgeFirst ? 'the purge' : 'the rename'} first: the order of '
+          'the channel decides on both devices', () async {
+        final p = net.id(), x = net.id(), o = net.id();
+        await a.run([
+          folder(p, null, 'P'),
+          objectAdd(net, o),
+          fileNode(x, p, 'x', o),
+        ]);
+        await b.pull();
+        a.enqueue([
+          op('node.purge', {'node_id': x}),
+        ]);
+        b.enqueue([
+          op('node.rename', {'node_id': p, 'name': 'P2'}),
+        ]);
+        for (final d in purgeFirst ? [a, b] : [b, a]) {
+          d.push();
+        }
+        await both();
+        expect(place(a, x), placeOf([purgeFirst ? 'P' : 'P2', 'x']));
+        expect(place(b, x), place(a, x));
+      });
+    }
+  });
+
   test('uniqueness inside a trashed folder still holds (SYNC-5.3-u)', () async {
     final p = net.id(), x = net.id(), y = net.id();
     await a.run([

@@ -19,6 +19,7 @@ import '../format/container.dart';
 import '../format/part_header.dart';
 import '../transfer/file_transfers.dart' show queueItemMaxItems;
 import 'engine.dart';
+import 'ids.dart';
 import 'names.dart';
 import 'object_io.dart';
 import 'ops.dart';
@@ -495,11 +496,21 @@ bool? entryStaysOut(
   if (cid == null) return false;
   final sql = engine.sql;
   final keys = _segments(path).map(nameKey).toList();
-  bool there(Uint8List o, {required bool purged}) =>
-      _nodesOf(sql, o, purged: purged).any(
-        (n) =>
-            (keys.isEmpty || _isAt(sql, n, keys)) && !_binnedBy(sql, n, date),
-      );
+  final place = keys.fold(rootPlace, (p, k) => placeIn(engine.crypto, p, k));
+  // SYNC-5.3-p: a tombstone is where it was purged, whatever became of the
+  // folders above it since.
+  bool isAt(Uint8List n) => switch (sql.one(
+    'SELECT purged_place FROM nodes WHERE node_id = ?',
+    [n],
+  )?['purged_place']) {
+    final Uint8List purgedAt => bytesEqual(purgedAt, place),
+    _ => _isAt(sql, n, keys),
+  };
+  bool there(Uint8List o, {required bool purged}) => _nodesOf(
+    sql,
+    o,
+    purged: purged,
+  ).any((n) => (keys.isEmpty || isAt(n)) && !_binnedBy(sql, n, date));
   bool other(Uint8List o) =>
       twins.isEmpty ||
       !twins.contains(hexOf(o)) &&
@@ -686,7 +697,8 @@ final class _Neighbours {
   );
 }
 
-/// Whether node [id] lies at [path] (`name_key`s from the root).
+/// Whether node [id] lies at [path] (`name_key`s from the root) by the present
+/// names of the folders.
 bool _isAt(Sql sql, Uint8List id, List<String> path) {
   Uint8List? at = id;
   for (final key in path.reversed) {
