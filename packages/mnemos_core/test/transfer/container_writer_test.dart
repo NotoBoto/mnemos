@@ -2,8 +2,9 @@
 // CRYPTO_SPEC.md 5.7): what is packed (SYNC-4.5-a, SYNC-4.5-g), batches and
 // closing (SYNC-4.5-f), registration in groups (SYNC-4.5-b), resuming the
 // upload (SYNC-4.5-e) and the registration (SYNC-4.5-h), reading a file by
-// range (SYNC-4.5-d), the own-deletions guard (SYNC-4.3-f) and own GC of a
+// range or with its container (SYNC-4.5-d), the own-deletions guard (SYNC-4.3-f) and own GC of a
 // nested file (SYNC-7.2-d).
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -1278,4 +1279,301 @@ void main() {
     expect(utf8.encode('${'ж' * 2049}0').length, greaterThan(4096));
     expect(objects(a, type: 7), isEmpty);
   });
+
+  group('several files of one container (SYNC-4.5-d, CRYPTO-5.3-c)', () {
+    const count = 8;
+    const size = 900000;
+    late FileTransfers tb;
+    late TransferScheduler scheduler;
+    late Map<String, Object?> box;
+    late int length;
+
+    setUp(() async {
+      final t = transfers(a);
+      queue(t, count, size: size);
+      await runAndSettle(a, t);
+      await b.settle();
+      box = objects(b, type: 7).single;
+      length = containerPartLength(box['size']! as int);
+      scheduler = TransferScheduler(
+        nowMs: () => clockMs,
+        sleep: (d) async => clockMs += d.inMilliseconds,
+      );
+      tb = FileTransfers(
+        engine: b.engine,
+        backend: net,
+        scheduler: scheduler,
+        sources: (k) => null,
+        sinks: (k, {required resumeAt}) async =>
+            sinks.putIfAbsent(k, MemorySink.new),
+        nowMs: () => clockMs,
+      );
+      net.bytesRead = 0;
+    });
+
+    void download(
+      int i, [
+      TransferPriority priority = TransferPriority.interactive,
+    ]) => tb.enqueueDownload(
+      nodeId:
+          b.engine.sql.one('SELECT node_id FROM nodes WHERE name = ?', [
+                'f$i.bin',
+              ])!['node_id']!
+              as Uint8List,
+      destKey: '$i',
+      priority: priority,
+    );
+
+    void expectFile(int i) {
+      expect(sinks['$i']?.finished, isTrue, reason: 'file $i');
+      expect(sinks['$i']!.bytes, patternBytes(size, 1 + i), reason: 'file $i');
+    }
+
+    int boxMessage() =>
+        (cborDecode(box['part_msg_ids']! as Uint8List)! as List).single as int;
+
+    test('are read by one download of the whole container', () async {
+      for (var i = 0; i < count; i++) {
+        download(i);
+      }
+      expect(await tb.runAll(), count);
+      for (var i = 0; i < count; i++) {
+        expectFile(i);
+      }
+      expect(net.bytesRead, length);
+      expect(tb.trafficSince(1).values.single, length);
+      expect(tb.pendingDownloads(), isEmpty);
+    });
+
+    test('that cover less than half of it are read by ranges', () async {
+      download(0);
+      download(1);
+      expect(await tb.runAll(), 2);
+      expectFile(0);
+      expectFile(1);
+      expect(net.bytesRead, lessThan(length ~/ 2));
+    });
+
+    test(
+      'a file held for Wi-Fi does not count and is not downloaded',
+      () async {
+        scheduler.setNetwork(NetworkType.mobile);
+        download(0);
+        for (var i = 1; i < count; i++) {
+          download(i, TransferPriority.backup);
+        }
+        expect(await tb.runAll(), 1);
+        expectFile(0);
+        expect(net.bytesRead, lessThan(length ~/ 2));
+        expect(tb.pendingDownloads(), hasLength(count - 1));
+      },
+    );
+
+    /// Runs the queue while every slot is taken; [meanwhile] happens before
+    /// a slot is free.
+    Future<int> runAfter(void Function() meanwhile) async {
+      final gates = [
+        for (var i = 0; i < scheduler.policy.parallel; i++) Completer<void>(),
+      ];
+      final busy = [
+        for (final g in gates)
+          scheduler.run(TransferPriority.interactive, () => g.future),
+      ];
+      final run = tb.runAll();
+      await pumpEventQueue();
+      expect(net.bytesRead, 0);
+      meanwhile();
+      for (final g in gates) {
+        g.complete();
+      }
+      await Future.wait(busy);
+      return run;
+    }
+
+    test('the network that changed while the task waited for a slot holds '
+        'the files for Wi-Fi only; the rest is read by range', () async {
+      scheduler.setNetwork(NetworkType.wifi);
+      download(0);
+      for (var i = 1; i < count; i++) {
+        download(i, TransferPriority.backup);
+      }
+      expect(await runAfter(() => scheduler.setNetwork(NetworkType.mobile)), 1);
+      expectFile(0);
+      expect(sinks.keys, ['0']);
+      expect(net.bytesRead, lessThan(length ~/ 2));
+      expect(tb.pendingDownloads(), hasLength(count - 1));
+    });
+
+    test(
+      'files that left the queue while the task waited do not count',
+      () async {
+        for (var i = 0; i < count; i++) {
+          download(i);
+        }
+        final ids = tb.pendingDownloads();
+        expect(
+          await runAfter(() {
+            for (final id in ids.skip(1)) {
+              b.engine.sql.exec('DELETE FROM download_queue WHERE id = ?', [
+                id,
+              ]);
+            }
+          }),
+          1,
+        );
+        expectFile(0);
+        expect(net.bytesRead, lessThan(length ~/ 2));
+      },
+    );
+
+    test('the threshold is half of the segments', () async {
+      final total = (length - 96 + (1 << 20)) ~/ ((1 << 20) + 16);
+      final covered = <int>{};
+      var n = 0;
+      // The files in the order of the container, up to half of it.
+      while (covered.length * 2 < total) {
+        final o = fileObject(b, 'f$n.bin');
+        final off = o['container_off']! as int;
+        final last = off + (o['container_len']! as int) - 1;
+        for (var s = off >> 20; s <= last >> 20; s++) {
+          covered.add(s);
+        }
+        download(n++);
+      }
+      expect(covered.length * 3 < total * 2, isTrue);
+      expect(await tb.runAll(), n);
+      expect(net.bytesRead, length);
+
+      net.bytesRead = 0;
+      for (var i = 0; i < n - 1; i++) {
+        download(i);
+      }
+      expect(await tb.runAll(), n - 1);
+      expect(net.bytesRead, isNot(length));
+    });
+
+    test('the task has the highest priority among its files', () async {
+      scheduler
+        ..setNetwork(NetworkType.wifi)
+        ..setPolicy(const TransferPolicy(maxParallel: 1));
+      for (var i = 0; i < count - 1; i++) {
+        download(i, TransferPriority.maintenance);
+      }
+      download(count - 1);
+      final gate = Completer<void>();
+      final busy = scheduler.run(
+        TransferPriority.interactive,
+        () => gate.future,
+      );
+      var readBefore = -1;
+      final other = scheduler.run(
+        TransferPriority.backup,
+        () async => readBefore = net.bytesRead,
+      );
+      final run = tb.runAll();
+      await pumpEventQueue();
+      gate.complete();
+      await Future.wait([busy, other, run]);
+      expect(readBefore, length);
+    });
+
+    test('the download speed limit holds', () async {
+      scheduler.setPolicy(
+        const TransferPolicy(downloadBytesPerSecond: 1000000),
+      );
+      for (var i = 0; i < count; i++) {
+        download(i);
+      }
+      final from = clockMs;
+      expect(await tb.runAll(), count);
+      expect(clockMs - from, greaterThanOrEqualTo(length ~/ 1000));
+    });
+
+    test('a container with another part_hash gives no file, also one whose '
+        'own segments are intact', () async {
+      final part = Uint8List.fromList(net.documents[boxMessage()]!);
+      part[part.length - 1] ^= 1; // the padding after the last file
+      net.documents[boxMessage()] = part;
+      for (var i = 0; i < count; i++) {
+        download(i);
+      }
+      await expectLater(
+        tb.runAll(),
+        throwsA(
+          isA<IntegrityException>().having(
+            (e) => e.message,
+            'message',
+            contains('part_hash'),
+          ),
+        ),
+      );
+      expect(sinks, isEmpty);
+      expect(tb.pendingDownloads(), hasLength(count));
+    });
+
+    test('one file that does not open does not stop the others', () async {
+      b.engine.sql.exec('UPDATE objects SET fk = ? WHERE object_id = ?', [
+        Uint8List(32),
+        fileObject(b, 'f2.bin')['object_id'],
+      ]);
+      for (var i = 0; i < count; i++) {
+        download(i);
+      }
+      await expectLater(tb.runAll(), throwsA(isA<WrongKeyException>()));
+      for (var i = 0; i < count; i++) {
+        if (i != 2) expectFile(i);
+      }
+      expect(sinks['2'], isNull);
+      expect(tb.pendingDownloads(), hasLength(1));
+    });
+
+    test('a download that broke off starts again; files already written '
+        'are not downloaded twice', () async {
+      for (var i = 0; i < count; i++) {
+        download(i);
+      }
+      var reads = 0;
+      net.onDownload = (_, bytes) {
+        if (++reads == 3) throw const ChannelNotFound('lost');
+        return bytes;
+      };
+      expect(await tb.runAll(), 0);
+      expect(tb.pendingDownloads(), hasLength(count));
+      net.onDownload = null;
+
+      final full = _FullDisk();
+      sinks['5'] = MemorySink();
+      final inner = tb;
+      tb = FileTransfers(
+        engine: b.engine,
+        backend: net,
+        scheduler: scheduler,
+        sources: (k) => null,
+        sinks: (k, {required resumeAt}) async =>
+            k == '5' ? full : sinks.putIfAbsent(k, MemorySink.new),
+        nowMs: () => clockMs,
+      );
+      await expectLater(tb.runAll(), throwsStateError);
+      expect(tb.pendingDownloads(), hasLength(1));
+      expect(full.closed, isTrue);
+      tb = inner;
+      net.bytesRead = 0;
+      expect(await tb.runAll(), 1);
+      for (var i = 0; i < count; i++) {
+        expectFile(i);
+      }
+      expect(net.bytesRead, lessThan(length ~/ 2));
+    });
+  });
+}
+
+final class _FullDisk implements LocalSink {
+  bool closed = false;
+  @override
+  Future<void> write(int offset, List<int> bytes) async =>
+      throw StateError('disk full');
+  @override
+  Future<void> finish(int length) async {}
+  @override
+  Future<void> close() async => closed = true;
 }
