@@ -4252,7 +4252,9 @@ void main() {
         expect(held.remaining, 0);
         expect(held.skipped, isEmpty);
         expect(held.compacted, isTrue);
-        expect(held.oldAwaitingGc, 1);
+        // And `to`: the compaction queued its document as a leftover, and no
+        // return has looked yet whether it is still there (SYNC-7.2-c).
+        expect(held.oldAwaitingGc, 2);
         expect(held.complete, isFalse);
 
         expect(await window(), 1);
@@ -4495,33 +4497,39 @@ void main() {
         return [for (final o in ops) o.type];
       }
 
-      test('a file restored from the trash while a container is checked is '
-          'not deleted for good (review of PR #153, 1)', () async {
-        await pack(a, 2);
-        await kill(a, 'f0.bin');
-        await kill(a, 'f1.bin');
-        final keep = net.id();
-        await a.run([
-          op('node.create', {
-            'node_id': keep,
-            'parent_id': null,
-            'kind': 1,
-            'name': 'keep',
-            'modified_at': 1,
-          }),
-        ]);
-        await a.run([
-          op('node.trash', {'node_id': keep}),
-        ]);
-        final ops = await collectWhile(
-          () => a.run([
-            op('node.untrash', {'node_id': keep}),
-          ]),
+      for (final confirmed in [true, false]) {
+        test(
+          'a file restored from the trash while a container is checked is '
+          'not deleted for good (review of PR #153, 1), confirmed: $confirmed',
+          () async {
+            await pack(a, 2);
+            await kill(a, 'f0.bin');
+            await kill(a, 'f1.bin');
+            final keep = net.id();
+            await a.run([
+              op('node.create', {
+                'node_id': keep,
+                'parent_id': null,
+                'kind': 1,
+                'name': 'keep',
+                'modified_at': 1,
+              }),
+            ]);
+            await a.run([
+              op('node.trash', {'node_id': keep}),
+            ]);
+            final ops = await collectWhile(() async {
+              final restore = [
+                op('node.untrash', {'node_id': keep}),
+              ];
+              confirmed ? await a.run(restore) : a.enqueue(restore);
+            });
+            expect(ops, isNot(contains('node.purge')));
+            await a.settle();
+            expect(node(a, 'keep')['purged'], 0);
+          },
         );
-        expect(ops, isNot(contains('node.purge')));
-        await a.settle();
-        expect(node(a, 'keep')['purged'], 0);
-      });
+      }
 
       test('an operation applied after a container was checked: it waits for '
           'the next window (review of PR #153, 2)', () async {
@@ -4601,6 +4609,110 @@ void main() {
         await a.pull();
         expect(await repacker(a).mayCollect(box), isFalse);
       });
+
+      /// A container of A whose two files are collected; `object.gc` for it
+      /// is sealed, but the network fails at the send.
+      Future<Uint8List> sealedGc() async {
+        final box = await pack(a, 2);
+        await kill(a, 'f0.bin');
+        await kill(a, 'f1.bin');
+        await both();
+        advance(31 * day);
+        fresh(a);
+        for (final d in [b, a]) {
+          await d.run([
+            op('device.seen', {'upto_msg': d.engine.appliedUpto}),
+          ]);
+        }
+        await a.pull();
+        expect([
+          for (final o in await m(a).run(now())) o.type,
+        ], contains('object.gc'));
+        a.push(lost: true);
+        return box;
+      }
+
+      Future<void> late(Object? object) => b.run([
+        op('node.create', {
+          'node_id': net.id(),
+          'parent_id': null,
+          'kind': 2,
+          'name': 'late',
+          'object_id': object,
+          'modified_at': 1,
+        }),
+      ]);
+
+      test(
+        'a sealed object.gc is sent again after a late reference: the '
+        'document stays until the file is back (SYNC-7.2-c, SYNC-10-c)',
+        () async {
+          final box = await sealedGc();
+          final msg = partOf(a, box);
+          final f1 = a.engine.sql.one(
+            "SELECT object_id FROM nodes WHERE name = 'f1.bin'",
+          )!['object_id'];
+          advance(3 * day);
+          await late(f1);
+          await a.pull();
+          await a.settle();
+          expect(object(a, box)['state'], 3);
+          queueLeftoverParts(a.engine);
+          expect(a.engine.pendingPartDeletions(), isEmpty);
+          expect(await m(a).runDeletions(), 0);
+          expect(net.documents.containsKey(msg), isTrue);
+          await both();
+          await rotateKey();
+          expect(reenc(a).status().oldAwaitingGc, 1);
+
+          // Another device that looks for leftovers keeps it too.
+          queueLeftoverParts(b.engine);
+          expect(await m(b).runDeletions(), 0);
+
+          expect(await window(), 1);
+          expect(await content(b, 'late'), patternBytes(1000, 2));
+          expect(net.documents.containsKey(msg), isFalse);
+          expect(reenc(a).status().oldAwaitingGc, 0);
+          expect(await window(), 0);
+        },
+      );
+
+      for (final damaged in [false, true]) {
+        test('a lost file whose bytes are nowhere: a collected container is '
+            'looked into once and deleted, damaged: $damaged '
+            '(SYNC-7.2-c)', () async {
+          final first = await pack(a, 2);
+          final gone = fileObject(a, 'f0.bin')['object_id'];
+          await kill(a, 'f0.bin');
+          await kill(a, 'f1.bin');
+          await a.run([
+            op('object.gc', {'object_id': first}),
+          ]);
+          await m(a).runDeletions();
+          await both();
+          for (final d in [a, b]) {
+            d.engine.sql.exec("UPDATE nodes SET name = 'old-' || name");
+          }
+          final box = await sealedGc();
+          final msg = partOf(a, box);
+          if (damaged) net.documents[msg]![300] ^= 1;
+          await late(gone);
+          await a.pull();
+          await a.settle();
+          expect(object(a, box)['state'], 3);
+          expect(await m(a).runDeletions(), 0);
+          net.injectFailure(const NetworkError('off'), op: 'getMessages');
+          expect(await repacker(a).rescue(now()), 0);
+          expect(await m(a).runDeletions(), 0);
+          expect(await repacker(a).rescue(now()), 0);
+          expect(await m(a).runDeletions(), 1);
+          expect(net.documents.containsKey(msg), isFalse);
+          // Leftovers of the scan: known already, nothing is asked for.
+          queueLeftoverParts(a.engine);
+          expect(await repacker(a).rescue(now()), 0);
+          expect(await m(a).runDeletions(), 2);
+        });
+      }
 
       test('a collected file that only an open transfer names comes back '
           '(SYNC-7.1-r)', () async {

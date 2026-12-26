@@ -1681,6 +1681,7 @@ final class SyncEngine {
   /// (someone registered it, an adopted orphan for example): it leaves the
   /// queue, and only garbage collection deletes it. A second document of a
   /// registered own object (a send repeated after a crash) is queued.
+  /// Those of [heldContainers] stay in the queue and are left out.
   List<int> pendingPartDeletions({int limit = 100}) {
     _tx(() {
       _queueOwnDuplicates();
@@ -1698,13 +1699,95 @@ final class SyncEngine {
         }
       }
     });
+    final held = heldContainers();
     return [
       for (final r in _sql.select(
         'SELECT msg_id FROM part_deletions ORDER BY msg_id LIMIT ?',
-        [limit],
+        [limit + held.length],
       ))
+        if (!held.containsKey(r['msg_id'])) r['msg_id']! as int,
+    ].take(limit).toList();
+  }
+
+  /// What holds a file (SYNC-7.1-r) holds the object of row [o]: a node that
+  /// is not a tombstone, itself or in its history, or an open transfer.
+  static String fileNeeded(String o) =>
+      '(EXISTS (SELECT 1 FROM nodes WHERE object_id = $o.object_id AND '
+      'purged = 0) OR EXISTS (SELECT 1 FROM versions v JOIN nodes n ON '
+      'n.node_id = v.node_id WHERE v.object_id = $o.object_id AND '
+      'n.purged = 0) OR EXISTS (SELECT 1 FROM transfers WHERE object_id = '
+      '$o.object_id AND done = 0))';
+
+  /// SYNC-10-e, «Последняя копия»: the needed files whose rows name a
+  /// container and have no bytes in the channel, by hex of `object_id`.
+  Map<String, Uint8List> lostInContainers() => {
+    for (final r in _sql.select(
+      'SELECT object_id FROM objects o WHERE type = 1 AND container IS NOT '
+      'NULL AND (state IN (3, 4) OR state = 0 AND container IN '
+      '(SELECT object_id FROM integrity_marks)) AND ${fileNeeded('o')} '
+      'ORDER BY object_id',
+    ))
+      hexOf(r['object_id']! as Uint8List): r['object_id']! as Uint8List,
+  };
+
+  /// The containers whose directories have none of the files [lost]
+  /// (directories do not change): what [noteSearched] kept, unless a file is
+  /// new since.
+  Map<String, Uint8List> searchedFor(Map<String, Uint8List> lost) {
+    final before = _sql.local(_searchedKey) as Map?;
+    final known = {
+      for (final id in (before?['files'] as List?) ?? const [])
+        hexOf(id! as Uint8List),
+    };
+    return {
+      if (lost.keys.every(known.contains))
+        for (final id in (before?['boxes'] as List?) ?? const [])
+          hexOf(id! as Uint8List): id as Uint8List,
+    };
+  }
+
+  static const _searchedKey = 'last_copy_searched';
+
+  void noteSearched(
+    Map<String, Uint8List> lost,
+    Map<String, Uint8List> boxes,
+  ) => _sql.setLocal(
+    _searchedKey,
+    lost.isEmpty
+        ? null
+        : {'files': lost.values.toList(), 'boxes': boxes.values.toList()},
+  );
+
+  /// Collected containers whose document this device is to delete, by the
+  /// message of the document.
+  Map<int, Uint8List> deletedContainers() {
+    final queue = {
+      for (final r in _sql.select('SELECT msg_id FROM part_deletions'))
         r['msg_id']! as int,
-    ];
+    };
+    if (queue.isEmpty) return const {};
+    return {
+      for (final r in _sql.select(
+        'SELECT object_id, part_msg_ids FROM objects '
+        'WHERE type = 7 AND state = 3',
+      ))
+        for (final m in cborDecode(r['part_msg_ids']! as Uint8List)! as List)
+          if (queue.contains(m)) m as int: r['object_id']! as Uint8List,
+    };
+  }
+
+  /// SYNC-7.2-c, INVARIANTS.md rule 14: [deletedContainers] that may have the
+  /// last copy of a needed file (a reference that came after the check of
+  /// SYNC-7.2-e): not deleted until the file is back or the container is
+  /// known not to have it (`ContainerRepacker.rescue`).
+  Map<int, Uint8List> heldContainers() {
+    final lost = lostInContainers();
+    if (lost.isEmpty) return const {};
+    final searched = searchedFor(lost);
+    return {
+      for (final MapEntry(key: msg, value: id) in deletedContainers().entries)
+        if (!searched.containsKey(hexOf(id))) msg: id,
+    };
   }
 
   /// SYNC-4.3-f: an own object registered and read up to its last part:

@@ -966,13 +966,15 @@ final class RulesV1 implements Rules {
     final marks = {if (n.parent case final p?) hexOf(p): _markOf(p)};
     for (final id in ids) {
       final row = _sql.one(
-        'SELECT object_id, parent_id, name_key, hidden, trashed_at '
+        'SELECT object_id, parent_id, name_key, hidden, trashed_at, purged '
         'FROM nodes WHERE node_id = ?',
         [id],
       )!;
+      // A tombstone below held nothing: its file was deleted earlier.
+      final held = row['purged'] == 0;
       if (row['object_id'] case final Uint8List o) {
         _touch(o);
-        _purgedFiles.add(hexOf(o));
+        if (held) _purgedFiles.add(hexOf(o));
       }
       final parent = row['parent_id'] as Uint8List?;
       final mark = _markIn(
@@ -986,7 +988,7 @@ final class RulesV1 implements Rules {
       )) {
         final o = v['object_id']! as Uint8List;
         _touch(o);
-        _purgedFiles.add(hexOf(o));
+        if (held) _purgedFiles.add(hexOf(o));
       }
       // SYNC-5.3-p: a tombstone below keeps what it recorded when purged.
       _sql.exec(

@@ -245,7 +245,7 @@ describe('corpus of the place of tombstones (SYNC-5.3-p)', () => {
     const res = readCorpus(V.corpusPurgedPlace as unknown as Corpus);
     expect(res.filter((r) => r.error)).toEqual([]);
     const purges = res.flatMap((r) => r.rec?.ops ?? []).filter((o) => o.get('t') === 'node.purge');
-    expect(purges).toHaveLength(9);
+    expect(purges).toHaveLength(12);
   });
 });
 

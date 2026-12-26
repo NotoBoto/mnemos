@@ -181,15 +181,20 @@ final class ContainerRepacker {
   }
 
   /// Replaces what is known about [id] (null: nothing); collected
-  /// containers are forgotten.
+  /// containers are forgotten once this device has nothing to delete.
   void _saveTry(Uint8List id, String key, Map<String, Object?>? t) {
+    final deleted = {
+      for (final c in engine.deletedContainers().values) hexOf(c),
+    };
     final left = [
       for (final o in _tries(key))
         if (!bytesEqual(o['c']! as Uint8List, id) &&
-            engine.sql.exists(
-              'SELECT 1 FROM objects WHERE object_id = ? AND state IN (0, 2)',
-              [o['c']],
-            ))
+            (deleted.contains(hexOf(o['c']! as Uint8List)) ||
+                engine.sql.exists(
+                  'SELECT 1 FROM objects WHERE object_id = ? AND '
+                  'state IN (0, 2)',
+                  [o['c']],
+                )))
           o,
       if (t != null) {'c': id, ...t},
     ];
@@ -372,14 +377,7 @@ final class ContainerRepacker {
       '(SELECT 1 FROM objects f WHERE f.container = c.object_id '
       'AND f.state = 3 AND NOT ${_needed('f')}))';
 
-  /// What holds a file (SYNC-7.1-r) holds the object of row [o]: a node that
-  /// is not a tombstone, itself or in its history, or an open transfer.
-  static String _needed(String o) =>
-      '(EXISTS (SELECT 1 FROM nodes WHERE object_id = $o.object_id AND '
-      'purged = 0) OR EXISTS (SELECT 1 FROM versions v JOIN nodes n ON '
-      'n.node_id = v.node_id WHERE v.object_id = $o.object_id AND '
-      'n.purged = 0) OR EXISTS (SELECT 1 FROM transfers WHERE object_id = '
-      '$o.object_id AND done = 0))';
+  static String _needed(String o) => SyncEngine.fileNeeded(o);
 
   /// SYNC-7.4-d: such a container ([_hasDeadBytes]) is left to the
   /// rotation; a compaction does not wait for it.
@@ -573,12 +571,11 @@ final class ContainerRepacker {
     }
   }
 
-  static const _searchedKey = 'last_copy_searched';
-
   /// SYNC-10-e, «Последняя копия»: files a live node needs whose rows have
   /// no bytes in the channel are looked for in the directories of the
-  /// containers this device answers for (SYNC-7.3-f) and moved, as by a
-  /// rotation, to a new container. Returns how many files were queued.
+  /// containers this device answers for (SYNC-7.3-f), or is to delete
+  /// (SYNC-7.2-c), and moved, as by a rotation, to a new container. Returns
+  /// how many files were queued.
   Future<int> rescue(int nowSeconds) async {
     if (engine.readOnly || !readToEnd()) return 0;
     settle();
@@ -586,39 +583,53 @@ final class ContainerRepacker {
       for (final op in engine.pendingOps())
         if (op.type == 'object.reencrypt') hexOf(op.id('old_object_id')),
     };
-    final lost = {
-      for (final r in engine.sql.select(
-        'SELECT object_id FROM objects WHERE type = 1 AND container IS NOT '
-        'NULL AND (state IN (3, 4) OR state = 0 AND container IN '
-        '(SELECT object_id FROM integrity_marks)) ORDER BY object_id',
-      ))
-        if (_referenced(r['object_id']! as Uint8List))
-          hexOf(r['object_id']! as Uint8List): r['object_id']! as Uint8List,
-    };
-    // Directories do not change: one without any of these files is not read
-    // for them again.
-    final before = (engine.sql.local(_searchedKey) as Map?) ?? const {};
-    final known = {
-      for (final id in (before['files'] as List?) ?? const [])
-        hexOf(id! as Uint8List),
-    };
-    final searched = {
-      if (lost.keys.every(known.contains))
-        for (final id in (before['boxes'] as List?) ?? const [])
-          hexOf(id! as Uint8List): id,
-    };
+    final lost = engine.lostInContainers();
+    final searched = engine.searchedFor(lost);
+    final deleted = <String>{};
+    if (lost.isNotEmpty) {
+      final boxes = {
+        for (final e in engine.deletedContainers().entries)
+          if (!searched.containsKey(hexOf(e.value))) e.key: e.value,
+      };
+      final msgs = boxes.keys.toList();
+      try {
+        for (var i = 0; i < msgs.length; i += StorageChannel.batch) {
+          final part = msgs.skip(i).take(StorageChannel.batch).toList();
+          for (final (k, e) in (await channel.getMessages(part)).indexed) {
+            final id = boxes[part[k]]!;
+            if (e == null) {
+              searched[hexOf(id)] = id; // deleted already
+            } else {
+              deleted.add(hexOf(id));
+            }
+          }
+        }
+      } on AccountProblem {
+        rethrow; // SYNC-4.3-g, item 2
+      } on ChannelUnfit {
+        rethrow;
+      } on ChannelException {
+        return 0; // the next window asks again
+      }
+    }
     var n = 0;
     final there = <String, bool>{};
     for (final box
         in lost.isEmpty
             ? const <Map<String, Object?>>[]
             : engine.sql.select(
-                'SELECT * FROM objects WHERE type = 7 AND state IN (0, 2) '
+                'SELECT * FROM objects WHERE type = 7 AND state IN (0, 2, 3) '
                 'ORDER BY object_id',
               )) {
       final id = box['object_id']! as Uint8List;
       if (searched.containsKey(hexOf(id)) ||
-          !_mayRepack(box['created_by']! as Uint8List, nowSeconds, false)) {
+          !(box['state'] == 3
+              ? deleted.contains(hexOf(id))
+              : _mayRepack(
+                  box['created_by']! as Uint8List,
+                  nowSeconds,
+                  false,
+                ))) {
         continue;
       }
       final here = <Uint8List>[];
@@ -633,7 +644,18 @@ final class ContainerRepacker {
             here.add(f);
           }
         }
+      } on NeedsNewerVersionException {
+        continue;
       } on MnemosCryptoException {
+        // SYNC-7.2-e: never readable; held only for a file of the index.
+        if (box['state'] == 3 &&
+            !engine.sql.exists(
+              'SELECT 1 FROM objects o WHERE o.container = ? AND '
+              'o.state IN (3, 4) AND ${_needed('o')}',
+              [id],
+            )) {
+          searched[hexOf(id)] = id;
+        }
         continue;
       } on AccountProblem {
         rethrow; // SYNC-4.3-g, item 2
@@ -651,12 +673,7 @@ final class ContainerRepacker {
         _working.remove(hexOf(id));
       }
     }
-    engine.sql.setLocal(
-      _searchedKey,
-      lost.isEmpty
-          ? null
-          : {'files': lost.values.toList(), 'boxes': searched.values.toList()},
-    );
+    engine.noteSearched(lost, searched);
     return n;
   }
 
@@ -668,7 +685,7 @@ final class ContainerRepacker {
     final box = engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
       id,
     ])!;
-    if (box['state'] != 0 && box['state'] != 2) return 0;
+    if (![0, 2, 3].contains(box['state'])) return 0;
     final plain = await _open(
       box,
       spoiled: () => _failedTry(id, _returnTriesKey),

@@ -578,6 +578,15 @@ final class Reencryptor {
               old,
             )!['n']!
             as int;
+    // SYNC-7.2-c: collected, but the document is still in the channel.
+    final held = [
+      for (final id in engine.heldContainers().values)
+        if (_sql.exists(
+          'SELECT 1 FROM objects o WHERE $_oldObject AND o.object_id = ?',
+          [...old, id],
+        ))
+          id,
+    ].length;
     final reencrypted =
         _sql.one(
               'SELECT count(*) AS n FROM objects o WHERE $_oldFile '
@@ -593,7 +602,7 @@ final class Reencryptor {
       total: remaining + skip.length + reencrypted,
       remaining: remaining,
       skipped: skip,
-      oldAwaitingGc: awaiting,
+      oldAwaitingGc: awaiting + held,
       compacted:
           compactMsg > msg && _sql.local('compaction_done') == compactMsg,
     );

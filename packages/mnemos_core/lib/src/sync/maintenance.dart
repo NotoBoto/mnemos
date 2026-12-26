@@ -120,9 +120,6 @@ final class Maintenance {
   /// collected.
   final Future<bool> Function(Uint8List containerId)? mayCollect;
 
-  /// The applied position at the check of each container of [gcCandidates].
-  final Map<String, int> _checkedAt = {};
-
   late final SyncedSettings settings = SyncedSettings(engine);
 
   // ================================================== SYNC-5.7-b: clock
@@ -144,16 +141,20 @@ final class Maintenance {
 
   /// Nodes put in the trash directly (children follow their folder) whose
   /// term has passed (7.1, SYNC-5.7-b). None with «не очищать» (SYNC-8-b).
+  /// Own queued operations count: a file restored offline stays.
   List<Uint8List> purgeCandidates(int nowSeconds) {
     final days = settings.trashDays;
     if (days == trashNeverPurge) return const [];
     final limit = nowSeconds - days * 24 * 3600;
     final pending = _pending('node.purge', 'node_id');
     return [
-      for (final r in engine.sql.select(
-        'SELECT node_id FROM nodes WHERE purged = 0 AND trashed_at IS NOT NULL '
-        'AND trashed_at < ? ORDER BY node_id',
-        [limit],
+      for (final r in engine.optimisticNodes(
+        (sql) => sql.select(
+          'SELECT node_id FROM nodes WHERE purged = 0 AND trashed_at IS NOT '
+          'NULL AND trashed_at < ? ORDER BY node_id',
+          [limit],
+        ),
+        nowSeconds: nowSeconds,
       ))
         if (!pending.contains(hexOf(r['node_id']! as Uint8List)))
           r['node_id']! as Uint8List,
@@ -187,10 +188,13 @@ final class Maintenance {
   /// SYNC-7.2-a: objects in `state = 2` unreferenced for 30 days (by the
   /// date of the message that removed the last reference) and seen as such
   /// by every active device (`device.seen` past `unref_since_msg`).
-  Future<List<Uint8List>> gcCandidates(int nowSeconds) async {
+  /// [checkedAt] gets the applied position at the check of each container.
+  Future<List<Uint8List>> gcCandidates(
+    int nowSeconds, {
+    Map<String, int>? checkedAt,
+  }) async {
     final pending = _pending('object.gc', 'object_id');
     final out = <Uint8List>[];
-    _checkedAt.clear();
     final minSeen = engine.sql.one(
       'SELECT min(coalesce(last_seen_msg, 0)) AS m, count(*) AS n '
       'FROM devices WHERE retired = 0',
@@ -211,7 +215,7 @@ final class Maintenance {
       if (r['type'] == 7) {
         final at = engine.appliedUpto;
         if (!(await mayCollect?.call(id) ?? false)) continue;
-        _checkedAt[hexOf(id)] = at;
+        checkedAt?[hexOf(id)] = at;
       }
       out.add(id);
     }
@@ -263,12 +267,13 @@ final class Maintenance {
     if (clockTrusted(nowSeconds)) {
       // First: it asks the channel, and what is chosen before an await may
       // be restored from the trash meanwhile (INVARIANTS.md rule 14).
-      final collect = await gcCandidates(nowSeconds);
+      final checkedAt = <String, int>{};
+      final collect = await gcCandidates(nowSeconds, checkedAt: checkedAt);
       for (final n in purgeCandidates(nowSeconds)) {
         ops.add(KnownOp('node.purge', {'node_id': n}));
       }
       for (final o in collect) {
-        final at = _checkedAt[hexOf(o)];
+        final at = checkedAt[hexOf(o)];
         // SYNC-7.2-e: something was applied since this container was checked.
         if (at != null && at != engine.appliedUpto) continue;
         ops.add(KnownOp('object.gc', {'object_id': o}));
