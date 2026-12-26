@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { concat, fromBase64, toHex } from '../../src/format/bytes';
 import { initSodium } from '../../src/format/primitives';
 import { gunzipSingle } from '../../src/format/gzip';
-import { readSnapshot } from '../../src/format/snapshot';
+import { readSnapshot, SYNCED_TABLES } from '../../src/format/snapshot';
 import { SqliteFile } from '../../src/format/sqlite';
 import { gzip, V } from './vectors';
 
@@ -19,6 +19,17 @@ describe('snapshot-v1-schema1', () => {
     expect(s.meta.get('schema_version')).toBe(S.schema_version);
     expect(s.meta.get('applied_upto_msg')).toBe(S.applied_upto_msg);
     expect(s.meta.get('key_version')).toBe(V.corpusAllOps.expect.key_version);
+  });
+  it('SYNC-5.3-p: every tombstone has its place of 16 bytes, other nodes have none', () => {
+    const cols = SYNCED_TABLES.find((t) => t.name === 'nodes')!.columns;
+    const nodes = readSnapshot(gz).tables.get('nodes')!;
+    const purged = nodes.filter((r) => r[cols.indexOf('purged')] === 1);
+    expect(purged.length).toBeGreaterThan(0);
+    for (const r of nodes) {
+      const place = r[cols.indexOf('purged_place')];
+      if (purged.includes(r)) expect((place as Uint8Array).length).toBe(16);
+      else expect(place).toBeNull();
+    }
   });
   it('holds only synced tables (no local tables)', () => {
     const f = new SqliteFile(gunzipSingle(gz));

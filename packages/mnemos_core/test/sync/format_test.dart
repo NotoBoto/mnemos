@@ -82,6 +82,23 @@ void main() {
     );
   });
 
+  test('a profile made before the place of tombstones gets it on open, its '
+      'tombstones without one (SYNC-5.3-p)', () {
+    final old = sqlite3.openInMemory();
+    addTearDown(old.close);
+    createSchema(old);
+    old.execute('ALTER TABLE nodes DROP COLUMN purged_place');
+    old.execute(
+      'INSERT INTO nodes(node_id, kind, name, name_key, created_at, '
+      "modified_at, purged) VALUES (x'01', 2, 'a', 'a', 1, 1, 1)",
+    );
+    createSchema(old);
+    createSchema(old); // idempotent
+    expect(old.select('SELECT purged_place FROM nodes').single, {
+      'purged_place': null,
+    });
+  });
+
   group('operations (SYNC-4.4-a)', () {
     test('every v1 type has a schema and round-trips through CBOR', () {
       expect(opSchemas.keys, hasLength(46)); // + container.repack (4.5)

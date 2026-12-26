@@ -101,7 +101,8 @@ final class RepackPlan {
 }
 
 /// The object has a node (also a tombstone or a version) that is hidden or
-/// lies under a hidden folder (SYNC-7.3-a, SYNC-7.3-d).
+/// lies under a hidden folder (SYNC-7.3-a, SYNC-7.3-d); a tombstone, when it
+/// was purged (SYNC-5.3-p).
 bool objectIsHidden(SyncEngine engine, Uint8List objectId) {
   final nodes = [
     for (final r in engine.sql.select(
@@ -115,11 +116,12 @@ bool objectIsHidden(SyncEngine engine, Uint8List objectId) {
     Uint8List? id = start;
     for (var depth = 0; id != null && depth < 10000; depth++) {
       final n = engine.sql.one(
-        'SELECT parent_id, hidden FROM nodes WHERE node_id = ?',
+        'SELECT parent_id, hidden, purged_place FROM nodes WHERE node_id = ?',
         [id],
       );
       if (n == null) break;
       if (n['hidden'] == 1) return true;
+      if (n['purged_place'] != null) break;
       id = n['parent_id'] as Uint8List?;
     }
   }

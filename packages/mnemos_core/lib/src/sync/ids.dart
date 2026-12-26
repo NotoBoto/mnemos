@@ -2,6 +2,7 @@
 /// section 2): 48-bit Unix milliseconds, version 7, variant, random bits.
 library;
 
+import 'dart:convert';
 import 'dart:typed_data';
 
 import '../crypto/bytes.dart';
@@ -33,3 +34,14 @@ Uint8List derivedNodeId(
   0,
   16,
 );
+
+/// SYNC-5.3-p: the place of the root in the tree of folders.
+final Uint8List rootPlace = Uint8List(16).asUnmodifiableView();
+
+/// SYNC-5.3-p: the place of a node with [nameKey] in the folder at [parent].
+Uint8List placeIn(CryptoPrimitives crypto, Uint8List parent, String nameKey) =>
+    crypto
+        .blake2b(
+          concatBytes([label('mnemos-place'), parent, utf8.encode(nameKey)]),
+        )
+        .sublist(0, 16);

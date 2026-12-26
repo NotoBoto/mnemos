@@ -69,6 +69,7 @@ void main() {
       final f = net.id();
       await a.run([
         folder(f, null, 'старое'),
+        folder(net.id(), f, 'внутри'),
         op('node.trash', {'node_id': f}),
       ]);
       final trashedAt = nodeRow(a.engine.sql, f)!['trashed_at']! as int;
@@ -88,6 +89,8 @@ void main() {
       expect(await deletions(a, now), ['node.purge']);
       await a.settle();
       expect(nodeRow(a.engine.sql, f)!['purged'], 1);
+      // Tombstones keep a date in the bin (SYNC-5.3-p) and are not purged again.
+      expect(await deletions(a, now), isEmpty);
       // A shorter term from the profile setting (SYNC-8-a, SYNC-8-b).
       final g = net.id();
       await b.run([

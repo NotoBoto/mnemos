@@ -31,6 +31,7 @@ void main() {
     ('journal-v1-rules1-channel-switch', _channelSwitchScenario),
     ('journal-v1-rules1-containers', _containersScenario),
     ('journal-v1-rules1-hidden', _hiddenScenario),
+    ('journal-v1-rules1-purged-place', _purgedPlaceScenario),
   ]) {
     final file = File('$corpusDir/$name.json');
     test('corpus $name (SYNC-5.8-c)', () async {
@@ -959,6 +960,118 @@ Future<SimNet> _hiddenScenario() async {
     }
     await b.settle();
     await b.run([b.engine.makeCheckpoint()]);
+    return net;
+  } finally {
+    a.dispose();
+    b.dispose();
+  }
+}
+
+/// The place of a tombstone (SYNC-5.3-p): a file and a folder with what lies
+/// in it, purged before and after the folders above are renamed and moved, a
+/// purge and a rename that race, a purge out of the bin and of a file in
+/// «Потерянные», an edit of a tombstone; purges in a hidden folder that is
+/// shown later and in a folder of the bin that is restored later.
+Future<SimNet> _purgedPlaceScenario() async {
+  final net = SimNet(seed: 2033);
+  final a = SimDevice(net, 'ПК');
+  final b = SimDevice(net, 'Телефон');
+  try {
+    await a.run([register(a)]);
+    await b.run([register(b)]);
+    final top = net.id(), dir = net.id(), sub = net.id(), other = net.id();
+    final o = [for (var i = 0; i < 6; i++) net.id()];
+    final n = [for (var i = 0; i < 6; i++) net.id()];
+    await a.pull();
+    await a.run([
+      folder(top, null, 'Архив'),
+      folder(dir, top, 'Письма'),
+      folder(sub, dir, 'Straße'),
+      folder(other, null, 'Другое'),
+      for (var i = 0; i < 6; i++) ...[
+        objectAdd(net, o[i]),
+        fileNode(n[i], i < 3 ? sub : dir, 'Файл $i.TXT', o[i]),
+      ],
+    ]);
+    KnownOp purge(Uint8List id) => op('node.purge', {'node_id': id});
+    await a.run([purge(n[0])]);
+    await b.pull();
+    a.enqueue([purge(n[1])]);
+    b.enqueue([
+      op('node.rename', {'node_id': top, 'name': 'Старое'}),
+    ]);
+    a.push();
+    b.push();
+    await a.settle();
+    await b.settle();
+    await a.run([
+      op('node.move', {'node_id': dir, 'parent_id': other}),
+      op('node.trash', {'node_id': sub}),
+      op('node.untrash', {'node_id': n[2]}),
+      purge(n[2]),
+    ]);
+    await b.pull();
+    await b.run([
+      op('node.trash', {'node_id': n[3]}),
+      purge(n[3]),
+      purge(dir),
+      op('node.rename', {'node_id': other, 'name': 'Потом'}),
+      purge(n[4]),
+    ]);
+    final late = net.id();
+    await b.run([
+      objectAdd(net, late),
+      op('node.version', {
+        'node_id': n[5],
+        'object_id': late,
+        'base_object_id': o[5],
+        'modified_at': 1,
+      }),
+    ]);
+    final secret = net.id(), inner = net.id(), bin = net.id();
+    final hid = net.id(), binned = net.id();
+    await b.run([
+      folder(secret, null, 'Скрытое'),
+      folder(inner, secret, 'Внутри'),
+      folder(bin, null, 'Корзина'),
+      op('node.set', {'node_id': secret, 'hidden': true}),
+      fileNode(hid, inner, 'Файл 6.TXT', late),
+      fileNode(binned, bin, 'Файл 7.TXT', late),
+      op('node.trash', {'node_id': bin}),
+    ]);
+    final binnedAt = nodeRow(b.engine.sql, bin)!['trashed_at'];
+    expect(binnedAt, isNotNull);
+    net.clock += 100;
+    await b.run([
+      purge(inner),
+      purge(binned),
+      op('node.set', {'node_id': secret, 'hidden': false}),
+      op('node.untrash', {'node_id': bin}),
+    ]);
+    await b.run([b.engine.makeCheckpoint()]);
+    await a.pull();
+    expect(a.hash, b.hash);
+    for (final (id, hidden, date) in [
+      (hid, 1, null),
+      (inner, 1, null),
+      (binned, 0, binnedAt),
+    ]) {
+      final r = nodeRow(a.engine.sql, id)!;
+      expect((r['hidden'], r['trashed_at']), (hidden, date));
+    }
+    Uint8List place(List<String> path) =>
+        path.map(nameKey).fold(rootPlace, (p, k) => placeIn(crypto, p, k));
+    final want = {
+      n[0]: ['Архив', 'Письма', 'Straße', 'Файл 0.TXT'],
+      n[1]: ['Архив', 'Письма', 'Straße', 'Файл 1.TXT'],
+      n[2]: [lostFolderName, 'Файл 2.TXT'],
+      n[3]: ['Другое', 'Письма', 'Файл 3.TXT'],
+      sub: ['Другое', 'Письма', 'Straße'],
+      n[5]: ['Другое', 'Письма', 'Файл 5.TXT'],
+    };
+    for (final MapEntry(key: id, value: path) in want.entries) {
+      expect(nodeRow(a.engine.sql, id)!['purged_place'], place(path));
+    }
     return net;
   } finally {
     a.dispose();

@@ -240,6 +240,15 @@ describe('hidden files corpus (SYNC-10-f)', () => {
   });
 });
 
+describe('corpus of the place of tombstones (SYNC-5.3-p)', () => {
+  it('every record opens; files and a folder are purged', () => {
+    const res = readCorpus(V.corpusPurgedPlace as unknown as Corpus);
+    expect(res.filter((r) => r.error)).toEqual([]);
+    const purges = res.flatMap((r) => r.rec?.ops ?? []).filter((o) => o.get('t') === 'node.purge');
+    expect(purges).toHaveLength(8);
+  });
+});
+
 describe('corpus journal-v1-rules1-channel-switch (CRYPTO-6-d, question Q19)', () => {
   let res: Outcome[] = [];
   beforeAll(() => {

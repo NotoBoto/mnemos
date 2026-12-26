@@ -119,6 +119,11 @@ final class _Node {
   bool get isFile => kind == 2;
 }
 
+/// What `node.purge` records in a tombstone (SYNC-5.3-p).
+typedef _Mark = ({Uint8List place, bool hidden, int? trashedAt});
+
+final _Mark _rootMark = (place: rootPlace, hidden: false, trashedAt: null);
+
 /// Rules version 1.
 final class RulesV1 implements Rules {
   RulesV1(this._sql, this._crypto);
@@ -912,11 +917,41 @@ final class RulesV1 implements Rules {
     return true;
   }
 
+  /// SYNC-5.3-p: what a tombstone made of [node] records, given the same of
+  /// its folder: the place, whether it is hidden and since when in the bin.
+  _Mark _markIn(_Mark above, Map<String, Object?> node) {
+    final own = node['trashed_at'] as int?;
+    final bin = above.trashedAt;
+    return (
+      place: placeIn(_crypto, above.place, node['name_key']! as String),
+      hidden: above.hidden || node['hidden'] == 1,
+      trashedAt: own == null || (bin != null && bin < own) ? bin : own,
+    );
+  }
+
+  /// SYNC-5.3-p: [_markIn] for [id] by the present folders.
+  _Mark _markOf(Uint8List id) {
+    final chain = <Map<String, Object?>>[];
+    Uint8List? at = id;
+    while (at != null) {
+      final n = _sql.one(
+        'SELECT parent_id, name_key, hidden, trashed_at FROM nodes '
+        'WHERE node_id = ?',
+        [at],
+      );
+      if (n == null) break;
+      chain.add(n);
+      at = n['parent_id'] as Uint8List?;
+    }
+    return chain.reversed.fold(_rootMark, _markIn);
+  }
+
   /// SYNC-5.3-k: a folder and all its descendants become tombstones.
   bool _nodePurge(KnownOp op) {
     final n = _node(op.id('node_id'));
     if (n == null || n.purged || _isLost(n.id)) return false;
     final ids = <Uint8List>[
+      // A folder always comes before what lies in it.
       for (final r in _sql.select(
         'WITH RECURSIVE sub(id) AS (SELECT ? UNION ALL SELECT node_id FROM '
         'nodes JOIN sub ON nodes.parent_id = sub.id) SELECT id FROM sub',
@@ -924,18 +959,32 @@ final class RulesV1 implements Rules {
       ))
         r['id']! as Uint8List,
     ];
+    final marks = {if (n.parent case final p?) hexOf(p): _markOf(p)};
     for (final id in ids) {
-      final row = _sql.one('SELECT object_id FROM nodes WHERE node_id = ?', [
-        id,
-      ]);
-      _touch(row?['object_id'] as Uint8List?);
+      final row = _sql.one(
+        'SELECT object_id, parent_id, name_key, hidden, trashed_at '
+        'FROM nodes WHERE node_id = ?',
+        [id],
+      )!;
+      _touch(row['object_id'] as Uint8List?);
+      final parent = row['parent_id'] as Uint8List?;
+      final mark = _markIn(
+        parent == null ? _rootMark : marks[hexOf(parent)]!,
+        row,
+      );
+      marks[hexOf(id)] = mark;
       for (final v in _sql.select(
         'SELECT object_id FROM versions WHERE node_id = ?',
         [id],
       )) {
         _touch(v['object_id'] as Uint8List?);
       }
-      _sql.exec('UPDATE nodes SET purged = 1 WHERE node_id = ?', [id]);
+      // SYNC-5.3-p: a tombstone below keeps what it recorded when purged.
+      _sql.exec(
+        'UPDATE nodes SET purged = 1, purged_place = ?, hidden = ?, '
+        'trashed_at = ? WHERE node_id = ? AND purged = 0',
+        [mark.place, mark.hidden ? 1 : 0, mark.trashedAt, id],
+      );
       _sql.exec('DELETE FROM conflicts WHERE node_id = ?', [id]);
       _sql.exec('DELETE FROM album_items WHERE node_id = ?', [id]);
       _ftsSet(id, null);

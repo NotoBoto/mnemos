@@ -42,7 +42,7 @@ const List<SyncedTable> syncedTables = [
       'node_id', 'parent_id', 'kind', 'name', 'name_key', 'object_id', //
       'target_id', 'created_at', 'modified_at', 'starred', 'color',
       'description', 'hidden', 'archived', 'trashed_at', 'purged',
-      'conflict_of',
+      'conflict_of', 'purged_place',
     ],
     ['node_id'],
   ),
@@ -168,7 +168,8 @@ CREATE TABLE nodes (
   created_at INTEGER NOT NULL, modified_at INTEGER NOT NULL,
   starred INTEGER NOT NULL DEFAULT 0, color INTEGER, description TEXT,
   hidden INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
-  trashed_at INTEGER, purged INTEGER NOT NULL DEFAULT 0, conflict_of BLOB
+  trashed_at INTEGER, purged INTEGER NOT NULL DEFAULT 0, conflict_of BLOB,
+  purged_place BLOB
 );
 CREATE INDEX nodes_parent ON nodes(parent_id, name_key);
 CREATE INDEX nodes_object ON nodes(object_id);
@@ -371,6 +372,7 @@ void createSchema(CommonDatabase db) {
   );
   if (existing.isNotEmpty) {
     _addContainerPlace(db);
+    _addPurgedPlace(db);
     _addPendingGroups(db);
     db.execute(_localDdl2c);
     db.execute(_localDdl2d);
@@ -423,6 +425,17 @@ void _addContainerPlace(CommonDatabase db) {
   db.execute(
     'CREATE INDEX IF NOT EXISTS objects_container ON objects(container)',
   );
+}
+
+/// SYNC-5.3-p: a profile made before the place of tombstones; the old ones
+/// stay without it. Idempotent.
+void _addPurgedPlace(CommonDatabase db) {
+  final have = db.select(
+    "SELECT 1 FROM pragma_table_info('nodes') WHERE name = 'purged_place'",
+  );
+  if (have.isEmpty) {
+    db.execute('ALTER TABLE nodes ADD COLUMN purged_place BLOB');
+  }
 }
 
 /// SYNC-4.5-h: registration records of a container are queued as groups
