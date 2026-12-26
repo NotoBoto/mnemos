@@ -25,7 +25,8 @@ import 'ids.dart';
 import 'journal_record.dart';
 import 'ops.dart';
 import 'object_io.dart' show openPartCaption;
-import 'recovery.dart' show entryStaysOut;
+import 'recovery.dart'
+    show PathPlacer, contentIsHidden, entryStaysOut, isHiddenPlace;
 import 'seen_ops.dart';
 import 'snapshot_file.dart';
 import 'state_hash.dart' as sh;
@@ -1141,7 +1142,8 @@ final class SyncEngine {
     final adds = <String>{}, named = <String>{};
     for (final op in group.whereType<KnownOp>()) {
       if (op.type == 'object.add') adds.add(hexOf(op.id('object_id')));
-      if (op.type == 'node.create' || op.type == 'node.version') {
+      if ((op.type == 'node.create' || op.type == 'node.version') &&
+          op.has('object_id')) {
         named.add(hexOf(op.id('object_id')));
       }
     }
@@ -2002,7 +2004,13 @@ final class SyncEngine {
   /// instead, and so are those of files that must not come back any more
   /// (SYNC-10-e). Returns the operations left, or null when the group was
   /// dropped or is left empty.
-  List<Map<String, Object?>>? _prepareGroup(int grp, int nowMs) {
+  /// Null too when a hidden file of an adoption got another place ([rehide],
+  /// SYNC-10-f): the caller looks at the queue again.
+  List<Map<String, Object?>>? _prepareGroup(
+    int grp,
+    int nowMs, {
+    bool rehide = true,
+  }) {
     final g = _sql.one(
       'SELECT container, msg_date, sent_local, adoption FROM pending_groups '
       'WHERE grp = ?',
@@ -2046,6 +2054,11 @@ final class SyncEngine {
       'ORDER BY local_id',
       [grp],
     );
+    final adoption = Adoption.fromCbor(g['adoption'] as Uint8List?);
+    if ((g['container']! as Uint8List).isEmpty) {
+      // SYNC-10-f: stand-alone files of an adoption, or the hidden folder.
+      return adoption != null && _rehide(adoption, rows, rows) ? null : rows;
+    }
     final moves = _movesFiles(rows);
     if (moves &&
         registrationExpired(
@@ -2111,7 +2124,6 @@ final class SyncEngine {
         keep.add(r);
       }
     }
-    final adoption = Adoption.fromCbor(g['adoption'] as Uint8List?);
     final out = <KnownOp>[]; // SYNC-10-e: registered without a node after all
     if (adoption != null) {
       final cids = <String, Uint8List?>{};
@@ -2130,6 +2142,19 @@ final class SyncEngine {
         drop.add(r['local_id']);
         return true;
       });
+      final going = {
+        for (final r in keep) r['local_id'],
+        ...free,
+        for (final (local, op) in nodes)
+          if (_named(op.id('node_id'))) local,
+      };
+      if (rehide &&
+          _rehide(adoption, rows, [
+            for (final r in rows)
+              if (going.contains(r['local_id'])) r,
+          ])) {
+        return null;
+      }
     }
     _tx(() {
       for (final (local, op) in nodes) {
@@ -2177,6 +2202,82 @@ final class SyncEngine {
     ];
   }
 
+  /// SYNC-10-f: the hidden files among the `node.create` of [rows], which
+  /// belong to the group [all] of [adoption], go to another place when theirs
+  /// is not hidden any more, is in the bin or is gone. The folders this takes
+  /// are queued ahead of the group. Returns whether anything changed.
+  bool _rehide(
+    Adoption adoption,
+    List<Map<String, Object?>> all,
+    List<Map<String, Object?>> rows,
+  ) {
+    KnownOp opOf(Map<String, Object?> r) =>
+        Op.fromCbor(cborDecode(r['op']! as Uint8List)) as KnownOp;
+    final cids = {
+      for (final op in all.map(opOf))
+        if (op.type == 'object.add')
+          hexOf(op.id('object_id')): op.fields['cid'] as Uint8List?,
+    };
+    final placer = PathPlacer(this, sealing: true);
+    final moved = <(Object?, KnownOp)>[];
+    for (final r in rows) {
+      final op = opOf(r);
+      if (op.type != 'node.create') continue;
+      final object = op.id('object_id'), hex = hexOf(object);
+      if (!adoption.hidden.contains(hex) && !contentIsHidden(this, cids[hex]) ||
+          isHiddenPlace(_sql, op.fields['parent_id'] as Uint8List?)) {
+        continue;
+      }
+      final (folder, name) = placer.placeHidden(
+        adoption.paths[hex],
+        adoption.truncated.contains(hex),
+        object,
+      );
+      moved.add((
+        r['local_id'],
+        KnownOp('node.create', {
+          ...op.fields,
+          'parent_id': folder,
+          'name': name,
+        }),
+      ));
+    }
+    if (moved.isEmpty) return false;
+    _tx(() {
+      final ahead = [...placer.hiddenRoot, ...placer.ops];
+      var local =
+          (_sql.one('SELECT min(local_id) AS m FROM pending_ops')!['m']!
+              as int) -
+          ahead.length;
+      int? grp;
+      if (placer.hiddenRoot.isNotEmpty) {
+        _sql.exec(
+          'INSERT INTO pending_groups(container, msg_date) VALUES (?, 0)',
+          [Uint8List(0)],
+        );
+        grp = _db.lastInsertRowId;
+      }
+      for (final (i, op) in ahead.indexed) {
+        _sql.exec(
+          'INSERT INTO pending_ops(local_id, op, queued_at, grp) '
+          'VALUES (?, ?, 0, ?)',
+          [
+            local++,
+            cborEncode(op.toCbor()),
+            i < placer.hiddenRoot.length ? grp : null,
+          ],
+        );
+      }
+      for (final (id, op) in moved) {
+        _sql.exec('UPDATE pending_ops SET op = ? WHERE local_id = ?', [
+          cborEncode(op.toCbor()),
+          id,
+        ]);
+      }
+    });
+    return true;
+  }
+
   /// SYNC-10-e: whether something the user did since names the own node
   /// [id] of an adoption still queued: an operation or an upload task.
   bool _named(Uint8List id) => _sql.exists(
@@ -2209,7 +2310,9 @@ final class SyncEngine {
       );
       if (rows.isEmpty || _movesFiles(rows)) return out;
       out.addAll(rows);
-      if (_prepareGroup(rows.first['grp']! as int, 0) != null) return out;
+      if (_prepareGroup(rows.first['grp']! as int, 0, rehide: false) != null) {
+        return out;
+      }
     }
   }
 
@@ -2268,8 +2371,9 @@ final class SyncEngine {
   /// The first must begin with the container's `object.add` and hold at
   /// least one file. Each group must fit one record ([fitsOneRecord]).
   /// An `object.add` whose record has no node operation for it registers a
-  /// file without a node (SYNC-10-e). [adoption]: the groups are not the
-  /// writer's, see [Adoption].
+  /// file without a node (SYNC-10-e). An empty [containerId]: a group of no
+  /// container (SYNC-10-f), stand-alone files or a folder. [adoption]: the
+  /// groups are not the writer's, see [Adoption].
   void enqueueRegistration({
     required Uint8List containerId,
     required int msgDate,
@@ -2496,7 +2600,8 @@ final class SyncEngine {
     )) {
       final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
       if (op is! KnownOp ||
-          op.type != 'node.create' && op.type != 'node.version') {
+          op.type != 'node.create' && op.type != 'node.version' ||
+          !op.has('object_id')) {
         continue;
       }
       any = true;
@@ -2840,6 +2945,26 @@ final class SyncEngine {
     }
   }
 
+  /// [optimistic] for a question about nodes asked once per upload: the
+  /// queue is replayed only when an operation on a node waits in it
+  /// ([folders]: other than new files and links). A long run queues
+  /// thousands of operations that say nothing about it.
+  T optimisticNodes<T>(
+    T Function(Sql sql) read, {
+    required int nowSeconds,
+    bool folders = false,
+  }) {
+    String has(String s) => "instr(op, CAST('$s' AS BLOB)) > 0";
+    // A name may hold any text, so a new file or link is told by how its
+    // operation begins: a map of 7 fields (a new folder has 6), `t` first.
+    final waits = _sql.exists(
+      'SELECT 1 FROM pending_ops WHERE (${has('node.')} OR '
+      '${has('conflict.')})'
+      "${folders ? " AND substr(op, 1, 15) <> X'A761746B6E6F64652E637265617465'" : ''}",
+    );
+    return waits ? optimistic(read, nowSeconds: nowSeconds) : read(_sql);
+  }
+
   // ====================================================== sender decisions
 
   /// SYNC-6.6-a: an own checkpoint when 1000 operations passed without one.
@@ -2904,9 +3029,12 @@ final class Adoption {
     required this.date,
     this.paths = const {},
     this.twins = const {},
+    this.truncated = const {},
+    this.hidden = const {},
   });
 
-  /// Message of the orphan container; null for a recovery by captions.
+  /// Message of the orphan container; null for a recovery by captions and
+  /// for stand-alone files.
   final int? msgId;
 
   /// Date of the message of the container.
@@ -2918,15 +3046,24 @@ final class Adoption {
   /// Entries of the directory (hex) with the content of another one.
   final Set<String> twins;
 
+  /// SYNC-10-f: the files (hex) whose path was cut (`pt`), and those with
+  /// `hd`.
+  final Set<String> truncated, hidden;
+
   /// For the group [record].
   Uint8List toCbor(List<KnownOp> record) => cborEncode([
     msgId,
     date,
     [
-      if (msgId != null)
-        for (final op in record)
-          if (op.type == 'node.create')
-            [op.id('object_id'), paths[hexOf(op.id('object_id'))]],
+      for (final op in record)
+        if (op.type == 'node.create')
+          if (op.id('object_id') case final id)
+            [
+              id,
+              paths[hexOf(id)],
+              truncated.contains(hexOf(id)),
+              hidden.contains(hexOf(id)),
+            ],
     ],
     [for (final t in twins) hexDecode(t)],
   ]);
@@ -2934,6 +3071,10 @@ final class Adoption {
   static Adoption? fromCbor(Uint8List? b) {
     if (b == null) return null;
     final [msgId, date, paths, twins] = cborDecode(b)! as List;
+    Set<String> marked(int i) => {
+      for (final p in (paths as List).cast<List<Object?>>())
+        if (p.elementAtOrNull(i) == true) hexOf(p[0]! as Uint8List),
+    };
     return Adoption(
       msgId: msgId as int?,
       date: date! as int,
@@ -2942,6 +3083,8 @@ final class Adoption {
           hexOf((p as List)[0] as Uint8List): p[1] as String?,
       },
       twins: {for (final t in twins as List) hexOf(t as Uint8List)},
+      truncated: marked(2),
+      hidden: marked(3),
     );
   }
 

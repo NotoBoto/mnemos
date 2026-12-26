@@ -7,6 +7,7 @@
 /// (INVARIANTS.md rule 33) or before «Сжать историю» (`SYNC-7.4-d`).
 library;
 
+import 'dart:convert';
 import 'dart:typed_data';
 
 import '../backend/channel_errors.dart';
@@ -25,6 +26,7 @@ import 'maintenance.dart';
 import 'object_io.dart';
 import 'ops.dart';
 import 'packs.dart';
+import 'reencrypt.dart' show objectPath;
 
 /// SYNC-7.3-d: a container is repacked when its collected files
 /// (`state = 3`) take at least 1/[repackDeadDivisor] of its plaintext.
@@ -636,6 +638,7 @@ final class ContainerRepacker {
               mime: e.mime,
               path: e.path,
               cid: e.cid,
+              hidden: e.hidden, // SYNC-10-f: as it was
             ),
             plain.nestedBytes(e),
           ),
@@ -804,6 +807,17 @@ final class ContainerRepacker {
     // opens with the FK of the index; another one stays in the old
     // container and keeps the rotation from completing.
     final byId = {for (final e in plain.entries) hexOf(e.objectId): e};
+    // SYNC-10-f: `hd` is decided again.
+    final seen = engine.optimistic(
+      (sql) => {
+        for (final r in rows)
+          hexOf(r['object_id']! as Uint8List): (
+            objectIsHidden(engine, r['object_id']! as Uint8List),
+            objectPath(sql, r['object_id']! as Uint8List),
+          ),
+      },
+      nowSeconds: nowMs() ~/ 1000,
+    );
     final enc = ObjectEncryptor(crypto);
     final items = <(ContainerItem, Uint8List)>[];
     final moved = <(Uint8List, Uint8List, Uint8List)>[]; // old, new, new FK
@@ -848,7 +862,15 @@ final class ContainerRepacker {
         final bytes = b.takeBytes();
         final rawFk = fk.extractBytes();
         // `s`, `mi`, `c` as the index has them; `m` and `p` from the old
-        // directory, never the current path (as a repack, SYNC-7.3-d).
+        // directory, not the current path (as a repack, SYNC-7.3-d), unless
+        // `hd` goes: the old path names the hidden folder.
+        final (hidden, current) = seen[hexOf(id)]!;
+        final path = !e.hidden || hidden
+            ? e.path
+            : current != null &&
+                  utf8.encode(current).length <= ContainerFormat.maxPathBytes
+            ? current
+            : null;
         items.add((
           ContainerItem(
             objectId: header.objectId,
@@ -857,8 +879,9 @@ final class ContainerRepacker {
             size: data.length,
             mtime: e.mtime,
             mime: (r['mime'] as String?) ?? e.mime,
-            path: e.path,
+            path: path,
             cid: (r['cid'] as Uint8List?) ?? e.cid,
+            hidden: hidden,
           ),
           bytes,
         ));

@@ -88,7 +88,7 @@ extension _ContainerWriter on FileTransfers {
                 as Uint8List?) ??
             Uint8List(0),
       );
-      final hidden = hiddenOf[dest] ??= _destHidden(item);
+      final hidden = hiddenOf[dest] ??= _destHidden([item]).single;
       final key = '${item['batch']}/${item['prio']}/$hidden';
       (groups[key] ??= []).add((id, item, size));
     }
@@ -146,7 +146,7 @@ extension _ContainerWriter on FileTransfers {
     Uint8List? id;
     if (item['replace'] == true) {
       final n = sql.one('SELECT name, parent_id FROM nodes WHERE node_id = ?', [
-        item['node'],
+        engine.currentNode(item['node']! as Uint8List), // SYNC-4.5-i
       ]);
       if (n == null) return null;
       names.add(n['name']! as String);
@@ -167,22 +167,40 @@ extension _ContainerWriter on FileTransfers {
     return names.reversed.join('/');
   }, nowSeconds: nowMs() ~/ 1000);
 
-  /// Whether the file goes into a hidden folder (or replaces a hidden
-  /// file), in the optimistic state: its folders may still be queued.
-  bool _destHidden(Map<String, Object?> item) => engine.optimistic((sql) {
-    Uint8List? id =
-        (item['replace'] == true ? item['node'] : item['parent']) as Uint8List?;
-    for (var depth = 0; id != null && depth < 10000; depth++) {
-      final n = sql.one(
-        'SELECT parent_id, hidden FROM nodes WHERE node_id = ?',
-        [id],
+  /// SYNC-10-f: whether each file goes into a hidden folder (or replaces a
+  /// hidden file, or is hidden by what follows it, SYNC-12.6-g), in the
+  /// optimistic state: its folders may still be queued.
+  List<bool> _destHidden(List<Map<String, Object?>> items) =>
+      engine.optimisticNodes(
+        (sql) {
+          bool under(Uint8List? id) {
+            for (var depth = 0; id != null && depth < 10000; depth++) {
+              final n = sql.one(
+                'SELECT parent_id, hidden FROM nodes WHERE node_id = ?',
+                [id],
+              );
+              if (n == null) return false;
+              if (n['hidden'] == 1) return true;
+              id = n['parent_id'] as Uint8List?;
+            }
+            return false;
+          }
+
+          return [
+            for (final i in items)
+              under(
+                    i['replace'] == true
+                        ? engine.currentNode(i['node']! as Uint8List)
+                        : i['parent'] as Uint8List?,
+                  ) ||
+                  ((i['then'] as List?) ?? const []).any(
+                    (o) => (Op.fromCbor(o) as KnownOp).fields['hidden'] == true,
+                  ),
+          ];
+        },
+        nowSeconds: nowMs() ~/ 1000,
+        folders: items.every((i) => i['replace'] != true),
       );
-      if (n == null) return false;
-      if (n['hidden'] == 1) return true;
-      id = n['parent_id'] as Uint8List?;
-    }
-    return false;
-  }, nowSeconds: nowMs() ~/ 1000);
 
   void _newContainerTask(List<(int, Map<String, Object?>, int)> files) {
     engine.transaction(() {
@@ -211,21 +229,21 @@ extension _ContainerWriter on FileTransfers {
   ];
 
   /// Removes container task [id]; its members go back to stand-alone
-  /// uploads ([unlink]) or are removed with it (their registration is
-  /// queued, SYNC-4.5-h).
+  /// uploads ([unlink]; with [repack] to the packing) or are removed with it
+  /// (their registration is queued, SYNC-4.5-h).
   void _dropContainerTask(
     int id,
     Map<String, Object?> item, {
     required bool unlink,
+    bool repack = false,
   }) {
     engine.transaction(() {
       final coid = item['coid'] as Uint8List?;
       if (unlink && coid != null) engine.abandonOwnUpload(coid);
       for (final (m, mi) in _members(id, item)) {
         if (unlink) {
-          mi
-            ..remove('c')
-            ..['nopack'] = true;
+          mi.remove('c');
+          if (!repack) mi['nopack'] = true;
           _save('upload_queue', m, mi);
         } else {
           engine.sql.exec('DELETE FROM upload_queue WHERE id = ?', [m]);
@@ -319,18 +337,27 @@ extension _ContainerWriter on FileTransfers {
       return 0;
     }
     final cids = [for (final d in datas) await contentId(Stream.value(d))];
+    // SYNC-10-f: a folder hidden or shown since: the files are split again
+    // (SYNC-4.5-a), or go under new keys when all of them changed.
+    final hidden = _destHidden([for (final (_, mi) in keep) mi]);
+    if (hidden.toSet().length > 1) {
+      _dropContainerTask(id, item, unlink: true, repack: true);
+      _splitAgain = true;
+      return 0;
+    }
     final files = (item['files'] as List?)?.cast<Map<Object?, Object?>>();
     if (files != null) {
       if (files.length != keep.length) changed = true;
       for (var i = 0; !changed && i < keep.length; i++) {
         if (files[i]['t'] != keep[i].$1 ||
+            (files[i]['hd'] == true) != hidden[i] ||
             !bytesEqual(files[i]['cid']! as Uint8List, cids[i])) {
           changed = true;
         }
       }
     }
     if (files == null || changed) {
-      _newContainerKeys(item, keep, datas, cids);
+      _newContainerKeys(item, keep, datas, cids, hidden.first);
     }
     item['members'] = [for (final (m, _) in keep) m];
     _save('upload_queue', id, item);
@@ -367,7 +394,11 @@ extension _ContainerWriter on FileTransfers {
           Stream.value(built.part),
           caption: () async {
             // The send may be a repeated one (SYNC-4.3-g, item 3).
-            if (engine.keys.currentVersion != kv) throw const _KeyChanged();
+            if (engine.keys.currentVersion != kv ||
+                _destHidden([for (final (_, mi) in keep) mi])
+                    .any((h) => h != hidden.first)) {
+              throw const _KeyChanged();
+            }
             return EnvelopeCodec(engine.crypto, engine.keys).sealCaption(
               objectId: header.objectId,
               partIndex: 0,
@@ -454,6 +485,7 @@ extension _ContainerWriter on FileTransfers {
     List<(int, Map<String, Object?>)> keep,
     List<Uint8List> datas,
     List<Uint8List> cids,
+    bool hidden,
   ) {
     // The container of the earlier keys may have reached the channel: its
     // document is deleted when read (SYNC-4.3-e, SYNC-4.5-e).
@@ -475,6 +507,7 @@ extension _ContainerWriter on FileTransfers {
           'fk': fk.extractBytes(),
           'cid': cids[i],
           'size': datas[i].length,
+          'hd': hidden,
         });
       } finally {
         fk.dispose();
@@ -535,6 +568,7 @@ extension _ContainerWriter on FileTransfers {
             mime: mi['mime']! as String,
             path: mi['path'] as String?,
             cid: f['cid']! as Uint8List,
+            hidden: f['hd'] == true,
           ),
           bytes,
         ));
@@ -686,7 +720,8 @@ extension on FileTransfers {
       );
 }
 
-/// The main key changed since the keys of the container were made.
+/// The main key, or whether the files are hidden (SYNC-10-f), changed since
+/// the keys of the container were made.
 final class _KeyChanged implements Exception {
   const _KeyChanged();
 }

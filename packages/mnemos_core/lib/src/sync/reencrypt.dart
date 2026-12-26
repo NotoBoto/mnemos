@@ -21,6 +21,7 @@ import 'container_repack.dart';
 import 'engine.dart';
 import 'object_io.dart';
 import 'ops.dart';
+import 'packs.dart' show objectIsHidden;
 
 /// CRYPTO-4.5-c item 4: progress is written every this many objects.
 const int reencryptProgressEvery = 100;
@@ -40,6 +41,16 @@ String? nodePath(Sql sql, Uint8List nodeId) {
     id = n['parent_id'] as Uint8List?;
   }
   return names.reversed.join('/');
+}
+
+/// Current path of the first file on [object], null without one.
+String? objectPath(Sql sql, Uint8List object) {
+  final n = sql.one(
+    'SELECT node_id FROM nodes WHERE object_id = ? AND purged = 0 '
+    'ORDER BY node_id LIMIT 1',
+    [object],
+  );
+  return n == null ? null : nodePath(sql, n['node_id']! as Uint8List);
 }
 
 /// What the rotation looks like now (CRYPTO-4.5-c item 6).
@@ -412,14 +423,22 @@ final class Reencryptor {
             keys: engine.keys,
             entry: first,
           );
-    final node = _sql.one(
-      'SELECT node_id FROM nodes WHERE object_id = ? AND purged = 0 '
-      'ORDER BY node_id LIMIT 1',
-      [oldId],
+    // SYNC-10-f: `hd` is decided again; without it a path of the old caption
+    // must not name the hidden folder.
+    bool isHidden() =>
+        type == ObjectType.file &&
+        engine.optimisticNodes(
+          (_) => objectIsHidden(engine, oldId),
+          nowSeconds: 0,
+        );
+    final hidden = isHidden();
+    final current = engine.optimisticNodes(
+      (sql) => objectPath(sql, oldId),
+      nowSeconds: 0,
     );
-    final path = node == null
-        ? cap?.caption.path
-        : nodePath(_sql, node['node_id']! as Uint8List);
+    final path =
+        current ??
+        ((cap?.caption.hidden ?? false) && !hidden ? null : cap?.caption.path);
     final oldFk = engine.crypto.secureCopy(
       Uint8List.fromList(o['fk']! as Uint8List),
     );
@@ -460,6 +479,7 @@ final class Reencryptor {
             fk: rawFk,
             cid: o['cid'] as Uint8List?,
             path: path,
+            hidden: () => hidden || isHidden(),
           );
           engine.recordOwnParts(re.header.objectId, [
             for (final p in parts) (p.msgId, p.keyVersion),

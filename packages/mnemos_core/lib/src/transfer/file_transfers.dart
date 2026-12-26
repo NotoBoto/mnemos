@@ -286,6 +286,16 @@ final class FileTransfers {
   /// queued. Without [uploads] only downloads run (SYNC-13-c: the account
   /// holds writes).
   Future<int> runAll({bool uploads = true}) async {
+    var n = await _runOnce(uploads: uploads);
+    // Once: what is split yet again waits in the queue for the next run.
+    if (_splitAgain) {
+      _splitAgain = false;
+      n += await _runOnce(uploads: uploads);
+    }
+    return n;
+  }
+
+  Future<int> _runOnce({required bool uploads}) async {
     bool allowedNow(String table, int id) {
       final item = _item(table, id);
       return item != null &&
@@ -323,6 +333,9 @@ final class FileTransfers {
     }
     return false;
   }
+
+  /// SYNC-10-f: a container task was given up, its files are packed again.
+  var _splitAgain = false;
 
   /// A file queued inside a container task: uploaded by that task.
   bool _inContainer(int id) => _item('upload_queue', id)?['c'] != null;
@@ -922,6 +935,7 @@ final class FileTransfers {
       fk: rawFk,
       cid: item['cid'] as Uint8List?,
       path: item['path'] as String?,
+      hidden: _destHidden([item]).single, // SYNC-10-f: anew for each part
     );
     return EnvelopeCodec(engine.crypto, engine.keys).sealCaption(
       objectId: header.objectId,

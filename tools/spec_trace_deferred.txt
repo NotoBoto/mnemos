@@ -5,7 +5,6 @@
 # `<ID> app — <why>` defers only the call from the app (tools/spec_trace_app.txt,
 # --require-app); the line goes when the call is there.
 CRYPTO-10-a stage 13 — app lock, strict mode and profile lock done (app/test/lock, app/test/strict_mode_test.dart); Linux without Secret Service remains
-SYNC-10-f stage 2 — writers, adoption and recovery with the hidden flag: session 3b-3, part 2г-2 (the format is CRYPTO-7-g)
 CRYPTO-11-a stage 6a — same FK only for files shared unchanged (sharing flows)
 # SHARING_SPEC.md: IDs given 16.12.2026 before the v1 format freeze. Format rules
 # (SHARE-4-a, SHARE-4-b, SHARE-5.1-a) and the shared vectors (SHARE-9.2-b) are tested;

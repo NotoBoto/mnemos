@@ -30,6 +30,7 @@ void main() {
     ('journal-v1-rules1-unknown-op', _unknownOpScenario),
     ('journal-v1-rules1-channel-switch', _channelSwitchScenario),
     ('journal-v1-rules1-containers', _containersScenario),
+    ('journal-v1-rules1-hidden', _hiddenScenario),
   ]) {
     final file = File('$corpusDir/$name.json');
     test('corpus $name (SYNC-5.8-c)', () async {
@@ -881,6 +882,87 @@ Future<SimNet> _channelSwitchScenario() async {
     return net;
   } finally {
     a.dispose();
+  }
+}
+
+/// SYNC-10-f: files uploaded into a hidden folder, whose writer is gone: a
+/// container and a stand-alone file, adopted after the folder was renamed,
+/// and again after «Восстановленные скрытые» was shown before the sealing.
+Future<SimNet> _hiddenScenario() async {
+  final net = SimNet(seed: 2031);
+  var clockMs = net.clock * 1000;
+  final a = SimDevice(net, 'ПК', nowMs: () => clockMs);
+  final b = SimDevice(net, 'Телефон', nowMs: () => clockMs);
+  final files = <String, LocalSource>{};
+  Future<void> send(List<String> names, Uint8List parent) async {
+    final t = FileTransfers(
+      engine: a.engine,
+      backend: net,
+      scheduler: TransferScheduler(
+        policy: const TransferPolicy(backupWifiOnly: false),
+        nowMs: () => clockMs,
+        sleep: (d) async => clockMs += d.inMilliseconds,
+      ),
+      sources: (k) => files[k],
+      sinks: (k, {required resumeAt}) async => MemorySink(),
+      nowMs: () => clockMs,
+    );
+    final batch = t.newBatch();
+    for (final n in names) {
+      files[n] = MemorySource(patternBytes(300, n.codeUnits.last));
+      t.enqueueUpload(assetKey: n, name: n, parentId: parent, batch: batch);
+    }
+    await t.runAll();
+  }
+
+  Future<void> decide() async {
+    clockMs += 25 * 3600 * 1000;
+    net.clock += 25 * 3600;
+    await b.pull();
+    await Recovery(
+      engine: b.engine,
+      channel: net,
+    ).adoptOrphans(clockMs ~/ 1000);
+  }
+
+  try {
+    await a.run([register(a)]);
+    await b.run([register(b)]);
+    final secret = net.id();
+    await b.run([
+      folder(secret, null, 'Личное'),
+      op('node.set', {'node_id': secret, 'hidden': true}),
+    ]);
+    await a.pull();
+    await send(['письмо 1', 'письмо 2'], secret);
+    await send(['письмо 3'], secret);
+    await b.run([
+      op('node.rename', {'node_id': secret, 'name': 'Другое'}),
+    ]);
+    await decide();
+    await b.settle();
+    await send(['письмо 4', 'письмо 5'], secret);
+    await decide();
+    final root =
+        b.engine.sql.select('SELECT node_id FROM nodes WHERE name = ?', [
+              recoveredHiddenFolderName,
+            ]).single['node_id']!
+            as Uint8List;
+    final c = SimDevice(net, 'Ноутбук', nowMs: () => clockMs);
+    try {
+      await c.run([
+        register(c),
+        op('node.set', {'node_id': root, 'hidden': false}),
+      ]);
+    } finally {
+      c.dispose();
+    }
+    await b.settle();
+    await b.run([b.engine.makeCheckpoint()]);
+    return net;
+  } finally {
+    a.dispose();
+    b.dispose();
   }
 }
 
