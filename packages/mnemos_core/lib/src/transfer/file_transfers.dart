@@ -1082,44 +1082,60 @@ final class FileTransfers {
   }
 
   /// SYNC-4.5-d: runs the downloads [ids] of files in one container as one
-  /// task, with the highest priority among them. Returns how many finished.
+  /// task, with the highest priority among them. While it waited for a slot
+  /// the network may have changed, and files may be written or moved
+  /// (SYNC-7.3-d): what is downloaded, and how, is decided again. Returns
+  /// how many finished.
   Future<int> _runContainerDownload(List<int> ids) {
-    final prio = [
-      for (final id in ids) _item('download_queue', id)!['prio']! as int,
-    ].reduce(min);
+    int prio(int id) => _item('download_queue', id)!['prio']! as int;
     return scheduler.run(
-      TransferPriority.values[prio],
-      () => _downloadContainer(ids),
+      TransferPriority.values[ids.map(prio).reduce(min)],
+      () async {
+        final left = [...ids];
+        bool allowed(int id) =>
+            _item('download_queue', id) != null &&
+            scheduler.allowed(TransferPriority.values[prio(id)]);
+        var n = 0;
+        // As with separate downloads, one that fails does not stop the others;
+        // the first failure is reported at the end.
+        (Object, StackTrace)? failed;
+        var grouped = true; // until no group is left
+        while (left.isNotEmpty) {
+          final group = grouped
+              ? _wholeContainers(left.where(allowed).toList()).firstOrNull
+              : null;
+          grouped = group != null;
+          final id = left.first;
+          left.removeWhere(group?.contains ?? (i) => i == id);
+          try {
+            n += await _count(() async {
+              if (group != null) return _downloadContainer(group);
+              return allowed(id) && await _download(id) ? 1 : 0;
+            });
+          } catch (e, st) {
+            failed ??= (e, st);
+          }
+        }
+        if (failed != null) Error.throwWithStackTrace(failed.$1, failed.$2);
+        return n;
+      },
     );
   }
 
+  /// Downloads [ids], chosen by [_wholeContainers] just now, with their
+  /// container.
   Future<int> _downloadContainer(List<int> ids) async {
     // The rows as they are before the download: a file that moves to
     // another container meanwhile (SYNC-7.3-d) is still in these bytes.
-    final rows = <int, Map<String, Object?>>{};
-    for (final id in ids) {
-      final item = _item('download_queue', id);
-      if (item == null) continue;
-      final o = engine.sql.one(
-        'SELECT * FROM objects WHERE object_id = ? AND state = 0',
-        [item['obj']],
-      );
-      if (o != null) rows[id] = o;
-    }
-    if (rows.isEmpty) return 0;
-    // Waiting for a slot, a file may have moved already: read next time.
-    final boxId = rows.values.first['container'] as Uint8List?;
-    rows.removeWhere((_, o) {
-      final c = o['container'] as Uint8List?;
-      return boxId == null || c == null || !bytesEqual(c, boxId);
-    });
-    final c = boxId == null
-        ? null
-        : engine.sql.one(
-            'SELECT * FROM objects WHERE object_id = ? AND state != 3',
-            [boxId],
-          );
-    if (c == null) throw const ChannelNotFound('container is not available');
+    final rows = {
+      for (final id in ids)
+        id: engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
+          _item('download_queue', id)!['obj'],
+        ])!,
+    };
+    final c = engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
+      rows.values.first['container'],
+    ])!;
     final cfk = engine.crypto.secureCopy(
       Uint8List.fromList(c['fk']! as Uint8List),
     );
@@ -1131,7 +1147,7 @@ final class FileTransfers {
           this,
           (cborDecode(c['part_msg_ids']! as Uint8List)! as List).cast<int>(),
         ),
-        containerObjectId: boxId!,
+        containerObjectId: c['object_id']! as Uint8List,
         containerFk: cfk,
         containerSize: c['size']! as int,
         partHash:
