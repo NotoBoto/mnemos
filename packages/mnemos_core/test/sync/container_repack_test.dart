@@ -4470,6 +4470,173 @@ void main() {
         expect(await r.mayCollect(to), isTrue);
       });
 
+      /// A container of A with both files collected, due for `object.gc`,
+      /// and what [Maintenance.run] of A does while it is being checked.
+      Future<List<String>> collectWhile(Future<void> Function() during) async {
+        await both();
+        advance(31 * day);
+        fresh(a);
+        for (final d in [b, a]) {
+          await d.run([
+            op('device.seen', {'upto_msg': d.engine.appliedUpto}),
+          ]);
+        }
+        await a.pull();
+        final r = repacker(a);
+        final ops = await Maintenance(
+          engine: a.engine,
+          channel: net,
+          mayCollect: (id) async {
+            final ok = await r.mayCollect(id);
+            await during();
+            return ok;
+          },
+        ).run(now());
+        return [for (final o in ops) o.type];
+      }
+
+      test('a file restored from the trash while a container is checked is '
+          'not deleted for good (review of PR #153, 1)', () async {
+        await pack(a, 2);
+        await kill(a, 'f0.bin');
+        await kill(a, 'f1.bin');
+        final keep = net.id();
+        await a.run([
+          op('node.create', {
+            'node_id': keep,
+            'parent_id': null,
+            'kind': 1,
+            'name': 'keep',
+            'modified_at': 1,
+          }),
+        ]);
+        await a.run([
+          op('node.trash', {'node_id': keep}),
+        ]);
+        final ops = await collectWhile(
+          () => a.run([
+            op('node.untrash', {'node_id': keep}),
+          ]),
+        );
+        expect(ops, isNot(contains('node.purge')));
+        await a.settle();
+        expect(node(a, 'keep')['purged'], 0);
+      });
+
+      test('an operation applied after a container was checked: it waits for '
+          'the next window (review of PR #153, 2)', () async {
+        final box = await pack(a, 2);
+        final f0 = fileObject(a, 'f0.bin')['object_id'];
+        await kill(a, 'f0.bin');
+        await kill(a, 'f1.bin');
+        final ops = await collectWhile(() async {
+          await b.run([
+            op('node.create', {
+              'node_id': net.id(),
+              'parent_id': null,
+              'kind': 2,
+              'name': 'late',
+              'object_id': f0,
+              'modified_at': 1,
+            }),
+          ]);
+          await a.pull();
+        });
+        expect(ops, isNot(contains('object.gc')));
+        expect(await window(), 1);
+        expect(await content(b, 'late'), patternBytes(1000, 1));
+        expect(object(a, box)['state'], isNot(0));
+      });
+
+      test('the container a file moved to is gone from the channel: it comes '
+          'back from the old one', () async {
+        final box = await pack(a, 3);
+        await kill(a, 'f0.bin');
+        final to = await repacked(box);
+        net.deleteExternally(partOf(a, to));
+        var n = 0;
+        for (var i = 0; i < 3; i++) {
+          expect(object(a, box)['state'], 2);
+          n += await window();
+          if (n > 0) break;
+        }
+        expect(n, 2);
+        for (final i in [1, 2]) {
+          expect(await content(b, 'f$i.bin'), patternBytes(1000, 1 + i));
+        }
+      });
+
+      test('a file outside the mirror (state 4) comes back from a container '
+          'that has its bytes', () async {
+        await stranded();
+        for (final d in [a, b]) {
+          d.engine.sql.exec(
+            'UPDATE objects SET state = 4 WHERE object_id = ?',
+            [rows['f3.bin']!['object_id']],
+          );
+        }
+        expect(await window(), 1);
+        expect(await content(b, 'f3.bin'), patternBytes(1000, 4));
+      });
+
+      test('a damaged directory: collected, but not while the index has a '
+          'needed file in it', () async {
+        final box = await pack(a, 2);
+        final f0 = fileObject(a, 'f0.bin')['object_id'];
+        await kill(a, 'f0.bin');
+        await kill(a, 'f1.bin');
+        net.documents[partOf(a, box)]![300] ^= 1;
+        expect(await repacker(a).mayCollect(box), isTrue);
+        await b.settle();
+        await b.run([
+          op('node.create', {
+            'node_id': net.id(),
+            'parent_id': null,
+            'kind': 2,
+            'name': 'late',
+            'object_id': f0,
+            'modified_at': 1,
+          }),
+        ]);
+        await a.pull();
+        expect(await repacker(a).mayCollect(box), isFalse);
+      });
+
+      test('crash bench of the return: killed at any point, the restart '
+          'brings the file back once, no stray document', () async {
+        final points = await checkCrashPoints<SimDevice>(
+          operations: ['rotation'],
+          sources: [
+            for (final f in Directory('lib').listSync(recursive: true))
+              if (f is File && f.path.endsWith('.dart')) f.readAsStringSync(),
+          ],
+          setUp: () async {
+            a.dispose();
+            b.dispose();
+            await world();
+            await stranded();
+          },
+          run: (_) async {
+            await repacker(a).rescue(now());
+            await a.settle();
+          },
+          capture: () => a,
+          check: (d, point) async {
+            for (var i = 0; i < 2; i++) {
+              await repacker(d).rescue(now());
+              await d.settle();
+            }
+            await m(d).runDeletions();
+            await d.settle();
+            expect(repacker(d).hasJobs, isFalse, reason: '$point');
+            expect(d.engine.pendingOps(), isEmpty, reason: '$point');
+            expect(await content(d, 'f3.bin'), patternBytes(1000, 4));
+            expect(strayDocuments(d), isEmpty, reason: '$point');
+          },
+        );
+        expect(points, hasLength(3));
+      });
+
       test('an entry without a row holds the container (SYNC-10-f, (е)); a '
           'channel that does not answer too, a missing message does not '
           'unless a mirror is on (SYNC-7.2-e)', () async {

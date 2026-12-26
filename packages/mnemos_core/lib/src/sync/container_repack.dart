@@ -372,13 +372,14 @@ final class ContainerRepacker {
       '(SELECT 1 FROM objects f WHERE f.container = c.object_id '
       'AND f.state = 3 AND NOT ${_needed('f')}))';
 
-  /// A node that is not a tombstone names the object of row [o], itself or
-  /// in its history.
+  /// What holds a file (SYNC-7.1-r) holds the object of row [o]: a node that
+  /// is not a tombstone, itself or in its history, or an open transfer.
   static String _needed(String o) =>
       '(EXISTS (SELECT 1 FROM nodes WHERE object_id = $o.object_id AND '
       'purged = 0) OR EXISTS (SELECT 1 FROM versions v JOIN nodes n ON '
       'n.node_id = v.node_id WHERE v.object_id = $o.object_id AND '
-      'n.purged = 0))';
+      'n.purged = 0) OR EXISTS (SELECT 1 FROM transfers WHERE object_id = '
+      '$o.object_id AND done = 0))';
 
   /// SYNC-7.4-d: such a container ([_hasDeadBytes]) is left to the
   /// rotation; a compaction does not wait for it.
@@ -492,8 +493,22 @@ final class ContainerRepacker {
         null);
   }
 
-  /// The directory of container row [box], by range reads.
+  /// The directory of container row [box], by range reads; once more
+  /// without the local copy, which may be what is damaged.
   Future<List<ContainerEntry>> _directory(Map<String, Object?> box) async {
+    try {
+      return await _readDirectory(box);
+    } on NeedsNewerVersionException {
+      rethrow;
+    } on MnemosCryptoException {
+      await channel.forgetLocalCopy(
+        (cborDecode(box['part_msg_ids']! as Uint8List)! as List).single as int,
+      );
+      return _readDirectory(box);
+    }
+  }
+
+  Future<List<ContainerEntry>> _readDirectory(Map<String, Object?> box) async {
     final fk = engine.crypto.secureCopy(
       Uint8List.fromList(box['fk']! as Uint8List),
     );
@@ -535,21 +550,8 @@ final class ContainerRepacker {
       )) {
         return false;
       }
-      List<ContainerEntry> entries;
-      try {
-        entries = await _directory(box);
-      } on NeedsNewerVersionException {
-        return false;
-      } on MnemosCryptoException {
-        // Damaged, or only the local copy is.
-        await channel.forgetLocalCopy(
-          (cborDecode(box['part_msg_ids']! as Uint8List)! as List).single
-              as int,
-        );
-        entries = await _directory(box);
-      }
       final there = <String, bool>{};
-      for (final e in entries) {
+      for (final e in await _directory(box)) {
         if (!engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [
               e.objectId,
             ]) ||
@@ -562,6 +564,10 @@ final class ContainerRepacker {
       return false;
     } on MnemosCryptoException {
       return true;
+    } on AccountProblem {
+      rethrow; // SYNC-4.3-g, item 2
+    } on ChannelUnfit {
+      rethrow;
     } on ChannelException {
       return false;
     }
@@ -629,6 +635,10 @@ final class ContainerRepacker {
         }
       } on MnemosCryptoException {
         continue;
+      } on AccountProblem {
+        rethrow; // SYNC-4.3-g, item 2
+      } on ChannelUnfit {
+        rethrow;
       } on ChannelException {
         continue; // the next window asks again
       }
