@@ -150,7 +150,8 @@ Future<UploadedObject> uploadObject({
 }
 
 /// Sends encrypted part files with sealed captions of the current key
-/// version (CRYPTO-7-a/b). Returns the parts in order.
+/// version (CRYPTO-7-a/b). Returns the parts in order. [hidden] is asked for
+/// each part (SYNC-10-f).
 Future<List<UploadedPart>> sendObjectParts({
   required CryptoPrimitives crypto,
   required KeyRing keys,
@@ -165,7 +166,7 @@ Future<List<UploadedPart>> sendObjectParts({
   Uint8List? fkWrapped,
   Uint8List? cid,
   String? path,
-  bool hidden = false,
+  bool Function()? hidden,
 }) async {
   final codec = EnvelopeCodec(crypto, keys);
   final parts = <UploadedPart>[];
@@ -184,7 +185,7 @@ Future<List<UploadedPart>> sendObjectParts({
       fkWrapped: fkWrapped,
       cid: cid,
       path: path,
-      hidden: hidden,
+      hidden: hidden?.call() ?? false,
     );
     final kv = keys.currentVersion; // of this caption (CRYPTO-4.5-g)
     final text = codec.sealCaption(

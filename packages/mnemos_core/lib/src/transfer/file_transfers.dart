@@ -286,6 +286,16 @@ final class FileTransfers {
   /// queued. Without [uploads] only downloads run (SYNC-13-c: the account
   /// holds writes).
   Future<int> runAll({bool uploads = true}) async {
+    var n = await _runOnce(uploads: uploads);
+    // Once: what is split yet again waits in the queue for the next run.
+    if (_splitAgain) {
+      _splitAgain = false;
+      n += await _runOnce(uploads: uploads);
+    }
+    return n;
+  }
+
+  Future<int> _runOnce({required bool uploads}) async {
     bool allowedNow(String table, int id) {
       final item = _item(table, id);
       return item != null &&
@@ -305,10 +315,6 @@ final class FileTransfers {
     ];
     for (final k in await Future.wait(futures)) {
       n += k;
-    }
-    if (_splitAgain) {
-      _splitAgain = false;
-      n += await runAll(uploads: uploads);
     }
     return n;
   }

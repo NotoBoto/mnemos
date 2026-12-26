@@ -146,7 +146,7 @@ extension _ContainerWriter on FileTransfers {
     Uint8List? id;
     if (item['replace'] == true) {
       final n = sql.one('SELECT name, parent_id FROM nodes WHERE node_id = ?', [
-        item['node'],
+        engine.currentNode(item['node']! as Uint8List), // SYNC-4.5-i
       ]);
       if (n == null) return null;
       names.add(n['name']! as String);
@@ -189,7 +189,9 @@ extension _ContainerWriter on FileTransfers {
           return [
             for (final i in items)
               under(
-                    i[i['replace'] == true ? 'node' : 'parent'] as Uint8List?,
+                    i['replace'] == true
+                        ? engine.currentNode(i['node']! as Uint8List)
+                        : i['parent'] as Uint8List?,
                   ) ||
                   ((i['then'] as List?) ?? const []).any(
                     (o) => (Op.fromCbor(o) as KnownOp).fields['hidden'] == true,

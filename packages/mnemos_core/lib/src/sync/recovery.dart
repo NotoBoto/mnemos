@@ -367,8 +367,9 @@ final class PathPlacer {
   /// is [dropped], `node.create` by its path `p` (`modified_at` = `m`) or in
   /// the folder [beside] gives, the two always in one record. A [hidden] file
   /// goes by [placeHidden] instead of its path (SYNC-10-f). The folders of
-  /// the paths go to [ops], ahead of the records. The first record begins with the `object.add` of the
-  /// container, unless the index knows it already ([registered]).
+  /// the paths go to [ops], ahead of the records. The first record begins
+  /// with the `object.add` of the container, unless the index knows it
+  /// already ([registered]).
   List<List<KnownOp>> containerRecords(
     FoundCaption c,
     ContainerIndex index,
@@ -794,8 +795,8 @@ final class Recovery {
   /// [waiting] files.
   final List<int> unreadContainers = [];
 
-  /// SYNC-10-f: files left for the next run: an unread container of a newer
-  /// key version may say that they are hidden.
+  /// SYNC-10-f: files left for the next run: a container of a newer key
+  /// version, unread or of a newer format, may say that they are hidden.
   int waiting = 0;
 
   /// SYNC-6.5-b: registers every complete file found by captions that the
@@ -876,7 +877,7 @@ final class Recovery {
           },
           hidden: {
             for (final f in found)
-              if (f.hidden) hexOf(f.objectId),
+              if (hidden(f.hidden, f.first.caption.cid)) hexOf(f.objectId),
           },
         ),
       );
@@ -978,6 +979,8 @@ final class Recovery {
         );
       } on NeedsNewerVersionException {
         if (take) newerContainers.add(c.msgId);
+        // Readable after an update, unlike a damaged one (SYNC-10-f).
+        if (row == null && c.keyVersion > waitFor) waitFor = c.keyVersion;
         continue;
       } on MnemosCryptoException {
         if (take) damagedContainers.add(c.msgId);
@@ -1073,8 +1076,8 @@ final class Recovery {
         if (stays ?? false) out.add(e);
       }
       entries.removeWhere(left.contains);
-      // Left to a device that knows the date, or to the next run; a container without a file would be
-      // collected with what is left in it.
+      // Left to a device that knows the date, or to the next run; a container
+      // without a file would be collected with what is left in it.
       if (left.isNotEmpty &&
           (entries.isEmpty || !registered && entries.length == out.length)) {
         continue;
@@ -1098,10 +1101,7 @@ final class Recovery {
           date: c.date,
           paths: {for (final e in entries) hexOf(e.objectId): e.path},
           twins: orphans ? twins : const {},
-          hidden: {
-            for (final e in entries)
-              if (e.hidden) hexOf(e.objectId),
-          },
+          hidden: {for (final e in hides) hexOf(e.objectId)},
         ),
       ));
       n += entries.length - out.length;

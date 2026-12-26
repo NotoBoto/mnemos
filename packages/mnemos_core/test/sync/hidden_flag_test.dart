@@ -8,6 +8,7 @@ import 'package:test/test.dart';
 
 import '../support/crypto_env.dart';
 import '../support/sync_sim.dart';
+import 'containers_recovery_test.dart' show uploadContainer;
 
 /// Does not give the document [unread] ([NetworkError]).
 class _Net extends SimNet {
@@ -268,6 +269,101 @@ void main() {
       );
       await t.runAll();
       expect(await marks(since: since), {'x': true, 'y': true});
+    });
+
+    test('a folder still queued, though its name reads like a field of an '
+        'operation', () async {
+      final d = net.id();
+      a.enqueue([folder(d, secret, 'object_id')]);
+      await send(a, ['f'], parent: d);
+      expect(await marks(), {'Личное/object_id/f': true});
+    });
+
+    test('SYNC-4.5-i: a new version of a file that another device adopted '
+        'under its own node', () async {
+      await send(a, ['f', 'g'], parent: secret);
+      final create = a.engine.pendingOps().whereType<KnownOp>().firstWhere(
+        (o) => o.type == 'node.create' && o['name'] == 'f',
+      );
+      later(25);
+      await check(b);
+      files['f'] = MemorySource(patternBytes(900, 5));
+      final t = transfers(a)
+        ..enqueueUpload(
+          assetKey: 'f',
+          name: 'f',
+          replaceNodeId: create.id('node_id'),
+          baseObjectId: create.id('object_id'),
+        );
+      await a.settle();
+      final since = net.top;
+      await t.runAll();
+      expect((await marks(since: since)).values, [true]);
+    });
+
+    test('packing and the container task agree on a folder still queued: the '
+        'files are not split without end', () async {
+      final d = net.id();
+      await send(a, ['v']);
+      await a.settle();
+      final v = rows(a, "SELECT * FROM nodes WHERE name = 'v'").single;
+      a.enqueue([folder(d, secret, 'object_id')]);
+      for (final (i, n) in ['f', 'g', 'v'].indexed) {
+        files[n] = MemorySource(patternBytes(900, 60 + i));
+      }
+      var asked = 0;
+      final t = FileTransfers(
+        engine: a.engine,
+        backend: net,
+        scheduler: TransferScheduler(
+          policy: const TransferPolicy(backupWifiOnly: false),
+          nowMs: () => clockMs,
+          sleep: (d) async => clockMs += d.inMilliseconds,
+        ),
+        sources: (k) => ++asked > 500 ? throw StateError('no end') : files[k],
+        sinks: (k, {required resumeAt}) async => MemorySink(),
+        nowMs: () => clockMs,
+      );
+      final batch = t.newBatch();
+      t
+        ..enqueueUpload(assetKey: 'f', name: 'f', parentId: d, batch: batch)
+        ..enqueueUpload(assetKey: 'g', name: 'g', batch: batch)
+        ..enqueueUpload(
+          assetKey: 'v',
+          name: 'v',
+          replaceNodeId: v['node_id']! as Uint8List,
+          baseObjectId: v['object_id']! as Uint8List,
+          batch: batch,
+        );
+      final since = net.top;
+      await t.runAll();
+      expect(await marks(since: since), {
+        'Личное/object_id/f': true,
+        'g': false,
+        'v': false,
+      });
+    });
+
+    test('CRYPTO-4.5-c: a file hidden while its parts are encrypted anew has '
+        'hd in the later ones', () async {
+      final fk = crypto.randomKey();
+      addTearDown(fk.dispose);
+      var asked = 0;
+      await sendObjectParts(
+        crypto: crypto,
+        keys: a.ring,
+        channel: net,
+        objectId: net.id(),
+        type: ObjectType.file,
+        files: [net.bytes(50), net.bytes(50)],
+        size: 100,
+        mtimeMs: 0,
+        mime: 'text/plain',
+        fk: fk.extractBytes(),
+        hidden: () => asked++ > 0,
+      );
+      expect(asked, 2);
+      expect((await scanFiles(a.engine, net)).single.hidden, isTrue);
     });
 
     test('a resumed upload asks again', () async {
@@ -642,7 +738,61 @@ void main() {
     expect(tree(b), {'!Личное/copy', '!Восстановленные скрытые/x/a'});
   });
 
+  for (final (what, single, young) in [
+    ('a stand-alone file, its copy is too young', true, true),
+    ('a stand-alone file, its copy is adopted with it', true, false),
+    ('a file of a container, its copy is too young', false, true),
+  ]) {
+    test('SYNC-10-f: hidden by a copy with hd, the chosen folder is made '
+        'visible before the sealing: $what', () async {
+      await partly(seed: 9, path: 'x/z', count: 1, sent: 1, hd: {0});
+      later(25);
+      await check(b); // makes «Восстановленные скрытые»
+      final root = nodeNamed(b, recoveredHiddenFolderName);
+      if (single) {
+        await partly(seed: 1, path: 'x/a', count: 1, sent: 1, hd: {});
+      } else {
+        await send(a, ['a', 'q'], seeds: [1, 2]);
+      }
+      if (young) later(25);
+      await partly(seed: 1, path: 'y/a', count: 1, sent: 1, hd: {0});
+      if (!young) later(25);
+      await decide(b);
+      final c = device('C');
+      await c.run([register(c), hide(root, false)]);
+      await b.settle();
+      expect(b.stopped, isNull);
+      final copies = tree(b).where((p) => p.endsWith('a'));
+      expect(copies, hasLength(young ? 1 : 2));
+      expect(copies, everyElement(startsWith('!')));
+      if (!single) expect(tree(b), contains('q'));
+    });
+  }
+
   for (final recover in [false, true]) {
+    test('SYNC-10-f: files without hd wait for a container whose directory '
+        'needs a newer Mnemos (${recover ? 'recovery' : 'check'})', () async {
+      await partly(seed: 1, path: 'x/a', count: 1, sent: 1, hd: {});
+      await partly(seed: 5, path: 'x/h', count: 1, sent: 1, hd: {0});
+      await rotate(b);
+      final c = device('C', keyVersion: 2);
+      final dir = cborEncode({'v': 2, 'e': <Object?>[]});
+      final box = await uploadContainer(
+        c,
+        const [],
+        plaintext: Uint8List.fromList([
+          ...(ByteData(4)..setUint32(0, dir.length)).buffer.asUint8List(),
+          ...dir,
+        ]),
+      );
+      later(25);
+      final r = await decide(b, recover: recover);
+      expect(r.newerContainers, [box.parts.single.msgId]);
+      expect(r.waiting, 1);
+      await b.settle();
+      expect(tree(b), {'!Восстановленные скрытые/x/h'});
+    });
+
     test('SYNC-10-f: files without hd wait while a container of a newer key '
         'version is not read (${recover ? 'recovery' : 'check'})', () async {
       await partly(seed: 1, path: 'x/a', count: 1, sent: 1, hd: {});

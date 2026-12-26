@@ -425,11 +425,15 @@ final class Reencryptor {
           );
     // SYNC-10-f: `hd` is decided again; without it a path of the old caption
     // must not name the hidden folder.
-    final (hidden, current) = engine.optimisticNodes(
-      (sql) => (
-        type == ObjectType.file && objectIsHidden(engine, oldId),
-        objectPath(sql, oldId),
-      ),
+    bool isHidden() =>
+        type == ObjectType.file &&
+        engine.optimisticNodes(
+          (_) => objectIsHidden(engine, oldId),
+          nowSeconds: 0,
+        );
+    final hidden = isHidden();
+    final current = engine.optimisticNodes(
+      (sql) => objectPath(sql, oldId),
       nowSeconds: 0,
     );
     final path =
@@ -475,7 +479,7 @@ final class Reencryptor {
             fk: rawFk,
             cid: o['cid'] as Uint8List?,
             path: path,
-            hidden: hidden,
+            hidden: () => hidden || isHidden(),
           );
           engine.recordOwnParts(re.header.objectId, [
             for (final p in parts) (p.msgId, p.keyVersion),

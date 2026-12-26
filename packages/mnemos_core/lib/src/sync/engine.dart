@@ -2372,8 +2372,8 @@ final class SyncEngine {
   /// least one file. Each group must fit one record ([fitsOneRecord]).
   /// An `object.add` whose record has no node operation for it registers a
   /// file without a node (SYNC-10-e). An empty [containerId]: a group of no
-  /// container (SYNC-10-f), stand-alone files or a folder. [adoption]: the groups are not the
-  /// writer's, see [Adoption].
+  /// container (SYNC-10-f), stand-alone files or a folder. [adoption]: the
+  /// groups are not the writer's, see [Adoption].
   void enqueueRegistration({
     required Uint8List containerId,
     required int msgDate,
@@ -2947,18 +2947,20 @@ final class SyncEngine {
 
   /// [optimistic] for a question about nodes asked once per upload: the
   /// queue is replayed only when an operation on a node waits in it
-  /// ([folders]: other than new files). A long run queues thousands of
-  /// operations that say nothing about it.
+  /// ([folders]: other than new files and links). A long run queues
+  /// thousands of operations that say nothing about it.
   T optimisticNodes<T>(
     T Function(Sql sql) read, {
     required int nowSeconds,
     bool folders = false,
   }) {
     String has(String s) => "instr(op, CAST('$s' AS BLOB)) > 0";
+    // A name may hold any text, so a new file or link is told by how its
+    // operation begins: a map of 7 fields (a new folder has 6), `t` first.
     final waits = _sql.exists(
       'SELECT 1 FROM pending_ops WHERE (${has('node.')} OR '
       '${has('conflict.')})'
-      '${folders ? ' AND NOT (${has('node.create')} AND ${has('object_id')})' : ''}',
+      "${folders ? " AND substr(op, 1, 15) <> X'A761746B6E6F64652E637265617465'" : ''}",
     );
     return waits ? optimistic(read, nowSeconds: nowSeconds) : read(_sql);
   }
