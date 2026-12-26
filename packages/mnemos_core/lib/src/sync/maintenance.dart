@@ -247,7 +247,9 @@ final class Maintenance {
   /// mode. Returns the queued operations.
   Future<List<KnownOp>> run(int nowSeconds, {bool forceSeen = false}) async {
     if (engine.readOnly) return const [];
+    engine.dropCheckedGc(); // SYNC-7.2-e: checked again
     final ops = <KnownOp>[];
+    final boxes = <Uint8List>[];
     final seen = deviceSeenOp(nowSeconds, force: forceSeen);
     if (seen != null) ops.add(seen);
     if (clockTrusted(nowSeconds)) {
@@ -256,12 +258,23 @@ final class Maintenance {
       }
       for (final o in await gcCandidates(nowSeconds)) {
         ops.add(KnownOp('object.gc', {'object_id': o}));
+        if (engine.sql.exists(
+          'SELECT 1 FROM objects WHERE object_id = ? AND type = 7',
+          [o],
+        )) {
+          boxes.add(o);
+        }
       }
       for (final s in expiredShares(nowSeconds)) {
         ops.add(KnownOp('share.revoke', {'share_id': s}));
       }
     }
-    if (ops.isNotEmpty) engine.enqueue(ops, nowMs: nowSeconds * 1000);
+    if (ops.isNotEmpty) {
+      engine.transaction(() {
+        engine.noteCheckedGc(boxes);
+        engine.enqueue(ops, nowMs: nowSeconds * 1000);
+      });
+    }
     return ops;
   }
 

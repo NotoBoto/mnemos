@@ -1958,6 +1958,41 @@ final class SyncEngine {
     return (nowSeconds - date).abs() <= clockToleranceSeconds;
   }
 
+  static const _checkedGcKey = 'checked_gc';
+
+  /// SYNC-7.2-e: the queued `object.gc` of [containers] were checked against
+  /// the journal as applied now.
+  void noteCheckedGc(List<Uint8List> containers) => _sql.setLocal(
+    _checkedGcKey,
+    containers.isEmpty ? null : {'upto': appliedUpto, 'ids': containers},
+  );
+
+  /// SYNC-7.2-e: takes them out of the queue unless sealed; with [stale]
+  /// only when something was applied since the check. The next maintenance
+  /// window checks and queues them again.
+  void dropCheckedGc({bool stale = false}) {
+    final checked = _sql.local(_checkedGcKey) as Map?;
+    if (checked == null || stale && checked['upto'] == appliedUpto) return;
+    final ids = {
+      for (final id in checked['ids']! as List) hexOf(id! as Uint8List),
+    };
+    _tx(() {
+      for (final r in _sql.select(
+        'SELECT local_id, op FROM pending_ops WHERE seq IS NULL',
+      )) {
+        final op = Op.fromCbor(cborDecode(r['op']! as Uint8List));
+        if (op is KnownOp &&
+            op.type == 'object.gc' &&
+            ids.contains(hexOf(op.id('object_id')))) {
+          _sql.exec('DELETE FROM pending_ops WHERE local_id = ?', [
+            r['local_id'],
+          ]);
+        }
+      }
+      _sql.setLocal(_checkedGcKey, null);
+    });
+  }
+
   /// Operations of the next record to seal, or null when nothing is
   /// queued. Ungrouped operations are taken in order, bounded so every
   /// reader can decode the record (CBOR item and size limits), and never
@@ -1970,6 +2005,7 @@ final class SyncEngine {
       'DELETE FROM pending_groups WHERE grp NOT IN '
       '(SELECT grp FROM pending_ops WHERE grp IS NOT NULL)',
     );
+    dropCheckedGc(stale: true);
     while (true) {
       final candidates = _sql.select(
         'SELECT local_id, op, grp, node FROM pending_ops WHERE seq IS NULL '

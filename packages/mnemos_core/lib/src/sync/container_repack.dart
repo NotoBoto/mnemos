@@ -161,16 +161,20 @@ final class ContainerRepacker {
 
   static const _triesKey = 'container_rotation_tries';
 
+  /// The failed returns of last copies (SYNC-10-e), apart: a copy that never
+  /// opens must not hold the healthy files of its container.
+  static const _returnTriesKey = 'container_return_tries';
+
   /// CRYPTO-4.5-g «Между запусками»: what earlier runs learned about a
   /// container (`c`): `wait` — an entry of its directory that had no row in
   /// the index, or `n` failed tries in a row, the last one at `at` (seconds).
-  List<Map<String, Object?>> _tries() => [
-    for (final t in (engine.sql.local(_triesKey) as List?) ?? const [])
+  List<Map<String, Object?>> _tries(String key) => [
+    for (final t in (engine.sql.local(key) as List?) ?? const [])
       (t! as Map).cast<String, Object?>(),
   ];
 
-  Map<String, Object?>? _try(Uint8List id) {
-    for (final t in _tries()) {
+  Map<String, Object?>? _try(Uint8List id, String key) {
+    for (final t in _tries(key)) {
       if (bytesEqual(t['c']! as Uint8List, id)) return t;
     }
     return null;
@@ -178,9 +182,9 @@ final class ContainerRepacker {
 
   /// Replaces what is known about [id] (null: nothing); collected
   /// containers are forgotten.
-  void _saveTry(Uint8List id, Map<String, Object?>? t) {
+  void _saveTry(Uint8List id, String key, Map<String, Object?>? t) {
     final left = [
-      for (final o in _tries())
+      for (final o in _tries(key))
         if (!bytesEqual(o['c']! as Uint8List, id) &&
             engine.sql.exists(
               'SELECT 1 FROM objects WHERE object_id = ? AND state IN (0, 2)',
@@ -189,12 +193,12 @@ final class ContainerRepacker {
           o,
       if (t != null) {'c': id, ...t},
     ];
-    engine.sql.setLocal(_triesKey, left.isEmpty ? null : left);
+    engine.sql.setLocal(key, left.isEmpty ? null : left);
   }
 
   /// Whether downloading container [id] now would be for nothing.
-  bool _notNow(Uint8List id) {
-    final t = _try(id);
+  bool _notNow(Uint8List id, String key) {
+    final t = _try(id, key);
     if (t == null) return false;
     final wait = t['wait'];
     if (wait != null) {
@@ -519,17 +523,17 @@ final class ContainerRepacker {
     final box = engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
       id,
     ])!;
-    if (engine.sql.exists(
-      'SELECT 1 FROM objects o WHERE o.container = ? AND o.state IN (3, 4) '
-      'AND ${_needed('o')}',
-      [id],
-    )) {
-      return false;
-    }
     try {
       if (await _message(box) == null) {
         // `object.gc` would delete the copy of a mirror, maybe the only one.
         return !engine.sql.exists('SELECT 1 FROM mirrors WHERE enabled = 1');
+      }
+      if (engine.sql.exists(
+        'SELECT 1 FROM objects o WHERE o.container = ? AND o.state IN (3, 4) '
+        'AND ${_needed('o')}',
+        [id],
+      )) {
+        return false;
       }
       List<ContainerEntry> entries;
       try {
@@ -648,17 +652,20 @@ final class ContainerRepacker {
 
   Future<int> _rescueFrom(Uint8List id, List<Uint8List> files) async {
     if (_jobs().any((j) => bytesEqual(j['old']! as Uint8List, id)) ||
-        _try(id)?['wait'] == null && _notNow(id)) {
+        _notNow(id, _returnTriesKey)) {
       return 0;
     }
     final box = engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
       id,
     ])!;
     if (box['state'] != 0 && box['state'] != 2) return 0;
-    final plain = await _open(box, spoiled: () => _failedTry(id));
+    final plain = await _open(
+      box,
+      spoiled: () => _failedTry(id, _returnTriesKey),
+    );
     if (plain == null) return 0;
     final wanted = {for (final f in files) hexOf(f)};
-    return _moveFiles(id, plain, [
+    return _moveFiles(id, plain, _returnTriesKey, [
       for (final e in plain.entries)
         if (wanted.contains(hexOf(e.objectId)))
           {
@@ -987,8 +994,8 @@ final class ContainerRepacker {
         rows.any((r) => queued.contains(hexOf(r['object_id']! as Uint8List)))) {
       return 0;
     }
-    if (_notNow(oldId)) return 0;
-    final plain = await _open(old, spoiled: () => _failedTry(oldId));
+    if (_notNow(oldId, _triesKey)) return 0;
+    final plain = await _open(old, spoiled: () => _failedTry(oldId, _triesKey));
     if (plain == null) return 0;
     // CRYPTO-4.5-g «Что переносится»: a directory entry without a row in
     // the index is a file whose registration has not come (yet). The
@@ -1009,14 +1016,14 @@ final class ContainerRepacker {
       }
     }
     if (wait != null) {
-      _saveTry(oldId, {'wait': wait.objectId});
+      _saveTry(oldId, _triesKey, {'wait': wait.objectId});
       return 0;
     }
-    return _moveFiles(oldId, plain, rows);
+    return _moveFiles(oldId, plain, _triesKey, rows);
   }
 
-  void _failedTry(Uint8List id) => _saveTry(id, {
-    'n': ((_try(id)?['n'] as int?) ?? 0) + 1,
+  void _failedTry(Uint8List id, String key) => _saveTry(id, key, {
+    'n': ((_try(id, key)?['n'] as int?) ?? 0) + 1,
     'at': nowMs() ~/ 1000,
   });
 
@@ -1025,10 +1032,11 @@ final class ContainerRepacker {
   Future<int> _moveFiles(
     Uint8List oldId,
     ContainerPlaintext plain,
+    String tries,
     List<Map<String, Object?>> rows,
   ) async {
     final crypto = engine.crypto;
-    void failed() => _failedTry(oldId);
+    void failed() => _failedTry(oldId, tries);
     // A file moves when the directory and the index agree about it and it
     // opens with the FK of the index; another one stays in the old
     // container and keeps the rotation from completing.
@@ -1194,7 +1202,7 @@ final class ContainerRepacker {
           nowMs: nowMs(),
           sentLocal: sent.local,
         );
-        _saveTry(oldId, null);
+        _saveTry(oldId, tries, null);
       });
       return moved.length;
     } finally {

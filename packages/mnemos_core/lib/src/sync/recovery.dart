@@ -536,7 +536,7 @@ bool? entryStaysOut(
     // is re-encrypted: without one the object was never a deleted file. With
     // a live node it is a file whose bytes are gone.
     'SELECT object_id, created_at, unref_since_msg FROM objects o '
-    'WHERE cid = ? AND type = 1 AND state IN (2, 3) AND EXISTS '
+    'WHERE cid = ? AND type = 1 AND state IN (2, 3, 4) AND EXISTS '
     '(SELECT 1 FROM versions v WHERE v.object_id = o.object_id) '
     'AND NOT EXISTS (SELECT 1 FROM versions v JOIN nodes n '
     'ON n.node_id = v.node_id WHERE v.object_id = o.object_id '

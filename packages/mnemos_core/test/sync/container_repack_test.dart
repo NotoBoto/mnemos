@@ -4349,6 +4349,127 @@ void main() {
         expect(await content(b, 'f3.bin'), patternBytes(1000, 4));
       });
 
+      /// B adopts what A left when it was killed after the upload.
+      Future<void> orphanOfReturn({
+        required Future<void> Function() then,
+      }) async {
+        net.onForget = () async => throw StateError('killed');
+        await expectLater(repacker(a).rescue(now()), throwsStateError);
+        await then();
+        await b.settle();
+        advance(26 * 3600);
+        await Recovery(engine: b.engine, channel: net).adoptOrphans(now());
+        await b.settle();
+        await a.pull();
+        expect(a.hash, b.hash);
+      }
+
+      List<Object?> alive(SimDevice d) => [
+        for (final r in d.engine.sql.select(
+          "SELECT name FROM nodes WHERE purged = 0 AND name LIKE 'f3%' "
+          'ORDER BY name',
+        ))
+          r['name'],
+      ];
+
+      for (final hidden in [false, true]) {
+        test('the returning device is gone after the upload and the file'
+            '${hidden ? ', hidden,' : ''} is deleted for good: the orphan does '
+            'not bring it back (SYNC-10-e, item 2, SYNC-7.1-r)', () async {
+          await stranded();
+          if (hidden) {
+            await b.run([
+              op('node.set', {
+                'node_id': node(b, 'f3.bin')['node_id'],
+                'hidden': true,
+              }),
+            ]);
+            await both();
+          }
+          await orphanOfReturn(then: () => purge('f3.bin'));
+          expect(alive(b), isEmpty);
+        });
+      }
+
+      test(
+        'the same with the file alive: a second node, nothing is lost',
+        () async {
+          await stranded();
+          await orphanOfReturn(then: () async {});
+          expect(alive(b), hasLength(2));
+        },
+      );
+
+      test('a copy that never opens does not keep the healthy files of its '
+          'container under the old key', () async {
+        await stranded();
+        for (final d in [a, b]) {
+          d.engine.sql.exec('UPDATE objects SET fk = ? WHERE object_id = ?', [
+            Uint8List(32),
+            rows['f3.bin']!['object_id'],
+          ]);
+        }
+        for (var i = 0; i < maxRotationFailures; i++) {
+          advance(day);
+          expect(await (repacker(a)..beginWindow()).rescue(now()), 0);
+        }
+        await rotateKey();
+        expect(await repacker(a).rescue(now()), 0);
+        expect(await reenc(a).run(), 2);
+      });
+
+      test('an object.gc that waits in the queue is checked again when '
+          'something was applied since', () async {
+        final box = await pack(a, 2);
+        await kill(a, 'f0.bin');
+        final f1 = fileObject(a, 'f1.bin')['object_id'];
+        await kill(a, 'f1.bin');
+        await both();
+        advance(31 * day);
+        fresh(a);
+        await b.run([
+          op('device.seen', {'upto_msg': b.engine.appliedUpto}),
+        ]);
+        await a.pull();
+        await a.run([
+          op('device.seen', {'upto_msg': a.engine.appliedUpto}),
+        ]);
+        bool waits() => a.engine.pendingOps().any(
+          (o) =>
+              o.type == 'object.gc' && hexOf(o.id('object_id')) == hexOf(box),
+        );
+        await m(a).run(now());
+        expect(waits(), isTrue); // and the network drops
+        await b.run([
+          op('node.create', {
+            'node_id': net.id(),
+            'parent_id': null,
+            'kind': 2,
+            'name': 'late',
+            'object_id': f1,
+            'modified_at': 1,
+          }),
+        ]);
+        await a.settle();
+        expect(waits(), isFalse);
+        expect(object(a, box)['state'], 2);
+        expect(await window(), 1);
+        expect(await content(b, 'late'), patternBytes(1000, 2));
+        await window();
+        expect(object(a, box)['state'], 3);
+      });
+
+      test('a container whose message is gone does not wait for a last copy '
+          'in it', () async {
+        final to = await stranded();
+        await kill(a, 'f1.bin');
+        await kill(a, 'f2.bin');
+        final r = repacker(a);
+        expect(await r.mayCollect(to), isFalse);
+        net.deleteExternally(partOf(a, to));
+        expect(await r.mayCollect(to), isTrue);
+      });
+
       test('an entry without a row holds the container (SYNC-10-f, (е)); a '
           'channel that does not answer too, a missing message does not '
           'unless a mirror is on (SYNC-7.2-e)', () async {
