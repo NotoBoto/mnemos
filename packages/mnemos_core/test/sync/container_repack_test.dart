@@ -4602,6 +4602,54 @@ void main() {
         expect(await repacker(a).mayCollect(box), isFalse);
       });
 
+      test('a collected file that only an open transfer names comes back '
+          '(SYNC-7.1-r)', () async {
+        await pack(a, 2);
+        await b.settle();
+        final f0 = fileObject(a, 'f0.bin')['object_id'];
+        await kill(a, 'f0.bin');
+        await b.run([
+          op('device.send', {
+            'send_id': net.id(),
+            'to_device': a.deviceId,
+            'kind': 0,
+            'object_id': f0,
+            'name': 'sent',
+          }),
+        ]);
+        await both();
+        expect(await window(), 1);
+        expect(
+          a.engine.sql.one(
+            'SELECT o.state FROM transfers t JOIN objects o USING (object_id) '
+            'WHERE t.done = 0',
+          )!['state'],
+          0,
+        );
+      });
+
+      test('a damaged local copy of the directory is dropped and read again '
+          'by the return', () async {
+        final msg = partOf(a, await stranded());
+        final good = net.documents[msg]!;
+        net.documents[msg] = Uint8List.fromList(good)..[300] ^= 1;
+        net.onForget = () async => net.documents[msg] = good;
+        expect(await repacker(a).rescue(now()), 1);
+        expect(net.forgotten, contains(msg));
+      });
+
+      test('a held account ends the return and the check at once '
+          '(SYNC-4.3-g, item 2)', () async {
+        final to = await stranded();
+        for (final step in <Future<Object?> Function()>[
+          () => repacker(a).rescue(now()),
+          () => repacker(a).mayCollect(to),
+        ]) {
+          net.injectFailure(const SessionEnded());
+          await expectLater(step(), throwsA(isA<AccountProblem>()));
+        }
+      });
+
       test('crash bench of the return: killed at any point, the restart '
           'brings the file back once, no stray document', () async {
         final points = await checkCrashPoints<SimDevice>(
