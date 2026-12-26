@@ -4225,6 +4225,36 @@ void main() {
         await both();
         expect(await repacker(a).mayCollect(box), isFalse);
 
+        // Not returned yet: the old container is held and the rotation is
+        // not complete, with everything else done.
+        for (var i = 0; i < 4; i++) {
+          advance(31 * day);
+          fresh(a);
+          await b.run([
+            op('device.seen', {'upto_msg': b.engine.appliedUpto}),
+          ]);
+          await a.pull();
+          await m(a).run(now(), forceSeen: true);
+          await both();
+        }
+        expect(object(a, box)['state'], 2);
+        final early = comp(a);
+        expect(await compact(early, a), isTrue);
+        await both();
+        for (final d in [b, a]) {
+          await d.run([
+            op('device.seen', {'upto_msg': d.engine.appliedUpto}),
+          ]);
+        }
+        await both();
+        await early.finish();
+        final held = reenc(a).status();
+        expect(held.remaining, 0);
+        expect(held.skipped, isEmpty);
+        expect(held.compacted, isTrue);
+        expect(held.oldAwaitingGc, 1);
+        expect(held.complete, isFalse);
+
         expect(await window(), 1);
         expect(await content(b, 'f3.bin'), patternBytes(1000, 4));
         expect(await content(b, 'f4.bin'), patternBytes(1000, 5));
@@ -4232,7 +4262,7 @@ void main() {
           expect(await window(), 0);
         }
         expect(object(a, box)['state'], 3);
-        expect(net.documents, hasLength(2));
+        expect(net.documents.containsKey(partOf(a, box)), isFalse);
         expect(fileObject(a, 'f3.bin')['fk'], isNot(rows['f3.bin']!['fk']));
         final c = comp(a);
         expect(await compact(c, a), isTrue);
