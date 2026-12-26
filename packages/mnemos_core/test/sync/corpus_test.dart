@@ -1048,6 +1048,49 @@ Future<SimNet> _purgedPlaceScenario() async {
       op('node.set', {'node_id': secret, 'hidden': false}),
       op('node.untrash', {'node_id': bin}),
     ]);
+    // SYNC-7.1-r: a file whose object was collected already is deleted for
+    // good: `state = 3` stays, `unref_since_msg` is the later deletion.
+    final gone = net.id();
+    await b.run([
+      op('object.gc', {'object_id': o[0]}),
+      fileNode(gone, null, 'Поздний.txt', o[0]),
+    ]);
+    int? unref() =>
+        b.engine.sql.one(
+              'SELECT unref_since_msg AS u FROM objects WHERE object_id = ? '
+              'AND state = 3',
+              [o[0]],
+            )!['u']
+            as int?;
+    final collected = unref()!;
+    await b.run([purge(gone)]);
+    expect(unref(), greaterThan(collected));
+    // Not a file whose own node was purged earlier: the purge of its folder
+    // removes no reference.
+    final last = net.id(), early = net.id(), twin = net.id();
+    final ox = net.id(), oy = net.id();
+    await b.run([
+      folder(last, null, 'Ещё'),
+      objectAdd(net, ox),
+      objectAdd(net, oy),
+      fileNode(early, last, 'Файл 8.TXT', ox),
+      fileNode(twin, last, 'Файл 9.TXT', oy),
+    ]);
+    await b.run([purge(early)]);
+    await b.run([purge(twin)]);
+    await b.run([
+      op('object.gc', {'object_id': ox}),
+    ]);
+    List<Object?> dates() => [
+      for (final id in [ox, oy])
+        b.engine.sql.one(
+          'SELECT unref_since_msg AS u FROM objects WHERE object_id = ?',
+          [id],
+        )!['u'],
+    ];
+    final before = dates();
+    await b.run([purge(last)]);
+    expect(dates(), before);
     await b.run([b.engine.makeCheckpoint()]);
     await a.pull();
     expect(a.hash, b.hash);

@@ -26,6 +26,7 @@ import 'maintenance.dart';
 import 'object_io.dart';
 import 'ops.dart';
 import 'packs.dart';
+import 'recovery.dart' show containerSource;
 import 'reencrypt.dart' show objectPath;
 
 /// SYNC-7.3-d: a container is repacked when its collected files
@@ -160,40 +161,49 @@ final class ContainerRepacker {
 
   static const _triesKey = 'container_rotation_tries';
 
+  /// The failed returns of last copies (SYNC-10-e), apart: a copy that never
+  /// opens must not hold the healthy files of its container.
+  static const _returnTriesKey = 'container_return_tries';
+
   /// CRYPTO-4.5-g «Между запусками»: what earlier runs learned about a
   /// container (`c`): `wait` — an entry of its directory that had no row in
   /// the index, or `n` failed tries in a row, the last one at `at` (seconds).
-  List<Map<String, Object?>> _tries() => [
-    for (final t in (engine.sql.local(_triesKey) as List?) ?? const [])
+  List<Map<String, Object?>> _tries(String key) => [
+    for (final t in (engine.sql.local(key) as List?) ?? const [])
       (t! as Map).cast<String, Object?>(),
   ];
 
-  Map<String, Object?>? _try(Uint8List id) {
-    for (final t in _tries()) {
+  Map<String, Object?>? _try(Uint8List id, String key) {
+    for (final t in _tries(key)) {
       if (bytesEqual(t['c']! as Uint8List, id)) return t;
     }
     return null;
   }
 
-  /// Replaces what is known about [id] (null: nothing); containers that are
-  /// not live any more are forgotten.
-  void _saveTry(Uint8List id, Map<String, Object?>? t) {
+  /// Replaces what is known about [id] (null: nothing); collected
+  /// containers are forgotten once this device has nothing to delete.
+  void _saveTry(Uint8List id, String key, Map<String, Object?>? t) {
+    final deleted = {
+      for (final c in engine.deletedContainers().values) hexOf(c),
+    };
     final left = [
-      for (final o in _tries())
+      for (final o in _tries(key))
         if (!bytesEqual(o['c']! as Uint8List, id) &&
-            engine.sql.exists(
-              'SELECT 1 FROM objects WHERE object_id = ? AND state = 0',
-              [o['c']],
-            ))
+            (deleted.contains(hexOf(o['c']! as Uint8List)) ||
+                engine.sql.exists(
+                  'SELECT 1 FROM objects WHERE object_id = ? AND '
+                  'state IN (0, 2)',
+                  [o['c']],
+                )))
           o,
       if (t != null) {'c': id, ...t},
     ];
-    engine.sql.setLocal(_triesKey, left.isEmpty ? null : left);
+    engine.sql.setLocal(key, left.isEmpty ? null : left);
   }
 
   /// Whether downloading container [id] now would be for nothing.
-  bool _notNow(Uint8List id) {
-    final t = _try(id);
+  bool _notNow(Uint8List id, String key) {
+    final t = _try(id, key);
     if (t == null) return false;
     final wait = t['wait'];
     if (wait != null) {
@@ -335,7 +345,7 @@ final class ContainerRepacker {
       if (!beforeCompaction && c['repacked'] != 1) {
         final dead = engine.sql.select(
           'SELECT object_id, container_len FROM objects '
-          'WHERE container = ? AND state = 3',
+          'WHERE container = ? AND state = 3 AND NOT ${_needed('objects')}',
           [id],
         );
         var bytes = 0;
@@ -360,11 +370,14 @@ final class ContainerRepacker {
     return out;
   }
 
-  /// A live container `c` with a collected file or a marked one.
-  static const _hasDeadBytes =
+  /// A live container `c` with a collected file or a marked one. A last
+  /// copy (SYNC-10-e) is not dead.
+  static final _hasDeadBytes =
       'c.type = 7 AND c.state = 0 AND (c.repacked = 1 OR EXISTS '
       '(SELECT 1 FROM objects f WHERE f.container = c.object_id '
-      'AND f.state = 3))';
+      'AND f.state = 3 AND NOT ${_needed('f')}))';
+
+  static String _needed(String o) => SyncEngine.fileNeeded(o);
 
   /// SYNC-7.4-d: such a container ([_hasDeadBytes]) is left to the
   /// rotation; a compaction does not wait for it.
@@ -443,14 +456,255 @@ final class ContainerRepacker {
     }
   }
 
-  /// A node that is not a tombstone names [objectId], itself or in its
-  /// history.
+  /// [_needed] for [objectId].
   bool _referenced(Uint8List objectId) => engine.sql.exists(
-    'SELECT 1 FROM nodes WHERE object_id = ? AND purged = 0 UNION ALL '
-    'SELECT 1 FROM versions v JOIN nodes n ON n.node_id = v.node_id '
-    'WHERE v.object_id = ? AND n.purged = 0',
-    [objectId, objectId],
+    'SELECT 1 FROM objects o WHERE o.object_id = ? AND ${_needed('o')}',
+    [objectId],
   );
+
+  /// SYNC-10-e, «Последняя копия»: whether the bytes container [box] has of
+  /// [objectId] may be the last ones of a file that is needed: its row has
+  /// no bytes in the channel (collected, outside the mirror, or in another
+  /// container whose message is gone). The channel is asked now: a mark of
+  /// this device may be absent or stale (INVARIANTS.md rule 17); [there]
+  /// remembers its answers.
+  Future<bool> _lastCopy(
+    Uint8List box,
+    Uint8List objectId,
+    Map<String, bool> there,
+  ) async {
+    final r = engine.sql.one(
+      'SELECT state, container FROM objects WHERE object_id = ?',
+      [objectId],
+    );
+    if (r == null || !_referenced(objectId)) return false;
+    if (r['state'] == 3 || r['state'] == 4) return true;
+    final other = r['container'] as Uint8List?;
+    if (other == null || bytesEqual(other, box)) return false;
+    return !(there[hexOf(other)] ??=
+        await _message(
+          engine.sql.one(
+            'SELECT object_id, part_msg_ids FROM objects WHERE object_id = ?',
+            [other],
+          )!,
+        ) !=
+        null);
+  }
+
+  /// The directory of container row [box], by range reads; once more
+  /// without the local copy, which may be what is damaged.
+  Future<List<ContainerEntry>> _directory(Map<String, Object?> box) async {
+    try {
+      return await _readDirectory(box);
+    } on NeedsNewerVersionException {
+      rethrow;
+    } on MnemosCryptoException {
+      await channel.forgetLocalCopy(
+        (cborDecode(box['part_msg_ids']! as Uint8List)! as List).single as int,
+      );
+      return _readDirectory(box);
+    }
+  }
+
+  Future<List<ContainerEntry>> _readDirectory(Map<String, Object?> box) async {
+    final fk = engine.crypto.secureCopy(
+      Uint8List.fromList(box['fk']! as Uint8List),
+    );
+    try {
+      final index = await readContainerIndex(
+        engine.crypto,
+        source: await containerSource(
+          channel,
+          (cborDecode(box['part_msg_ids']! as Uint8List)! as List).single
+              as int,
+        ),
+        containerObjectId: box['object_id']! as Uint8List,
+        containerFk: fk,
+        containerSize: box['size']! as int,
+      );
+      return index.directory.entries;
+    } finally {
+      fk.dispose();
+    }
+  }
+
+  /// SYNC-7.2-e: whether container [id] may be collected: every entry of its
+  /// directory has a row and none is the last copy of a needed file. Not
+  /// known means no. A container that cannot ever be read may go, unless
+  /// the index itself says that it has such a copy.
+  Future<bool> mayCollect(Uint8List id) async {
+    final box = engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
+      id,
+    ])!;
+    try {
+      if (await _message(box) == null) {
+        // `object.gc` would delete the copy of a mirror, maybe the only one.
+        return !engine.sql.exists('SELECT 1 FROM mirrors WHERE enabled = 1');
+      }
+      if (engine.sql.exists(
+        'SELECT 1 FROM objects o WHERE o.container = ? AND o.state IN (3, 4) '
+        'AND ${_needed('o')}',
+        [id],
+      )) {
+        return false;
+      }
+      final there = <String, bool>{};
+      for (final e in await _directory(box)) {
+        if (!engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [
+              e.objectId,
+            ]) ||
+            await _lastCopy(id, e.objectId, there)) {
+          return false;
+        }
+      }
+      return true;
+    } on NeedsNewerVersionException {
+      return false;
+    } on MnemosCryptoException {
+      return true;
+    } on AccountProblem {
+      rethrow; // SYNC-4.3-g, item 2
+    } on ChannelUnfit {
+      rethrow;
+    } on ChannelException {
+      return false;
+    }
+  }
+
+  /// SYNC-10-e, «Последняя копия»: files a live node needs whose rows have
+  /// no bytes in the channel are looked for in the directories of the
+  /// containers this device answers for (SYNC-7.3-f), or is to delete
+  /// (SYNC-7.2-c), and moved, as by a rotation, to a new container. Returns
+  /// how many files were queued.
+  Future<int> rescue(int nowSeconds) async {
+    if (engine.readOnly || !readToEnd()) return 0;
+    settle();
+    final queued = {
+      for (final op in engine.pendingOps())
+        if (op.type == 'object.reencrypt') hexOf(op.id('old_object_id')),
+    };
+    final lost = engine.lostInContainers();
+    final searched = engine.searchedFor(lost);
+    final deleted = <String>{};
+    if (lost.isNotEmpty) {
+      final boxes = {
+        for (final e in engine.deletedContainers().entries)
+          if (!searched.containsKey(hexOf(e.value))) e.key: e.value,
+      };
+      final msgs = boxes.keys.toList();
+      try {
+        for (var i = 0; i < msgs.length; i += StorageChannel.batch) {
+          final part = msgs.skip(i).take(StorageChannel.batch).toList();
+          for (final (k, e) in (await channel.getMessages(part)).indexed) {
+            final id = boxes[part[k]]!;
+            if (e == null) {
+              searched[hexOf(id)] = id; // deleted already
+            } else {
+              deleted.add(hexOf(id));
+            }
+          }
+        }
+      } on AccountProblem {
+        rethrow; // SYNC-4.3-g, item 2
+      } on ChannelUnfit {
+        rethrow;
+      } on ChannelException {
+        return 0; // the next window asks again
+      }
+    }
+    var n = 0;
+    final there = <String, bool>{};
+    for (final box
+        in lost.isEmpty
+            ? const <Map<String, Object?>>[]
+            : engine.sql.select(
+                'SELECT * FROM objects WHERE type = 7 AND state IN (0, 2, 3) '
+                'ORDER BY object_id',
+              )) {
+      final id = box['object_id']! as Uint8List;
+      if (searched.containsKey(hexOf(id)) ||
+          !(box['state'] == 3
+              ? deleted.contains(hexOf(id))
+              : _mayRepack(
+                  box['created_by']! as Uint8List,
+                  nowSeconds,
+                  false,
+                ))) {
+        continue;
+      }
+      final here = <Uint8List>[];
+      try {
+        final found = [
+          for (final e in await _directory(box))
+            if (lost.containsKey(hexOf(e.objectId))) e.objectId,
+        ];
+        if (found.isEmpty) searched[hexOf(id)] = id;
+        for (final f in found) {
+          if (!queued.contains(hexOf(f)) && await _lastCopy(id, f, there)) {
+            here.add(f);
+          }
+        }
+      } on NeedsNewerVersionException {
+        continue;
+      } on MnemosCryptoException {
+        // SYNC-7.2-e: never readable; held only for a file of the index.
+        if (box['state'] == 3 &&
+            !engine.sql.exists(
+              'SELECT 1 FROM objects o WHERE o.container = ? AND '
+              'o.state IN (3, 4) AND ${_needed('o')}',
+              [id],
+            )) {
+          searched[hexOf(id)] = id;
+        }
+        continue;
+      } on AccountProblem {
+        rethrow; // SYNC-4.3-g, item 2
+      } on ChannelUnfit {
+        rethrow;
+      } on ChannelException {
+        continue; // the next window asks again
+      }
+      if (here.isEmpty || !_working.add(hexOf(id))) continue;
+      try {
+        final moved = await _rescueFrom(id, here);
+        n += moved;
+        if (moved > 0) queued.addAll(here.map(hexOf));
+      } finally {
+        _working.remove(hexOf(id));
+      }
+    }
+    engine.noteSearched(lost, searched);
+    return n;
+  }
+
+  Future<int> _rescueFrom(Uint8List id, List<Uint8List> files) async {
+    if (_jobs().any((j) => bytesEqual(j['old']! as Uint8List, id)) ||
+        _notNow(id, _returnTriesKey)) {
+      return 0;
+    }
+    final box = engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
+      id,
+    ])!;
+    if (![0, 2, 3].contains(box['state'])) return 0;
+    final plain = await _open(
+      box,
+      spoiled: () => _failedTry(id, _returnTriesKey),
+    );
+    if (plain == null) return 0;
+    final wanted = {for (final f in files) hexOf(f)};
+    return _moveFiles(id, plain, _returnTriesKey, [
+      for (final e in plain.entries)
+        if (wanted.contains(hexOf(e.objectId)))
+          {
+            ...engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
+              e.objectId,
+            ])!,
+            // The row names another place; the copy is here.
+            'container_off': e.off,
+            'container_len': e.len,
+          },
+    ]);
+  }
 
   Future<RepackResult> _repack(Uint8List oldId) async {
     if (engine.readOnly) return RepackResult.skipped;
@@ -536,33 +790,17 @@ final class ContainerRepacker {
         return _refuse(RepackRefusal.notInContainer); // item 4
       }
       if (!bytesEqual(r['container']! as Uint8List, oldId)) {
-        if (_referenced(e.objectId)) {
-          // Item 2, the exception: that container has no bytes in the
-          // channel, this copy may be the last one of a live file. The
-          // channel is asked now: a mark of this device may be absent or
-          // stale (INVARIANTS.md rule 17).
-          var last = r['state'] == 3 || r['state'] == 4;
-          if (!last) {
-            final other = r['container']! as Uint8List;
-            try {
-              last = !(there[hexOf(other)] ??=
-                  await _message(
-                    engine.sql.one(
-                      'SELECT object_id, part_msg_ids FROM objects '
-                      'WHERE object_id = ?',
-                      [other],
-                    )!,
-                  ) !=
-                  null);
-            } on ChannelException {
-              return RepackResult.failed; // not known: nothing is dropped
-            }
-          }
-          if (last) {
-            if (!nestedShapeOk(plain, e)) return _refuse(RepackRefusal.shape);
-            keep.add(e);
-            continue;
-          }
+        // Item 2, the exception.
+        final bool last;
+        try {
+          last = await _lastCopy(oldId, e.objectId, there);
+        } on ChannelException {
+          return RepackResult.failed; // not known: nothing is dropped
+        }
+        if (last) {
+          if (!nestedShapeOk(plain, e)) return _refuse(RepackRefusal.shape);
+          keep.add(e);
+          continue;
         }
         dropped++; // item 2: the registered bytes are in another container
         continue;
@@ -572,6 +810,13 @@ final class ContainerRepacker {
       }
       final state = r['state'];
       if (state == 3) {
+        if (_referenced(e.objectId)) {
+          // Item 1, the exception: collected, but a live node came back to
+          // it (SYNC-10-e, «Последняя копия»).
+          if (!nestedShapeOk(plain, e)) return _refuse(RepackRefusal.shape);
+          keep.add(e);
+          continue;
+        }
         dropped++;
         continue;
       }
@@ -776,13 +1021,8 @@ final class ContainerRepacker {
         rows.any((r) => queued.contains(hexOf(r['object_id']! as Uint8List)))) {
       return 0;
     }
-    if (_notNow(oldId)) return 0;
-    final crypto = engine.crypto;
-    void failed() => _saveTry(oldId, {
-      'n': ((_try(oldId)?['n'] as int?) ?? 0) + 1,
-      'at': nowMs() ~/ 1000,
-    });
-    final plain = await _open(old, spoiled: failed);
+    if (_notNow(oldId, _triesKey)) return 0;
+    final plain = await _open(old, spoiled: () => _failedTry(oldId, _triesKey));
     if (plain == null) return 0;
     // CRYPTO-4.5-g «Что переносится»: a directory entry without a row in
     // the index is a file whose registration has not come (yet). The
@@ -803,10 +1043,27 @@ final class ContainerRepacker {
       }
     }
     if (wait != null) {
-      _saveTry(oldId, {'wait': wait.objectId});
+      _saveTry(oldId, _triesKey, {'wait': wait.objectId});
       return 0;
     }
+    return _moveFiles(oldId, plain, _triesKey, rows);
+  }
 
+  void _failedTry(Uint8List id, String key) => _saveTry(id, key, {
+    'n': ((_try(id, key)?['n'] as int?) ?? 0) + 1,
+    'at': nowMs() ~/ 1000,
+  });
+
+  /// The files [rows] of container [oldId], opened as [plain], go to a new
+  /// container under new FKs (CRYPTO-4.5-g; SYNC-10-e, «Последняя копия»).
+  Future<int> _moveFiles(
+    Uint8List oldId,
+    ContainerPlaintext plain,
+    String tries,
+    List<Map<String, Object?>> rows,
+  ) async {
+    final crypto = engine.crypto;
+    void failed() => _failedTry(oldId, tries);
     // A file moves when the directory and the index agree about it and it
     // opens with the FK of the index; another one stays in the old
     // container and keeps the rotation from completing.
@@ -972,7 +1229,7 @@ final class ContainerRepacker {
           nowMs: nowMs(),
           sentLocal: sent.local,
         );
-        _saveTry(oldId, null);
+        _saveTry(oldId, tries, null);
       });
       return moved.length;
     } finally {

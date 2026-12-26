@@ -813,6 +813,66 @@ void main() {
     expectNoBaits(report);
     log.dispose();
   });
+  test('the maintenance window brings the last copy of a file back before it '
+      'collects and repacks (SYNC-10-e, SYNC-7.2-e)', () async {
+    final s = await create();
+    final a = await open('A', s);
+    final batch = a.transfers.newBatch();
+    for (final (i, n) in ['one', 'two'].indexed) {
+      files[n] = MemorySource(patternBytes(1000, i + 1));
+      a.transfers.enqueueUpload(assetKey: n, name: n, batch: batch);
+    }
+    await a.runTransfers();
+    await a.flush();
+    final one = a.stat('one')!, two = a.stat('two')!;
+    final box = a.engine.sql.one(
+      'SELECT container FROM objects WHERE object_id = ?',
+      [one.objectId],
+    )!['container'];
+    expect(box, isNotNull);
+    Future<void> send(List<KnownOp> ops) async {
+      a.engine.enqueue(ops, nowMs: nowMs);
+      await a.flush();
+    }
+
+    // Collected, then named by the late operation of an offline device.
+    await send([
+      for (final f in [one, two]) KnownOp('node.purge', {'node_id': f.nodeId}),
+    ]);
+    await send([
+      for (final f in [one, two])
+        KnownOp('object.gc', {'object_id': f.objectId}),
+    ]);
+    await send([
+      KnownOp('node.create', {
+        'node_id': crypto.randomBytes(16),
+        'parent_id': null,
+        'kind': 2,
+        'name': 'again',
+        'object_id': one.objectId,
+        'modified_at': 1,
+      }),
+    ]);
+    int state(Object? id) =>
+        a.engine.sql.one('SELECT state FROM objects WHERE object_id = ?', [
+              id,
+            ])!['state']!
+            as int;
+    expect(state(a.stat('again')!.objectId), 3);
+    channel.clock += 31 * day;
+    nowMs = channel.clock * 1000;
+    for (var i = 0; i < 3; i++) {
+      channel.post(null); // a trusted clock
+      await a.runMaintenance(unmeteredOrPc: true);
+      expect(state(a.stat('again')!.objectId), 0);
+    }
+    expect(state(box), 3);
+    expect(
+      await a.maintenance.verifyForFreeSpace(a.stat('again')!.objectId!),
+      isTrue,
+    );
+  });
+
   test('SYNC-7.3-c by range reads: a big file is checked by the first and '
       'last segment of each part, a small one by its cid', () async {
     final s = await create();

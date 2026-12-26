@@ -99,7 +99,12 @@ final class LostFile {
 }
 
 final class Maintenance {
-  Maintenance({required this.engine, required this.channel, this.partsOf});
+  Maintenance({
+    required this.engine,
+    required this.channel,
+    this.partsOf,
+    this.mayCollect,
+  });
 
   final SyncEngine engine;
   final StorageChannel channel;
@@ -109,6 +114,11 @@ final class Maintenance {
   /// and the last segment of each part; without it (2c channels) it
   /// downloads the parts whole.
   final PartSource Function(List<int> msgIds)? partsOf;
+
+  /// SYNC-7.2-e: asked before `object.gc` of a container (given by the
+  /// host, `ContainerRepacker.mayCollect`). Without it no container is
+  /// collected.
+  final Future<bool> Function(Uint8List containerId)? mayCollect;
 
   late final SyncedSettings settings = SyncedSettings(engine);
 
@@ -131,16 +141,20 @@ final class Maintenance {
 
   /// Nodes put in the trash directly (children follow their folder) whose
   /// term has passed (7.1, SYNC-5.7-b). None with «не очищать» (SYNC-8-b).
+  /// Own queued operations count: a file restored offline stays.
   List<Uint8List> purgeCandidates(int nowSeconds) {
     final days = settings.trashDays;
     if (days == trashNeverPurge) return const [];
     final limit = nowSeconds - days * 24 * 3600;
     final pending = _pending('node.purge', 'node_id');
     return [
-      for (final r in engine.sql.select(
-        'SELECT node_id FROM nodes WHERE purged = 0 AND trashed_at IS NOT NULL '
-        'AND trashed_at < ? ORDER BY node_id',
-        [limit],
+      for (final r in engine.optimisticNodes(
+        (sql) => sql.select(
+          'SELECT node_id FROM nodes WHERE purged = 0 AND trashed_at IS NOT '
+          'NULL AND trashed_at < ? ORDER BY node_id',
+          [limit],
+        ),
+        nowSeconds: nowSeconds,
       ))
         if (!pending.contains(hexOf(r['node_id']! as Uint8List)))
           r['node_id']! as Uint8List,
@@ -174,7 +188,11 @@ final class Maintenance {
   /// SYNC-7.2-a: objects in `state = 2` unreferenced for 30 days (by the
   /// date of the message that removed the last reference) and seen as such
   /// by every active device (`device.seen` past `unref_since_msg`).
-  Future<List<Uint8List>> gcCandidates(int nowSeconds) async {
+  /// [checkedAt] gets the applied position at the check of each container.
+  Future<List<Uint8List>> gcCandidates(
+    int nowSeconds, {
+    Map<String, int>? checkedAt,
+  }) async {
     final pending = _pending('object.gc', 'object_id');
     final out = <Uint8List>[];
     final minSeen = engine.sql.one(
@@ -185,7 +203,7 @@ final class Maintenance {
         ? 0
         : minSeen!['m']! as int;
     for (final r in engine.sql.select(
-      'SELECT object_id, unref_since_msg FROM objects WHERE state = 2 '
+      'SELECT object_id, type, unref_since_msg FROM objects WHERE state = 2 '
       'AND unref_since_msg IS NOT NULL AND unref_since_msg <= ? '
       'ORDER BY object_id',
       [seenAll],
@@ -194,6 +212,11 @@ final class Maintenance {
       if (pending.contains(hexOf(id))) continue;
       final date = await messageDate(r['unref_since_msg']! as int);
       if (date == null || nowSeconds - date < gcDelaySeconds) continue;
+      if (r['type'] == 7) {
+        final at = engine.appliedUpto;
+        if (!(await mayCollect?.call(id) ?? false)) continue;
+        checkedAt?[hexOf(id)] = at;
+      }
       out.add(id);
     }
     return out;
@@ -236,21 +259,36 @@ final class Maintenance {
   /// mode. Returns the queued operations.
   Future<List<KnownOp>> run(int nowSeconds, {bool forceSeen = false}) async {
     if (engine.readOnly) return const [];
+    engine.dropCheckedGc(); // SYNC-7.2-e: checked again
     final ops = <KnownOp>[];
+    final boxes = <Uint8List>[];
     final seen = deviceSeenOp(nowSeconds, force: forceSeen);
     if (seen != null) ops.add(seen);
     if (clockTrusted(nowSeconds)) {
+      // First: it asks the channel, and what is chosen before an await may
+      // be restored from the trash meanwhile (INVARIANTS.md rule 14).
+      final checkedAt = <String, int>{};
+      final collect = await gcCandidates(nowSeconds, checkedAt: checkedAt);
       for (final n in purgeCandidates(nowSeconds)) {
         ops.add(KnownOp('node.purge', {'node_id': n}));
       }
-      for (final o in await gcCandidates(nowSeconds)) {
+      for (final o in collect) {
+        final at = checkedAt[hexOf(o)];
+        // SYNC-7.2-e: something was applied since this container was checked.
+        if (at != null && at != engine.appliedUpto) continue;
         ops.add(KnownOp('object.gc', {'object_id': o}));
+        if (at != null) boxes.add(o);
       }
       for (final s in expiredShares(nowSeconds)) {
         ops.add(KnownOp('share.revoke', {'share_id': s}));
       }
     }
-    if (ops.isNotEmpty) engine.enqueue(ops, nowMs: nowSeconds * 1000);
+    if (ops.isNotEmpty) {
+      engine.transaction(() {
+        engine.noteCheckedGc(boxes);
+        engine.enqueue(ops, nowMs: nowSeconds * 1000);
+      });
+    }
     return ops;
   }
 

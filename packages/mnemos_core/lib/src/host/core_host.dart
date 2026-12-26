@@ -525,6 +525,7 @@ final class Profile {
       engine: engine,
       channel: paced,
       partsOf: (ids) => backendParts(guard, scheduler, ids),
+      mayCollect: (id) => repacker.mayCollect(id),
     );
     snapshots = SnapshotService(
       engine: engine,
@@ -2764,6 +2765,9 @@ final class Profile {
           !_readToEnd) {
         return const [];
       }
+      repacker.beginWindow();
+      // SYNC-10-e, «Последняя копия»: before anything is collected.
+      if (await repacker.rescue(_nowSeconds) > 0) await flush();
       final ops = await maintenance.run(_nowSeconds);
       await flush();
       // SYNC-4.3-g: what this device uploaded under the old key past a
@@ -2771,7 +2775,6 @@ final class Profile {
       if (await _reencryptor().runHidden() > 0) await flush();
       // SYNC-7.3-d: containers are repacked only here, in the maintenance
       // window, and before «Сжать историю» (SYNC-7.4-d).
-      repacker.beginWindow();
       if (await repacker.run(_nowSeconds) > 0) await flush();
       await maintenance.runDeletions();
       final schedule = _schedule;

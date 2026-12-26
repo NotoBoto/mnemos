@@ -141,6 +141,7 @@ final class RulesV1 implements Rules {
   @override
   bool apply(KnownOp op, ApplyContext ctx) {
     _touched.clear();
+    _purgedFiles.clear();
     _collectedIn.clear();
     final applied = _dispatch(op, ctx);
     _recount(ctx);
@@ -205,6 +206,9 @@ final class RulesV1 implements Rules {
   }
 
   bool _isLost(Uint8List id) => bytesEqual(id, lostFolderId);
+
+  /// SYNC-7.1-r: objects of the files this operation deleted for good.
+  final Set<String> _purgedFiles = {};
 
   void _touch(Uint8List? objectId) {
     if (objectId != null) _touched.add(hexOf(objectId));
@@ -962,11 +966,16 @@ final class RulesV1 implements Rules {
     final marks = {if (n.parent case final p?) hexOf(p): _markOf(p)};
     for (final id in ids) {
       final row = _sql.one(
-        'SELECT object_id, parent_id, name_key, hidden, trashed_at '
+        'SELECT object_id, parent_id, name_key, hidden, trashed_at, purged '
         'FROM nodes WHERE node_id = ?',
         [id],
       )!;
-      _touch(row['object_id'] as Uint8List?);
+      // A tombstone below held nothing: its file was deleted earlier.
+      final held = row['purged'] == 0;
+      if (row['object_id'] case final Uint8List o) {
+        _touch(o);
+        if (held) _purgedFiles.add(hexOf(o));
+      }
       final parent = row['parent_id'] as Uint8List?;
       final mark = _markIn(
         parent == null ? _rootMark : marks[hexOf(parent)]!,
@@ -977,7 +986,9 @@ final class RulesV1 implements Rules {
         'SELECT object_id FROM versions WHERE node_id = ?',
         [id],
       )) {
-        _touch(v['object_id'] as Uint8List?);
+        final o = v['object_id']! as Uint8List;
+        _touch(o);
+        if (held) _purgedFiles.add(hexOf(o));
       }
       // SYNC-5.3-p: a tombstone below keeps what it recorded when purged.
       _sql.exec(
@@ -1630,6 +1641,15 @@ final class RulesV1 implements Rules {
           'UPDATE objects SET state = 2, unref_since_msg = ? WHERE '
           'object_id = ?',
           [_collectedIn.contains(hex) ? _diedWithFiles(id, c) : c.msgId, id],
+        );
+      } else if (!referenced && _purgedFiles.contains(hex)) {
+        // A file without bytes (state 3 or 4) deleted for good: the state
+        // stays, the date tells an orphaned return of it (SYNC-10-e) that
+        // the file was deleted later.
+        _sql.exec(
+          'UPDATE objects SET unref_since_msg = ? WHERE object_id = ? AND '
+          'state IN (3, 4)',
+          [c.msgId, id],
         );
       }
     }

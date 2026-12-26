@@ -496,6 +496,10 @@ void main() {
         'FROM objects WHERE container = ? ORDER BY object_id LIMIT 1)',
         [box],
       );
+      d.engine.sql.exec(
+        'UPDATE nodes SET purged = 1 WHERE object_id IN '
+        '(SELECT object_id FROM objects WHERE state = 3)',
+      );
     }
     final r = repacker(b);
     expect(b.engine.isOldContainer(box), isFalse);
