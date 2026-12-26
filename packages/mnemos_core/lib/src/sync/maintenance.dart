@@ -99,7 +99,12 @@ final class LostFile {
 }
 
 final class Maintenance {
-  Maintenance({required this.engine, required this.channel, this.partsOf});
+  Maintenance({
+    required this.engine,
+    required this.channel,
+    this.partsOf,
+    this.mayCollect,
+  });
 
   final SyncEngine engine;
   final StorageChannel channel;
@@ -109,6 +114,11 @@ final class Maintenance {
   /// and the last segment of each part; without it (2c channels) it
   /// downloads the parts whole.
   final PartSource Function(List<int> msgIds)? partsOf;
+
+  /// SYNC-7.2-e: asked before `object.gc` of a container (given by the
+  /// host, `ContainerRepacker.mayCollect`). Without it no container is
+  /// collected.
+  final Future<bool> Function(Uint8List containerId)? mayCollect;
 
   late final SyncedSettings settings = SyncedSettings(engine);
 
@@ -185,7 +195,7 @@ final class Maintenance {
         ? 0
         : minSeen!['m']! as int;
     for (final r in engine.sql.select(
-      'SELECT object_id, unref_since_msg FROM objects WHERE state = 2 '
+      'SELECT object_id, type, unref_since_msg FROM objects WHERE state = 2 '
       'AND unref_since_msg IS NOT NULL AND unref_since_msg <= ? '
       'ORDER BY object_id',
       [seenAll],
@@ -194,6 +204,7 @@ final class Maintenance {
       if (pending.contains(hexOf(id))) continue;
       final date = await messageDate(r['unref_since_msg']! as int);
       if (date == null || nowSeconds - date < gcDelaySeconds) continue;
+      if (r['type'] == 7 && !(await mayCollect?.call(id) ?? false)) continue;
       out.add(id);
     }
     return out;
