@@ -23,6 +23,7 @@ import '../crypto/primitives.dart';
 import '../crypto/envelope.dart';
 import '../crypto/errors.dart';
 import '../crypto/object_cipher.dart';
+import '../crypto/padme.dart';
 import '../format/caption.dart';
 import '../format/cbor.dart';
 import '../format/container.dart';
@@ -94,6 +95,11 @@ final class SourceUnavailable implements Exception {
 /// container task keeps a snapshot of each of its thousands of files
 /// (SYNC-4.5-e), well past the limit for data read from the channel.
 const int queueItemMaxItems = 1 << 24;
+
+/// SYNC-4.5-d: a container is downloaded whole when the files needed
+/// together cover at least one in this many of its segments: about that
+/// many times the traffic of reading them by range at most.
+const int wholeContainerMaxExcess = 2;
 
 final class FileTransfers {
   FileTransfers({
@@ -1038,8 +1044,8 @@ final class FileTransfers {
   }
 
   /// SYNC-4.5-d: the downloads of [ids] to take by one download of their
-  /// container: at least two files whose ranges cover at least half of its
-  /// segments. The others are read by range.
+  /// container: at least two files whose ranges cover enough of its segments
+  /// ([wholeContainerMaxExcess]). The others are read by range.
   List<List<int>> _wholeContainers(List<int> ids) {
     final groups = <String, List<int>>{};
     final segments = <String, Set<int>>{};
@@ -1069,7 +1075,8 @@ final class FileTransfers {
     return [
       for (final MapEntry(:key, value: ids) in groups.entries)
         if (ids.length > 1 &&
-            segments[key]!.length * 2 >= ObjectLayout(sizes[key]!).chunkCount)
+            segments[key]!.length * wholeContainerMaxExcess >=
+                ObjectLayout(paddedTotalLength(sizes[key]!)).chunkCount)
           ids,
     ];
   }
