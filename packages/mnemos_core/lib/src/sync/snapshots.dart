@@ -315,14 +315,12 @@ final class SnapshotService {
   /// Own snapshots that lie after the last winning rotation but were sealed
   /// with an older key: readers reject them (CRYPTO-4.5-e).
   List<List<int>> ownSnapshotsToRebuild() {
-    final rot = engine.lastRotation();
-    if (rot == null) return const [];
-    final (rotMsg, _) = rot;
+    final from = engine.afterRotation;
     final current = engine.keyVersion;
     return [
       for (final e in _ownSnapshots())
         if ((e[2]! as int) < current &&
-            (e[1]! as List).cast<int>().any((m) => m > rotMsg))
+            (e[1]! as List).cast<int>().any((m) => m > from))
           (e[1]! as List).cast<int>(),
     ];
   }

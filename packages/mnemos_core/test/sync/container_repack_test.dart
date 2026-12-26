@@ -1408,17 +1408,30 @@ void main() {
       expect(strayDocuments(a), isEmpty);
     });
 
-    /// B starts a rotation to version 2 and its `keys.rotate` lands.
-    Future<void> rotateOnB() async {
+    /// B starts a rotation to version [to] and its `keys.rotate` lands.
+    Future<void> rotateOnB([int to = 2]) async {
       await b.pull();
-      net.masters[2] = net.bytes(32);
+      net.masters[to] = net.bytes(32);
       b.enqueue([
-        op('keys.rotate', {'new_version': 2, 'keys_hash': net.bytes(32)}),
+        op('keys.rotate', {'new_version': to, 'keys_hash': net.bytes(32)}),
       ]);
       expect(b.push(), isTrue);
       await b.pull();
-      expect(b.engine.keyVersion, 2, reason: 'rotation won');
+      expect(b.engine.keyVersion, to, reason: 'rotation won');
       b.enterPassword();
+    }
+
+    /// A learns the state of B from a snapshot, not from the journal.
+    void loadFromB() {
+      final snap = openSnapshotFile(
+        sqlite: sqlite3,
+        crypto: a.engine.crypto,
+        gz: b.engine.buildSnapshot(sqlite3, appVersion: 'test'),
+      );
+      addTearDown(snap.close);
+      a.engine.loadSnapshot(snap);
+      a.lastId = snap.info.appliedUpto;
+      a.enterPassword();
     }
 
     Map<String, (String, Object?)> keysOf(SimDevice d, List<String> names) => {
@@ -1534,26 +1547,105 @@ void main() {
       expect(r.leftToRotation, isTrue);
     });
 
-    test('a rotation applied while the new container of a repack is checked: '
-        'the container is given up (CRYPTO-4.5-g, SYNC-7.3-d)', () async {
+    test('the last rotation came inside a snapshot: what is old by the '
+        'earlier one stays old, and the own container uploaded between the '
+        'two moves in the window (CRYPTO-4.5-g, SYNC-7.4-d, SYNC-4.3-g, '
+        'item 2; review of PR #152, finding 4)', () async {
+      final (_, single) = await a.uploadFile('x', patternBytes(1000, 9));
+      final early = await pack(a, 4);
+      await kill(a, 'f0.bin');
+      await kill(a, 'f1.bin');
+      await rotateOnB();
+      await a.settle();
+      a.enterPassword();
+      await a.settle();
+      advance(10);
+      final between = await pack(a, 3, size: 900);
+      await b.settle();
+      advance(10);
+      await rotateOnB(3);
+      loadFromB();
+      await a.settle();
+      expect(a.engine.lastRotation(), isNull);
+      a.engine.sql.exec(
+        'INSERT INTO integrity_marks(object_id, missing_parts, noticed_at) '
+        'VALUES (?, ?, 0)',
+        [
+          single.objectId,
+          cborEncode([0]),
+        ],
+      );
+
+      final r = repacker(a);
+      expect(a.engine.isOldContainer(early), isTrue);
+      expect(r.candidates(now(), beforeCompaction: true), isEmpty);
+      expect(r.leftToRotation, isTrue);
+      final re = Reencryptor(engine: a.engine, channel: net, containers: r);
+      expect(re.skipped(), [single.objectId]);
+      expect(
+        {for (final c in re.containerCandidates()) hexOf(c)},
+        {hexOf(early), hexOf(between)},
+      );
+      expect(await re.runHidden(), 3);
+      await a.settle();
+      await b.settle();
+      expect(a.hash, b.hash);
+      bool holdsLive(Uint8List box) => b.engine.sql.exists(
+        'SELECT 1 FROM objects WHERE container = ? AND state = 0',
+        [box],
+      );
+      expect(holdsLive(between), isFalse);
+      expect(holdsLive(early), isTrue, reason: 'left to the rotation');
+    });
+
+    for (final bySnapshot in [false, true]) {
+      test('a rotation applied${bySnapshot ? ' inside a snapshot' : ''} while '
+          'the new container of a repack is checked: the container is given up '
+          '(CRYPTO-4.5-g, SYNC-7.3-d)', () async {
+        final box = await pack(a, 4);
+        await kill(a, 'f0.bin');
+        await kill(a, 'f1.bin');
+        await b.settle();
+        net.onForget = () async {
+          await rotateOnB();
+          if (bySnapshot) loadFromB();
+          await a.pull();
+          a.enterPassword();
+          await a.pull();
+        };
+        final r = repacker(a);
+        expect(await r.repack(box), RepackResult.skipped);
+        expect(a.engine.keyVersion, 2);
+        expect(a.engine.lastRotation() == null, bySnapshot);
+        expect(a.engine.pendingOps(), isEmpty);
+        expect(r.hasJobs, isFalse);
+        await m(a).runDeletions();
+        expect(strayDocuments(a), isEmpty);
+        expect(liveContainers(a), [box]);
+      });
+    }
+
+    test('a repack queued under the old key, then a snapshot with the '
+        'rotation: its position is not known, the group is dropped '
+        '(CRYPTO-4.5-g)', () async {
       final box = await pack(a, 4);
       await kill(a, 'f0.bin');
       await kill(a, 'f1.bin');
       await b.settle();
-      net.onForget = () async {
-        await rotateOnB();
-        await a.pull();
-        a.enterPassword();
-        await a.pull();
-      };
+      await rotateOnB();
       final r = repacker(a);
-      expect(await r.repack(box), RepackResult.skipped);
-      expect(a.engine.keyVersion, 2);
+      expect(await r.repack(box), RepackResult.queued);
+      loadFromB();
+      await a.settle();
+      r.settle();
+      await b.settle();
       expect(a.engine.pendingOps(), isEmpty);
       expect(r.hasJobs, isFalse);
-      await m(a).runDeletions();
-      expect(strayDocuments(a), isEmpty);
-      expect(liveContainers(a), [box]);
+      expect(a.hash, b.hash);
+      for (final d in [a, b]) {
+        expect(liveContainers(d), [box]);
+        expect(fileObject(d, 'f2.bin')['container'], box);
+      }
     });
 
     test(
@@ -3010,7 +3102,8 @@ void main() {
     /// A registers a container of 1100 files in two records (999 files
     /// with the container, 101 in the second group) and sends the first;
     /// then the key changes and B, alone, enters the password.
-    Future<Uint8List> halfRegistered() async {
+    /// [before]: what happens on B before the key changes.
+    Future<Uint8List> halfRegistered({Future<void> Function()? before}) async {
       const n = 1100;
       final t = transfers(a);
       final batch = t.newBatch();
@@ -3025,6 +3118,7 @@ void main() {
       await a.pull();
       final box = liveContainers(a).single;
       expect(groupSizes(a), [202]);
+      await before?.call();
       advance(10);
       net.masters[2] = net.bytes(32);
       b.enqueue([
@@ -3132,6 +3226,113 @@ void main() {
         )!['n'],
         999,
         reason: 'the holders of the old container stay',
+      );
+    });
+
+    test(
+      'then the integrity check gives its files a row and the whole '
+      'container moves (CRYPTO-4.5-g «Что переносится», SYNC-10-e)',
+      () async {
+        final box = await halfRegistered();
+        final r = reenc(b);
+        expect(await r.run(), 0);
+        advance(25 * 3600);
+        expect(
+          await Recovery(engine: b.engine, channel: net).adoptOrphans(now()),
+          101,
+        );
+        await b.settle();
+        expect(r.status().remaining, 1100);
+        expect(await r.run(), 1100);
+        await b.settle();
+        expect(b.stopped, isNull);
+        expect(r.containerCandidates(), isEmpty);
+        expect(r.status().reencrypted, isTrue);
+        expect(
+          b.engine.sql.exists(
+            'SELECT 1 FROM objects WHERE container = ? AND state = 0',
+            [box],
+          ),
+          isFalse,
+        );
+        for (final i in [0, 998, 999, 1099]) {
+          expect(await content(b, 'f$i.bin'), patternBytes(16, 1 + i));
+        }
+      },
+    );
+
+    test('a file of it that does not come back (deleted since, or alive at its '
+        'path) is waited for as well and does not keep the rotation from '
+        'completing (CRYPTO-4.5-g «Что переносится», SYNC-10-e, items 2 and '
+        '3)', () async {
+      late List<Uint8List> out;
+      final box = await halfRegistered(
+        before: () async {
+          out = [
+            for (final o in a.engine.pendingOps())
+              if (o.type == 'object.add') o.id('object_id'),
+          ].sublist(99);
+          final t = transfers(b);
+          for (final n in ['f1098', 'f1099']) {
+            t.enqueueUpload(assetKey: n, name: '$n.bin');
+            await t.runAll();
+          }
+          await b.settle();
+          await b.run([
+            op('node.purge', {'node_id': node(b, 'f1099.bin')['node_id']}),
+          ]);
+        },
+      );
+      expect(out, hasLength(2));
+      final r = reenc(b);
+      final documents = net.documents.length;
+      expect(await r.run(), 1, reason: 'the stand-alone file');
+      expect(net.documents.length, documents + 1);
+      expect(r.containerCandidates(), [box]);
+
+      advance(25 * 3600);
+      expect(
+        await Recovery(engine: b.engine, channel: net).adoptOrphans(now()),
+        99,
+      );
+      await b.settle();
+      for (final id in out) {
+        expect(object(b, id)['state'], 2);
+      }
+      expect(await r.run(), 1098);
+      await b.settle();
+      expect(b.stopped, isNull);
+      expect(r.status().reencrypted, isTrue);
+      expect(r.status().skipped, isEmpty);
+
+      // A is gone for good; the garbage is collected and the history
+      // compacted.
+      await b.run([
+        op('device.retire', {'device_id': a.deviceId}),
+      ]);
+      advance(31 * day);
+      Future<void> collect() async {
+        fresh(b);
+        await m(b).run(now(), forceSeen: true);
+        await b.settle();
+      }
+
+      // device.seen, the files, device.seen again, the container.
+      for (var i = 0; i < 4; i++) {
+        await collect();
+      }
+      expect(object(b, box)['state'], 3);
+      final c = comp(b);
+      expect(await compact(c, b), isTrue);
+      await b.settle();
+      await collect();
+      await c.finish();
+      expect(r.status().complete, isTrue);
+      expect(
+        b.engine.sql.select(
+          "SELECT name FROM nodes WHERE purged = 0 AND name LIKE 'f109_.bin'",
+        ),
+        hasLength(9),
       );
     });
 
