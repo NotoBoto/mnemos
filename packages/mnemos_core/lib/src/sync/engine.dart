@@ -1490,22 +1490,41 @@ final class SyncEngine {
       'ORDER BY msg_id DESC LIMIT 1',
       [msgId],
     );
-    if (r != null) return r['key_version']! as int;
-    // Before the first rotation this device saw: the version of the loaded
-    // snapshot covers positions after it.
+    final read = (r?['key_version'] as int?) ?? 1;
+    // A later rotation may have come inside the loaded snapshot: its version
+    // covers the positions after it.
     final base = (_sql.local('snapshot_upto') as int?) ?? 0;
-    return msgId > base && base > 0
+    final loaded = msgId > base && base > 0
         ? ((_sql.local('snapshot_key_version') as int?) ?? 1)
         : 1;
+    return read > loaded ? read : loaded;
   }
 
-  /// Message id and date of the last winning `keys.rotate`, if any.
-  (int, int)? lastRotation() {
+  /// Message id and date of the last winning `keys.rotate`. Null: there was
+  /// none, or it came inside a snapshot and only its version is known; an
+  /// earlier one is not given instead (CRYPTO-4.5-g, limitation 2).
+  (int, int)? lastRotation() =>
+      _sql.exists(
+        'SELECT 1 FROM key_rotations WHERE msg_id = '
+        '(SELECT max(msg_id) FROM key_rotations) AND key_version = ?',
+        [keyVersion],
+      )
+      ? rotationBound()
+      : null;
+
+  /// Message id and date of the last winning `keys.rotate` this device read:
+  /// the last winning one is not before it. What is old by it is old; what
+  /// is not may be, when [lastRotation] is not known.
+  (int, int)? rotationBound() {
     final r = _sql.one(
       'SELECT msg_id, date FROM key_rotations ORDER BY msg_id DESC LIMIT 1',
     );
     return r == null ? null : (r['msg_id']! as int, r['date']! as int);
   }
+
+  /// Every message after this one lies after the last winning rotation, also
+  /// when that one came inside the loaded snapshot.
+  int get afterRotation => lastRotation()?.$1 ?? loadedSnapshotUpto ?? 0;
 
   /// CRYPTO-4.5-g, «старый по загрузке»: stand-alone objects and containers
   /// registered after the last winning rotation although a part of them went
@@ -1518,7 +1537,7 @@ final class SyncEngine {
   /// [hidden]: only those no other device can tell are old, all their parts
   /// lie after the rotation (SYNC-4.3-g).
   List<Uint8List> oldByUpload({Uint8List? only, bool hidden = false}) {
-    final rot = lastRotation();
+    final rot = rotationBound();
     if (rot == null) return const [];
     final (msg, date) = rot;
     return [
@@ -1543,7 +1562,7 @@ final class SyncEngine {
   /// SYNC-7.3-d).
   /// [uploaded]: hex ids of [oldByUpload], for a caller that asks about many.
   bool isOldContainer(Uint8List id, {Set<String>? uploaded}) {
-    final rot = lastRotation();
+    final rot = rotationBound();
     if (rot == null) return false;
     return _sql.exists(
           'SELECT 1 FROM objects WHERE object_id = ? AND type = 7 AND '
@@ -2316,24 +2335,20 @@ final class SyncEngine {
     }
   }
 
-  /// An own part of [objectId] lies after the last winning rotation although
-  /// it was sent with a caption of an older key version.
-  bool _sentPastRotation(Uint8List objectId) {
-    final rot = lastRotation();
-    return rot != null &&
-        _sql.exists(
-          'SELECT 1 FROM own_parts WHERE object_id = ? AND msg_id > ? AND '
-          'coalesce(sent_version, key_version) < ?',
-          [objectId, rot.$1, keyVersion],
-        );
-  }
+  /// An own part of [objectId] lies (or, when only its version is known, may
+  /// lie) after the last winning rotation although it was sent with a caption
+  /// of an older key version.
+  bool _sentPastRotation(Uint8List objectId) => _sql.exists(
+    'SELECT 1 FROM own_parts WHERE object_id = ? AND msg_id > ? AND '
+    'coalesce(sent_version, key_version) < ?',
+    [objectId, rotationBound()?.$1 ?? 0, keyVersion],
+  );
 
   /// CRYPTO-4.5-g: a stand-alone re-encryption not sealed yet whose new
   /// object went up under the old key past a rotation is given up: every
   /// device sees the old object as old, and the next run takes it.
   void _dropLateReencrypts() {
-    final rot = lastRotation();
-    if (rot == null) return;
+    if (keyVersion == 1) return;
     // Asked first, so that the queue is not decoded every time.
     final late = {
       for (final r in _sql.select(
@@ -2341,7 +2356,7 @@ final class SyncEngine {
         'coalesce(sent_version, key_version) < ? AND object_id NOT IN '
         '(SELECT object_id FROM objects) AND object_id NOT IN '
         '(SELECT object_id FROM own_uploads WHERE abandoned = 1)',
-        [rot.$1, keyVersion],
+        [rotationBound()?.$1 ?? 0, keyVersion],
       ))
         r['msg_id']! as int,
     };

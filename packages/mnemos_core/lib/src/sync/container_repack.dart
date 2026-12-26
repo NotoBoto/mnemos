@@ -476,6 +476,7 @@ final class ContainerRepacker {
     } on ChannelException {
       return RepackResult.skipped; // the age is not verified
     }
+    final version = engine.keyVersion;
     final crypto = engine.crypto;
     _attempts[key] = (_attempts[key] ?? 0) + 1;
 
@@ -697,10 +698,11 @@ final class ContainerRepacker {
           ],
         }),
       ];
-      // A rotation applied meanwhile made the container old: an entry
-      // without a row would move with its old FK into a container the
-      // rotation does not look at (CRYPTO-4.5-g).
-      if (!SyncEngine.fitsOneRecord(ops) || engine.isOldContainer(oldId)) {
+      // A rotation applied meanwhile, or known from a snapshot loaded
+      // meanwhile, made the container old: an entry without a row would move
+      // with its old FK into a container the rotation does not look at
+      // (CRYPTO-4.5-g).
+      if (!SyncEngine.fitsOneRecord(ops) || engine.keyVersion != version) {
         engine.transaction(() {
           engine.abandonOwnUpload(newId);
           _dropJob(newId);
@@ -788,7 +790,8 @@ final class ContainerRepacker {
     // be collected with those bytes (INVARIANTS.md rules 16, 20): such a
     // container is not rotated at all and stays in the set, and is not
     // downloaded again before the last such entry has a row (the writer
-    // registers in the order of the offsets).
+    // registers in the order of the offsets). The integrity check gives one
+    // to every entry, also to a file that does not come back (SYNC-10-e).
     ContainerEntry? wait;
     for (final e in plain.entries) {
       if ((wait == null || e.off > wait.off) &&

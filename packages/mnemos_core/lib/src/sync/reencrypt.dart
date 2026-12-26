@@ -138,7 +138,7 @@ final class Reencryptor {
   /// of PR #136, B1). [run] takes those after the pass above the cursor and
   /// [status] counts them.
   List<Uint8List> candidates({bool fromStart = false}) {
-    final rot = engine.lastRotation();
+    final rot = engine.rotationBound();
     if (rot == null) return const [];
     final (rotMsg, _) = rot;
     // The cursor counts only when it was written after this rotation (a
@@ -175,7 +175,7 @@ final class Reencryptor {
       'hex($a.object_id) IN (SELECT value FROM json_each(?2)))';
 
   List<Object?> _oldArgs() => [
-    engine.lastRotation()!.$2,
+    engine.rotationBound()!.$2,
     jsonEncode([
       for (final id in engine.oldByUpload()) hexOf(id).toUpperCase(),
     ]),
@@ -205,7 +205,7 @@ final class Reencryptor {
   /// CRYPTO-4.5-g: the unit of rotation is a container with such a file;
   /// the rotation does not complete while this set is not empty.
   List<Uint8List> containerCandidates() {
-    if (engine.lastRotation() == null) return const [];
+    if (engine.rotationBound() == null) return const [];
     return [
       for (final r in _sql.select(
         'SELECT DISTINCT f.container AS c $_oldInContainers ORDER BY c',
@@ -221,7 +221,7 @@ final class Reencryptor {
   /// Objects the re-encryption cannot handle (warning; the rotation does
   /// not complete with them).
   List<Uint8List> skipped() {
-    if (engine.lastRotation() == null) return const [];
+    if (engine.rotationBound() == null) return const [];
     return [
       for (final r in _sql.select(
         'SELECT object_id FROM objects WHERE type IN (1, 3, 6) AND '
@@ -515,19 +515,14 @@ final class Reencryptor {
 
   /// Own parts placed after the last winning rotation with captions of an
   /// older key version: readers reject them (CRYPTO-4.5-e).
-  List<int> partsToReseal() {
-    final rot = engine.lastRotation();
-    if (rot == null) return const [];
-    final (msg, _) = rot;
-    return [
-      for (final r in _sql.select(
-        'SELECT msg_id FROM own_parts WHERE msg_id > ? AND key_version < ? '
-        'ORDER BY msg_id',
-        [msg, engine.keyVersion],
-      ))
-        r['msg_id']! as int,
-    ];
-  }
+  List<int> partsToReseal() => [
+    for (final r in _sql.select(
+      'SELECT msg_id FROM own_parts WHERE msg_id > ? AND key_version < ? '
+      'ORDER BY msg_id',
+      [engine.afterRotation, engine.keyVersion],
+    ))
+      r['msg_id']! as int,
+  ];
 
   /// Re-seals the captions of [partsToReseal] with the current key version
   /// (the caption is edited, the file stays). Returns how many. Never of a
