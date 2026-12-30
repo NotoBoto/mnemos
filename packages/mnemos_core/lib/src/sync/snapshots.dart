@@ -471,26 +471,20 @@ final class SnapshotService {
   /// before. Returns its candidate, or null when none can be used (the
   /// device then applies the journal from the start of history,
   /// SYNC-6.5-a). A device behind the last compaction loads S here too
-  /// (SYNC-7.4-c).
-  Future<SnapshotCandidate?> loadBest({bool scanAll = true}) async {
+  /// (SYNC-7.4-c). [byContent]: message ids are stand-ins (an emergency
+  /// mirror map), so every snapshot is opened to tell the newest; a read
+  /// error of any of them is thrown, no other one stands in (SYNC-12.2-b).
+  Future<SnapshotCandidate?> loadBest({
+    bool scanAll = true,
+    bool byContent = false,
+  }) async {
+    var candidates = await findSnapshots(scanAll: scanAll);
+    if (byContent) candidates = await _newestByContent(candidates);
     final bad = _bad();
-    for (final c in await findSnapshots(scanAll: scanAll)) {
+    for (final c in candidates) {
       if (bad.contains(hexOf(c.objectId))) continue;
-      final OpenedSnapshot snap;
-      try {
-        snap = await open(c);
-      } on SnapshotRejected {
-        _markBad(c.objectId);
-        continue;
-      } on MnemosCryptoException {
-        _markBad(c.objectId);
-        continue;
-      } on ChannelNotFound {
-        // A part was deleted (outside Mnemos, or by a compaction since the
-        // list was made): not usable, try the next one.
-        _markBad(c.objectId);
-        continue;
-      }
+      final snap = await _openUsable(c);
+      if (snap == null) continue;
       // SYNC-12.6-a: an authentic snapshot tells the epoch of the channel
       // even if it is not the one loaded (newest first: S' of a switch is
       // seen before the old copies, and a later rejection keeps the epoch).
@@ -511,6 +505,41 @@ final class SnapshotService {
       return c;
     }
     return null;
+  }
+
+  /// [open], or null for a snapshot that cannot be used: it is marked bad.
+  Future<OpenedSnapshot?> _openUsable(SnapshotCandidate c) async {
+    try {
+      return await open(c);
+    } on SnapshotRejected {
+      _markBad(c.objectId);
+    } on MnemosCryptoException {
+      _markBad(c.objectId);
+    } on ChannelNotFound {
+      // A part was deleted (outside Mnemos, or by a compaction since the
+      // list was made): not usable, try the next one.
+      _markBad(c.objectId);
+    }
+    return null;
+  }
+
+  /// SYNC-12.2-b: the usable ones of [all], by epoch, then by the last
+  /// record they hold, the newest first.
+  Future<List<SnapshotCandidate>> _newestByContent(
+    List<SnapshotCandidate> all,
+  ) async {
+    final found = <(SnapshotCandidate, SnapshotInfo)>[];
+    for (final c in all) {
+      final snap = await _openUsable(c);
+      if (snap == null) continue;
+      found.add((c, snap.info));
+      snap.close();
+    }
+    found.sort((a, b) {
+      final epoch = b.$2.channelEpoch.compareTo(a.$2.channelEpoch);
+      return epoch != 0 ? epoch : b.$2.appliedUpto.compareTo(a.$2.appliedUpto);
+    });
+    return [for (final f in found) f.$1];
   }
 
   /// SYNC-6.4-a: the loaded snapshot disagreed with a checkpoint. It is

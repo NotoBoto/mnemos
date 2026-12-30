@@ -54,6 +54,7 @@ void main() {
     createSchema(fresh);
     createSchema(old);
     old.execute('DROP INDEX objects_container');
+    old.execute('DROP INDEX objects_size');
     old.execute('ALTER TABLE objects DROP COLUMN container_off');
     old.execute('ALTER TABLE objects DROP COLUMN container_len');
     old.execute('ALTER TABLE objects DROP COLUMN repacked');
@@ -76,9 +77,10 @@ void main() {
     expect(stateHash(Sql(old), crypto), stateHash(Sql(fresh), crypto));
     expect(
       old.select(
-        "SELECT 1 FROM sqlite_master WHERE name = 'objects_container'",
+        'SELECT 1 FROM sqlite_master WHERE name IN '
+        "('objects_container', 'objects_size')",
       ),
-      hasLength(1),
+      hasLength(2),
     );
   });
 
@@ -97,6 +99,37 @@ void main() {
     expect(old.select('SELECT purged_place FROM nodes').single, {
       'purged_place': null,
     });
+  });
+
+  test('a profile made before the start of the trash term counts it from the '
+      'date of the trash (SYNC-5.3-b)', () {
+    final old = sqlite3.openInMemory();
+    addTearDown(old.close);
+    createSchema(old);
+    old.execute('ALTER TABLE nodes DROP COLUMN bin_from');
+    for (final (i, (trashed, purged)) in [(7, 0), (null, 0), (7, 1)].indexed) {
+      old.execute(
+        'INSERT INTO nodes(node_id, kind, name, name_key, created_at, '
+        "modified_at, trashed_at, purged) VALUES (?, 2, 'a', 'a', 1, 1, ?, ?)",
+        [
+          Uint8List.fromList([i]),
+          trashed,
+          purged,
+        ],
+      );
+    }
+    createSchema(old);
+    old.execute('UPDATE nodes SET bin_from = 9 WHERE bin_from = 7');
+    createSchema(old); // idempotent
+    expect(
+      [
+        for (final r in old.select(
+          'SELECT bin_from FROM nodes ORDER BY node_id',
+        ))
+          r['bin_from'],
+      ],
+      [9, null, null],
+    );
   });
 
   group('operations (SYNC-4.4-a)', () {

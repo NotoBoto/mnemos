@@ -20,6 +20,7 @@ import corpusChannelSwitch from '../../../test-corpus/journal-v1-rules1-channel-
 import corpusContainers from '../../../test-corpus/journal-v1-rules1-containers.json';
 import corpusHidden from '../../../test-corpus/journal-v1-rules1-hidden.json';
 import corpusPurgedPlace from '../../../test-corpus/journal-v1-rules1-purged-place.json';
+import corpusHiddenPurged from '../../../test-corpus/journal-v1-rules1-hidden-purged.json';
 import manifest from '../../../packages/mnemos_core/test/vectors/manifest.json';
 import nfkcVectors from '../../../packages/mnemos_core/test/vectors/nfkc.json';
 
@@ -43,6 +44,7 @@ export const V = {
   corpusContainers,
   corpusHidden,
   corpusPurgedPlace,
+  corpusHiddenPurged,
   manifest,
   nfkc: nfkcVectors,
 };

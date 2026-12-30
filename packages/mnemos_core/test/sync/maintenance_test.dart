@@ -111,6 +111,234 @@ void main() {
       expect(a.hash, b.hash);
     });
 
+    for (final sealed in [false, true]) {
+      test('a purge by the term that waited ${sealed ? 'sealed' : 'queued'} '
+          'deletes only what is still due (SYNC-7.1-p)', () async {
+        final ids = {
+          for (final n in ['restored', 'again', 'due']) n: net.id(),
+        };
+        await a.run([
+          for (final e in ids.entries) folder(e.value, null, e.key),
+          for (final id in ids.values) op('node.trash', {'node_id': id}),
+        ]);
+        await b.pull();
+        net.clock += 31 * day;
+        trust(b);
+        expect(await deletions(b, net.clock), hasLength(3));
+        if (sealed) b.push(lost: true); // the send fails
+        await a.run([
+          op('node.untrash', {'node_id': ids['restored']}),
+          op('node.untrash', {'node_id': ids['again']}),
+          op('node.trash', {'node_id': ids['again']}),
+        ]);
+        await b.settle();
+        await a.settle();
+        int purged(String n) =>
+            nodeRow(a.engine.sql, ids[n]!)!['purged']! as int;
+        expect(purged('restored'), 0);
+        expect(purged('again'), 0);
+        expect(purged('due'), 1);
+        expect(a.hash, b.hash);
+        // The user deletes at any time.
+        await a.run([
+          op('node.purge', {'node_id': ids['again']}),
+        ]);
+        expect(purged('again'), 1);
+      });
+    }
+
+    // Adversary of PR 156, B1: B, offline all the time, puts a node into a
+    // folder whose term is over; the purge of A is queued or sealed already.
+    for (final how in ['create', 'move', 'split']) {
+      for (final sealed in [false, true]) {
+        for (final first in [true, false]) {
+          test('$how into an expired folder ${first ? 'before' : 'after'} its '
+              '${sealed ? 'sealed' : 'queued'} purge: nothing is deleted '
+              'unnoticed (SYNC-5.3-b, SYNC-7.1-p)', () async {
+            final top = net.id(), d = net.id(), f = net.id();
+            final o = [net.id(), net.id(), net.id()];
+            KnownOp edit(int i) => op('node.version', {
+              'node_id': f,
+              'object_id': o[i],
+              'base_object_id': o[0],
+              'modified_at': 1,
+            });
+            await a.run([
+              folder(top, null, 'top'),
+              folder(d, top, 'd'),
+              if (how != 'create') ...[
+                objectAdd(net, o[0]),
+                fileNode(f, how == 'split' ? d : null, 'f', o[0]),
+              ],
+              if (how == 'split') ...[
+                objectAdd(net, o[1]),
+                objectAdd(net, o[2]),
+                edit(1),
+                edit(2),
+              ],
+              op('node.trash', {'node_id': top}),
+            ]);
+            await b.pull();
+            net.clock += 31 * day;
+            trust(a);
+            expect(await deletions(a, net.clock), ['node.purge']);
+            if (sealed) a.push(lost: true); // the send fails
+            if (!first) await a.settle();
+            final copy = net.id();
+            await b.run([
+              ...switch (how) {
+                'create' => [objectAdd(net, o[0]), fileNode(f, d, 'f', o[0])],
+                'move' => [
+                  op('node.move', {'node_id': f, 'parent_id': d}),
+                ],
+                _ => [
+                  op('conflict.resolve', {
+                    'node_id': f,
+                    'split': [
+                      {'object_id': o[2], 'new_node_id': copy},
+                    ],
+                  }),
+                ],
+              },
+            ]);
+            await a.settle();
+            await b.settle();
+            expect(a.hash, b.hash);
+            final kept = how == 'split' ? o[2] : o[0];
+            final live = a.engine.sql.select(
+              'SELECT parent_id FROM nodes WHERE object_id = ? AND '
+              'purged = 0',
+              [kept],
+            ).single;
+            expect(live['parent_id'], first ? d : lostFolderId);
+            expect(objectState(a.engine.sql, kept), 0);
+            if (!first) return;
+            // The term starts again, for the whole folder.
+            net.clock += 29 * day;
+            trust(a);
+            expect(await deletions(a, net.clock), isEmpty);
+            net.clock += 2 * day;
+            trust(a);
+            expect(await deletions(a, net.clock), ['node.purge']);
+            await a.settle();
+            expect(nodeRow(a.engine.sql, d)!['purged'], 1);
+          });
+        }
+      }
+    }
+
+    test('what sets, moves and clears the start of the trash term '
+        '(SYNC-5.3-b)', () async {
+      // top (bin) / mid / d (bin) / {below (bin), f}; side (bin) in top.
+      final ids = {
+        for (final n in ['top', 'mid', 'd', 'below', 'side', 'x']) n: net.id(),
+      };
+      final f = net.id(), o = net.id(), o2 = net.id();
+      Uint8List id(String n) => ids[n]!;
+      KnownOp trash(String n) => op('node.trash', {'node_id': id(n)});
+      KnownOp move(Uint8List n, String? to) => op('node.move', {
+        'node_id': n,
+        'parent_id': to == null ? null : id(to),
+      });
+      Map<String, int?> starts() => {
+        for (final n in ids.keys)
+          n: nodeRow(a.engine.sql, id(n))!['bin_from'] as int?,
+      };
+      // Runs [ops] and returns the date of their message.
+      Future<int> at(List<KnownOp> ops) async {
+        net.clock += day;
+        await a.run(ops);
+        return net.messages.last.date;
+      }
+
+      await a.run([
+        folder(id('top'), null, 'top'),
+        folder(id('mid'), id('top'), 'mid'),
+        folder(id('d'), id('mid'), 'd'),
+        folder(id('below'), id('d'), 'below'),
+        folder(id('side'), id('top'), 'side'),
+        folder(id('x'), null, 'x'),
+        objectAdd(net, o),
+        fileNode(f, null, 'f', o),
+      ]);
+      expect(starts().values, everyElement(isNull));
+      final t0 = await at([
+        for (final n in ['below', 'side', 'd', 'top', 'x']) trash(n),
+      ]);
+      final all = {
+        'top': t0, 'mid': null, 'd': t0, 'below': t0, 'side': t0, 'x': t0, //
+      };
+      expect(starts(), all);
+      await at([trash('d')]); // in the bin already: empty
+      expect(starts(), all);
+      // The folder and those above, not the ones next to it or below.
+      final t1 = await at([move(f, 'd')]);
+      expect(starts(), {...all, 'top': t1, 'd': t1});
+      // Out again: nothing goes back. Another operation in it: nothing.
+      await at([
+        move(f, null),
+        op('node.rename', {'node_id': id('below'), 'name': 'b'}),
+      ]);
+      expect(starts(), {...all, 'top': t1, 'd': t1});
+      // A node that is in the bin itself keeps its own start.
+      final t2 = await at([move(id('x'), 'mid')]);
+      expect(starts(), {...all, 'top': t2, 'd': t1});
+      expect(nodeRow(a.engine.sql, id('top'))!['trashed_at'], t0);
+      // A message with an earlier date never moves the start back.
+      net.clock -= 5 * day;
+      await a.run([move(id('x'), 'mid')]);
+      expect(net.messages.last.date, lessThan(t2));
+      expect(starts(), {...all, 'top': t2, 'd': t1});
+      net.clock += 5 * day;
+      // Restored and in the bin again: a new start.
+      await at([
+        op('node.untrash', {'node_id': id('top')}),
+      ]);
+      expect(starts(), {...all, 'top': null, 'd': t1});
+      final t3 = await at([trash('top')]);
+      expect(starts(), {...all, 'top': t3, 'd': t1});
+      // An edit restores a file; a tombstone has no start.
+      await at([
+        op('node.trash', {'node_id': f}),
+        objectAdd(net, o2),
+        op('node.version', {
+          'node_id': f,
+          'object_id': o2,
+          'base_object_id': o,
+          'modified_at': 1,
+        }),
+      ]);
+      expect(nodeRow(a.engine.sql, f)!['bin_from'], isNull);
+      await at([
+        op('node.purge', {'node_id': id('top')}),
+      ]);
+      expect(starts().values, everyElement(isNull));
+      expect(nodeRow(a.engine.sql, id('d'))!['trashed_at'], t0);
+    });
+
+    test('a purge by the term sent before the term was made longer deletes '
+        'nothing (SYNC-7.1-p, SYNC-8-b)', () async {
+      for (final days in [60, trashNeverPurge]) {
+        await a.run([SyncedSettings(a.engine).trashDaysOp(30)]);
+        final f = net.id();
+        await a.run([
+          folder(f, null, 'x'),
+          op('node.trash', {'node_id': f}),
+        ]);
+        await b.pull();
+        net.clock += 31 * day;
+        trust(b);
+        expect(await deletions(b, net.clock), ['node.purge']);
+        await a.run([SyncedSettings(a.engine).trashDaysOp(days)]);
+        await b.settle();
+        expect(nodeRow(b.engine.sql, f)!['purged'], 0);
+        await b.run([
+          op('node.untrash', {'node_id': f}),
+        ]);
+        await a.pull();
+      }
+    });
+
     test('trash term: only 7/30/60/90 or «не очищать»; anything else reads '
         'as 30 everywhere (SYNC-8-b)', () async {
       final s = SyncedSettings(a.engine);
@@ -149,7 +377,7 @@ void main() {
         expect(a.hash, b.hash);
       }
       // Back to «не очищать», then to a real term: what waits in the trash
-      // longer than the term goes at once (counted from trashed_at).
+      // longer than the term goes at once (counted from bin_from).
       await b.run([SyncedSettings(b.engine).trashDaysOp(trashNeverPurge)]);
       await a.pull();
       trust(a);

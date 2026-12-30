@@ -179,7 +179,8 @@ extension _ContainerWriter on FileTransfers {
                 'SELECT parent_id, hidden FROM nodes WHERE node_id = ?',
                 [id],
               );
-              if (n == null) return false;
+              // Not made yet (SYNC-5.2-h).
+              if (n == null) return bytesEqual(id, hiddenFolderId);
               if (n['hidden'] == 1) return true;
               id = n['parent_id'] as Uint8List?;
             }
