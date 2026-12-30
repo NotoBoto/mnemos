@@ -985,10 +985,98 @@ void main() {
       expect(hexOf(engine.sql.local('loaded_snapshot')! as Uint8List), newest);
     });
 
-    for (final onlyOld in [false, true]) {
+    test('the emergency map skips a snapshot that cannot be read and does '
+        'not mark it bad; the error is reported only if none can be read '
+        '(SYNC-12.2-b)', () async {
+      final fs = await before();
+      final mid =
+          a.engine.sql.one('SELECT mirror_id FROM mirrors')!['mirror_id']!
+              as Uint8List;
+      a.mkdirs('ещё');
+      await a.flush();
+      await a.snapshotNow();
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
+      final snapshots = [
+        for (final r in a.engine.sql.select(
+          'SELECT object_id FROM channel_snapshots GROUP BY object_id '
+          'ORDER BY max(msg_id)',
+        ))
+          hexOf(r['object_id']! as Uint8List),
+      ];
+      expect(snapshots, hasLength(2));
+      final disk = _UnreadableFiles(fs);
+      for (final broken in snapshots) {
+        disk.unreadable = {broken};
+        final (engine, _, _, view, _) = await restore(DiskMirrorStore(disk));
+        expect(view.contents.emergency, isTrue);
+        expect(
+          hexOf(engine.sql.local('loaded_snapshot')! as Uint8List),
+          snapshots.firstWhere((s) => s != broken),
+        );
+        expect(engine.sql.local('bad_snapshots'), isNull);
+        expect(
+          engine.sql.select("SELECT 1 FROM nodes WHERE name = 'ещё'"),
+          hasLength(1),
+        );
+      }
+      disk.unreadable = snapshots.toSet();
+      await expectLater(
+        restore(DiskMirrorStore(disk)),
+        throwsA(isA<_ReadError>()),
+      );
+    });
+
+    test('by content, a snapshot of a later epoch is newer though it holds '
+        'fewer records (SYNC-12.2-b)', () async {
+      final fs = await before();
+      final (engine, _, _, view, keysBin) = await restore(DiskMirrorStore(fs));
+      final fresh = InMemoryChannelBackend(random: null, chatId: -1002);
+      final switched = await ChannelSwitch(
+        engine: engine,
+        view: view,
+        sqlite: sqlite3,
+        newChannel: fresh,
+        newChannelRef: 2,
+        keysBin: keysBin,
+        fromMirrorChannel: false,
+        nowMs: () => nowMs,
+      ).run();
+      // The copies of the old epoch lie in the same channel.
+      final old = a.engine.sql.select('SELECT msg_id FROM channel_snapshots');
+      for (final r in old) {
+        final id = r['msg_id']! as int;
+        final m = channel.messages.firstWhere((m) => m.id == id);
+        fresh.post(
+          null,
+          fileName: m.fileName,
+          caption: m.caption,
+          bytes: channel.documents[id],
+        );
+      }
+      final e = SyncEngine(
+        db: newDb(),
+        crypto: crypto,
+        keys: s.keys,
+        storageId: s.storageId,
+        deviceId: crypto.randomBytes(16),
+      );
+      final snaps = SnapshotService(engine: e, channel: fresh, sqlite: sqlite3);
+      expect(await snaps.findSnapshots(scanAll: true), hasLength(2));
+      final c = await snaps.loadBest(byContent: true);
+      expect(hexOf(c!.objectId), hexOf(switched.snapshotObject));
+    });
+
+    for (final (which, onlyOld, early) in [
+      ('all snapshots', false, false),
+      ('only the first snapshot', true, false),
+      (
+        'only the first snapshot, made before the files went to the bin', //
+        true, true,
+      ),
+    ]) {
       test('the emergency map after a purge by the term and a repack: the '
-          'live file is in its new container '
-          '(${onlyOld ? 'only the first snapshot' : 'all snapshots'}; '
+          'live file is in its new container ($which; '
           'SYNC-12.2-b, SYNC-7.3-d)', () async {
         s = await create();
         final a = await open('A', await join());
@@ -1003,11 +1091,12 @@ void main() {
         final dead = [
           for (var i = 1; i < 4; i++) a.stat('Мелкие/$i.txt')!.objectId!,
         ];
+        if (early) await a.snapshotNow();
         for (var i = 1; i < 4; i++) {
           a.trash('Мелкие/$i.txt');
         }
         await a.flush();
-        await a.snapshotNow();
+        if (!early) await a.snapshotNow();
         Set<String> snapshots() => {
           for (final r in a.engine.sql.select(
             'SELECT object_id FROM channel_snapshots',
@@ -1588,4 +1677,29 @@ class _FailingParts extends InMemoryChannelBackend {
     if (_sent++ >= failAfter) throw const NetworkError('connection lost');
     return super.sendPart(fileName, length, bytes, caption: caption);
   }
+}
+
+/// The mirror folder [fs], where the objects [unreadable] cannot be read.
+final class _UnreadableFiles implements MirrorFileSystem {
+  _UnreadableFiles(this.fs);
+  final MirrorFileSystem fs;
+  Set<String> unreadable = {};
+
+  @override
+  Future<Uint8List> read(String path) async =>
+      path.endsWith('.mnm') && unreadable.any(path.contains)
+      ? throw const _ReadError()
+      : fs.read(path);
+
+  @override
+  Future<List<String>> list(String dir) => fs.list(dir);
+  @override
+  Future<bool> exists(String path) => fs.exists(path);
+
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+final class _ReadError implements Exception {
+  const _ReadError();
 }

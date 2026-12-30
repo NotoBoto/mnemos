@@ -472,18 +472,30 @@ final class SnapshotService {
   /// device then applies the journal from the start of history,
   /// SYNC-6.5-a). A device behind the last compaction loads S here too
   /// (SYNC-7.4-c). [byContent]: message ids are stand-ins (an emergency
-  /// mirror map), so every snapshot is opened to tell the newest
+  /// mirror map), so every snapshot is opened to tell the newest; one that
+  /// cannot be read is skipped, and its error is thrown only if none loads
   /// (SYNC-12.2-b).
   Future<SnapshotCandidate?> loadBest({
     bool scanAll = true,
     bool byContent = false,
   }) async {
     var candidates = await findSnapshots(scanAll: scanAll);
-    if (byContent) candidates = await _newestByContent(candidates);
+    (Object, StackTrace)? unread;
+    Future<OpenedSnapshot?> openUsable(SnapshotCandidate c) async {
+      try {
+        return await _openUsable(c);
+      } on Exception catch (e, st) {
+        if (!byContent) rethrow;
+        unread = (e, st); // not marked bad: the error may pass
+        return null;
+      }
+    }
+
+    if (byContent) candidates = await _newestByContent(candidates, openUsable);
     final bad = _bad();
     for (final c in candidates) {
       if (bad.contains(hexOf(c.objectId))) continue;
-      final snap = await _openUsable(c);
+      final snap = await openUsable(c);
       if (snap == null) continue;
       // SYNC-12.6-a: an authentic snapshot tells the epoch of the channel
       // even if it is not the one loaded (newest first: S' of a switch is
@@ -504,6 +516,7 @@ final class SnapshotService {
       }
       return c;
     }
+    if (unread case (final e, final st)) Error.throwWithStackTrace(e, st);
     return null;
   }
 
@@ -527,10 +540,11 @@ final class SnapshotService {
   /// record they hold, the newest first.
   Future<List<SnapshotCandidate>> _newestByContent(
     List<SnapshotCandidate> all,
+    Future<OpenedSnapshot?> Function(SnapshotCandidate) openUsable,
   ) async {
     final found = <(SnapshotCandidate, SnapshotInfo)>[];
     for (final c in all) {
-      final snap = await _openUsable(c);
+      final snap = await openUsable(c);
       if (snap == null) continue;
       found.add((c, snap.info));
       snap.close();

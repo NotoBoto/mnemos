@@ -822,6 +822,38 @@ void main() {
       sameLive();
     });
 
+    for (final how in ['an old version', 'a file being sent']) {
+      test('nor is one that $how of somebody else holds', () async {
+        final other = net.id(), next = net.id();
+        await a.run([
+          if (how == 'an old version') ...[
+            objectAdd(net, next),
+            fileNode(other, null, 'копия.txt', f2),
+            op('node.version', {
+              'node_id': other,
+              'object_id': next,
+              'base_object_id': f2,
+              'modified_at': 1,
+            }),
+          ] else
+            op('device.send', {
+              'send_id': net.id(),
+              'to_device': b.deviceId,
+              'kind': 0,
+              'object_id': f2,
+              'name': 'f1.txt',
+            }),
+        ]);
+        await a.run([purge(n2)]);
+        await a.run([gc(f2)]); // empty in the channel
+        expect(state(f2), 0);
+        await a.run(repack([f1, f2, f3]));
+        expect(row(f2)['container'], to);
+        await emergency();
+        sameLive();
+      });
+    }
+
     test(
       'a file added to the old container later still makes it empty',
       () async {
@@ -1031,6 +1063,60 @@ void main() {
         expect(objectState(c.engine.sql, p), 0);
       }
     });
+
+    test('an edit of a copy only the channel made, when its content is an '
+        'old version here', () async {
+      final p1 = net.id(), p2 = net.id(), p3 = net.id();
+      await a.run([purge()]);
+      await a.run([
+        op('node.untrash', {'node_id': dir}), // empty in the channel
+        objectAdd(net, p1),
+        objectAdd(net, p2),
+        objectAdd(net, p3),
+        edit(f, p1, o),
+      ]);
+      final copy = holder(a, p1);
+      await a.run([edit(f, p2, p1)]);
+      await a.run([edit(copy, p3, p1)]);
+      await emergency();
+      expect(there(f)['object_id'], p2);
+      expect(there(holder(c, p3))['parent_id'], lostFolderId);
+    });
+
+    for (final split in [false, true]) {
+      test('a conflict decision makes the same copy '
+          '(${split ? 'split' : 'keep'})', () async {
+        final p1 = net.id(), p2 = net.id();
+        await a.run([
+          op('node.untrash', {'node_id': dir}),
+          objectAdd(net, p1),
+          objectAdd(net, p2),
+          edit(f, p1, o),
+          edit(f, p2, o),
+        ]);
+        expect(a.engine.sql.select('SELECT 1 FROM conflicts'), isNotEmpty);
+        await a.run([
+          op('node.trash', {'node_id': dir}),
+        ]);
+        net.clock += 31 * 24 * 3600;
+        await a.run([purge()]);
+        await a.run([
+          op('conflict.resolve', {
+            'node_id': f,
+            if (split)
+              'split': [
+                {'object_id': p1, 'new_node_id': net.id()},
+              ]
+            else
+              'keep': p1,
+          }),
+        ]);
+        await emergency();
+        final copy = there(holder(a, p1));
+        expect(copy['object_id'], p1);
+        expect(copy['parent_id'], lostFolderId);
+      });
+    }
 
     test('the copy of a hidden file stays hidden though a visible file, '
         'made earlier, has the same content', () async {
