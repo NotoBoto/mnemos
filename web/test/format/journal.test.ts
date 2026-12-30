@@ -246,6 +246,7 @@ describe('corpus of hidden files deleted before (SYNC-5.2-h, SYNC-7.1-p)', () =>
       undefined, undefined, true, true, true, true, true, true, true, true, false,
       true, true, true, true, true, true, true, true, // into a folder of the bin (SYNC-5.3-b)
       undefined, undefined, // the user, before the late restores (SYNC-5.3-r)
+      true, true, true, true, true, undefined, // before the late moves (SYNC-5.3-r)
     ]);
   });
 });

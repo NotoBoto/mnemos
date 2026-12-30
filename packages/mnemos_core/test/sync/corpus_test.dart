@@ -977,7 +977,8 @@ Future<SimNet> _hiddenScenario() async {
 /// term was changed, of a node in the bin only with its folder. The reserved
 /// id of that folder before it exists; conflict copies of a hidden file
 /// (SYNC-5.4-h); nodes put into a folder of the bin before and after its
-/// purge (SYNC-5.3-b); restores after a purge by the term (SYNC-5.3-r);
+/// purge (SYNC-5.3-b); restores and moves after a purge by the term
+/// (SYNC-5.3-r);
 /// a share revoked by its term (SYNC-5.3-e).
 Future<SimNet> _hiddenPurgedScenario() async {
   const day = 24 * 3600;
@@ -1245,6 +1246,58 @@ Future<SimNet> _hiddenPurgedScenario() async {
     expect(revoked(), isNull);
     await a.run([revoke]);
     expect(revoked(), term + 1);
+
+    // SYNC-5.3-r: a move after the purge by the term. m: a folder with a
+    // file, moved to [open]; a file that lay in the bin itself, to the root;
+    // a folder moved into itself; a hidden file, to a deleted hidden folder; a
+    // file the user deleted; a file erased from the channel.
+    final m = [for (var i = 0; i < 6; i++) net.id()];
+    final inM = net.id();
+    final mo = [for (var i = 0; i < 6; i++) net.id()];
+    KnownOp move(int i, Uint8List? to) =>
+        op('node.move', {'node_id': m[i], 'parent_id': to});
+    await a.run([
+      for (final x in mo) objectAdd(net, x),
+      folder(m[0], null, 'Переезд'),
+      fileNode(inM, m[0], 'Внутри.TXT', mo[0]),
+      fileNode(m[1], m[0], 'Отдельно.TXT', mo[1]),
+      folder(m[2], null, 'В себя'),
+      for (final i in [3, 4, 5]) fileNode(m[i], null, 'Файл $i.TXT', mo[i]),
+      op('node.set', {'node_id': m[3], 'hidden': true}),
+      trash(m[1]),
+    ]);
+    net.clock += 10;
+    await a.run([
+      for (final i in [0, 2, 3, 4, 5]) trash(m[i]),
+    ]);
+    net.clock += 31 * day;
+    await a.run([
+      for (final i in [0, 2, 3, 4, 5]) purge(m[i], expired: true),
+    ]);
+    expect([inM, ...m].map(isPurged), [2, 2, 2, 2, 2, 2, 2]);
+    net.clock += 31 * day;
+    await a.run([
+      purge(m[4]),
+      op('object.gc', {'object_id': mo[5]}),
+    ]);
+    await a.run([
+      move(1, null),
+      move(0, open),
+      move(2, m[2]),
+      move(3, secret),
+      move(4, open),
+      move(5, open),
+    ]);
+    expect([inM, ...m].map(isPurged), [0, 0, 0, 0, 0, 1, 2]);
+    expect(
+      [
+        for (final id in [inM, m[0], m[1], m[2], m[3]])
+          nodeRow(a.engine.sql, id)!['parent_id'],
+      ],
+      [m[0], open, null, lostFolderId, hiddenFolderId],
+    );
+    expect(nodeRow(a.engine.sql, m[1])!['trashed_at'], isNull);
+    expect(nodeRow(a.engine.sql, m[3])!['hidden'], 1);
     await a.run([a.engine.makeCheckpoint()]);
     return net;
   } finally {
