@@ -64,6 +64,15 @@ JournalBlockLoader mirrorBlockLoader(
       partHashes: ref.partHashes,
     );
 
+/// The journal of an emergency mirror map starts after a snapshot that the
+/// mirror no longer has in a usable form (SYNC-12.2-b): a restore from an
+/// older one would lose changes.
+final class MirrorHistoryMissing implements Exception {
+  const MirrorHistoryMissing();
+  @override
+  String toString() => 'MirrorHistoryMissing';
+}
+
 /// Result of step 1.
 final class RestoredState {
   const RestoredState({
@@ -101,14 +110,16 @@ Future<RestoredState> restoreFromMirror({
   final emergency = view.contents.emergency;
   for (var attempt = 0; attempt < 20; attempt++) {
     final c = await snapshots.loadBest(scanAll: true, byContent: emergency);
+    final loadedUpto = engine.appliedUpto;
     if (emergency) engine.rewindForEmergency();
     final stop = await _pullAll(engine, view);
     if (stop == null) {
-      if (snapshots.unread case (final e, final st)
-          when engine.compactedTo.any((s) => s != hexOf(c!.objectId))) {
-        // SYNC-12.2-b: the journal does not reach back to the snapshot
-        // loaded instead of the unreadable one.
-        Error.throwWithStackTrace(e, st);
+      if (emergency && engine.historyGap(c?.objectId, loadedUpto)) {
+        // The read error may pass, so it is the more useful one.
+        if (snapshots.unread case (final e, final st)) {
+          Error.throwWithStackTrace(e, st);
+        }
+        throw const MirrorHistoryMissing();
       }
       return RestoredState(
         snapshot: c,

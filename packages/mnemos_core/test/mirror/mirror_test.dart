@@ -1024,6 +1024,29 @@ void main() {
       await expectLater(restore(disk), throwsA(isA<_ReadError>()));
     });
 
+    test('off the emergency path a read error of a snapshot is thrown '
+        '(SYNC-6.4-a, SYNC-12.2-b)', () async {
+      await before();
+      final e = SyncEngine(
+        db: newDb(),
+        crypto: crypto,
+        keys: s.keys,
+        storageId: s.storageId,
+        deviceId: crypto.randomBytes(16),
+      );
+      final snaps = SnapshotService(
+        engine: e,
+        channel: channel,
+        sqlite: sqlite3,
+      );
+      a.mkdirs('ещё');
+      await a.flush();
+      await a.snapshotNow(); // the older one is readable
+      channel.injectFailure(const NetworkError(), op: 'download');
+      await expectLater(snaps.loadBest(), throwsA(isA<NetworkError>()));
+      expect(await snaps.loadBest(), isNotNull);
+    });
+
     test('by content, a snapshot of a later epoch is newer though it holds '
         'fewer records (SYNC-12.2-b)', () async {
       final fs = await before();
@@ -1068,7 +1091,10 @@ void main() {
       final store = _DamagedStore(ChannelMirrorStore(mirror: fresh))
         ..unreadable = {hexOf(switched.snapshotObject)};
       await expectLater(restore(store), throwsA(isA<_ReadError>()));
+      store.damaged = store.unreadable;
       store.unreadable = {};
+      await expectLater(restore(store), throwsA(isA<MirrorHistoryMissing>()));
+      store.damaged = {};
       final (again, _, _, _, _) = await restore(store);
       expect(again.channelEpoch, 1);
     });
@@ -1642,6 +1668,15 @@ void main() {
       }
       store.unreadable = {compacted};
       await expectLater(restore(), throwsA(isA<_ReadError>()));
+      // Damaged for good; then without any snapshot at all.
+      store.unreadable = {};
+      for (final lost in [
+        {compacted},
+        {compacted, older},
+      ]) {
+        store.damaged = lost;
+        await expectLater(restore(), throwsA(isA<MirrorHistoryMissing>()));
+      }
     });
   }
 
@@ -1796,11 +1831,12 @@ class _FailingParts extends InMemoryChannelBackend {
   }
 }
 
-/// [store] with its map lost; the objects [unreadable] cannot be read.
+/// [store] with its map lost; the objects [unreadable] cannot be read, the
+/// bytes of the [damaged] ones are wrong.
 final class _DamagedStore implements MirrorStore {
   _DamagedStore(this.store);
   final MirrorStore store;
-  Set<String> unreadable = {};
+  Set<String> unreadable = {}, damaged = {};
 
   @override
   Future<List<(String, String, Future<Uint8List> Function())>>
@@ -1810,7 +1846,8 @@ final class _DamagedStore implements MirrorStore {
   Future<Uint8List> bytes(Object loc) async {
     final name = parsePartFileName((await store.read(loc))?.fileName);
     if (unreadable.contains(name?.$1)) throw const _ReadError();
-    return store.bytes(loc);
+    final b = await store.bytes(loc);
+    return damaged.contains(name?.$1) ? Uint8List(b.length) : b;
   }
 
   @override

@@ -3002,9 +3002,15 @@ final class SyncEngine {
     _sql.setLocal('last_journal_msg', 0);
   });
 
-  /// Snapshots named by `history.compact` in the journal applied since
-  /// [rewindForEmergency] (hex ids, SYNC-12.2-b).
-  Set<String> get compactedTo => _skipped.compactedTo;
+  /// SYNC-12.2-b: whether the journal applied since [rewindForEmergency]
+  /// does not reach back to the snapshot it was applied to: [loaded] (null:
+  /// none), which holds the records up to [upto].
+  bool historyGap(Uint8List? loaded, int upto) =>
+      _skipped.startsFrom.entries.any(
+        (e) =>
+            e.key != (loaded == null ? null : hexOf(loaded)) &&
+            (e.value == null || e.value! > upto),
+      );
 
   void stopSkippingCheckpoints() => _sql.setLocal('skip_checkpoints', null);
 

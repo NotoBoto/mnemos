@@ -75,9 +75,11 @@ final class SkippedPurges {
   /// them here (hex ids).
   final Set<String> collected = {};
 
-  /// Snapshots named by `history.compact` in the applied journal (hex ids):
-  /// the records before them may be gone.
-  final Set<String> compactedTo = {};
+  /// Snapshots (hex ids) named by `history.compact` and `channel.switch` in
+  /// the applied journal: the records before them are gone. Another
+  /// snapshot stands in only if it reaches the message given here; null:
+  /// none does (a new epoch).
+  final Map<String, int?> startsFrom = {};
 }
 
 /// Where and by whom an operation arrived.
@@ -253,7 +255,7 @@ final class RulesV1 implements Rules {
     'mirror.set' => _mirrorSet(op, c),
     'mirror.seen' => _mirrorSeen(op, c),
     'mirror.take' => _mirrorTake(op, c),
-    'channel.switch' => _channelSwitch(op),
+    'channel.switch' => _channelSwitch(op, c),
     _ => throw StopApply('operation ${op.type}'),
   };
 
@@ -486,7 +488,9 @@ final class RulesV1 implements Rules {
     bool unknownNode = false,
   }) {
     final id = _derivedId('lost', tomb.id, object);
-    // The channel made none, or another one (SYNC-12.2-b).
+    // The channel made none, or another one, or (after a real purge) the
+    // same: then it holds the object there but does not count as a holder
+    // here (SYNC-12.2-b, item 2 of the known limit).
     if (!tomb.purged || unknownNode) c.skipped?.copies.add(hexOf(id));
     _derivedFile(
       id: id,
@@ -1685,8 +1689,11 @@ final class RulesV1 implements Rules {
   /// 7.4: a compaction beyond the current history start wins; done
   /// transfers are removed with it.
   bool _historyCompact(KnownOp op, ApplyContext c) {
-    c.skipped?.compactedTo.add(hexOf(op.id('snapshot_object')));
     final upto = op.integer('upto_msg');
+    c.skipped?.startsFrom.putIfAbsent(
+      hexOf(op.id('snapshot_object')),
+      () => upto,
+    );
     if (upto >= c.msgId) return false;
     final start = _sql.meta('history_start_msg') as int?;
     if (start != null && upto <= start) return false;
@@ -1698,7 +1705,8 @@ final class RulesV1 implements Rules {
 
   /// 12.6 (stage 2e): the next epoch is accepted; the rest of the procedure
   /// is outside apply.
-  bool _channelSwitch(KnownOp op) {
+  bool _channelSwitch(KnownOp op, ApplyContext c) {
+    c.skipped?.startsFrom[hexOf(op.id('snapshot_object'))] = null;
     final epoch = op.integer('epoch');
     if (epoch != _sql.metaInt('channel_epoch', 0) + 1) return false;
     _sql.setMeta('channel_epoch', epoch);

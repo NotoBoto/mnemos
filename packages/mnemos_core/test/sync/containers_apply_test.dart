@@ -822,6 +822,37 @@ void main() {
       sameLive();
     });
 
+    test('nor is one that a copy of a file deleted by hand holds', () async {
+      await a.run([
+        op('node.purge', {'node_id': n2}),
+      ]);
+      await a.run([
+        op('node.revert', {'node_id': n2, 'object_id': f2}),
+      ]);
+      await a.run([gc(f2)]); // empty in the channel
+      expect(state(f2), 0);
+      await a.run(repack([f1, f2, f3]));
+      expect(row(f2)['container'], to);
+      await emergency();
+      sameLive();
+    });
+
+    test('a compaction leaves a gap unless its snapshot is loaded or another '
+        'one reaches as far', () async {
+      final s = net.id(), other = net.id(), upto = lastMsg();
+      await a.run([
+        op('history.compact', {
+          'snapshot_object': s,
+          'upto_msg': upto,
+          'state_hash': Uint8List(32),
+        }),
+      ]);
+      await emergency();
+      bool gap(Uint8List? loaded, int to) => c.engine.historyGap(loaded, to);
+      expect([gap(s, 0), gap(other, upto)], [false, false]);
+      expect([gap(other, upto - 1), gap(null, 0)], [true, true]);
+    });
+
     for (final how in ['an old version', 'a file being sent']) {
       test('nor is one that $how of somebody else holds', () async {
         final other = net.id(), next = net.id();
