@@ -74,27 +74,6 @@ final class SkippedPurges {
   /// Objects collected in the channel though only [nodes] and [copies] hold
   /// them here (hex ids).
   final Set<String> collected = {};
-
-  /// Snapshots (hex ids) named by `history.compact` and `channel.switch` in
-  /// the applied journal: the records before them are gone. Another
-  /// snapshot stands in only if it is of the epoch and reaches the message
-  /// given here; null: none does (a new epoch).
-  final Map<String, (int epoch, int upto)?> startsFrom = {};
-
-  /// Epoch of the loaded snapshot.
-  int loadedEpoch = 0;
-
-  /// Key version and epoch of the authentic records skipped before apply.
-  final Set<(int, int)> unapplied = {};
-
-  /// `history.compact` of those records: key version of the record, snapshot
-  /// (hex id) and as in [startsFrom]. Null: the record is not readable, no
-  /// snapshot stands in.
-  final List<(int, String?, (int epoch, int upto)?)> unappliedStarts = [];
-
-  /// A record of a later key version was skipped that no key held here can
-  /// check.
-  bool newerKeyMissing = false;
 }
 
 /// Where and by whom an operation arrived.
@@ -270,7 +249,7 @@ final class RulesV1 implements Rules {
     'mirror.set' => _mirrorSet(op, c),
     'mirror.seen' => _mirrorSeen(op, c),
     'mirror.take' => _mirrorTake(op, c),
-    'channel.switch' => _channelSwitch(op, c),
+    'channel.switch' => _channelSwitch(op),
     _ => throw StopApply('operation ${op.type}'),
   };
 
@@ -1705,10 +1684,6 @@ final class RulesV1 implements Rules {
   /// transfers are removed with it.
   bool _historyCompact(KnownOp op, ApplyContext c) {
     final upto = op.integer('upto_msg');
-    c.skipped?.startsFrom.putIfAbsent(
-      hexOf(op.id('snapshot_object')),
-      () => (_sql.metaInt('channel_epoch', 0), upto),
-    );
     if (upto >= c.msgId) return false;
     final start = _sql.meta('history_start_msg') as int?;
     if (start != null && upto <= start) return false;
@@ -1720,8 +1695,7 @@ final class RulesV1 implements Rules {
 
   /// 12.6 (stage 2e): the next epoch is accepted; the rest of the procedure
   /// is outside apply.
-  bool _channelSwitch(KnownOp op, ApplyContext c) {
-    c.skipped?.startsFrom[hexOf(op.id('snapshot_object'))] = null;
+  bool _channelSwitch(KnownOp op) {
     final epoch = op.integer('epoch');
     if (epoch != _sql.metaInt('channel_epoch', 0) + 1) return false;
     _sql.setMeta('channel_epoch', epoch);

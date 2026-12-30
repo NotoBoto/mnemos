@@ -64,22 +64,12 @@ JournalBlockLoader mirrorBlockLoader(
       partHashes: ref.partHashes,
     );
 
-/// The journal of an emergency mirror map starts after a snapshot that the
-/// mirror no longer has in a usable form (SYNC-12.2-b): a restore from an
-/// older one would lose changes.
-final class MirrorHistoryMissing implements Exception {
-  const MirrorHistoryMissing();
-  @override
-  String toString() => 'MirrorHistoryMissing';
-}
-
 /// Result of step 1.
 final class RestoredState {
   const RestoredState({
     required this.snapshot,
     required this.emergency,
     required this.appliedUpto,
-    required this.newerKeyMissing,
   });
 
   /// The snapshot the state started from, if any.
@@ -90,11 +80,6 @@ final class RestoredState {
 
   /// Last applied message of the old epoch (`from_upto_msg`).
   final int appliedUpto;
-
-  /// SYNC-12.2-b: the emergency map holds records of a key version not held
-  /// here; the user is warned that the state may not be the last one, and
-  /// confirms before [ChannelSwitch.run].
-  final bool newerKeyMissing;
 }
 
 /// Step 1 of 12.6: connects [engine] (a fresh database whose
@@ -116,22 +101,13 @@ Future<RestoredState> restoreFromMirror({
   final emergency = view.contents.emergency;
   for (var attempt = 0; attempt < 20; attempt++) {
     final c = await snapshots.loadBest(scanAll: true, byContent: emergency);
-    final loadedUpto = engine.appliedUpto;
     if (emergency) engine.rewindForEmergency();
     final stop = await _pullAll(engine, view);
     if (stop == null) {
-      if (emergency && engine.historyGap(c?.objectId, loadedUpto)) {
-        // The read error may pass, so it is the more useful one.
-        if (snapshots.unread case (final e, final st)) {
-          Error.throwWithStackTrace(e, st);
-        }
-        throw const MirrorHistoryMissing();
-      }
       return RestoredState(
         snapshot: c,
         emergency: emergency,
         appliedUpto: engine.appliedUpto,
-        newerKeyMissing: engine.newerKeyMissing,
       );
     }
     if (stop.reason != StopReason.hashMismatch) {

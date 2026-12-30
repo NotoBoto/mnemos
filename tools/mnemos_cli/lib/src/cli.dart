@@ -61,8 +61,7 @@ Commands:
                         first run enables the mirror for this device
   restore <dir>         restore the storage from a mirror folder into the
                         given channel (empty), a new epoch (12.6); then
-                        use this data folder as usual; --accept-older:
-                        also when the mirror holds records of a newer key
+                        use this data folder as usual
 
 TDLib (--account) is MNEMOS_TDJSON, else the copy tools/fetch_tdlib.sh put
 into the checkout (found from the current folder up), else the system one.
@@ -86,7 +85,6 @@ final class CliOptions {
     this.channelDir,
     this.account,
     this.chatId,
-    this.acceptOlder = false,
   });
   final String command;
   final List<String> rest;
@@ -94,9 +92,6 @@ final class CliOptions {
   final String? channelDir;
   final String? account;
   final int? chatId;
-
-  /// `restore`: go on though the state may not be the last (SYNC-12.2-b).
-  final bool acceptOlder;
 }
 
 String _defaultDataDir(Map<String, String> env, String name) {
@@ -108,7 +103,6 @@ String _defaultDataDir(Map<String, String> env, String name) {
 
 CliOptions parseArgs(List<String> args, Map<String, String> env) {
   String? channelDir, account, data, chatId;
-  var acceptOlder = false;
   final positional = <String>[];
   for (var i = 0; i < args.length; i++) {
     final a = args[i];
@@ -126,8 +120,6 @@ CliOptions parseArgs(List<String> args, Map<String, String> env) {
         data = value();
       case '--chat-id':
         chatId = value();
-      case '--accept-older':
-        acceptOlder = true;
       case '-h' || '--help':
         throw const CliError(usage);
       default:
@@ -151,7 +143,6 @@ CliOptions parseArgs(List<String> args, Map<String, String> env) {
     chatId: chatId == null
         ? null
         : int.tryParse(chatId) ?? (throw const CliError('bad --chat-id')),
-    acceptOlder: acceptOlder,
   );
 }
 
@@ -461,20 +452,7 @@ final class _Run {
         deviceId: state.deviceId!,
         blockLoader: mirrorBlockLoader(crypto, view),
       );
-      final restored = await restoreFromMirror(
-        engine: engine,
-        view: view,
-        sqlite: sqlite3,
-      );
-      if (restored.newerKeyMissing) {
-        const warning =
-            'the mirror holds records this key does not open; '
-            'the restored state may not be the last one';
-        if (!opts.acceptOlder) {
-          throw const CliError('$warning (go on with --accept-older)');
-        }
-        out.writeln('warning: $warning');
-      }
+      await restoreFromMirror(engine: engine, view: view, sqlite: sqlite3);
       final r = await ChannelSwitch(
         engine: engine,
         view: view,

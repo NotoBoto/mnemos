@@ -184,28 +184,6 @@ void main() {
         recoveryWords: words,
       );
       expect(r.$1, 0, reason: r.$3);
-
-      // The map is lost and there is a record of an unknown newer key: the
-      // restore goes on only when told to (SYNC-12.2-b).
-      Directory(p('mirror/meta/map')).deleteSync(recursive: true);
-      final envelope = Uint8List(200)
-        ..[0] = EnvelopeFormat.version
-        ..[4] = 9; // key_version 9
-      File(p('mirror/journal/999999.mnj')).writeAsStringSync(
-        envelopeToText(EnvelopeFormat.journalPrefix, envelope),
-      );
-      final restore = ['--data', p('R3'), 'restore', p('mirror')];
-      r = await cli(restore, channel: 'newest');
-      expect(r.$1, isNot(0));
-      expect(r.$3, contains('--accept-older'));
-      expect(
-        await DiskChannelBackend.open(Directory(p('newest'))).history(),
-        isEmpty,
-        reason: 'nothing was written',
-      );
-      r = await cli([...restore, '--accept-older'], channel: 'newest');
-      expect(r.$1, 0, reason: r.$3);
-      expect(r.$2, contains('may not be the last one'));
     },
   );
 

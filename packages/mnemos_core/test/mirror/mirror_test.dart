@@ -68,7 +68,6 @@ void main() {
     Database? db,
     Uint8List? deviceId,
     int? channelRef,
-    AcceptedKeys? loginKeys,
   }) => host.openProfile(
     ProfileConfig(
       id: id,
@@ -84,7 +83,6 @@ void main() {
           sinks.putIfAbsent(k, MemorySink.new),
       batchDelay: Duration.zero,
       channelRef: channelRef,
-      loginKeys: loginKeys,
     ),
   );
 
@@ -987,8 +985,8 @@ void main() {
       expect(hexOf(engine.sql.local('loaded_snapshot')! as Uint8List), newest);
     });
 
-    test('the emergency map skips a snapshot that cannot be read and does '
-        'not mark it bad; the error is reported only if none can be read '
+    test('the emergency map: a snapshot that cannot be read stops the '
+        'restore and is not marked bad, a damaged one is skipped '
         '(SYNC-12.2-b)', () async {
       final fs = await before();
       final mid =
@@ -1007,46 +1005,62 @@ void main() {
           hexOf(r['object_id']! as Uint8List),
       ];
       expect(snapshots, hasLength(2));
-      final disk = _DamagedStore(DiskMirrorStore(fs));
-      for (final broken in snapshots) {
-        disk.unreadable = {broken};
-        final (engine, _, _, view, _) = await restore(disk);
-        expect(view.contents.emergency, isTrue);
-        expect(
-          hexOf(engine.sql.local('loaded_snapshot')! as Uint8List),
-          snapshots.firstWhere((s) => s != broken),
-        );
-        expect(engine.sql.local('bad_snapshots'), isNull);
-        expect(
-          engine.sql.select("SELECT 1 FROM nodes WHERE name = 'ещё'"),
-          hasLength(1),
-        );
-      }
-      disk.unreadable = snapshots.toSet();
-      await expectLater(restore(disk), throwsA(isA<_ReadError>()));
-    });
-
-    test('off the emergency path a read error of a snapshot is thrown '
-        '(SYNC-6.4-a, SYNC-12.2-b)', () async {
-      await before();
-      final e = SyncEngine(
+      final disk = _UnreadableFiles(fs);
+      final store = DiskMirrorStore(disk);
+      final (st, _) = await openMirrorStorage(
+        crypto: crypto,
+        store: store,
+        password: password,
+        keysService: fastKeys(),
+      );
+      final view = MirrorView(
+        store,
+        await readMirror(
+          crypto: crypto,
+          keys: st.keys,
+          store: store,
+          lastKnownDate: 0,
+        ),
+      );
+      expect(view.contents.emergency, isTrue);
+      final engine = SyncEngine(
         db: newDb(),
         crypto: crypto,
-        keys: s.keys,
-        storageId: s.storageId,
+        keys: st.keys,
+        storageId: st.storageId,
         deviceId: crypto.randomBytes(16),
+        blockLoader: mirrorBlockLoader(crypto, view),
       );
-      final snaps = SnapshotService(
-        engine: e,
-        channel: channel,
-        sqlite: sqlite3,
+      Future<RestoredState> run() =>
+          restoreFromMirror(engine: engine, view: view, sqlite: sqlite3);
+      for (final unread in [
+        {snapshots.first}, // also when only the older one cannot be read
+        {snapshots.last},
+        snapshots.toSet(),
+      ]) {
+        disk.unreadable = unread;
+        await expectLater(run(), throwsA(isA<_ReadError>()));
+        expect(engine.sql.local('bad_snapshots'), isNull);
+        expect(engine.sql.local('loaded_snapshot'), isNull);
+        expect(engine.appliedUpto, 0);
+      }
+      // The error passed: the same device goes on.
+      disk.unreadable = {};
+      expect(hexOf((await run()).snapshot!.objectId), snapshots.last);
+
+      final part = fs.files.keys.singleWhere(
+        (k) => k.contains(snapshots.last) && k.endsWith('.mnm'),
       );
-      a.mkdirs('ещё');
-      await a.flush();
-      await a.snapshotNow(); // the older one is readable
-      channel.injectFailure(const NetworkError(), op: 'download');
-      await expectLater(snaps.loadBest(), throwsA(isA<NetworkError>()));
-      expect(await snaps.loadBest(), isNotNull);
+      fs.files[part] = Uint8List(fs.files[part]!.length);
+      final (other, _, _, _, _) = await restore(store);
+      expect(
+        hexOf(other.sql.local('loaded_snapshot')! as Uint8List),
+        snapshots.first,
+      );
+      expect(
+        other.sql.select("SELECT 1 FROM nodes WHERE name = 'ещё'"),
+        hasLength(1),
+      );
     });
 
     test('by content, a snapshot of a later epoch is newer though it holds '
@@ -1087,106 +1101,6 @@ void main() {
       expect(await snaps.findSnapshots(scanAll: true), hasLength(2));
       final c = await snaps.loadBest(byContent: true);
       expect(hexOf(c!.objectId), hexOf(switched.snapshotObject));
-
-      // The snapshot of the switch cannot be read: the records of the new
-      // epoch do not follow the older one.
-      final store = _DamagedStore(ChannelMirrorStore(mirror: fresh))
-        ..unreadable = {hexOf(switched.snapshotObject)};
-      await expectLater(restore(store), throwsA(isA<_ReadError>()));
-      store.damaged = store.unreadable;
-      store.unreadable = {};
-      await expectLater(restore(store), throwsA(isA<MirrorHistoryMissing>()));
-      store.damaged = {};
-      final (again, _, _, _, _) = await restore(store);
-      expect(again.channelEpoch, 1);
-    });
-
-    test('a history compaction in the new epoch took the record of the '
-        'switch: a restore without its snapshot stops, with a snapshot of '
-        'the old epoch left or without any (SYNC-12.2-b)', () async {
-      final (engine, db, dev, view, keysBin) = await restore(
-        DiskMirrorStore(await before()),
-      );
-      final fresh = InMemoryChannelBackend(random: null, chatId: -1002);
-      await ChannelSwitch(
-        engine: engine,
-        view: view,
-        sqlite: sqlite3,
-        newChannel: fresh,
-        newChannelRef: 2,
-        keysBin: keysBin,
-        fromMirrorChannel: false,
-        nowMs: () => nowMs,
-      ).run();
-      // The copies of the old epoch lie in the same channel.
-      final old = <String>{};
-      for (final r in a.engine.sql.select(
-        'SELECT object_id, msg_id FROM channel_snapshots',
-      )) {
-        old.add(hexOf(r['object_id']! as Uint8List));
-        final id = r['msg_id']! as int;
-        final m = channel.messages.firstWhere((m) => m.id == id);
-        fresh.post(
-          null,
-          fileName: m.fileName,
-          caption: m.caption,
-          bytes: channel.documents[id],
-        );
-      }
-      final p = await open(
-        'R',
-        s,
-        on: fresh,
-        db: db,
-        deviceId: dev,
-        channelRef: 2,
-      );
-      await upload(p, 'new', 'new.bin', patternBytes(4000, 9));
-      final dir = MemoryMirrorFileSystem();
-      final copies = DiskMirrorStore(dir, source: fresh);
-      final mid = await p.setMirror(kind: MirrorKinds.disk, enabled: true);
-      await p.runMirror(mid, copies);
-      final left = Map.of(dir.files)
-        ..removeWhere((k, _) => !old.any(k.contains));
-      expect(left, isNotEmpty);
-      var started = false;
-      for (var k = 0; k < 4 && !started; k++) {
-        started = await p.compactNow();
-      }
-      expect(started, isTrue);
-      await p.runMaintenance(unmeteredOrPc: true);
-      expect((await p.runMirror(mid, copies)).removed, greaterThan(0));
-      dir.files.removeWhere((k, _) => old.any(k.contains));
-      final compacted = hexOf(
-        (p.engine.sql.local('compact_snapshot')! as List)[1] as Uint8List,
-      );
-
-      final store = _DamagedStore(DiskMirrorStore(dir));
-      for (final withOld in [false, true]) {
-        if (withOld) dir.files.addAll(left);
-        store
-          ..damaged = {}
-          ..unreadable = {};
-        final (r, _, _, _, _) = await restore(store);
-        expect(r.channelEpoch, 1);
-        expect(
-          r.sql.select('SELECT 1 FROM nodes WHERE kind = 2 AND purged = 0'),
-          hasLength(4),
-        );
-        store.unreadable = {compacted};
-        await expectLater(restore(store), throwsA(isA<_ReadError>()));
-        store.unreadable = {};
-        for (final lost in [
-          {compacted},
-          {compacted, ...old},
-        ]) {
-          store.damaged = lost;
-          await expectLater(
-            restore(store),
-            throwsA(isA<MirrorHistoryMissing>()),
-          );
-        }
-      }
     });
 
     for (final (which, onlyOld, early) in [
@@ -1650,172 +1564,6 @@ void main() {
     );
   });
 
-  for (final (kind, rotated, repeated) in [
-    (MirrorKinds.disk, false, false),
-    (MirrorKinds.account, false, false),
-    (MirrorKinds.disk, true, false),
-    (MirrorKinds.account, true, false),
-    (MirrorKinds.disk, true, true),
-    (MirrorKinds.account, true, true),
-  ]) {
-    test('the emergency map after a history compaction: when its snapshot '
-        'cannot be read, an older one left in the mirror is not enough '
-        '(${kind == MirrorKinds.disk ? 'disk' : 'second account'}'
-        '${rotated ? ', the master key was changed before it' : ''}'
-        '${repeated ? ', its keys.rotate repeated after it' : ''}; '
-        'SYNC-12.2-b, SYNC-7.4-c)', () async {
-      // The copies in a mirror channel have smaller ids than the originals.
-      channel.lastId += 1000;
-      final created = await create();
-      final a = await open(
-        'A',
-        created,
-        loginKeys: AcceptedKeys(hash: created.keysHash, keyVersion: 1),
-      );
-      await upload(a, 'x', 'x.bin', patternBytes(5000, 1));
-      await a.snapshotNow();
-      final older = hexOf(
-        a.engine.sql.one(
-              'SELECT object_id FROM channel_snapshots',
-            )!['object_id']!
-            as Uint8List,
-      );
-      final fs = MemoryMirrorFileSystem();
-      final mirror = InMemoryChannelBackend(random: null, chatId: -1003);
-      channel.peers[mirror.chatId] = mirror;
-      final disk = kind == MirrorKinds.disk;
-      final mid = await a.setMirror(
-        kind: kind,
-        enabled: true,
-        target: disk ? null : cborEncode({'chat': mirror.chatId}),
-      );
-      final MirrorStore copies = disk
-          ? DiskMirrorStore(fs, source: channel)
-          : ChannelMirrorStore(
-              mirror: mirror,
-              source: channel,
-              mirrorChatId: mirror.chatId,
-            );
-      await a.runMirror(mid, copies);
-      final files = Map.of(fs.files)..removeWhere((k, _) => !k.contains(older));
-      final posts = [
-        for (final m in mirror.messages)
-          if (m.fileName?.contains(older) ?? false)
-            (m.fileName, m.caption, mirror.documents[m.id]),
-      ];
-      expect(disk ? files : posts, isNotEmpty);
-      String? rotation;
-      if (rotated) {
-        final from = channel.lastId;
-        await a.rotate(password, keysService: fastKeys());
-        await a.flush();
-        expect(a.engine.keyVersion, 2);
-        rotation = channel.messages
-            .firstWhere(
-              (m) =>
-                  m.id > from &&
-                  (m.text?.startsWith(EnvelopeFormat.journalPrefix) ?? false),
-            )
-            .text;
-      }
-      await upload(a, 'z', 'z.bin', patternBytes(7000, 3));
-      a.purge('x.bin');
-      await a.flush();
-      var started = false;
-      for (var k = 0; k < 3 && !started; k++) {
-        started = await a.compactNow(); // the first asks for a checkpoint
-      }
-      expect(started, isTrue);
-      await a.runMaintenance(unmeteredOrPc: true); // device.seen, finish
-      if (repeated) {
-        channel.post(rotation); // needs no key
-        await a.sync();
-      }
-      expect((await a.runMirror(mid, copies)).removed, greaterThan(0));
-      // The removal of the older snapshot did not get through.
-      fs.files.addAll(files);
-      for (final (name, caption, bytes) in posts) {
-        mirror.post(null, fileName: name, caption: caption, bytes: bytes);
-      }
-      final compacted = hexOf(
-        (a.engine.sql.local('compact_snapshot')! as List)[1] as Uint8List,
-      );
-
-      final store = _DamagedStore(copies);
-      Future<(SyncEngine, RestoredState)> restore() async {
-        final (st, _) = await openMirrorStorage(
-          crypto: crypto,
-          store: store,
-          password: password,
-          keysService: fastKeys(),
-        );
-        final view = MirrorView(
-          store,
-          await readMirror(
-            crypto: crypto,
-            keys: st.keys,
-            store: store,
-            lastKnownDate: channel.clock,
-          ),
-        );
-        expect(view.contents.emergency, isTrue);
-        final r = SyncEngine(
-          db: newDb(),
-          crypto: crypto,
-          keys: st.keys,
-          storageId: st.storageId,
-          deviceId: crypto.randomBytes(16),
-          blockLoader: mirrorBlockLoader(crypto, view),
-        );
-        final state = await restoreFromMirror(
-          engine: r,
-          view: view,
-          sqlite: sqlite3,
-        );
-        return (r, state);
-      }
-
-      List<Object?> names(SyncEngine r) => [
-        for (final n in r.sql.select(
-          'SELECT name FROM nodes WHERE kind = 2 AND purged = 0',
-        ))
-          n['name'],
-      ];
-
-      // An unreadable older one does not matter.
-      for (final lost in [
-        <String>{},
-        {older},
-      ]) {
-        store.unreadable = lost;
-        final (r, state) = await restore();
-        expect(names(r), ['z.bin']);
-        expect(state.newerKeyMissing, isFalse);
-      }
-      store.unreadable = {compacted};
-      await expectLater(restore(), throwsA(isA<_ReadError>()));
-      // Damaged for good; then without any snapshot at all.
-      store.unreadable = {};
-      for (final lost in [
-        {compacted},
-        {compacted, older},
-      ]) {
-        store.damaged = lost;
-        await expectLater(restore(), throwsA(isA<MirrorHistoryMissing>()));
-      }
-      if (!rotated || !disk || repeated) return;
-      // The new keys.bin is lost: the records after the older snapshot cannot
-      // be checked. They do not stop the restore, but it tells.
-      store.damaged = {};
-      final keys = fs.files.keys.where((k) => k.endsWith('keys.bin')).toList();
-      expect(keys, hasLength(2));
-      fs.files.remove((keys..sort()).last);
-      final (r, state) = await restore();
-      expect(names(r), ['x.bin']);
-      expect(state.newerKeyMissing, isTrue);
-    });
-  }
-
   // ========================================================= second account
 
   test(
@@ -1967,29 +1715,22 @@ class _FailingParts extends InMemoryChannelBackend {
   }
 }
 
-/// [store] with its map lost; the objects [unreadable] cannot be read, the
-/// bytes of the [damaged] ones are wrong.
-final class _DamagedStore implements MirrorStore {
-  _DamagedStore(this.store);
-  final MirrorStore store;
-  Set<String> unreadable = {}, damaged = {};
+/// The mirror folder [fs], where the objects [unreadable] cannot be read.
+final class _UnreadableFiles implements MirrorFileSystem {
+  _UnreadableFiles(this.fs);
+  final MirrorFileSystem fs;
+  Set<String> unreadable = {};
 
   @override
-  Future<List<(String, String, Future<Uint8List> Function())>>
-  mapParts() async => const [];
+  Future<Uint8List> read(String path) async =>
+      path.endsWith('.mnm') && unreadable.any(path.contains)
+      ? throw const _ReadError()
+      : fs.read(path);
 
   @override
-  Future<Uint8List> bytes(Object loc) async {
-    final name = parsePartFileName((await store.read(loc))?.fileName);
-    if (unreadable.contains(name?.$1)) throw const _ReadError();
-    final b = await store.bytes(loc);
-    return damaged.contains(name?.$1) ? Uint8List(b.length) : b;
-  }
-
+  Future<List<String>> list(String dir) => fs.list(dir);
   @override
-  Future<List<MirrorCopy>> enumerate() => store.enumerate();
-  @override
-  Future<MirrorCopy?> read(Object loc) => store.read(loc);
+  Future<bool> exists(String path) => fs.exists(path);
 
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
