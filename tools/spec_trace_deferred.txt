@@ -103,5 +103,5 @@ CRYPTO-5.7-a withdrawn — "type 7 needs a newer version", replaced by the conta
 CRYPTO-11-c stage 2 (containers) — small-file containers, code branch stage-02-containers
 SHARE-3-e stage 2 (containers) — small-file containers, code branch stage-02-containers
 SHARE-4-f stage 2 (containers) — small-file containers, code branch stage-02-containers
-SYNC-4.5-d stage 2 (containers, session 3b) — several files of one container needed together read by one download of the whole container; done: range read of one file
+SYNC-4.5-d stage 8 (offline files) — the offline cache keeps the nested object, not the container (no cache yet); done: range read of one file, one download of the container for several
 SYNC-12.6-b stage 2 (containers, session 3c) — corpus case «channel switch with a container outside the mirror»; done: the switch and state 4 (test/mirror/mirror_test.dart)
