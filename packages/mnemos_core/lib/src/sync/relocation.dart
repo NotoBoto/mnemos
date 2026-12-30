@@ -302,6 +302,12 @@ Future<RelocationReport> relocate({
       ),
       nowSeconds: 0,
     );
+    // SYNC-12.6-i: a version that went to its own node is not one of its file.
+    versions.clear();
+    for (final MapEntry(key: copy, value: v) in lost.entries) {
+      if (finalStates[copy] == null) versions[hexOf(v.id('node_id'))] = v;
+    }
+
     // A copy (SYNC-12.6-h) takes the source of its original node.
     final assetCid = <String, Uint8List?>{}; // node hex -> cid to prefer
     final assetSource = <String, Uint8List>{}; // node hex -> node of source

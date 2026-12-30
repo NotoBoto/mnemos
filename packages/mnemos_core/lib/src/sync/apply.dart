@@ -984,8 +984,17 @@ final class RulesV1 implements Rules {
 
   bool _nodeRename(KnownOp op, ApplyContext c) {
     final n = _node(op.id('node_id'));
-    if (n == null || n.purged) return false;
+    if (n == null || n.purged && !n.purgedByTerm) return false;
     final name = sanitizeName(op.text('name'), isFile: n.isFile);
+    if (n.purged) {
+      // SYNC-5.3-r: it may come back; its name is checked then.
+      _sql.exec('UPDATE nodes SET name = ?, name_key = ? WHERE node_id = ?', [
+        name,
+        nameKey(name),
+        n.id,
+      ]);
+      return true;
+    }
     _setPlace(n, n.parent, name);
     return true;
   }
@@ -1022,7 +1031,8 @@ final class RulesV1 implements Rules {
   bool _nodeSet(KnownOp op, ApplyContext c) {
     final id = op.id('node_id');
     final n = _node(id);
-    if (n == null || n.purged) return false;
+    // SYNC-5.3-r: a tombstone of the term may come back.
+    if (n == null || n.purged && !n.purgedByTerm) return false;
     const cols = {
       'starred': 'starred',
       'color': 'color',
@@ -1036,7 +1046,8 @@ final class RulesV1 implements Rules {
       // SYNC-5.2-h: that folder stays hidden.
       if (key == 'hidden' && bytesEqual(id, hiddenFolderId)) continue;
       final v = op[key];
-      // SYNC-12.2-b: the channel may have a tombstone, which stays hidden.
+      // SYNC-5.3-r: a tombstone stays hidden; SYNC-12.2-b: the channel may
+      // have one.
       if (key == 'hidden' && v == false && _gone(n, c)) continue;
       _sql.exec('UPDATE nodes SET $value = ? WHERE node_id = ?', [
         v is bool ? (v ? 1 : 0) : v,

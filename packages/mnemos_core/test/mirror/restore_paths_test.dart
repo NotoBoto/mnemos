@@ -2431,8 +2431,13 @@ void main() {
       );
     });
 
-    for (final hidden in [false, true]) {
+    for (final (hidden, byTerm) in [
+      (false, false),
+      (true, false),
+      (false, true),
+    ]) {
       test('an edit made before this device learnt of the purge '
+          '${byTerm ? 'by the term ' : ''}'
           '${hidden ? 'of a hidden file ' : ''}went to '
           '${hidden ? '«Восстановленные скрытые»' : '«Потерянные»'}; its device '
           'moves it there under the same node id '
@@ -2464,8 +2469,16 @@ void main() {
         }
         a.trash('Документы/отчёт.txt');
         await a.flush();
-        a.purge('Документы/отчёт.txt');
-        await a.flush();
+        if (byTerm) {
+          channel.clock += 31 * 24 * 3600;
+          nowMs = channel.clock * 1000;
+          await queueOps(a, [
+            KnownOp('node.purge', {'node_id': original, 'expired': true}),
+          ]);
+        } else {
+          a.purge('Документы/отчёт.txt');
+          await a.flush();
+        }
         expect(await b.runTransfers(), 1);
         await b.sync();
         var lostPath = '$home/отчёт.txt';
@@ -2508,7 +2521,18 @@ void main() {
         expect(events.whereType<ChannelMoved>().single.notMoved, isEmpty);
         expect(await b2.runTransfers(), 1);
         await rp.sync();
-        expect(rp.stat('Документы/отчёт.txt', includeTrashed: true), isNull);
+        // Purged by the term it is in the bin again, with its own content.
+        final old = rp.stat('Документы/отчёт.txt', includeTrashed: true);
+        expect(old, byTerm ? isNotNull : isNull);
+        if (byTerm) {
+          expect(hexOf(old!.nodeId), hexOf(original));
+          expect(
+            rp.engine.sql.select('SELECT 1 FROM versions WHERE node_id = ?', [
+              original,
+            ]),
+            hasLength(1),
+          );
+        }
         expect(hexOf(rp.stat(lostPath)!.nodeId), hexOf(lost.nodeId));
         expect(
           rp.engine.sql.one('SELECT starred FROM nodes WHERE node_id = ?', [

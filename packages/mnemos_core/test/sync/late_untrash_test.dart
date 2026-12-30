@@ -378,6 +378,54 @@ void main() {
     await agree();
   });
 
+  for (final how in ['untrash', 'move']) {
+    test('what was done offline before the $how is not lost: name, flags; '
+        'hidden stays hidden (SYNC-5.3-r, SYNC-5.2-h)', () async {
+      final d = await dir(null, 'Папка');
+      final (f, _) = await file(d, 'а.txt');
+      final (g, _) = await file(null, 'б.txt');
+      await a.run([hide(g)]);
+      await a.run([trash(d), trash(g)]);
+      await expire([d, g]);
+      await a.run([
+        op('node.rename', {'node_id': f, 'name': 'новое.txt'}),
+        op('node.set', {'node_id': f, 'starred': true}),
+        hide(d),
+        show(g),
+      ]);
+      for (final n in [d, f, g]) {
+        expect(row(n)['purged'], 2);
+      }
+      // Not found by a search while it is a tombstone.
+      expect(
+        a.engine.sql.select('SELECT 1 FROM fts_names WHERE node_id = ?', [f]),
+        isEmpty,
+      );
+      await a.run([
+        for (final n in [d, g]) how == 'move' ? move(n, null) : untrash(n),
+      ]);
+      expect(row(d)['purged'], 0);
+      expect(row(d)['hidden'], 1);
+      expect(row(g)['hidden'], 1, reason: 'the safe side');
+      expect(row(f)['purged'], 0);
+      expect(row(f)['name'], 'новое.txt');
+      expect(row(f)['starred'], 1);
+      await agree();
+    });
+  }
+
+  test('a rename or a flag of what the user deleted stays empty '
+      '(SYNC-5.2-t)', () async {
+    final (f, _) = await file(null, 'а.txt');
+    await a.run([purge(f)]);
+    final was = row(f);
+    await a.run([
+      op('node.rename', {'node_id': f, 'name': 'новое.txt'}),
+      hide(f),
+    ]);
+    expect(row(f), was);
+  });
+
   group('a move that arrives after the purge by the term (SYNC-5.3-r)', () {
     for (final own in [true, false]) {
       test('a file ${own ? 'in the bin itself' : 'of a folder in the bin'} is '
