@@ -227,15 +227,24 @@ describe('corpus journal-v1-rules1-containers (INDEX_SYNC_SPEC.md 4.5, SYNC-5.8-
 });
 
 describe('hidden files corpus (SYNC-10-f)', () => {
-  it('every record opens; each hidden folder is made and hidden in one record', () => {
+  it('every record opens; no operation makes the folder of recovered hidden files (SYNC-5.2-h)', () => {
     const res = readCorpus(V.corpusHidden as unknown as Corpus);
     expect(res.filter((r) => r.error)).toEqual([]);
-    const made = res.filter((r) =>
-      r.rec?.ops?.some((o) => o.get('t') === 'node.create' && o.get('name') === 'Восстановленные скрытые'),
-    );
-    expect(made.map((r) => r.rec!.ops!.map((o) => o.get('t')))).toEqual([
-      ['node.create', 'node.set'],
-      ['node.create', 'node.set'],
+    const ops = res.flatMap((r) => r.rec?.ops ?? []);
+    const made = ops.filter((o) => o.get('t') === 'node.create').map((o) => o.get('name'));
+    expect(made).toContain('письмо 5');
+    expect(made).not.toContain('Восстановленные скрытые');
+  });
+});
+
+describe('corpus of hidden files deleted before (SYNC-5.2-h, SYNC-7.1-p)', () => {
+  it('every record opens; purges by the trash term are marked', () => {
+    const res = readCorpus(V.corpusHiddenPurged as unknown as Corpus);
+    expect(res.filter((r) => r.error)).toEqual([]);
+    const purges = res.flatMap((r) => r.rec?.ops ?? []).filter((o) => o.get('t') === 'node.purge');
+    expect(purges.map((o) => o.get('expired'))).toEqual([
+      undefined, undefined, true, true, true, true, true, true, true, true, false,
+      true, true, true, true, true, true, true, true, // into a folder of the bin (SYNC-5.3-b)
     ]);
   });
 });

@@ -100,7 +100,7 @@ Future<RestoredState> restoreFromMirror({
   );
   final emergency = view.contents.emergency;
   for (var attempt = 0; attempt < 20; attempt++) {
-    final c = await snapshots.loadBest(scanAll: true);
+    final c = await snapshots.loadBest(scanAll: true, byContent: emergency);
     if (emergency) engine.rewindForEmergency();
     final stop = await _pullAll(engine, view);
     if (stop == null) {

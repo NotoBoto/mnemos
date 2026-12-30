@@ -32,6 +32,7 @@ void main() {
     ('journal-v1-rules1-containers', _containersScenario),
     ('journal-v1-rules1-hidden', _hiddenScenario),
     ('journal-v1-rules1-purged-place', _purgedPlaceScenario),
+    ('journal-v1-rules1-hidden-purged', _hiddenPurgedScenario),
   ]) {
     final file = File('$corpusDir/$name.json');
     test('corpus $name (SYNC-5.8-c)', () async {
@@ -888,7 +889,8 @@ Future<SimNet> _channelSwitchScenario() async {
 
 /// SYNC-10-f: files uploaded into a hidden folder, whose writer is gone: a
 /// container and a stand-alone file, adopted after the folder was renamed,
-/// and again after «Восстановленные скрытые» was shown before the sealing.
+/// and again after the folder chosen for them in «Восстановленные скрытые»
+/// was purged before the sealing.
 Future<SimNet> _hiddenScenario() async {
   final net = SimNet(seed: 2031);
   var clockMs = net.clock * 1000;
@@ -946,14 +948,14 @@ Future<SimNet> _hiddenScenario() async {
     await decide();
     final root =
         b.engine.sql.select('SELECT node_id FROM nodes WHERE name = ?', [
-              recoveredHiddenFolderName,
+              'Личное',
             ]).single['node_id']!
             as Uint8List;
     final c = SimDevice(net, 'Ноутбук', nowMs: () => clockMs);
     try {
       await c.run([
         register(c),
-        op('node.set', {'node_id': root, 'hidden': false}),
+        op('node.purge', {'node_id': root}),
       ]);
     } finally {
       c.dispose();
@@ -964,6 +966,232 @@ Future<SimNet> _hiddenScenario() async {
   } finally {
     a.dispose();
     b.dispose();
+  }
+}
+
+/// What was hidden stays hidden (SYNC-5.2-h): an edit, a revert and a
+/// conflict decision on a purged hidden file, a new file and a move into a
+/// purged hidden folder, an edit and an untrash in a hidden folder of the
+/// bin, operations on «Восстановленные скрытые» itself. A purge by the trash
+/// term (SYNC-7.1-p): due, restored, in the bin again, too early, after the
+/// term was changed, of a node in the bin only with its folder. The reserved
+/// id of that folder before it exists; conflict copies of a hidden file
+/// (SYNC-5.4-h); nodes put into a folder of the bin before and after its
+/// purge (SYNC-5.3-b).
+Future<SimNet> _hiddenPurgedScenario() async {
+  const day = 24 * 3600;
+  final net = SimNet(seed: 2034);
+  final a = SimDevice(net, 'ПК');
+  try {
+    await a.run([register(a)]);
+    final secret = net.id(), bin = net.id(), open = net.id();
+    final o = [for (var i = 0; i < 8; i++) net.id()];
+    final n = [for (var i = 0; i < 8; i++) net.id()];
+    KnownOp purge(Uint8List id, {bool? expired}) =>
+        op('node.purge', {'node_id': id, 'expired': ?expired});
+    KnownOp trash(Uint8List id) => op('node.trash', {'node_id': id});
+    KnownOp untrash(Uint8List id) => op('node.untrash', {'node_id': id});
+    KnownOp edit(int i, Uint8List object) => op('node.version', {
+      'node_id': n[i],
+      'object_id': object,
+      'base_object_id': o[i],
+      'modified_at': 1,
+    });
+    await a.run([
+      folder(secret, null, 'Личное'),
+      folder(bin, null, 'Тоже личное'),
+      folder(open, null, recoveredHiddenFolderName), // not that folder
+      for (final f in [secret, bin])
+        op('node.set', {'node_id': f, 'hidden': true}),
+      for (var i = 0; i < 8; i++) ...[
+        objectAdd(net, o[i]),
+        fileNode(
+          n[i],
+          i < 3
+              ? secret
+              : i < 5
+              ? bin
+              : null,
+          'Тайна $i.TXT',
+          o[i],
+        ),
+      ],
+    ]);
+    // Conflict copies of a file hidden by its own flag, in both modes; the
+    // reserved id is refused though the folder is not there yet.
+    final own = net.id(), split = net.id();
+    final v = [for (var i = 0; i < 5; i++) net.id()];
+    KnownOp version(int i) => op('node.version', {
+      'node_id': own,
+      'object_id': v[i],
+      'base_object_id': v[0],
+      'modified_at': 1,
+    });
+    KnownOp conflicts(String mode) => op('setting.set', {
+      'scope': 'profile',
+      'key': 'conflicts',
+      'value': mode,
+    });
+    await a.run([
+      for (final x in v) objectAdd(net, x),
+      fileNode(hiddenFolderId, null, 'Чужое.TXT', v[0]),
+      fileNode(own, null, 'Своё.TXT', v[0]),
+      op('node.set', {'node_id': own, 'hidden': true, 'starred': true}),
+      version(1),
+      version(2),
+      version(3),
+      op('conflict.resolve', {
+        'node_id': own,
+        'split': [
+          {'object_id': v[2], 'new_node_id': hiddenFolderId},
+          {'object_id': v[3], 'new_node_id': split},
+        ],
+      }),
+      conflicts('copy'),
+      version(4),
+      conflicts('ask'),
+    ]);
+    expect(nodeRow(a.engine.sql, hiddenFolderId), isNull);
+    expect(
+      [
+        for (final r in a.engine.sql.select(
+          'SELECT hidden, starred FROM nodes WHERE conflict_of = ?',
+          [own],
+        ))
+          (r['hidden'], r['starred']),
+      ],
+      [(1, 0), (1, 0)],
+    );
+
+    final late = [for (var i = 0; i < 3; i++) net.id()];
+    await a.run([purge(secret), trash(bin)]);
+    await a.run([
+      for (final l in late) objectAdd(net, l),
+      edit(0, late[0]),
+      op('node.revert', {'node_id': n[1], 'object_id': o[1]}),
+      op('conflict.resolve', {'node_id': n[2], 'keep': o[2]}),
+      fileNode(net.id(), secret, 'Новое.TXT', late[1]),
+      op('node.move', {'node_id': n[5], 'parent_id': secret}),
+      edit(3, late[2]),
+      untrash(n[4]),
+    ]);
+    await a.run([
+      purge(hiddenFolderId),
+      trash(hiddenFolderId),
+      op('node.move', {'node_id': hiddenFolderId, 'parent_id': open}),
+      op('node.set', {
+        'node_id': hiddenFolderId,
+        'hidden': false,
+        'starred': true,
+      }),
+    ]);
+    final home = nodeRow(a.engine.sql, hiddenFolderId)!;
+    expect(home['hidden'], 1);
+    expect(home['starred'], 1);
+    expect(home['name'], '$recoveredHiddenFolderName (2)');
+    expect(home['parent_id'], isNull);
+    expect(home['trashed_at'], isNull);
+    expect(
+      a.engine.sql.select(
+        'SELECT 1 FROM nodes WHERE parent_id = ? AND purged = 0',
+        [hiddenFolderId],
+      ),
+      hasLength(7),
+    );
+    expect(nodeRow(a.engine.sql, lostFolderId), isNull);
+
+    final t = [for (var i = 0; i < 6; i++) net.id()];
+    final inner = net.id();
+    await a.run([
+      for (final (i, id) in t.indexed) folder(id, null, 'Папка $i'),
+      folder(inner, t[4], 'Внутри'),
+      for (final id in t) trash(id),
+    ]);
+    final purged = <int>[];
+    Future<void> due(int i) async {
+      await a.run([purge(t[i], expired: true)]);
+      purged.add(nodeRow(a.engine.sql, t[i])!['purged']! as int);
+    }
+
+    await due(0); // too early
+    net.clock += 31 * day;
+    await due(0);
+    await a.run([untrash(t[1])]);
+    await due(1); // restored
+    await a.run([untrash(t[2]), trash(t[2])]);
+    await due(2); // in the bin again
+    final settings = SyncedSettings(a.engine);
+    await a.run([settings.trashDaysOp(60)]);
+    await due(3);
+    await a.run([settings.trashDaysOp(trashNeverPurge)]);
+    await due(3);
+    await a.run([settings.setOp('profile', 'trash_days', 45)]); // reads as 30
+    await a.run([purge(inner, expired: true)]); // only its folder is in it
+    expect(nodeRow(a.engine.sql, inner)!['purged'], 0);
+    await due(4);
+    await a.run([purge(t[2], expired: false)]); // the user
+    expect(nodeRow(a.engine.sql, t[2])!['purged'], 1);
+    expect(nodeRow(a.engine.sql, inner)!['purged'], 1);
+    expect(purged, [0, 1, 0, 0, 0, 0, 1]);
+
+    // SYNC-5.3-b: top / {deep, side, full}, all in the bin.
+    final top = net.id(), deep = net.id(), side = net.id(), full = net.id();
+    final put = [for (var i = 0; i < 4; i++) net.id()];
+    final w = [for (var i = 0; i < 3; i++) net.id()];
+    final splitLate = net.id(), third = net.id();
+    KnownOp into(int i, Uint8List dir) =>
+        op('node.move', {'node_id': put[i], 'parent_id': dir});
+    int isPurged(Uint8List id) => nodeRow(a.engine.sql, id)!['purged']! as int;
+    await a.run([
+      folder(top, null, 'Верх'),
+      folder(deep, top, 'Глубже'),
+      folder(side, top, 'Рядом'),
+      folder(full, top, 'С конфликтом'),
+      for (final x in w) objectAdd(net, x),
+      fileNode(third, full, 'Спор.TXT', w[0]),
+      for (final x in [w[1], w[2]])
+        op('node.version', {
+          'node_id': third,
+          'object_id': x,
+          'base_object_id': w[0],
+          'modified_at': 1,
+        }),
+      for (final (i, id) in put.indexed)
+        if (i.isOdd) folder(id, null, 'Перенос $i'),
+      for (final id in [deep, side, full, top]) trash(id),
+    ]);
+    net.clock += 31 * day;
+    await a.run([
+      folder(put[0], deep, 'Новая'),
+      op('conflict.resolve', {
+        'node_id': third,
+        'split': [
+          {'object_id': w[2], 'new_node_id': splitLate},
+        ],
+      }),
+    ]);
+    await a.run([
+      for (final id in [deep, side, full, top]) purge(id, expired: true),
+    ]);
+    expect([deep, side, full, top].map(isPurged), [0, 1, 0, 0]);
+    net.clock += 29 * day;
+    await a.run([into(1, deep)]);
+    net.clock += 2 * day;
+    await a.run([
+      for (final id in [deep, full, top]) purge(id, expired: true),
+    ]);
+    expect([deep, full, top].map(isPurged), [0, 1, 0]);
+    net.clock += 31 * day;
+    await a.run([purge(top, expired: true)]);
+    await a.run([folder(put[2], deep, 'Поздняя'), into(3, top)]);
+    expect([top, deep, ...put].map(isPurged), [1, 1, 1, 1, 0, 0]);
+    for (final id in [put[2], put[3]]) {
+      expect(nodeRow(a.engine.sql, id)!['parent_id'], lostFolderId);
+    }
+    await a.run([a.engine.makeCheckpoint()]);
+    return net;
+  } finally {
+    a.dispose();
   }
 }
 

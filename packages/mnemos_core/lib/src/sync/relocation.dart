@@ -295,6 +295,8 @@ Future<RelocationReport> relocate({
     final keep = <(KnownOp, int)>[];
     for (final o in ops) {
       if (_epochBound.contains(o.type)) continue;
+      // The new epoch decides again (SYNC-7.1-p): the file may be restored.
+      if (o.type == 'node.purge' && o['expired'] == true) continue;
       if (o.type == 'object.add' || o.type == 'object.reencrypt') continue;
       if (refersDropped(o)) continue; // node.create / node.version: below
       final kept = _withoutNodes(o, created.keys.toSet());
@@ -348,6 +350,11 @@ Future<RelocationReport> relocate({
             parentId: st.parentId,
             name: conflictCopyName(st.name, device, date),
             modifiedAt: e.value.integer('modified_at'),
+            // As a conflict copy made by apply (SYNC-5.4-h).
+            after: [
+              if (st.row['hidden'] != 0)
+                KnownOp('node.set', {'node_id': copy, 'hidden': true}),
+            ],
           ),
         );
         assetSource[hexOf(copy)] = node;

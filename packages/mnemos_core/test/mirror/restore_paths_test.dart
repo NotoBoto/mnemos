@@ -1620,6 +1620,42 @@ void main() {
       );
     });
 
+    test('a purge by the trash term is not sent again, one of the user is '
+        '(SYNC-12.6-e, SYNC-7.1-p)', () async {
+      final (mid, fs) = await before();
+      await upload(a, 'two', 'Документы/второй.txt', patternBytes(3100, 2));
+      final ids = [
+        for (final p in ['Документы/отчёт.txt', 'Документы/второй.txt'])
+          a.stat(p)!.nodeId,
+      ];
+      a
+        ..trash('Документы/отчёт.txt')
+        ..trash('Документы/второй.txt');
+      await a.flush();
+      await a.snapshotNow();
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      channel.clock += 31 * 24 * 3600;
+      nowMs = channel.clock * 1000;
+      a.engine.enqueue([
+        KnownOp('node.purge', {'node_id': ids[0], 'expired': true}),
+        KnownOp('node.purge', {'node_id': ids[1]}),
+      ], nowMs: nowMs);
+      final (fresh, rp) = await switchTo(fs);
+      fresh.clock = channel.clock;
+      await moveA(fresh);
+      await rp.sync();
+      expect(
+        [
+          for (final id in ids)
+            rp.engine.sql.one('SELECT purged FROM nodes WHERE node_id = ?', [
+              id,
+            ])!['purged'],
+        ],
+        [0, 1],
+      );
+    });
+
     test('a move cut off after its transaction resumes on the next start: '
         'the re-upload keeps the final state, the list is shown once '
         '(SYNC-12.6-g, SYNC-12.6-e)', () async {
@@ -1912,87 +1948,143 @@ void main() {
       expect(report.files, isEmpty);
     });
 
-    test('an edit made before this device learnt of the purge went to '
-        '«Потерянные»; its device moves it there under the same node id '
-        '(SYNC-12.6-i)', () async {
+    test('the copy of a file hidden by its own flag is hidden, also in its '
+        'caption (SYNC-12.6-h, SYNC-5.4-h)', () async {
       final (_, fs) = await before();
-      final dbB = newDb();
-      final devB = crypto.randomBytes(16);
-      final b = await open(
-        'B',
-        await join(),
-        db: dbB,
-        deviceId: devB,
-        channelRef: 1,
-      );
-      await b.flush();
-      final original = b.stat('Документы/отчёт.txt')!.nodeId;
-      // B starts a new version of the file; meanwhile A purges it. B's
-      // record comes after the purge: apply puts the edit in «Потерянные»
-      // (5.2-t), locally and in the channel.
-      final v = patternBytes(6300, 18);
-      files['bver'] = MemorySource(v);
-      b.putFile('bver', 'Документы/отчёт.txt');
-      a.trash('Документы/отчёт.txt');
-      await a.flush();
-      a.purge('Документы/отчёт.txt');
-      await a.flush();
-      expect(await b.runTransfers(), 1);
-      await b.sync();
-      var lostPath = '$lostFolderName/отчёт.txt';
-      final lost = b.stat(lostPath)!;
-      expect(b.stat('Документы/отчёт.txt', includeTrashed: true), isNull);
-      expect(
-        hexOf(lost.nodeId),
-        hexOf(derivedNodeId(crypto, 'lost', original, lost.objectId!)),
-        reason: 'apply made it by SYNC-5.2-n',
-      );
-      // B renames and stars it there: folded into the re-upload.
-      b.rename(lostPath, 'найденный.txt');
-      await b.flush();
-      lostPath = '$lostFolderName/найденный.txt';
-      await queueOps(b, [
-        KnownOp('node.set', {'node_id': lost.nodeId, 'starred': true}),
+      final (dbB, devB, b, v, copyName) = await versionByB();
+      await queueOps(a, [
+        KnownOp('node.set', {
+          'node_id': a.stat('Документы/поздний.jpg')!.nodeId,
+          'hidden': true,
+          'starred': true,
+        }),
       ]);
+      await b.sync();
       final (fresh, rp) = await switchTo(fs);
-
-      final report = await previewRelocation(
-        engine: b.engine,
-        channel: fresh,
-        sqlite: sqlite3,
-      );
-      final f = report.files.single;
-      expect(hexOf(f.nodeId), hexOf(lost.nodeId));
-      expect(f.isVersion, isFalse);
-      expect(f.name, 'найденный.txt');
-      expect(hexOf(f.parentId!), hexOf(lostFolderId));
-      expect(f.assetKey, 'bver');
-      expect(f.after.map((o) => o.type), ['node.set']);
-      // Only B's own device.register (it joined after the mirror): the
-      // rename and the star are folded into the re-upload.
-      expect(report.resentOps, 1);
-
-      final a2 = await moveA(fresh);
-      expect(await a2.runTransfers(), 0);
-      channel = channel.reopen(); // A's close closed the shared client
       final b2 = await moveB(fresh, dbB, devB);
-      expect(events.whereType<ChannelMoved>().single.notMoved, isEmpty);
       expect(await b2.runTransfers(), 1);
       await rp.sync();
-      expect(rp.stat('Документы/отчёт.txt', includeTrashed: true), isNull);
-      expect(hexOf(rp.stat(lostPath)!.nodeId), hexOf(lost.nodeId));
+      final copy = rp.stat('Документы/$copyName')!;
+      final row = rp.engine.sql.one(
+        'SELECT hidden, starred FROM nodes WHERE node_id = ?',
+        [copy.nodeId],
+      )!;
+      expect((row['hidden'], row['starred']), (1, 0));
+      expect(await fetch(rp, 'Документы/$copyName'), v);
+      final sent = await scanFiles(rp.engine, fresh);
       expect(
-        rp.engine.sql.one('SELECT starred FROM nodes WHERE node_id = ?', [
-          lost.nodeId,
-        ])!['starred'],
-        1,
+        sent
+            .singleWhere(
+              (f) => hexOf(f.first.caption.objectId) == hexOf(copy.objectId!),
+            )
+            .hidden,
+        isTrue,
       );
-      expect(await fetch(rp, lostPath), v);
-      await a2.sync();
-      await b2.sync();
-      expect(a2.engine.stateHash(), rp.engine.stateHash());
-      expect(b2.engine.stateHash(), rp.engine.stateHash());
     });
+
+    for (final hidden in [false, true]) {
+      test('an edit made before this device learnt of the purge '
+          '${hidden ? 'of a hidden file ' : ''}went to '
+          '${hidden ? '«Восстановленные скрытые»' : '«Потерянные»'}; its device '
+          'moves it there under the same node id '
+          '(SYNC-12.6-i${hidden ? ', SYNC-5.2-h, SYNC-10-f' : ''})', () async {
+        final home = hidden ? recoveredHiddenFolderName : lostFolderName;
+        final homeId = hidden ? hiddenFolderId : lostFolderId;
+        final (_, fs) = await before();
+        final dbB = newDb();
+        final devB = crypto.randomBytes(16);
+        final b = await open(
+          'B',
+          await join(),
+          db: dbB,
+          deviceId: devB,
+          channelRef: 1,
+        );
+        await b.flush();
+        final original = b.stat('Документы/отчёт.txt')!.nodeId;
+        // B starts a new version of the file; meanwhile A purges it. B's
+        // record comes after the purge: apply puts the edit in «Потерянные»
+        // (5.2-t), locally and in the channel.
+        final v = patternBytes(6300, 18);
+        files['bver'] = MemorySource(v);
+        b.putFile('bver', 'Документы/отчёт.txt');
+        if (hidden) {
+          await queueOps(a, [
+            KnownOp('node.set', {'node_id': original, 'hidden': true}),
+          ]);
+        }
+        a.trash('Документы/отчёт.txt');
+        await a.flush();
+        a.purge('Документы/отчёт.txt');
+        await a.flush();
+        expect(await b.runTransfers(), 1);
+        await b.sync();
+        var lostPath = '$home/отчёт.txt';
+        final lost = b.stat(lostPath)!;
+        expect(b.stat('Документы/отчёт.txt', includeTrashed: true), isNull);
+        expect(
+          hexOf(lost.nodeId),
+          hexOf(derivedNodeId(crypto, 'lost', original, lost.objectId!)),
+          reason: 'apply made it by SYNC-5.2-n',
+        );
+        // B renames and stars it there: folded into the re-upload.
+        b.rename(lostPath, 'найденный.txt');
+        await b.flush();
+        lostPath = '$home/найденный.txt';
+        await queueOps(b, [
+          KnownOp('node.set', {'node_id': lost.nodeId, 'starred': true}),
+        ]);
+        final (fresh, rp) = await switchTo(fs);
+
+        final report = await previewRelocation(
+          engine: b.engine,
+          channel: fresh,
+          sqlite: sqlite3,
+        );
+        final f = report.files.single;
+        expect(hexOf(f.nodeId), hexOf(lost.nodeId));
+        expect(f.isVersion, isFalse);
+        expect(f.name, 'найденный.txt');
+        expect(hexOf(f.parentId!), hexOf(homeId));
+        expect(f.assetKey, 'bver');
+        expect(f.after.map((o) => o.type), ['node.set']);
+        // Only B's own device.register (it joined after the mirror): the
+        // rename and the star are folded into the re-upload.
+        expect(report.resentOps, 1);
+
+        final a2 = await moveA(fresh);
+        expect(await a2.runTransfers(), 0);
+        channel = channel.reopen(); // A's close closed the shared client
+        final b2 = await moveB(fresh, dbB, devB);
+        expect(events.whereType<ChannelMoved>().single.notMoved, isEmpty);
+        expect(await b2.runTransfers(), 1);
+        await rp.sync();
+        expect(rp.stat('Документы/отчёт.txt', includeTrashed: true), isNull);
+        expect(hexOf(rp.stat(lostPath)!.nodeId), hexOf(lost.nodeId));
+        expect(
+          rp.engine.sql.one('SELECT starred FROM nodes WHERE node_id = ?', [
+            lost.nodeId,
+          ])!['starred'],
+          1,
+        );
+        expect(await fetch(rp, lostPath), v);
+        // The folder was not there yet when the caption was made.
+        final object = rp.stat(lostPath)!.objectId!;
+        final sent = await scanFiles(rp.engine, fresh);
+        expect(
+          sent
+              .singleWhere(
+                (f) => hexOf(f.first.caption.objectId) == hexOf(object),
+              )
+              .hidden,
+          hidden,
+        );
+        await a2.sync();
+        await b2.sync();
+        expect(a2.engine.stateHash(), rp.engine.stateHash());
+        expect(b2.engine.stateHash(), rp.engine.stateHash());
+      });
+    }
 
     test('a channel without a newer epoch is not a new home: the preview '
         'refuses it and nothing changes', () async {
