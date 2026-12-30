@@ -556,7 +556,7 @@ void _check(_Sim s) {
       'gc=${q('SELECT count(*) FROM objects WHERE state = 3')} '
       'unref=${q('SELECT count(*) FROM objects WHERE state = 2')} '
       'conflicts=${q('SELECT count(*) FROM versions')} '
-      'tomb=${q('SELECT count(*) FROM nodes WHERE purged = 1')} '
+      'tomb=${q('SELECT count(*) FROM nodes WHERE purged != 0')} '
       'mirrors=${q('SELECT count(*) FROM mirrors')} '
       'lost=${q('SELECT count(*) FROM nodes WHERE parent_id = x\'4c4f5354000000000000000000000000\'')} '
       'shares=$_sharesPublished kv=${ref.engine.keyVersion} ro=${ref.engine.readOnly} raced=${s.racedRecords} '

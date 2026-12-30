@@ -88,7 +88,7 @@ void main() {
       trust(a);
       expect(await deletions(a, now), ['node.purge']);
       await a.settle();
-      expect(nodeRow(a.engine.sql, f)!['purged'], 1);
+      expect(nodeRow(a.engine.sql, f)!['purged'], 2);
       // Tombstones keep a date in the bin (SYNC-5.3-p) and are not purged again.
       expect(await deletions(a, now), isEmpty);
       // A shorter term from the profile setting (SYNC-8-a, SYNC-8-b).
@@ -137,7 +137,7 @@ void main() {
             nodeRow(a.engine.sql, ids[n]!)!['purged']! as int;
         expect(purged('restored'), 0);
         expect(purged('again'), 0);
-        expect(purged('due'), 1);
+        expect(purged('due'), 2);
         expect(a.hash, b.hash);
         // The user deletes at any time.
         await a.run([
@@ -221,7 +221,7 @@ void main() {
             trust(a);
             expect(await deletions(a, net.clock), ['node.purge']);
             await a.settle();
-            expect(nodeRow(a.engine.sql, d)!['purged'], 1);
+            expect(nodeRow(a.engine.sql, d)!['purged'], 2);
           });
         }
       }
@@ -388,7 +388,7 @@ void main() {
       trust(a);
       expect(await deletions(a, net.clock), ['node.purge']);
       await a.settle();
-      expect(nodeRow(a.engine.sql, f)!['purged'], 1);
+      expect(nodeRow(a.engine.sql, f)!['purged'], 2);
     });
 
     test('«не очищать» keeps GC of deleted files working (SYNC-8-b)', () async {
