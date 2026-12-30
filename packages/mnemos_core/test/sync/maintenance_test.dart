@@ -449,6 +449,70 @@ void main() {
       final row = a.engine.sql.one('SELECT revoked_at FROM shares');
       expect(row!['revoked_at'], isNotNull);
     });
+
+    // B changes the term while the revocation of A waits to be sent.
+    for (final sealed in [false, true]) {
+      for (final first in [true, false]) {
+        for (final longer in [true, false]) {
+          test('a term made ${longer ? 'longer' : 'endless'} '
+              '${first ? 'before' : 'after'} a ${sealed ? 'sealed' : 'queued'} '
+              'revocation by the term (SYNC-5.3-e)', () async {
+            final share = net.id();
+            await a.run([
+              op('share.create', {
+                'share_id': share,
+                'kind': 'file',
+                'live': false,
+                'mfk': net.bytes(32),
+                'password': false,
+                'share_msg_ids': <int>[],
+                'node_ids': <Uint8List>[],
+                'expires_at': net.clock + 10,
+                'title': 'a.txt',
+                'allow_save': false,
+              }),
+            ]);
+            await b.pull();
+            net.clock += 3600;
+            trust(a);
+            expect(await deletions(a, net.clock), ['share.revoke']);
+            if (sealed) a.push(lost: true); // the send fails
+            if (!first) await a.settle();
+            await b.run([
+              op('share.update', {'share_id': share, 'revision': 1}),
+              op('share.set', {
+                'share_id': share,
+                'revision': 1,
+                'manifest_object': net.id(),
+                'expires_at': longer ? net.clock + day : null,
+              }),
+            ]);
+            await a.settle();
+            await b.settle();
+            expect(a.hash, b.hash);
+            Object? revoked() => a.engine.sql.one(
+              'SELECT revoked_at FROM shares',
+            )!['revoked_at'];
+            expect(revoked(), first ? isNull : isNotNull);
+            if (!first) return;
+            trust(a);
+            expect(await deletions(a, net.clock), isEmpty);
+            if (longer) {
+              net.clock += 2 * day;
+              trust(a);
+              expect(await deletions(a, net.clock), ['share.revoke']);
+              await a.settle();
+            } else {
+              // The user revokes at any time.
+              await a.run([
+                op('share.revoke', {'share_id': share}),
+              ]);
+            }
+            expect(revoked(), isNotNull);
+          });
+        }
+      }
+    }
   });
 
   group('garbage collection (SYNC-7.2-a, SYNC-7.2-b, SYNC-7.2-c)', () {

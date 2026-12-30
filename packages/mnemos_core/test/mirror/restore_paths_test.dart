@@ -1948,6 +1948,100 @@ void main() {
       expect(report.files, isEmpty);
     });
 
+    /// Whether the node or a folder above it is hidden on [p].
+    bool hiddenOn(Profile p, Uint8List node) {
+      for (Uint8List? id = node; id != null;) {
+        final n = p.engine.sql.one(
+          'SELECT parent_id, hidden FROM nodes WHERE node_id = ?',
+          [id],
+        )!;
+        if (n['hidden'] == 1) return true;
+        id = n['parent_id'] as Uint8List?;
+      }
+      return false;
+    }
+
+    // B hides things only by the folder «Личное» A made after the mirror.
+    for (final folderFirst in [true, false]) {
+      test('what only a folder of another device hides stays hidden when it '
+          'arrives ${folderFirst ? 'after' : 'before'} the folder '
+          '(SYNC-12.6-j)', () async {
+        final (_, fs) = await before();
+        await upload(
+          a,
+          'late',
+          'Документы/поздний.jpg',
+          patternBytes(6100, 16),
+        );
+        final secret = a.mkdirs('Личное');
+        await queueOps(a, [
+          KnownOp('node.set', {'node_id': secret, 'hidden': true}),
+        ]);
+        final dbB = newDb();
+        final devB = crypto.randomBytes(16);
+        final b = await open(
+          'B',
+          await join(),
+          db: dbB,
+          deviceId: devB,
+          channelRef: 1,
+        );
+        await b.flush();
+        // A new file, an own folder with a file, a file of S' moved there,
+        // and a new version of a file of A moved there.
+        final v = patternBytes(6200, 17);
+        await upload(b, 'own', 'Личное/свой.jpg', patternBytes(6300, 18));
+        await upload(
+          b,
+          'deep',
+          'Личное/Папка/глубже.jpg',
+          patternBytes(64, 19),
+        );
+        await upload(b, 'bver', 'Документы/поздний.jpg', v);
+        b
+          ..move('Документы/поздний.jpg', 'Личное')
+          ..move('Документы/отчёт.txt', 'Личное');
+        await b.flush();
+        final moved = [
+          for (final p in [
+            'свой.jpg',
+            'Папка',
+            'Папка/глубже.jpg',
+            'отчёт.txt',
+          ])
+            b.stat('Личное/$p')!.nodeId,
+        ];
+        // The user shows and hides it again: its last own flag is «shown».
+        await queueOps(b, [
+          KnownOp('node.set', {'node_id': moved.last, 'hidden': false}),
+        ]);
+        await a.sync();
+        final (fresh, rp) = await switchTo(fs);
+        if (folderFirst) await moveA(fresh);
+        final b2 = await moveB(fresh, dbB, devB);
+        while (await b2.runTransfers() > 0) {}
+        await rp.sync();
+        for (final id in moved) {
+          expect(hiddenOn(rp, id), isTrue);
+        }
+        final copy = rp.engine.sql
+            .select("SELECT node_id FROM nodes WHERE name LIKE 'поздний%B%'")
+            .single;
+        expect(hiddenOn(rp, copy['node_id']! as Uint8List), isTrue);
+        // Nothing visible was marked.
+        expect(hiddenOn(rp, rp.stat('Документы')!.nodeId), isFalse);
+        for (final id in [moved[0], moved[1], moved[3]]) {
+          final parent = rp.engine.sql.one(
+            'SELECT parent_id FROM nodes WHERE node_id = ?',
+            [id],
+          )!['parent_id'];
+          expect(parent, folderFirst ? secret : lostFolderId);
+        }
+        await b2.sync();
+        expect(b2.engine.stateHash(), rp.engine.stateHash());
+      });
+    }
+
     test('the copy of a file hidden by its own flag is hidden, also in its '
         'caption (SYNC-12.6-h, SYNC-5.4-h)', () async {
       final (_, fs) = await before();
