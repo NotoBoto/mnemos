@@ -392,7 +392,7 @@ void main() {
     late Uint8List devA, devB;
     final contentOf = <String, Uint8List>{};
 
-    Future<MemoryMirrorFileSystem> before() async {
+    Future<MemoryMirrorFileSystem> before({String? trashed}) async {
       s = await create();
       dbA = newDb();
       dbB = newDb();
@@ -410,6 +410,10 @@ void main() {
       var i = 0;
       for (final e in contentOf.entries) {
         await upload(a, 'src${i++}', e.key, e.value);
+      }
+      if (trashed != null) {
+        a.trash(trashed);
+        await a.flush();
       }
       await a.snapshotNow();
       b.mkdirs('Документы/папка B');
@@ -902,6 +906,55 @@ void main() {
         hasLength(1),
       );
     });
+
+    for (final restored in [true, false]) {
+      test('the emergency map deletes nothing by the trash term: a file '
+          '${restored ? 'restored later is live' : 'purged is in the bin'} '
+          '(SYNC-12.2-b, SYNC-7.1-p)', () async {
+        // In the snapshot, so its date is a real one.
+        final fs = await before(trashed: 'Фото/два.jpg');
+        final f = a.stat('Фото/два.jpg', includeTrashed: true)!.nodeId;
+        Future<void> run(Profile p, String type, Map<String, Object?> v) async {
+          p.engine.enqueue([KnownOp(type, v)], nowMs: nowMs);
+          await p.flush();
+          await a.sync();
+          await b.sync();
+        }
+
+        void days(int n) {
+          channel.clock += n * day;
+          nowMs = channel.clock * 1000;
+        }
+
+        Map<String, Object?> node(SyncEngine e) =>
+            e.sql.one('SELECT * FROM nodes WHERE node_id = ?', [f])!;
+
+        days(31);
+        if (restored) {
+          await run(a, 'setting.set', {
+            'scope': 'profile',
+            'key': 'trash_days',
+            'value': 60,
+          });
+        }
+        await run(b, 'node.purge', {'node_id': f, 'expired': true});
+        expect(node(a.engine)['purged'], restored ? 0 : 1);
+        if (restored) await run(a, 'node.untrash', {'node_id': f});
+
+        final mid =
+            a.engine.sql.one('SELECT mirror_id FROM mirrors')!['mirror_id']!
+                as Uint8List;
+        await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+        fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
+        final (engine, _, _, view, _) = await restore(
+          DiskMirrorStore(fs),
+          lastKnownDate: channel.clock + 60 * day,
+        );
+        expect(view.contents.emergency, isTrue);
+        expect(node(engine)['purged'], 0);
+        expect(node(engine)['trashed_at'], restored ? isNull : isNotNull);
+      });
+    }
 
     test('other devices move without losing their operations; a file '
         'without its local source is reported; GC in the new epoch waits '

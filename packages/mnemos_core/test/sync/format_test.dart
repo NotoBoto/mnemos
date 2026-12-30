@@ -54,6 +54,7 @@ void main() {
     createSchema(fresh);
     createSchema(old);
     old.execute('DROP INDEX objects_container');
+    old.execute('DROP INDEX objects_size');
     old.execute('ALTER TABLE objects DROP COLUMN container_off');
     old.execute('ALTER TABLE objects DROP COLUMN container_len');
     old.execute('ALTER TABLE objects DROP COLUMN repacked');
@@ -76,9 +77,10 @@ void main() {
     expect(stateHash(Sql(old), crypto), stateHash(Sql(fresh), crypto));
     expect(
       old.select(
-        "SELECT 1 FROM sqlite_master WHERE name = 'objects_container'",
+        'SELECT 1 FROM sqlite_master WHERE name IN '
+        "('objects_container', 'objects_size')",
       ),
-      hasLength(1),
+      hasLength(2),
     );
   });
 

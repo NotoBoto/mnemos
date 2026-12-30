@@ -161,6 +161,7 @@ CREATE TABLE objects (
   unref_since_msg INTEGER, repacked INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX objects_cid ON objects(cid);
+CREATE INDEX objects_size ON objects(size);
 CREATE INDEX objects_container ON objects(container);
 CREATE TABLE nodes (
   node_id BLOB PRIMARY KEY, parent_id BLOB, kind INTEGER NOT NULL,
@@ -425,6 +426,8 @@ void _addContainerPlace(CommonDatabase db) {
   db.execute(
     'CREATE INDEX IF NOT EXISTS objects_container ON objects(container)',
   );
+  // SYNC-10-f: files without `c` are looked up by size.
+  db.execute('CREATE INDEX IF NOT EXISTS objects_size ON objects(size)');
 }
 
 /// SYNC-5.3-p: a profile made before the place of tombstones; the old ones

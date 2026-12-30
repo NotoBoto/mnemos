@@ -460,8 +460,14 @@ final class SyncEngine {
           dev: record.dev,
           sealedKeyVersion: kv,
         );
+        // SYNC-12.2-b: stand-in dates cannot tell whether the term is over.
+        final standInDates = _sql.local('skip_checkpoints') == 1;
         for (final op in ops.cast<KnownOp>()) {
-          if (r.apply(op, ctx) && op.type == 'object.reencrypt') _noteMoved(op);
+          final ignored =
+              standInDates && op.type == 'node.purge' && op['expired'] == true;
+          if (!ignored && r.apply(op, ctx) && op.type == 'object.reencrypt') {
+            _noteMoved(op);
+          }
           _logAction(m, index++, op, record.dev);
           if (rulesVersion != rulesNow) {
             // rules.upgrade: later operations use the new rules (5.8).
