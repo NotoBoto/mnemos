@@ -1175,10 +1175,17 @@ void main() {
         );
         store.unreadable = {compacted};
         await expectLater(restore(store), throwsA(isA<_ReadError>()));
-        store
-          ..unreadable = {}
-          ..damaged = {compacted};
-        await expectLater(restore(store), throwsA(isA<MirrorHistoryMissing>()));
+        store.unreadable = {};
+        for (final lost in [
+          {compacted},
+          {compacted, ...old},
+        ]) {
+          store.damaged = lost;
+          await expectLater(
+            restore(store),
+            throwsA(isA<MirrorHistoryMissing>()),
+          );
+        }
       }
     });
 
