@@ -956,6 +956,140 @@ void main() {
       });
     }
 
+    test('the emergency map takes the newest snapshot by what it holds, '
+        'not by the order of the files (SYNC-12.2-b)', () async {
+      final fs = await before();
+      final mid =
+          a.engine.sql.one('SELECT mirror_id FROM mirrors')!['mirror_id']!
+              as Uint8List;
+      // Until the newest one is not the last by its random name.
+      late String newest;
+      for (var i = 0; ; i++) {
+        a.mkdirs('ещё $i');
+        await a.flush();
+        await a.snapshotNow();
+        final ids = [
+          for (final r in a.engine.sql.select(
+            'SELECT object_id FROM channel_snapshots GROUP BY object_id '
+            'ORDER BY max(msg_id)',
+          ))
+            hexOf(r['object_id']! as Uint8List),
+        ];
+        newest = ids.last;
+        if (ids.any((s) => s.compareTo(newest) > 0)) break;
+      }
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
+      final (engine, _, _, view, _) = await restore(DiskMirrorStore(fs));
+      expect(view.contents.emergency, isTrue);
+      expect(hexOf(engine.sql.local('loaded_snapshot')! as Uint8List), newest);
+    });
+
+    for (final onlyOld in [false, true]) {
+      test('the emergency map after a purge by the term and a repack: the '
+          'live file is in its new container '
+          '(${onlyOld ? 'only the first snapshot' : 'all snapshots'}; '
+          'SYNC-12.2-b, SYNC-7.3-d)', () async {
+        s = await create();
+        final a = await open('A', await join());
+        final batch = a.newUploadBatch();
+        for (var i = 0; i < 4; i++) {
+          files['s$i'] = MemorySource(patternBytes(900 + i, 10 + i));
+          a.putFile('s$i', 'Мелкие/$i.txt', batch: batch);
+        }
+        await a.runTransfers();
+        await a.flush();
+        final live = a.stat('Мелкие/0.txt')!.objectId!;
+        final dead = [
+          for (var i = 1; i < 4; i++) a.stat('Мелкие/$i.txt')!.objectId!,
+        ];
+        for (var i = 1; i < 4; i++) {
+          a.trash('Мелкие/$i.txt');
+        }
+        await a.flush();
+        await a.snapshotNow();
+        Set<String> snapshots() => {
+          for (final r in a.engine.sql.select(
+            'SELECT object_id FROM channel_snapshots',
+          ))
+            hexOf(r['object_id']! as Uint8List),
+        };
+        final first = snapshots().single;
+        final mid = await a.setMirror(kind: MirrorKinds.disk, enabled: true);
+        final fs = MemoryMirrorFileSystem();
+        Future<void> mirror() =>
+            a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+        await mirror();
+        Map<String, Object?> obj(SyncEngine e, Uint8List id) => e.sql.one(
+          'SELECT state, container FROM objects WHERE object_id = ?',
+          [id],
+        )!;
+        final old = obj(a.engine, live)['container']! as Uint8List;
+        // Purged, collected, repacked, the old container collected.
+        for (var month = 0; month < 4; month++) {
+          channel.clock += 31 * day;
+          nowMs = channel.clock * 1000;
+          channel.post(null);
+          for (var k = 0; k < 3; k++) {
+            await a.runMaintenance(unmeteredOrPc: true);
+          }
+          await mirror();
+        }
+        await mirror();
+        final now = obj(a.engine, live)['container']! as Uint8List;
+        expect(now, isNot(old));
+        bool has(String hex) => fs.files.containsKey('objects/$hex/0.mnm');
+        expect(
+          (has(hexOf(old)), has(hexOf(now)), has(first)),
+          (false, true, true),
+        );
+        if (onlyOld) {
+          final others = snapshots()..remove(first);
+          expect(others, isNotEmpty);
+          fs.files.removeWhere(
+            (k, _) => others.any((o) => k.startsWith('objects/$o/')),
+          );
+        }
+        fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
+        final (engine, db, dev, view, keysBin) = await restore(
+          DiskMirrorStore(fs),
+          lastKnownDate: channel.clock,
+        );
+        expect(view.contents.emergency, isTrue);
+        final fresh = InMemoryChannelBackend(random: null, chatId: -1002);
+        await ChannelSwitch(
+          engine: engine,
+          view: view,
+          sqlite: sqlite3,
+          newChannel: fresh,
+          newChannelRef: 2,
+          keysBin: keysBin,
+          fromMirrorChannel: false,
+          nowMs: () => nowMs,
+        ).run();
+        expect(obj(engine, live), {'state': 0, 'container': now});
+        // The purged files: gone, or in the bin and known to have no bytes.
+        for (final d in dead) {
+          expect(obj(engine, d)['state'], onlyOld ? 4 : 3);
+          expect(
+            engine.sql.one('SELECT purged FROM nodes WHERE object_id = ?', [
+              d,
+            ])!['purged'],
+            onlyOld ? 0 : 1,
+          );
+        }
+        final rp = await open(
+          'R',
+          s,
+          on: fresh,
+          db: db,
+          deviceId: dev,
+          channelRef: 2,
+        );
+        expect(await fetch(rp, 'Мелкие/0.txt'), patternBytes(900, 10));
+      });
+    }
+
     test('other devices move without losing their operations; a file '
         'without its local source is reported; GC in the new epoch waits '
         'for 30 days and every active device', () async {

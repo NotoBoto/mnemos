@@ -60,6 +60,18 @@ int trashDaysIn(Sql sql) {
       : defaultTrashDays;
 }
 
+/// SYNC-12.2-b: what the purges by the trash term, skipped on an emergency
+/// mirror map, had deleted in the channel. In memory: such a restore always
+/// starts from a fresh database.
+final class SkippedPurges {
+  /// Nodes of the skipped purges, with all that lay in them (hex ids).
+  final Set<String> nodes = {};
+
+  /// Objects collected in the channel though a node in [nodes] still holds
+  /// them here (hex ids).
+  final Set<String> collected = {};
+}
+
 /// Where and by whom an operation arrived.
 final class ApplyContext {
   ApplyContext({
@@ -69,6 +81,7 @@ final class ApplyContext {
     required this.sealedKeyVersion,
     Set<String>? addedInRecord,
     Set<String>? repeatedInRecord,
+    this.skipped,
   }) : addedInRecord = addedInRecord ?? {},
        repeatedInRecord = repeatedInRecord ?? {};
 
@@ -95,6 +108,10 @@ final class ApplyContext {
   /// (SYNC-4.5-b; the writer and an integrity check registered the same
   /// container, so its files get one node).
   final Set<String> repeatedInRecord;
+
+  /// Set only on an emergency mirror map (SYNC-12.2-b): its stand-in dates
+  /// cannot tell whether the trash term is over.
+  final SkippedPurges? skipped;
 }
 
 /// Apply must stop here: the operation needs a newer Mnemos (SYNC-4.2-u).
@@ -216,7 +233,7 @@ final class RulesV1 implements Rules {
     'share.rekey' => _shareRekey(op, c),
     'share.publish' => _sharePublish(op, c),
     'setting.set' => _settingSet(op),
-    'object.gc' => _objectGc(op),
+    'object.gc' => _objectGc(op, c),
     'keys.update' => _keysUpdate(op),
     'keys.rotate' => _keysRotate(op, c),
     'keys.reencrypt_progress' => _reencryptProgress(op),
@@ -246,6 +263,23 @@ final class RulesV1 implements Rules {
   /// SYNC-5.2-h: whether [n] or a folder above it is hidden; of a tombstone,
   /// when it was purged.
   bool _isHidden(_Node n) => n.purged ? n.hidden : _markOf(n.id).hidden;
+
+  /// A tombstone; on an emergency mirror map also a node of a skipped purge
+  /// that is still in the bin (SYNC-12.2-b).
+  bool _gone(_Node n, ApplyContext c) =>
+      n.purged ||
+      (c.skipped?.nodes.contains(hexOf(n.id)) ?? false) &&
+          (n.trashedAt != null || _ancestorTrashed(n.parent));
+
+  /// SYNC-12.2-b: a file that has or had [object], or null.
+  _Node? _fileWith(Uint8List object) {
+    final r = _sql.one(
+      'SELECT node_id FROM nodes WHERE object_id = ?1 UNION ALL '
+      'SELECT node_id FROM versions WHERE object_id = ?1 LIMIT 1',
+      [object],
+    );
+    return r == null ? null : _node(r['node_id']! as Uint8List);
+  }
 
   /// SYNC-7.1-r: objects of the files this operation deleted for good.
   final Set<String> _purgedFiles = {};
@@ -302,7 +336,7 @@ final class RulesV1 implements Rules {
   Uint8List? _resolveParent(Uint8List? parent, ApplyContext c) {
     if (parent == null) return null;
     final p = _node(parent);
-    if (p != null && p.isFolder && !p.purged) return parent;
+    if (p != null && p.isFolder && !_gone(p, c)) return parent;
     return _ensureLost(
       c,
       hidden: p == null ? bytesEqual(parent, hiddenFolderId) : _isHidden(p),
@@ -785,13 +819,19 @@ final class RulesV1 implements Rules {
   /// SYNC-7.2-b: only an object still without references becomes deleted.
   /// A file in a container has no messages: its bytes stay in the container
   /// until a repack or the container's own GC (SYNC-7.2-d).
-  bool _objectGc(KnownOp op) {
+  bool _objectGc(KnownOp op, ApplyContext c) {
     final id = op.id('object_id');
     _sql.exec(
       'UPDATE objects SET state = 3 WHERE object_id = ? AND state = 2',
       [id],
     );
-    if (_sql.changes == 0) return false;
+    if (_sql.changes == 0) {
+      final skipped = c.skipped;
+      if (skipped != null && _heldOnlyBy(id, skipped.nodes)) {
+        skipped.collected.add(hexOf(id));
+      }
+      return false;
+    }
     final box =
         _sql.one('SELECT container FROM objects WHERE object_id = ?', [
               id,
@@ -810,6 +850,24 @@ final class RulesV1 implements Rules {
       _touch(r['pack_id'] as Uint8List?);
     }
     return true;
+  }
+
+  /// SYNC-12.2-b: whether file [id] has holders and all are among [nodes].
+  bool _heldOnlyBy(Uint8List id, Set<String> nodes) {
+    final holders = _sql.select(
+      'SELECT node_id FROM nodes WHERE object_id = ?1 AND purged = 0 UNION '
+      'SELECT v.node_id FROM versions v JOIN nodes n ON n.node_id = v.node_id '
+      'WHERE v.object_id = ?1 AND n.purged = 0',
+      [id],
+    );
+    return holders.isNotEmpty &&
+        holders.every(
+          (r) => nodes.contains(hexOf(r['node_id']! as Uint8List)),
+        ) &&
+        !_sql.exists(
+          'SELECT 1 FROM transfers WHERE object_id = ? AND done = 0',
+          [id],
+        );
   }
 
   // ============================================================== nodes
@@ -869,7 +927,7 @@ final class RulesV1 implements Rules {
     final target = op.idOrNull('parent_id');
     if (target != null) {
       final t = _node(target);
-      final live = t != null && t.isFolder && !t.purged;
+      final live = t != null && t.isFolder && !_gone(t, c);
       // A folder inside itself or its descendant: empty (5.2).
       if (live && _isSelfOrDescendant(target, n.id)) return false;
     }
@@ -910,12 +968,16 @@ final class RulesV1 implements Rules {
     _requireFile(object);
     if (_repeatedNested(object, c)) return false;
     final n = _node(op.id('node_id'));
-    if (n == null) return false;
     final modifiedAt = op.integer('modified_at');
-    if (n.purged) return _lostCopy(n, object, modifiedAt, c); // SYNC-5.2-t
+    final base = op.id('base_object_id');
+    if (n == null) {
+      // SYNC-12.2-b: a copy only the channel made (a skipped purge).
+      final from = c.skipped == null ? null : _fileWith(base);
+      return from != null && _lostCopy(from, object, modifiedAt, c);
+    }
+    if (_gone(n, c)) return _lostCopy(n, object, modifiedAt, c); // SYNC-5.2-t
     if (!n.isFile) return false;
     final cur = _restoreForEdit(n, c);
-    final base = op.id('base_object_id');
     final current = cur.objectId;
     if (current != null && bytesEqual(current, object)) {
       _addVersion(cur.id, object, c);
@@ -957,7 +1019,7 @@ final class RulesV1 implements Rules {
     _requireFile(object);
     final n = _node(op.id('node_id'));
     if (n == null) return false;
-    if (n.purged) return _lostCopy(n, object, n.modifiedAt, c);
+    if (_gone(n, c)) return _lostCopy(n, object, n.modifiedAt, c);
     if (!n.isFile) return false;
     if (!_sql.exists(
       'SELECT 1 FROM versions WHERE node_id = ? AND object_id = ?',
@@ -1034,19 +1096,21 @@ final class RulesV1 implements Rules {
   /// SYNC-7.1-p: whether [n] is in the trash longer than the term allows by
   /// the date of the message: it may have been restored, or the term made
   /// longer, or its folder got a new node (SYNC-5.3-b), while the operation
-  /// waited to be sent.
+  /// waited to be sent. On an emergency mirror map the dates say nothing
+  /// (SYNC-12.2-b).
   bool _binExpired(_Node n, ApplyContext c) {
     final at = n.binFrom, days = trashDaysIn(_sql);
     return at != null &&
         days != trashNeverPurge &&
-        c.date - at > days * 24 * 3600;
+        (c.skipped != null || c.date - at > days * 24 * 3600);
   }
 
   /// SYNC-5.3-k: a folder and all its descendants become tombstones.
   bool _nodePurge(KnownOp op, ApplyContext c) {
     final n = _node(op.id('node_id'));
     if (n == null || n.purged || _isService(n.id)) return false;
-    if (op['expired'] == true && !_binExpired(n, c)) return false;
+    final expired = op['expired'] == true;
+    if (expired && !_binExpired(n, c)) return false;
     final ids = <Uint8List>[
       // A folder always comes before what lies in it.
       for (final r in _sql.select(
@@ -1056,6 +1120,10 @@ final class RulesV1 implements Rules {
       ))
         r['id']! as Uint8List,
     ];
+    if (c.skipped case final skipped? when expired) {
+      skipped.nodes.addAll(ids.map(hexOf));
+      return false;
+    }
     final marks = {if (n.parent case final p?) hexOf(p): _markOf(p)};
     for (final id in ids) {
       final row = _sql.one(
@@ -1100,7 +1168,7 @@ final class RulesV1 implements Rules {
   bool _conflictResolve(KnownOp op, ApplyContext c) {
     final n = _node(op.id('node_id'));
     if (n == null) return false;
-    if (n.purged) {
+    if (_gone(n, c)) {
       // SYNC-5.2-t: the decision is not lost — copies as above.
       if (op.has('keep')) return _lostCopy(n, op.id('keep'), n.modifiedAt, c);
       for (final s in op.structs('split')) {
@@ -1252,8 +1320,9 @@ final class RulesV1 implements Rules {
   /// another device, while the sealed record waited) or already holds a
   /// file, when `old` is not live, or when the entries are not exactly its
   /// files in `state` 0 or 2 (a concurrent repack or a file collected
-  /// since). An empty one marks `new` instead, whatever the reason and its
-  /// state. The order of the checks is part of the rules.
+  /// since; files the channel has collected do not count on an emergency
+  /// mirror map, SYNC-12.2-b). An empty one marks `new` instead, whatever
+  /// the reason and its state. The order of the checks is part of the rules.
   bool _containerRepack(KnownOp op, ApplyContext c) {
     final oldId = op.id('old_object_id');
     final newId = op.id('new_object_id');
@@ -1301,7 +1370,7 @@ final class RulesV1 implements Rules {
         [oldId],
       ))
         hexOf(r['object_id']! as Uint8List),
-    };
+    }..removeAll(c.skipped?.collected ?? const {});
     final moving = {
       for (final e in entries) hexOf(e['object_id']! as Uint8List),
     };

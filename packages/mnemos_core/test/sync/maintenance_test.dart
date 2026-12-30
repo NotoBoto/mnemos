@@ -284,6 +284,12 @@ void main() {
       final t2 = await at([move(id('x'), 'mid')]);
       expect(starts(), {...all, 'top': t2, 'd': t1});
       expect(nodeRow(a.engine.sql, id('top'))!['trashed_at'], t0);
+      // A message with an earlier date never moves the start back.
+      net.clock -= 5 * day;
+      await a.run([move(id('x'), 'mid')]);
+      expect(net.messages.last.date, lessThan(t2));
+      expect(starts(), {...all, 'top': t2, 'd': t1});
+      net.clock += 5 * day;
       // Restored and in the bin again: a new start.
       await at([
         op('node.untrash', {'node_id': id('top')}),

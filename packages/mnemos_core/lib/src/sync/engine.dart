@@ -201,6 +201,9 @@ final class SyncEngine {
   final Uint8List _deviceId;
   final JournalBlockLoader? _blockLoader;
 
+  /// SYNC-12.2-b: used only while `skip_checkpoints` is set.
+  SkippedPurges _skipped = SkippedPurges();
+
   Sql get sql => _sql;
   Uint8List get deviceId => _deviceId;
   CommonDatabase get db => _db;
@@ -459,13 +462,10 @@ final class SyncEngine {
           date: m.date,
           dev: record.dev,
           sealedKeyVersion: kv,
+          skipped: _sql.local('skip_checkpoints') == 1 ? _skipped : null,
         );
-        // SYNC-12.2-b: stand-in dates cannot tell whether the term is over.
-        final standInDates = _sql.local('skip_checkpoints') == 1;
         for (final op in ops.cast<KnownOp>()) {
-          final ignored =
-              standInDates && op.type == 'node.purge' && op['expired'] == true;
-          if (!ignored && r.apply(op, ctx) && op.type == 'object.reencrypt') {
+          if (r.apply(op, ctx) && op.type == 'object.reencrypt') {
             _noteMoved(op);
           }
           _logAction(m, index++, op, record.dev);
@@ -2996,6 +2996,7 @@ final class SyncEngine {
   /// checkpoints, from the start of the copies (duplicates of the loaded
   /// snapshot are skipped by `seen_ops`).
   void rewindForEmergency() => _tx(() {
+    _skipped = SkippedPurges();
     _sql.setLocal('skip_checkpoints', 1);
     _sql.setMeta('applied_upto_msg', 0);
     _sql.setLocal('last_journal_msg', 0);

@@ -735,6 +735,258 @@ void main() {
     });
   });
 
+  // The same journal read by a device restoring from an emergency mirror
+  // map: purges by the trash term are skipped (SYNC-12.2-b).
+  group('container.repack after a skipped purge (SYNC-12.2-b)', () {
+    late Uint8List box, to, f1, f2, f3, n1, n2, n3;
+    late SimDevice c;
+
+    setUp(() async {
+      [box, to, f1, f2, f3, n1, n2, n3] = [
+        for (var i = 0; i < 8; i++) net.id(),
+      ];
+      await upload(box, [f1, f2, f3], [n1, n2, n3]);
+      await a.run([
+        op('node.trash', {'node_id': n2}),
+      ]);
+      net.clock += 31 * 24 * 3600;
+      c = SimDevice(net, 'Новый');
+      addTearDown(c.dispose);
+    });
+
+    KnownOp purge(Uint8List n) =>
+        op('node.purge', {'node_id': n, 'expired': true});
+    KnownOp gc(Uint8List o) => op('object.gc', {'object_id': o});
+    List<KnownOp> repack(List<Uint8List> live) => [
+      containerAdd(net, to, size: size),
+      containerRepack(box, to, [
+        for (final (i, f) in live.indexed) (f, o1 + 200 * i, 200),
+      ]),
+    ];
+    Future<void> emergency() async {
+      c.engine.rewindForEmergency();
+      await c.pull();
+    }
+
+    Map<String, Object?> there(Uint8List id) => objectRow(c.engine.sql, id);
+    // Every file the channel still has lies in the same container.
+    void sameLive() {
+      for (final f in [f1, f2, f3]) {
+        if (state(f) != 0) continue;
+        expect(there(f)['state'], 0);
+        expect(there(f)['container'], row(f)['container']);
+      }
+    }
+
+    test('the live files move, the collected one stays as it was', () async {
+      await a.run([purge(n2)]);
+      await a.run([gc(f2)]);
+      await a.run(repack([f1, f3]));
+      expect(row(f1)['container'], to);
+      await emergency();
+      sameLive();
+      expect(nodeRow(c.engine.sql, n2)!['purged'], 0);
+      expect(there(f2)['state'], 0);
+      expect(there(f2)['container'], box);
+      expect((there(box)['state'], there(box)['repacked']), (0, 1));
+      expect(there(to)['state'], 0);
+    });
+
+    test('purged but not collected yet: the repack names it', () async {
+      await a.run([purge(n2)]);
+      await a.run(repack([f1, f2, f3]));
+      expect(row(f2)['container'], to);
+      await emergency();
+      sameLive();
+      expect(there(f2)['container'], to);
+    });
+
+    test('a repack empty in the channel is empty here too: built before '
+        'the collection', () async {
+      await a.run([purge(n2)]);
+      await a.run([gc(f2)]);
+      await a.run(repack([f1, f2, f3]));
+      expect(row(f1)['container'], box);
+      await emergency();
+      sameLive();
+    });
+
+    test('a file somebody else holds is not taken for collected', () async {
+      final other = net.id();
+      await a.run([purge(n2), fileNode(other, null, 'копия.txt', f2)]);
+      await a.run([gc(f2)]); // empty in the channel
+      expect(state(f2), 0);
+      await a.run(repack([f1, f2, f3]));
+      expect(row(f2)['container'], to);
+      await emergency();
+      sameLive();
+    });
+
+    test(
+      'a file added to the old container later still makes it empty',
+      () async {
+        final late = net.id();
+        await a.run([purge(n2)]);
+        await a.run([gc(f2)]);
+        await a.run([
+          fileIn(net, late, box, off: o2),
+          fileNode(net.id(), null, 'late.txt', late),
+        ]);
+        await a.run(repack([f1, f3]));
+        expect(row(f1)['container'], box);
+        await emergency();
+        sameLive();
+      },
+    );
+
+    test('a purged folder: its files too', () async {
+      final dir = net.id();
+      await a.run([
+        folder(dir, null, 'папка'),
+        op('node.untrash', {'node_id': n2}),
+        op('node.move', {'node_id': n2, 'parent_id': dir}),
+        op('node.trash', {'node_id': dir}),
+      ]);
+      net.clock += 31 * 24 * 3600;
+      await a.run([purge(dir)]);
+      await a.run([gc(f2)]);
+      await a.run(repack([f1, f3]));
+      expect(row(f1)['container'], to);
+      await emergency();
+      sameLive();
+    });
+  });
+
+  group('content put into what a skipped purge left in the bin '
+      '(SYNC-12.2-b)', () {
+    late Uint8List dir, f, o;
+    late SimDevice c;
+
+    setUp(() async {
+      [dir, f, o] = [for (var i = 0; i < 3; i++) net.id()];
+      await a.run([
+        folder(dir, null, 'папка'),
+        objectAdd(net, o),
+        fileNode(f, dir, 'f.txt', o),
+        op('node.trash', {'node_id': dir}),
+      ]);
+      net.clock += 31 * 24 * 3600;
+      c = SimDevice(net, 'Новый');
+      addTearDown(c.dispose);
+    });
+
+    KnownOp purge() => op('node.purge', {'node_id': dir, 'expired': true});
+    KnownOp edit(Uint8List node, Uint8List object, Uint8List base) =>
+        op('node.version', {
+          'node_id': node,
+          'object_id': object,
+          'base_object_id': base,
+          'modified_at': 1,
+        });
+    Uint8List holder(SimDevice d, Uint8List object) =>
+        d.engine.sql.one(
+              'SELECT node_id FROM nodes WHERE object_id = ? AND purged = 0',
+              [object],
+            )!['node_id']!
+            as Uint8List;
+    Future<void> emergency() async {
+      c.engine.rewindForEmergency();
+      await c.pull();
+    }
+
+    Map<String, Object?> there(Uint8List id) => nodeRow(c.engine.sql, id)!;
+
+    test('an edit, a revert and a further edit of the copy', () async {
+      final p1 = net.id(), p2 = net.id();
+      await a.run([purge()]);
+      await a.run([
+        objectAdd(net, p1),
+        edit(f, p1, o),
+        op('node.revert', {'node_id': f, 'object_id': o}),
+      ]);
+      final copy = holder(a, p1), reverted = holder(a, o);
+      await a.run([objectAdd(net, p2), edit(copy, p2, p1)]);
+      await emergency();
+      for (final (node, object) in [(copy, p2), (reverted, o)]) {
+        expect(there(node)['object_id'], object);
+        expect(there(node)['parent_id'], lostFolderId);
+        expect(there(node)['trashed_at'], isNull);
+      }
+      expect(there(f)['object_id'], o);
+      expect(there(dir)['trashed_at'], isNotNull);
+    });
+
+    test('a new file and a moved one are live', () async {
+      final made = net.id(), moved = net.id(), o2 = net.id(), o3 = net.id();
+      await a.run([
+        objectAdd(net, o2),
+        objectAdd(net, o3),
+        fileNode(moved, null, 'moved.txt', o3),
+      ]);
+      await a.run([purge()]);
+      await a.run([
+        fileNode(made, dir, 'made.txt', o2),
+        op('node.move', {'node_id': moved, 'parent_id': dir}),
+      ]);
+      await emergency();
+      for (final n in [made, moved]) {
+        expect(there(n)['parent_id'], lostFolderId);
+        expect(there(n)['parent_id'], nodeRow(a.engine.sql, n)!['parent_id']);
+      }
+    });
+
+    test('in a hidden folder: the copy and the new file stay hidden', () async {
+      final made = net.id(), o2 = net.id(), p1 = net.id();
+      await a.run([
+        op('node.set', {'node_id': dir, 'hidden': true}),
+        objectAdd(net, o2),
+        objectAdd(net, p1),
+      ]);
+      await a.run([purge()]);
+      await a.run([fileNode(made, dir, 'made.txt', o2), edit(f, p1, o)]);
+      await emergency();
+      for (final n in [made, holder(a, p1)]) {
+        expect(there(n)['parent_id'], hiddenFolderId);
+      }
+    });
+
+    test('restored here, a tombstone in the channel: edits of the copy are '
+        'kept', () async {
+      final p1 = net.id(), p2 = net.id(), p3 = net.id();
+      await a.run([purge()]);
+      await a.run([
+        op('node.untrash', {'node_id': dir}), // empty in the channel
+        objectAdd(net, p1),
+        edit(f, p1, o),
+      ]);
+      final copy = holder(a, p1);
+      await a.run([objectAdd(net, p2), edit(copy, p2, p1)]);
+      await a.run([objectAdd(net, p3), edit(copy, p3, p2)]);
+      await emergency();
+      expect(there(f)['object_id'], p1);
+      expect(there(f)['trashed_at'], isNull);
+      for (final p in [p2, p3]) {
+        expect(there(holder(c, p))['parent_id'], lostFolderId);
+        expect(objectState(c.engine.sql, p), 0);
+      }
+    });
+
+    test('a purge empty without any date leaves the folder alone', () async {
+      final made = net.id(), o2 = net.id();
+      await a.run([
+        op('node.untrash', {'node_id': dir}),
+      ]);
+      await a.run([purge()]);
+      await a.run([
+        op('node.trash', {'node_id': dir}),
+        objectAdd(net, o2),
+        fileNode(made, dir, 'made.txt', o2),
+      ]);
+      await emergency();
+      expect(there(made)['parent_id'], dir);
+    });
+  });
+
   test('the new container is known across rules of one record: one '
       'context per record, not per rules instance (rules.upgrade)', () async {
     final box = net.id(), f = net.id(), to = net.id();
