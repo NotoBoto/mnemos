@@ -88,6 +88,10 @@ final class SkippedPurges {
   /// folder is in the bin of the channel, they went out of it there.
   final Set<String> escaped = {};
 
+  /// Nodes of [returned] whose old folder a later purge covered (hex ids):
+  /// if the first purge was empty in the channel, they were purged there.
+  final Set<String> buried = {};
+
   /// Copies made of [nodes] and of files the channel edited under a node
   /// unknown here (hex ids).
   final Set<String> copies = {};
@@ -1011,6 +1015,7 @@ final class RulesV1 implements Rules {
       if (live && _isSelfOrDescendant(target, n.id)) return false;
     }
     c.skipped?.returned.remove(hexOf(n.id));
+    c.skipped?.buried.remove(hexOf(n.id));
     c.skipped?.escaped.remove(hexOf(n.id));
     // Before a return: a target inside a purged folder is a tombstone too.
     final parent = _resolveParent(target, n.id, c);
@@ -1048,7 +1053,11 @@ final class RulesV1 implements Rules {
       final v = op[key];
       // SYNC-5.3-r: a tombstone stays hidden; SYNC-12.2-b: the channel may
       // have one.
-      if (key == 'hidden' && v == false && _gone(n, c)) continue;
+      if (key == 'hidden' &&
+          v == false &&
+          (_gone(n, c) || _isUnder(id, c.skipped?.buried ?? const {}))) {
+        continue;
+      }
       _sql.exec('UPDATE nodes SET $value = ? WHERE node_id = ?', [
         v is bool ? (v ? 1 : 0) : v,
         id,
@@ -1171,6 +1180,7 @@ final class RulesV1 implements Rules {
       return true;
     }
     c.skipped?.moved.remove(hexOf(n.id));
+    c.skipped?.buried.remove(hexOf(n.id));
     _escape(n, c);
     final parentTrashed = _ancestorTrashed(n.parent);
     if (n.trashedAt == null && !parentTrashed) return false;
@@ -1433,6 +1443,10 @@ final class RulesV1 implements Rules {
         (skipped.nodes[hexOf(id)] ??= {}).add(purge);
         // As the tombstone would record it (SYNC-5.3-p).
         if (_markOf(id).hidden) _hide(id);
+      }
+      final covered = {...ids.map(hexOf), ...skipped.buried};
+      for (final MapEntry(key: id, value: from) in skipped.returned.entries) {
+        if (_isUnder(from, covered)) skipped.buried.add(id);
       }
       return false;
     }

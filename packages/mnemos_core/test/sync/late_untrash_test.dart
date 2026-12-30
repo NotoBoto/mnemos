@@ -628,6 +628,33 @@ void main() {
       }
     });
 
+    for (final deep in [false, true]) {
+      test('a folder made in a folder purged too early, hidden, purged with it '
+          'for real, then shown: what goes into it stays hidden '
+          '(${deep ? 'deep' : 'direct'}, SYNC-5.2-h)', () async {
+        final top = await dir(null, 'Папка');
+        await a.run([trash(top)]);
+        await b.run([purgeByTerm(top)]);
+        final sub = await dir(top, 'Личное');
+        final into = deep ? await dir(sub, 'Глубже') : sub;
+        await a.run([hide(into)]);
+        await expire([top]);
+        expect(row(into)['purged'], 2);
+        await a.run([show(into)]);
+        final (f, _) = await file(into, 'а.txt');
+        final e = await emergency();
+        for (final x in [a, e]) {
+          expect(hiddenOn(x, f), isTrue);
+        }
+        await a.run([move(into, null), show(into)]);
+        // Brought back, it can be shown again.
+        final e2 = await emergency();
+        for (final x in [a, e2]) {
+          expect(hiddenOn(x, into), isFalse);
+        }
+      });
+    }
+
     test('showing or hiding a restored file on its own does not end the fate '
         'of its old folder (SYNC-5.2-h)', () async {
       final top = await dir(null, 'Личное'), d = await dir(top, 'Папка');
