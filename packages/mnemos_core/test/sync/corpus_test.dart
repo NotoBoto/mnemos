@@ -1219,6 +1219,7 @@ Future<SimNet> _hiddenPurgedScenario() async {
     // SYNC-5.3-e: a revocation by the term, too early and in time.
     final share = net.id();
     final revoke = op('share.revoke', {'share_id': share, 'expired': true});
+    final term = net.clock + day;
     Object? revoked() =>
         a.engine.sql.one('SELECT revoked_at FROM shares')!['revoked_at'];
     await a.run([
@@ -1230,16 +1231,20 @@ Future<SimNet> _hiddenPurgedScenario() async {
         'password': false,
         'share_msg_ids': <int>[],
         'node_ids': <Uint8List>[],
-        'expires_at': net.clock + day,
+        'expires_at': term,
         'title': 'a.txt',
         'allow_save': false,
       }),
       revoke,
     ]);
     expect(revoked(), isNull);
-    net.clock += 2 * day;
+    // The very second of the term, then the next one.
+    net.clock = term - 1;
     await a.run([revoke]);
-    expect(revoked(), isNotNull);
+    expect(net.clock, term);
+    expect(revoked(), isNull);
+    await a.run([revoke]);
+    expect(revoked(), term + 1);
     await a.run([a.engine.makeCheckpoint()]);
     return net;
   } finally {

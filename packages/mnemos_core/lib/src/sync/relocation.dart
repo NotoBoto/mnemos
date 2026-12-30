@@ -279,11 +279,6 @@ Future<RelocationReport> relocate({
           ),
         ): v,
     };
-    // SYNC-12.6-j: nodes own operations put somewhere, sent again or not.
-    final placed = <String>{
-      for (final o in ops)
-        if (_places(o)) hexOf(o.id('node_id')),
-    };
     final (finalStates, hiddenHere, versionCids) = engine.optimistic(
       (q) => (
         {
@@ -291,13 +286,14 @@ Future<RelocationReport> relocate({
             hex: _FinalState.read(q, hexDecode(hex)),
         },
         {
-          for (final hex in {
-            ...placed,
-            ...created.keys,
-            ...versions.keys,
-            ...lost.keys,
-          })
-            if (_hiddenAt(q, hexDecode(hex)).hidden) hex,
+          // SYNC-12.6-j: all that is hidden on this device.
+          for (final r in q.select(
+            'WITH RECURSIVE sub(id) AS (SELECT node_id FROM nodes WHERE '
+            'hidden = 1 OR node_id = ? UNION SELECT node_id FROM nodes JOIN '
+            'sub ON parent_id = sub.id) SELECT id FROM sub',
+            [hiddenFolderId],
+          ))
+            hexOf(r['id']! as Uint8List),
         },
         {
           for (final v in allVersions)
@@ -311,7 +307,7 @@ Future<RelocationReport> relocate({
     final assetSource = <String, Uint8List>{}; // node hex -> node of source
     for (final e in lost.entries) {
       final st = finalStates[e.key];
-      if (st == null || st.purged || created.containsKey(e.key)) continue;
+      if (st == null || st.deleted || created.containsKey(e.key)) continue;
       // A moved node of this move, created where apply put it: same id.
       final object = e.value.id('object_id');
       created[e.key] = KnownOp('node.create', {
@@ -348,7 +344,7 @@ Future<RelocationReport> relocate({
     final copyOf = <String, String>{}; // SYNC-12.6-h: copy hex -> node hex
     for (final e in created.entries) {
       final st = finalStates[e.key];
-      if (st == null || st.purged) continue; // deleted by the user
+      if (st == null || st.deleted) continue;
       files.add(
         NotMovedFile(
           nodeId: e.value.id('node_id'),
@@ -363,7 +359,7 @@ Future<RelocationReport> relocate({
     for (final e in versions.entries) {
       if (created.containsKey(e.key)) continue; // one upload per node
       final st = finalStates[e.key];
-      if (st == null || st.purged) continue;
+      if (st == null || st.deleted) continue;
       final node = e.value.id('node_id');
       final current = snap.db.select(
         'SELECT object_id FROM nodes WHERE node_id = ?',
@@ -396,6 +392,7 @@ Future<RelocationReport> relocate({
             after: [
               if (st.row['hidden'] != 0)
                 KnownOp('node.set', {'node_id': copy, 'hidden': true}),
+              if (st.purged) KnownOp('node.trash', {'node_id': copy}),
             ],
           ),
         );
@@ -453,19 +450,19 @@ Future<RelocationReport> relocate({
       queue(keep);
       if (hiddenHere.isNotEmpty) {
         final marked = engine.optimistic(
-          (q) => _toHide(q, keep, report.files, hiddenHere, copyOf),
+          (q) => _toHide(q, opened.db, keep, report.files, hiddenHere, copyOf),
           nowSeconds: now,
         );
-        if (marked.isNotEmpty) {
+        if (marked.nodes.isNotEmpty || marked.files.isNotEmpty) {
           sql.exec('DELETE FROM pending_ops');
-          final resent = _withHidden(keep, marked);
+          final resent = _withHidden(engine, opened.db, keep, marked.nodes);
           queue(resent);
           done = RelocationReport(
             epoch: epoch,
             resentOps: resent.length,
             files: [
               for (final f in report.files)
-                marked.contains(hexOf(f.nodeId)) ? f._hidden() : f,
+                marked.files.contains(hexOf(f.nodeId)) ? f._hidden() : f,
             ],
           );
         }
@@ -578,68 +575,136 @@ Uint8List? _cidOf(Sql q, Uint8List object) =>
   return (hidden: false, path: path);
 }
 
-bool _places(KnownOp o) => o.type == 'node.create' || o.type == 'node.move';
+/// Operations that may put the node they name into a folder.
+const Set<String> _placing = {
+  'node.create',
+  'node.move',
+  'node.untrash',
+  'node.version',
+  'node.revert',
+  'conflict.resolve',
+};
 
 /// SYNC-12.6-j: the nodes (hex) that get an own hidden flag. [q] is the new
-/// channel with the operations of [keep] on top: what is hidden on this
-/// device ([hiddenHere]) but not there waits for operations of another
-/// device, which may come later or never. Not a node under a marked folder.
-Set<String> _toHide(
+/// channel with the operations of [keep] on top of its snapshot [before]:
+/// what is hidden on this device ([hiddenHere]) but not there waits for
+/// operations of another device, which may come later or never. Not a node
+/// under a marked folder. Apart: those of [files], uploaded later.
+({Set<String> nodes, Set<String> files}) _toHide(
   Sql q,
+  CommonDatabase before,
   List<(KnownOp, int)> keep,
   List<NotMovedFile> files,
   Set<String> hiddenHere,
   Map<String, String> copyOf,
 ) {
-  final open = <String, List<String>>{}; // node hex -> folders above it
-  void check(String node, String here, Uint8List? from) {
-    if (!hiddenHere.contains(here)) return;
+  // Node hex -> folders above it.
+  final open = <String, List<String>>{}, uploads = <String, List<String>>{};
+  void check(Map<String, List<String>> to, String node, Uint8List? from) {
     final there = _hiddenAt(q, from);
-    if (!there.hidden) open[node] = there.path;
+    if (!there.hidden) to[node] = there.path;
   }
 
-  for (final (o, _) in keep) {
-    if (!_places(o)) continue;
-    final id = o.id('node_id');
-    check(hexOf(id), hexOf(id), id);
+  final named = <String>{
+    for (final (o, _) in keep)
+      if (_placing.contains(o.type)) hexOf(o.id('node_id')),
+  };
+  for (final hex in hiddenHere) {
+    final id = hexDecode(hex);
+    final n = q.one('SELECT parent_id, purged FROM nodes WHERE node_id = ?', [
+      id,
+    ]);
+    if (n == null || n['purged'] != 0) continue;
+    // By what the operations did, whatever their type.
+    final was = before.select(
+      'SELECT 1 FROM nodes WHERE node_id = ? AND parent_id IS ?',
+      [id, n['parent_id']],
+    );
+    if (was.isEmpty || named.contains(hex)) check(open, hex, id);
   }
   for (final f in files) {
-    if (f.isVersion) continue; // a node of S' stays where it is
     final hex = hexOf(f.nodeId);
-    check(hex, copyOf[hex] ?? hex, f.parentId);
-  }
-  return {
-    for (final MapEntry(key: node, value: path) in open.entries)
-      if (!path.any((p) => p != node && open.containsKey(p))) node,
-  };
-}
-
-/// SYNC-12.6-j: [ops] with `node.set{hidden: true}` for the nodes [marked]
-/// at the last operation that places each; a later own flag stays hidden.
-List<(KnownOp, int)> _withHidden(List<(KnownOp, int)> ops, Set<String> marked) {
-  final last = <String, int>{
-    for (final (i, (o, _)) in ops.indexed)
-      if (_places(o)) hexOf(o.id('node_id')): i,
-  };
-  final out = <(KnownOp, int)>[];
-  for (final (i, (o, at)) in ops.indexed) {
-    final node = _places(o) || o.type == 'node.set' ? o.id('node_id') : null;
-    final hex = node == null ? null : hexOf(node);
-    if (!marked.contains(hex)) {
-      out.add((o, at));
-    } else if (last[hex] == i) {
-      final hide = KnownOp('node.set', {'node_id': node, 'hidden': true});
-      // A moved node exists: hidden before it leaves its place.
-      out.addAll(
-        o.type == 'node.move' ? [(hide, at), (o, at)] : [(o, at), (hide, at)],
-      );
-    } else if (o.has('hidden') && i > last[hex]!) {
-      out.add((KnownOp(o.type, {...o.fields, 'hidden': true}), at));
+    if (!hiddenHere.contains(copyOf[hex] ?? hex)) continue;
+    if (f.isVersion) {
+      // It may leave its folder for «Потерянные», so no folder covers it.
+      if (!_hiddenAt(q, f.nodeId).hidden) uploads[hex] = const [];
     } else {
-      out.add((o, at));
+      check(uploads, hex, f.parentId);
     }
   }
+  Set<String> uncovered(Map<String, List<String>> nodes) => {
+    for (final MapEntry(key: node, value: path) in nodes.entries)
+      if (!path.any((p) => p != node && open.containsKey(p))) node,
+  };
+  return (nodes: uncovered(open), files: uncovered(uploads));
+}
+
+/// SYNC-12.6-j: [ops] with `node.set{hidden: true}` for the nodes [marked]:
+/// first of all for a node alive in the snapshot [before], for others right
+/// after the operation that makes them; a later own flag stays hidden.
+List<(KnownOp, int)> _withHidden(
+  SyncEngine engine,
+  CommonDatabase before,
+  List<(KnownOp, int)> ops,
+  Set<String> marked,
+) {
+  (KnownOp, int) hide(String hex, int at) =>
+      (KnownOp('node.set', {'node_id': hexDecode(hex), 'hidden': true}), at);
+  final late = <String>{};
+  final out = <(KnownOp, int)>[];
+  for (final hex in marked) {
+    final alive = before.select(
+      'SELECT 1 FROM nodes WHERE node_id = ? AND purged = 0',
+      [hexDecode(hex)],
+    );
+    if (alive.isEmpty) {
+      late.add(hex);
+    } else {
+      out.add(hide(hex, ops.first.$2));
+    }
+  }
+  for (final (o, at) in ops) {
+    final flag = o.type == 'node.set' && o.has('hidden');
+    out.add((
+      flag && marked.contains(hexOf(o.id('node_id')))
+          ? KnownOp(o.type, {...o.fields, 'hidden': true})
+          : o,
+      at,
+    ));
+    if (!_placing.contains(o.type)) continue;
+    for (final id in _madeBy(engine, o)) {
+      if (late.remove(hexOf(id))) out.add(hide(hexOf(id), at));
+    }
+  }
+  // Came back with a folder above.
+  for (final hex in late) {
+    out.add(hide(hex, ops.last.$2));
+  }
   return out;
+}
+
+/// The nodes [o] may create or bring back: its own and those apply derives
+/// from it (SYNC-5.2-n).
+Iterable<Uint8List> _madeBy(SyncEngine engine, KnownOp o) sync* {
+  final node = o.id('node_id');
+  if (o.type == 'node.create' || o.type == 'node.untrash') yield node;
+  final objects = [
+    if (o.type == 'node.version' || o.type == 'node.revert') o.id('object_id'),
+    if (o.type == 'conflict.resolve') ...[
+      if (o.has('keep')) o.id('keep'),
+      if (o.has('split'))
+        for (final s in o.structs('split')) s['object_id']! as Uint8List,
+    ],
+  ];
+  for (final object in objects) {
+    yield derivedNodeId(engine.crypto, 'lost', node, object);
+    yield derivedNodeId(engine.crypto, 'conflict', node, object);
+  }
+  if (o.type == 'conflict.resolve' && o.has('split')) {
+    for (final s in o.structs('split')) {
+      yield s['new_node_id']! as Uint8List;
+    }
+  }
 }
 
 /// Operations whose `node_id` names one node (SYNC-12.6-g).
@@ -676,30 +741,45 @@ KnownOp? _withoutNodes(KnownOp o, Set<String> moved) {
 
 /// The final local state of a node before the move (SYNC-12.6-g).
 final class _FinalState {
-  _FinalState(this.row, this.albums, this.cid);
+  _FinalState(this.row, this.albums, this.cid, {required this.erased});
   final Map<String, Object?> row;
   final List<Uint8List> albums;
 
   /// `cid` of the node's current object: which local source holds it.
   final Uint8List? cid;
 
+  /// Whether the bytes of that object are gone from the old channel.
+  final bool erased;
+
   static _FinalState? read(Sql q, Uint8List node) {
     final r = q.one('SELECT * FROM nodes WHERE node_id = ?', [node]);
     if (r == null) return null;
     final object = r['object_id'] as Uint8List?;
     final cid = object == null ? null : _cidOf(q, object);
-    return _FinalState(r, [
-      for (final a in q.select(
-        'SELECT i.album_id FROM album_items i JOIN albums a '
-        'ON a.album_id = i.album_id WHERE i.node_id = ? AND a.deleted = 0 '
-        'ORDER BY i.album_id',
-        [node],
-      ))
-        a['album_id']! as Uint8List,
-    ], cid);
+    return _FinalState(
+      r,
+      [
+        for (final a in q.select(
+          'SELECT i.album_id FROM album_items i JOIN albums a '
+          'ON a.album_id = i.album_id WHERE i.node_id = ? AND a.deleted = 0 '
+          'ORDER BY i.album_id',
+          [node],
+        ))
+          a['album_id']! as Uint8List,
+      ],
+      cid,
+      erased: q.exists(
+        'SELECT 1 FROM objects WHERE object_id = ? AND state IN (3, 4)',
+        [object],
+      ),
+    );
   }
 
   bool get purged => row['purged'] != 0;
+
+  /// For good: by the user, or by the trash term and its bytes are gone.
+  /// Otherwise the new epoch decides on the purge again (SYNC-12.6-g).
+  bool get deleted => row['purged'] == 1 || purged && erased;
   bool get trashed => row['trashed_at'] != null;
   String get name => row['name']! as String;
   Uint8List? get parentId => row['parent_id'] as Uint8List?;
