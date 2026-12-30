@@ -1552,6 +1552,39 @@ void main() {
       expect(reads.where((n) => n == 96), hasLength(count));
     });
 
+    test('files for Wi-Fi only stay queued when Wi-Fi is lost while the files '
+        'of a damaged container are read by range', () async {
+      final part = Uint8List.fromList(net.documents[boxMessage()]!);
+      part[part.length - 1] ^= 1; // in the last segment
+      net.documents[boxMessage()] = part;
+      scheduler.setNetwork(NetworkType.wifi);
+      for (var i = 0; i < count; i++) {
+        download(i, TransferPriority.backup);
+      }
+      final normal = sinkOf;
+      sinkOf = (k) {
+        scheduler.setNetwork(NetworkType.mobile);
+        return normal(k);
+      };
+      await expectLater(tb.runAll(), throwsA(isA<IntegrityException>()));
+      expect(sinks, hasLength(1));
+      expect(tb.pendingDownloads(), hasLength(count - 1));
+    });
+
+    test('a run that read nothing does not keep the next one from reading the '
+        'whole container', () async {
+      for (var i = 0; i < count; i++) {
+        download(i);
+      }
+      net.onDownload = (_, bytes) => throw const ChannelNotFound('offline');
+      expect(await tb.runAll(), 0);
+      net
+        ..onDownload = null
+        ..bytesRead = 0;
+      expect(await tb.runAll(), count);
+      expect(net.bytesRead, length);
+    });
+
     test('runs that break off too early for the whole container still get '
         'its files', () async {
       for (var i = 0; i < count; i++) {
