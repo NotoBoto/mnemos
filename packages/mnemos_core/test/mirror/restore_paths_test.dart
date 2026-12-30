@@ -1825,9 +1825,7 @@ void main() {
     // ---- SYNC-12.6-h: another device's version of a moved node -------
 
     /// B on the old channel makes a new version of A's file created after
-    /// the mirror, from its own local file. The folder is one S' holds: a
-    /// folder another device made after the mirror may not exist yet when
-    /// the copy arrives (a known limit of SYNC-12.6-g).
+    /// the mirror, from its own local file. The folder is one S' holds.
     Future<(Database, Uint8List, Profile, Uint8List, String)>
     versionByB() async {
       await upload(a, 'late', 'Документы/поздний.jpg', patternBytes(6100, 16));
@@ -1987,6 +1985,43 @@ void main() {
       }
       return false;
     }
+
+    test('what goes into a folder another device hid after the mirror stays '
+        'hidden though that device never moves (SYNC-12.6-j)', () async {
+      final (_, fs) = await before();
+      final docs = a.stat('Документы')!.nodeId;
+      await queueOps(a, [
+        KnownOp('node.set', {'node_id': docs, 'hidden': true}),
+      ]);
+      final dbB = newDb();
+      final devB = crypto.randomBytes(16);
+      final b = await open(
+        'B',
+        await join(),
+        db: dbB,
+        deviceId: devB,
+        channelRef: 1,
+      );
+      await b.flush();
+      await upload(b, 'own', 'Документы/свой.jpg', patternBytes(6300, 18));
+      await upload(b, 'deep', 'Документы/Папка/г.jpg', patternBytes(64, 19));
+      await upload(b, 'open', 'Открытая/о.jpg', patternBytes(65, 20));
+      await b.flush();
+      Uint8List id(String p) => b.stat(p)!.nodeId;
+      final own = id('Документы/свой.jpg'), dir = id('Документы/Папка');
+      final deep = id('Документы/Папка/г.jpg'), shown = id('Открытая/о.jpg');
+      final (fresh, rp) = await switchTo(fs);
+      final b2 = await moveB(fresh, dbB, devB);
+      while (await b2.runTransfers() > 0) {}
+      await rp.sync();
+      Object? flag(Uint8List n) => rp.engine.sql.one(
+        'SELECT hidden FROM nodes WHERE node_id = ?',
+        [n],
+      )!['hidden'];
+      // The file in the own folder is hidden by the folder.
+      expect([own, dir, deep, shown, docs].map(flag), [1, 1, 0, 0, 0]);
+      expect(hiddenOn(rp, deep), isTrue);
+    });
 
     // B hides things only by the folder «Личное» A made after the mirror.
     for (final folderFirst in [true, false]) {

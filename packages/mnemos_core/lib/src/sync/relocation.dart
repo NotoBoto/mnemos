@@ -70,6 +70,29 @@ final class NotMovedFile {
     after: after,
   );
 
+  /// With an own hidden flag (SYNC-12.6-j).
+  NotMovedFile _hidden() {
+    final set = after.where((o) => o.type == 'node.set').firstOrNull;
+    return NotMovedFile(
+      nodeId: nodeId,
+      objectId: objectId,
+      parentId: parentId,
+      name: name,
+      baseObjectId: baseObjectId,
+      modifiedAt: modifiedAt,
+      assetKey: assetKey,
+      after: [
+        KnownOp('node.set', {
+          'node_id': nodeId,
+          ...?set?.fields,
+          'hidden': true,
+        }),
+        for (final o in after)
+          if (!identical(o, set)) o,
+      ],
+    );
+  }
+
   Map<String, Object?> encode() => {
     'node': nodeId,
     'obj': objectId,
@@ -256,11 +279,25 @@ Future<RelocationReport> relocate({
           ),
         ): v,
     };
-    final (finalStates, versionCids) = engine.optimistic(
+    // SYNC-12.6-j: nodes own operations put somewhere, sent again or not.
+    final placed = <String>{
+      for (final o in ops)
+        if (_places(o)) hexOf(o.id('node_id')),
+    };
+    final (finalStates, hiddenHere, versionCids) = engine.optimistic(
       (q) => (
         {
           for (final hex in {...created.keys, ...versions.keys, ...lost.keys})
             hex: _FinalState.read(q, hexDecode(hex)),
+        },
+        {
+          for (final hex in {
+            ...placed,
+            ...created.keys,
+            ...versions.keys,
+            ...lost.keys,
+          })
+            if (_hiddenAt(q, hexDecode(hex)).hidden) hex,
         },
         {
           for (final v in allVersions)
@@ -308,6 +345,7 @@ Future<RelocationReport> relocate({
     }
 
     final files = <NotMovedFile>[];
+    final copyOf = <String, String>{}; // SYNC-12.6-h: copy hex -> node hex
     for (final e in created.entries) {
       final st = finalStates[e.key];
       if (st == null || st.purged) continue; // deleted by the user
@@ -361,6 +399,7 @@ Future<RelocationReport> relocate({
             ],
           ),
         );
+        copyOf[hexOf(copy)] = e.key;
         assetSource[hexOf(copy)] = node;
         continue;
       }
@@ -390,10 +429,12 @@ Future<RelocationReport> relocate({
           ),
       ],
     );
+    // SYNC-12.6-j is left out of a preview: it adds no file to the list.
     if (dryRun) return report;
 
     // ---- replace the state ---------------------------------------------
     final opened = snap;
+    var done = report;
     engine.transaction(() {
       sql.exec('DELETE FROM pending_ops');
       sql.exec('DELETE FROM pending_records');
@@ -403,14 +444,37 @@ Future<RelocationReport> relocate({
       // gap in seq (5.5), no number reused there.
       sql.setLocal('last_seq', seen.maxSeq(dev));
       engine.channelRef = channelRef;
-      for (final (op, at) in keep) {
-        engine.enqueue([op], nowMs: at);
+      void queue(List<(KnownOp, int)> ops) {
+        for (final (op, at) in ops) {
+          engine.enqueue([op], nowMs: at);
+        }
+      }
+
+      queue(keep);
+      if (hiddenHere.isNotEmpty) {
+        final marked = engine.optimistic(
+          (q) => _toHide(q, keep, report.files, hiddenHere, copyOf),
+          nowSeconds: now,
+        );
+        if (marked.isNotEmpty) {
+          sql.exec('DELETE FROM pending_ops');
+          final resent = _withHidden(keep, marked);
+          queue(resent);
+          done = RelocationReport(
+            epoch: epoch,
+            resentOps: resent.length,
+            files: [
+              for (final f in report.files)
+                marked.contains(hexOf(f.nodeId)) ? f._hidden() : f,
+            ],
+          );
+        }
       }
       // Unfinished uploads sent their parts to the old channel: over.
       resetUploadsForNewChannel(sql);
-      inTransaction?.call(report);
+      inTransaction?.call(done);
     });
-    return report;
+    return done;
   } finally {
     snap.close();
   }
@@ -492,6 +556,91 @@ String? _assetOf(Sql sql, Uint8List node, Uint8List? cid) {
 Uint8List? _cidOf(Sql q, Uint8List object) =>
     q.one('SELECT cid FROM objects WHERE object_id = ?', [object])?['cid']
         as Uint8List?;
+
+/// SYNC-5.2-h: whether [id] or a folder above it is hidden (of a tombstone,
+/// when it was purged), and the nodes passed up to the answer (hex).
+({bool hidden, List<String> path}) _hiddenAt(Sql q, Uint8List? id) {
+  final path = <String>[];
+  Uint8List? at = id;
+  for (var depth = 0; at != null && depth < 10000; depth++) {
+    // Maybe not made yet; apply makes it hidden.
+    if (bytesEqual(at, hiddenFolderId)) return (hidden: true, path: path);
+    final n = q.one(
+      'SELECT parent_id, hidden, purged FROM nodes WHERE node_id = ?',
+      [at],
+    );
+    if (n == null) break;
+    path.add(hexOf(at));
+    if (n['hidden'] == 1) return (hidden: true, path: path);
+    if (n['purged'] != 0) break;
+    at = n['parent_id'] as Uint8List?;
+  }
+  return (hidden: false, path: path);
+}
+
+bool _places(KnownOp o) => o.type == 'node.create' || o.type == 'node.move';
+
+/// SYNC-12.6-j: the nodes (hex) that get an own hidden flag. [q] is the new
+/// channel with the operations of [keep] on top: what is hidden on this
+/// device ([hiddenHere]) but not there waits for operations of another
+/// device, which may come later or never. Not a node under a marked folder.
+Set<String> _toHide(
+  Sql q,
+  List<(KnownOp, int)> keep,
+  List<NotMovedFile> files,
+  Set<String> hiddenHere,
+  Map<String, String> copyOf,
+) {
+  final open = <String, List<String>>{}; // node hex -> folders above it
+  void check(String node, String here, Uint8List? from) {
+    if (!hiddenHere.contains(here)) return;
+    final there = _hiddenAt(q, from);
+    if (!there.hidden) open[node] = there.path;
+  }
+
+  for (final (o, _) in keep) {
+    if (!_places(o)) continue;
+    final id = o.id('node_id');
+    check(hexOf(id), hexOf(id), id);
+  }
+  for (final f in files) {
+    if (f.isVersion) continue; // a node of S' stays where it is
+    final hex = hexOf(f.nodeId);
+    check(hex, copyOf[hex] ?? hex, f.parentId);
+  }
+  return {
+    for (final MapEntry(key: node, value: path) in open.entries)
+      if (!path.any((p) => p != node && open.containsKey(p))) node,
+  };
+}
+
+/// SYNC-12.6-j: [ops] with `node.set{hidden: true}` for the nodes [marked]
+/// at the last operation that places each; a later own flag stays hidden.
+List<(KnownOp, int)> _withHidden(List<(KnownOp, int)> ops, Set<String> marked) {
+  final last = <String, int>{
+    for (final (i, (o, _)) in ops.indexed)
+      if (_places(o)) hexOf(o.id('node_id')): i,
+  };
+  final out = <(KnownOp, int)>[];
+  for (final (i, (o, at)) in ops.indexed) {
+    final node = _places(o) || o.type == 'node.set' ? o.id('node_id') : null;
+    final hex = node == null ? null : hexOf(node);
+    if (!marked.contains(hex)) {
+      out.add((o, at));
+    } else if (last[hex] == i) {
+      final hide = KnownOp('node.set', {'node_id': node, 'hidden': true});
+      // A moved node exists: hidden before it leaves its place.
+      out.addAll(
+        o.type == 'node.move' ? [(hide, at), (o, at)] : [(o, at), (hide, at)],
+      );
+    } else if (o.has('hidden') && i > last[hex]!) {
+      out.add((KnownOp(o.type, {...o.fields, 'hidden': true}), at));
+    } else {
+      out.add((o, at));
+    }
+  }
+  return out;
+}
 
 /// Operations whose `node_id` names one node (SYNC-12.6-g).
 const Set<String> _nodeOps = {
