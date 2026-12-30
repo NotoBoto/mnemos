@@ -67,7 +67,11 @@ final class SkippedPurges {
   /// Nodes of the skipped purges, with all that lay in them (hex ids).
   final Set<String> nodes = {};
 
-  /// Objects collected in the channel though a node in [nodes] still holds
+  /// Copies made of [nodes] and of files the channel edited under a node
+  /// unknown here (hex ids).
+  final Set<String> copies = {};
+
+  /// Objects collected in the channel though only [nodes] and [copies] hold
   /// them here (hex ids).
   final Set<String> collected = {};
 }
@@ -271,14 +275,18 @@ final class RulesV1 implements Rules {
       (c.skipped?.nodes.contains(hexOf(n.id)) ?? false) &&
           (n.trashedAt != null || _ancestorTrashed(n.parent));
 
-  /// SYNC-12.2-b: a file that has or had [object], or null.
+  /// SYNC-12.2-b: a file that has or had [object], a hidden one first, or
+  /// null.
   _Node? _fileWith(Uint8List object) {
-    final r = _sql.one(
-      'SELECT node_id FROM nodes WHERE object_id = ?1 UNION ALL '
-      'SELECT node_id FROM versions WHERE object_id = ?1 LIMIT 1',
-      [object],
-    );
-    return r == null ? null : _node(r['node_id']! as Uint8List);
+    final files = [
+      for (final r in _sql.select(
+        'SELECT node_id FROM nodes WHERE object_id = ?1 UNION '
+        'SELECT node_id FROM versions WHERE object_id = ?1',
+        [object],
+      ))
+        _node(r['node_id']! as Uint8List)!,
+    ];
+    return files.where(_isHidden).firstOrNull ?? files.firstOrNull;
   }
 
   /// SYNC-7.1-r: objects of the files this operation deleted for good.
@@ -465,9 +473,19 @@ final class RulesV1 implements Rules {
 
   /// SYNC-5.2-t: an edit of a tombstone becomes a new file in «Потерянные»,
   /// of a hidden one in «Восстановленные скрытые» (SYNC-5.2-h).
-  bool _lostCopy(_Node tomb, Uint8List object, int modifiedAt, ApplyContext c) {
+  /// [unknownNode]: the edit named a node that is not here.
+  bool _lostCopy(
+    _Node tomb,
+    Uint8List object,
+    int modifiedAt,
+    ApplyContext c, {
+    bool unknownNode = false,
+  }) {
+    final id = _derivedId('lost', tomb.id, object);
+    // The channel made none, or another one (SYNC-12.2-b).
+    if (!tomb.purged || unknownNode) c.skipped?.copies.add(hexOf(id));
     _derivedFile(
-      id: _derivedId('lost', tomb.id, object),
+      id: id,
       parent: _ensureLost(c, hidden: _isHidden(tomb)),
       name: tomb.name,
       object: object,
@@ -827,7 +845,7 @@ final class RulesV1 implements Rules {
     );
     if (_sql.changes == 0) {
       final skipped = c.skipped;
-      if (skipped != null && _heldOnlyBy(id, skipped.nodes)) {
+      if (skipped != null && _heldOnlyBy(id, skipped)) {
         skipped.collected.add(hexOf(id));
       }
       return false;
@@ -852,8 +870,9 @@ final class RulesV1 implements Rules {
     return true;
   }
 
-  /// SYNC-12.2-b: whether file [id] has holders and all are among [nodes].
-  bool _heldOnlyBy(Uint8List id, Set<String> nodes) {
+  /// SYNC-12.2-b: whether file [id] has holders and all come from
+  /// [skipped].
+  bool _heldOnlyBy(Uint8List id, SkippedPurges skipped) {
     final holders = _sql.select(
       'SELECT node_id FROM nodes WHERE object_id = ?1 AND purged = 0 UNION '
       'SELECT v.node_id FROM versions v JOIN nodes n ON n.node_id = v.node_id '
@@ -861,9 +880,10 @@ final class RulesV1 implements Rules {
       [id],
     );
     return holders.isNotEmpty &&
-        holders.every(
-          (r) => nodes.contains(hexOf(r['node_id']! as Uint8List)),
-        ) &&
+        holders.every((r) {
+          final node = hexOf(r['node_id']! as Uint8List);
+          return skipped.nodes.contains(node) || skipped.copies.contains(node);
+        }) &&
         !_sql.exists(
           'SELECT 1 FROM transfers WHERE object_id = ? AND done = 0',
           [id],
@@ -973,7 +993,8 @@ final class RulesV1 implements Rules {
     if (n == null) {
       // SYNC-12.2-b: a copy only the channel made (a skipped purge).
       final from = c.skipped == null ? null : _fileWith(base);
-      return from != null && _lostCopy(from, object, modifiedAt, c);
+      return from != null &&
+          _lostCopy(from, object, modifiedAt, c, unknownNode: true);
     }
     if (_gone(n, c)) return _lostCopy(n, object, modifiedAt, c); // SYNC-5.2-t
     if (!n.isFile) return false;

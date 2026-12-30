@@ -839,6 +839,67 @@ void main() {
       },
     );
 
+    for (final how in [
+      'a late untrash',
+      'an empty purge',
+      'a late untrash and purge',
+    ]) {
+      test('edited, then deleted for good by hand: the copy made only here '
+          'does not hold it ($how)', () async {
+        final edited = net.id(), last = net.id();
+        if (how != 'an empty purge') {
+          await a.run([purge(n2)]);
+          await a.run([
+            op('node.untrash', {'node_id': n2}), // empty in the channel
+          ]);
+        } else {
+          await a.run([
+            op('setting.set', {
+              'scope': 'profile',
+              'key': 'trash_days',
+              'value': 60,
+            }),
+          ]);
+          await a.run([purge(n2)]);
+        }
+        KnownOp edit(Uint8List node, Uint8List object, Uint8List base) =>
+            op('node.version', {
+              'node_id': node,
+              'object_id': object,
+              'base_object_id': base,
+              'modified_at': 1,
+            });
+        // Both versions are files of the container (apply takes any offset).
+        await a.run([fileIn(net, edited, box, off: o2), edit(n2, edited, f2)]);
+        final node =
+            a.engine.sql.one(
+                  'SELECT node_id FROM nodes WHERE object_id = ? AND purged = 0',
+                  [edited],
+                )!['node_id']!
+                as Uint8List;
+        if (how == 'a late untrash and purge') {
+          await a.run([
+            op('node.purge', {'node_id': n2}), // empty in the channel
+          ]);
+        }
+        await a.run([
+          fileIn(net, last, box, off: o2),
+          edit(node, last, edited),
+        ]);
+        await a.run([
+          op('node.purge', {'node_id': node}),
+        ]);
+        await a.run([
+          for (final o in [f2, edited, last]) gc(o),
+        ]);
+        expect([state(f2), state(edited), state(last)], [3, 3, 3]);
+        await a.run(repack([f1, f3]));
+        expect(row(f1)['container'], to);
+        await emergency();
+        sameLive();
+      });
+    }
+
     test('a purged folder: its files too', () async {
       final dir = net.id();
       await a.run([
@@ -969,6 +1030,34 @@ void main() {
         expect(there(holder(c, p))['parent_id'], lostFolderId);
         expect(objectState(c.engine.sql, p), 0);
       }
+    });
+
+    test('the copy of a hidden file stays hidden though a visible file, '
+        'made earlier, has the same content', () async {
+      final open = net.id();
+      final p1 = net.id(), p2 = net.id();
+      await a.run([
+        objectAdd(net, p1),
+        fileNode(open, null, 'open.txt', p1),
+        op('node.set', {'node_id': dir, 'hidden': true}),
+      ]);
+      await a.run([purge()]);
+      await a.run([
+        op('node.untrash', {'node_id': dir}), // empty in the channel
+        edit(f, p1, o),
+      ]);
+      final copy =
+          a.engine.sql.one(
+                'SELECT node_id FROM nodes WHERE object_id = ? AND '
+                'node_id != ? AND purged = 0',
+                [p1, open],
+              )!['node_id']!
+              as Uint8List;
+      expect(nodeRow(a.engine.sql, copy)!['parent_id'], hiddenFolderId);
+      await a.run([objectAdd(net, p2), edit(copy, p2, p1)]);
+      await emergency();
+      expect(there(holder(c, p2))['parent_id'], hiddenFolderId);
+      expect(there(holder(c, p2))['name'], 'f.txt');
     });
 
     test('a purge empty without any date leaves the folder alone', () async {
