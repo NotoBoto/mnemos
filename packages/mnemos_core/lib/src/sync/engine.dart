@@ -3002,6 +3002,10 @@ final class SyncEngine {
     _sql.setLocal('last_journal_msg', 0);
   });
 
+  /// Snapshots named by `history.compact` in the journal applied since
+  /// [rewindForEmergency] (hex ids, SYNC-12.2-b).
+  Set<String> get compactedTo => _skipped.compactedTo;
+
   void stopSkippingCheckpoints() => _sql.setLocal('skip_checkpoints', null);
 
   /// SYNC-12.6-e: forgets every local fact that holds message ids of the

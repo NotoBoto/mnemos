@@ -74,6 +74,10 @@ final class SkippedPurges {
   /// Objects collected in the channel though only [nodes] and [copies] hold
   /// them here (hex ids).
   final Set<String> collected = {};
+
+  /// Snapshots named by `history.compact` in the applied journal (hex ids):
+  /// the records before them may be gone.
+  final Set<String> compactedTo = {};
 }
 
 /// Where and by whom an operation arrived.
@@ -1681,6 +1685,7 @@ final class RulesV1 implements Rules {
   /// 7.4: a compaction beyond the current history start wins; done
   /// transfers are removed with it.
   bool _historyCompact(KnownOp op, ApplyContext c) {
+    c.skipped?.compactedTo.add(hexOf(op.id('snapshot_object')));
     final upto = op.integer('upto_msg');
     if (upto >= c.msgId) return false;
     final start = _sql.meta('history_start_msg') as int?;

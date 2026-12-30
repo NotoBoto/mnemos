@@ -104,6 +104,12 @@ Future<RestoredState> restoreFromMirror({
     if (emergency) engine.rewindForEmergency();
     final stop = await _pullAll(engine, view);
     if (stop == null) {
+      if (snapshots.unread case (final e, final st)
+          when engine.compactedTo.any((s) => s != hexOf(c!.objectId))) {
+        // SYNC-12.2-b: the journal does not reach back to the snapshot
+        // loaded instead of the unreadable one.
+        Error.throwWithStackTrace(e, st);
+      }
       return RestoredState(
         snapshot: c,
         emergency: emergency,

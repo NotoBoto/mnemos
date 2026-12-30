@@ -467,6 +467,9 @@ final class SnapshotService {
     return null;
   }
 
+  /// The last read error [loadBest] by content skipped a snapshot for.
+  (Object, StackTrace)? unread;
+
   /// SYNC-6.4-a: loads the newest usable snapshot that was not rejected
   /// before. Returns its candidate, or null when none can be used (the
   /// device then applies the journal from the start of history,
@@ -480,7 +483,7 @@ final class SnapshotService {
     bool byContent = false,
   }) async {
     var candidates = await findSnapshots(scanAll: scanAll);
-    (Object, StackTrace)? unread;
+    unread = null;
     Future<OpenedSnapshot?> openUsable(SnapshotCandidate c) async {
       try {
         return await _openUsable(c);
