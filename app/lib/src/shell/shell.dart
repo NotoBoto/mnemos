@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -108,6 +110,9 @@ class _AccountBannerAreaState extends ConsumerState<AccountBannerArea> {
   /// The profile whose screens are in the tree; null: of none.
   String? _shown;
 
+  /// The current profile when the interface was last drawn, open or not.
+  String? _current;
+
   @override
   Widget build(BuildContext context) {
     final locks = ref.watch(profileLocksProvider);
@@ -124,10 +129,14 @@ class _AccountBannerAreaState extends ConsumerState<AccountBannerArea> {
   Widget _gate(BuildContext context, AsyncValue<ProfileLocks> state) {
     final before = _shown;
     _shown = null;
-    const wait = Scaffold(key: ValueKey('profile-locks-wait'));
+    const wait = _ProfileWait(key: ValueKey('profile-locks-wait'));
     final startup = ref.watch(startupProvider);
+    final list = ref.watch(profilesProvider).value;
     // A strict profile: its password first (requirements 8.5).
     if (startup.error case final ProfileLocked locked) {
+      // Switched away from: the error stays until the next one is open, its
+      // screen does not (review of PR 159).
+      if (locked.profile.id != list?.defaultId) return wait;
       // The first screen that stays (review A of PR 112, В1).
       SplashRelease.ready();
       return ProfileUnlockScreen(
@@ -139,13 +148,11 @@ class _AccountBannerAreaState extends ConsumerState<AccountBannerArea> {
     // while the locks are read or cannot be (never open by failure), and
     // while a switch is under way (review): that also drops the screens of
     // the profile being left, with a storage password already entered there.
-    final list = ref.watch(profilesProvider).value;
     // The open session decides: it is there a little before the start-up
     // path ends, and also when that path fails after it (review A of PR
     // 140, B1).
-    var id = ref.watch(keyChangesProvider) != null
-        ? list?.defaultId
-        : startup.value;
+    final open = ref.watch(keyChangesProvider) != null;
+    var id = open ? list?.defaultId : startup.value;
     // Switched, but the next profile did not open: nothing is open, the
     // value is of the one before. Its banner says why, as at a start.
     if (startup.hasError && !startup.isLoading && id != list?.defaultId) {
@@ -198,9 +205,19 @@ class _AccountBannerAreaState extends ConsumerState<AccountBannerArea> {
         });
         return wait;
       }
-      _shown = record.id;
+      // Back to the profile opened last, after a switch that failed: it is
+      // closed and opens again (review of PR 159). Its screens in the tree
+      // ([before]): no switch, they stay.
+      if (before == null && !open && startup.isLoading) return wait;
+      _shown = _current = record.id;
       return _content(context, startup);
     }
+    // Switched before the start-up path ever gave a value: the profile left
+    // was still opening, or its opening failed (review A of PR 159).
+    if (startup.isLoading && _current != null && _current != list?.defaultId) {
+      return wait;
+    }
+    _current = list?.defaultId;
     _shown = before;
     // Still opening (it may take long, a network wait): the interface
     // stays, but the splash is let go only once it is known which screen
@@ -217,6 +234,57 @@ class _AccountBannerAreaState extends ConsumerState<AccountBannerArea> {
         banners: shellBanners(context, ref, startup),
         child: widget.child,
       );
+}
+
+/// In place of the screens while the profile is switched: empty at first,
+/// «Открываем профиль…» once it takes longer than [delay] (requirements
+/// 3.6). A quick switch shows no flash of an indicator.
+class _ProfileWait extends StatefulWidget {
+  const _ProfileWait({super.key});
+
+  static const delay = Duration(milliseconds: 500);
+
+  @override
+  State<_ProfileWait> createState() => _ProfileWaitState();
+}
+
+class _ProfileWaitState extends State<_ProfileWait> {
+  bool _long = false;
+  late final Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(_ProfileWait.delay, () => setState(() => _long = true));
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: !_long
+        ? null
+        : Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const CircularProgressIndicator(),
+                const SizedBox(height: 16),
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    MnemosL10n.of(context).pfOpening,
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ],
+            ),
+          ),
+  );
 }
 
 /// The banners of the app, in their order (requirements 8.1): the profile
