@@ -132,7 +132,7 @@ export const OP_SHAPES: Record<string, Shape> = {
   'node.revert': { req: { node_id: id, object_id: id } },
   'node.trash': node,
   'node.untrash': node,
-  'node.purge': node,
+  'node.purge': { req: { node_id: id }, opt: { expired: bool } },
   'conflict.resolve': {
     req: { node_id: id },
     opt: { keep: id, split: arrayOf(mapOf({ req: { object_id: id, new_node_id: id } }), true) },

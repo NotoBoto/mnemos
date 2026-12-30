@@ -233,7 +233,7 @@ final Map<String, List<Field>> opSchemas = {
   'node.revert': [_id('node_id'), _id('object_id')],
   'node.trash': [_id('node_id')],
   'node.untrash': [_id('node_id')],
-  'node.purge': [_id('node_id')],
+  'node.purge': [_id('node_id'), _bool('expired', opt: true)],
   'conflict.resolve': [
     _id('node_id'),
     _id('keep', opt: true),

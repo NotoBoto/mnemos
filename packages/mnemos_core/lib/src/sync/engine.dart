@@ -2196,7 +2196,7 @@ final class SyncEngine {
     );
     final adoption = Adoption.fromCbor(g['adoption'] as Uint8List?);
     if ((g['container']! as Uint8List).isEmpty) {
-      // SYNC-10-f: stand-alone files of an adoption, or the hidden folder.
+      // SYNC-10-f: stand-alone files of an adoption.
       return adoption != null && _rehide(adoption, rows, rows) ? null : rows;
     }
     final moves = _movesFiles(rows);
@@ -2353,18 +2353,28 @@ final class SyncEngine {
   ) {
     KnownOp opOf(Map<String, Object?> r) =>
         Op.fromCbor(cborDecode(r['op']! as Uint8List)) as KnownOp;
-    final cids = {
+    final adds = {
       for (final op in all.map(opOf))
-        if (op.type == 'object.add')
-          hexOf(op.id('object_id')): op.fields['cid'] as Uint8List?,
+        if (op.type == 'object.add') hexOf(op.id('object_id')): op,
     };
-    final placer = PathPlacer(this, sealing: true);
+    bool hides(String hex) {
+      if (adoption.hidden.contains(hex)) return true;
+      final add = adds[hex];
+      return add != null &&
+          contentIsHidden(
+            this,
+            add.fields['cid'] as Uint8List?,
+            size: add.integer('size'),
+          );
+    }
+
+    final placer = PathPlacer(this);
     final moved = <(Object?, KnownOp)>[];
     for (final r in rows) {
       final op = opOf(r);
       if (op.type != 'node.create') continue;
       final object = op.id('object_id'), hex = hexOf(object);
-      if (!adoption.hidden.contains(hex) && !contentIsHidden(this, cids[hex]) ||
+      if (!hides(hex) ||
           isHiddenPlace(_sql, op.fields['parent_id'] as Uint8List?)) {
         continue;
       }
@@ -2384,28 +2394,14 @@ final class SyncEngine {
     }
     if (moved.isEmpty) return false;
     _tx(() {
-      final ahead = [...placer.hiddenRoot, ...placer.ops];
       var local =
           (_sql.one('SELECT min(local_id) AS m FROM pending_ops')!['m']!
               as int) -
-          ahead.length;
-      int? grp;
-      if (placer.hiddenRoot.isNotEmpty) {
+          placer.ops.length;
+      for (final op in placer.ops) {
         _sql.exec(
-          'INSERT INTO pending_groups(container, msg_date) VALUES (?, 0)',
-          [Uint8List(0)],
-        );
-        grp = _db.lastInsertRowId;
-      }
-      for (final (i, op) in ahead.indexed) {
-        _sql.exec(
-          'INSERT INTO pending_ops(local_id, op, queued_at, grp) '
-          'VALUES (?, ?, 0, ?)',
-          [
-            local++,
-            cborEncode(op.toCbor()),
-            i < placer.hiddenRoot.length ? grp : null,
-          ],
+          'INSERT INTO pending_ops(local_id, op, queued_at) VALUES (?, ?, 0)',
+          [local++, cborEncode(op.toCbor())],
         );
       }
       for (final (id, op) in moved) {
@@ -2508,7 +2504,7 @@ final class SyncEngine {
   /// least one file. Each group must fit one record ([fitsOneRecord]).
   /// An `object.add` whose record has no node operation for it registers a
   /// file without a node (SYNC-10-e). An empty [containerId]: a group of no
-  /// container (SYNC-10-f), stand-alone files or a folder. [adoption]: the
+  /// container (SYNC-10-f), stand-alone files. [adoption]: the
   /// groups are not the writer's, see [Adoption].
   void enqueueRegistration({
     required Uint8List containerId,

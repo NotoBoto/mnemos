@@ -19,21 +19,13 @@ import '../crypto/errors.dart';
 import '../format/cbor.dart';
 import '../format/container.dart';
 import '../format/part_header.dart';
+import 'apply.dart';
 import 'engine.dart';
 import 'object_io.dart';
 import 'ops.dart';
 
 /// SYNC-7.2-a: an object without references waits this long before GC.
 const int gcDelaySeconds = 30 * 24 * 3600;
-
-/// SYNC-8-b: default trash term (profile setting `trash_days`).
-const int defaultTrashDays = 30;
-
-/// SYNC-8-b: the only accepted `trash_days` values; 0 = «не очищать».
-const Set<int> allowedTrashDays = {0, 7, 30, 60, 90};
-
-/// SYNC-8-b: the `trash_days` value meaning «не очищать».
-const int trashNeverPurge = 0;
 
 /// `device.seen` is sent at most this often (4.2: once a day).
 const int deviceSeenEverySeconds = 24 * 3600;
@@ -63,12 +55,8 @@ final class SyncedSettings {
   KnownOp setOp(String scope, String key, Object? value) =>
       KnownOp('setting.set', {'scope': scope, 'key': key, 'value': ?value});
 
-  /// Trash term in days, or [trashNeverPurge] (SYNC-8-b). A value outside
-  /// [allowedTrashDays] reads as not set: [defaultTrashDays] on every device.
-  int get trashDays {
-    final v = get('profile', 'trash_days');
-    return v is int && allowedTrashDays.contains(v) ? v : defaultTrashDays;
-  }
+  /// SYNC-8-b, see [trashDaysIn].
+  int get trashDays => trashDaysIn(engine.sql);
 
   /// `setting.set` of the trash term; only [allowedTrashDays] are offered.
   KnownOp trashDaysOp(int days) {
@@ -270,7 +258,7 @@ final class Maintenance {
       final checkedAt = <String, int>{};
       final collect = await gcCandidates(nowSeconds, checkedAt: checkedAt);
       for (final n in purgeCandidates(nowSeconds)) {
-        ops.add(KnownOp('node.purge', {'node_id': n}));
+        ops.add(KnownOp('node.purge', {'node_id': n, 'expired': true}));
       }
       for (final o in collect) {
         final at = checkedAt[hexOf(o)];

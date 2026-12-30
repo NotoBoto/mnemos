@@ -18,6 +18,7 @@ import '../format/cbor.dart';
 import '../format/container.dart';
 import '../format/part_header.dart';
 import '../transfer/file_transfers.dart' show queueItemMaxItems;
+import 'apply.dart';
 import 'engine.dart';
 import 'ids.dart';
 import 'names.dart';
@@ -27,9 +28,6 @@ import 'packs.dart';
 
 /// Root folder for files without a usable path (rules of recovery v1).
 const String recoveredFolderName = 'Восстановленные';
-
-/// SYNC-10-f: hidden root folder for hidden files whose place is not known.
-const String recoveredHiddenFolderName = 'Восстановленные скрытые';
 
 /// SYNC-10-b: orphans younger than this (by message date) are left alone.
 const int orphanMinAgeSeconds = 24 * 3600;
@@ -163,21 +161,12 @@ bool _eqOpt(Uint8List? a, Uint8List? b) =>
 /// Places files by path: existing live folders are reused by `name_key`,
 /// missing ones are created with new random ids (one operation each).
 final class PathPlacer {
-  PathPlacer(this.engine, {this.sealing = false});
+  PathPlacer(this.engine);
 
   final SyncEngine engine;
 
-  /// SYNC-10-f: a place chosen again at sealing: own operations still queued
-  /// come after it.
-  final bool sealing;
-
-  /// Folders to create, after [hiddenRoot].
+  /// Folders to create.
   final ops = <KnownOp>[];
-
-  /// SYNC-10-f: «Восстановленные скрытые» when it has to be created. One
-  /// group, sent before everything else: never seen in the open.
-  final hiddenRoot = <KnownOp>[];
-  Uint8List? _hiddenRoot;
 
   /// Records of the stand-alone files ([addFile]).
   final fileRecords = <List<KnownOp>>[];
@@ -250,7 +239,7 @@ final class PathPlacer {
 
   /// SYNC-10-f, items 2 and 3: the place of a hidden file: by its path when
   /// that leads into a hidden folder, otherwise the same path inside
-  /// «Восстановленные скрытые».
+  /// «Восстановленные скрытые», which apply makes (SYNC-5.2-h).
   (Uint8List?, String) placeHidden(
     String? path,
     bool truncated,
@@ -263,7 +252,7 @@ final class PathPlacer {
         : segs.sublist(0, segs.length - 1);
     Uint8List? parent;
     if (!_leadsToHidden(dirs)) {
-      parent = _recoveredHidden();
+      parent = hiddenFolderId;
       if (dirs.isNotEmpty && _isRecoveredHidden(nameKey(dirs.first))) {
         dirs = dirs.sublist(1);
       }
@@ -291,36 +280,6 @@ final class PathPlacer {
     return key == base ||
         key.startsWith(base) &&
             RegExp(r'^ \(\d+\)$').hasMatch(key.substring(base.length));
-  }
-
-  Uint8List _recoveredHidden() {
-    if (_hiddenRoot case final id?) return id;
-    Uint8List? find(Sql sql) =>
-        sql
-                .select(
-                  'SELECT node_id, name_key FROM nodes WHERE kind = 1 AND purged = 0 '
-                  'AND trashed_at IS NULL AND hidden = 1 AND parent_id IS NULL '
-                  'ORDER BY node_id',
-                )
-                .where((r) => _isRecoveredHidden(r['name_key']! as String))
-                .firstOrNull?['node_id']
-            as Uint8List?;
-    final found = sealing
-        ? find(_sql)
-        : engine.optimisticNodes(find, nowSeconds: 0);
-    if (found != null) return _hiddenRoot = found;
-    final id = _newId();
-    hiddenRoot.addAll([
-      KnownOp('node.create', {
-        'node_id': id,
-        'parent_id': null,
-        'kind': 1,
-        'name': recoveredHiddenFolderName,
-        'modified_at': 0,
-      }),
-      KnownOp('node.set', {'node_id': id, 'hidden': true}),
-    ]);
-    return _hiddenRoot = id;
   }
 
   /// `object.add` + `node.create` of a found file, in one record.
@@ -450,14 +409,21 @@ final class PathPlacer {
   }
 }
 
-/// SYNC-10-f: whether an object of the index with this content is hidden now.
-bool contentIsHidden(SyncEngine engine, Uint8List? cid) =>
-    cid != null &&
-    engine.sql
-        .select('SELECT object_id FROM objects WHERE cid = ? AND type = 1', [
-          cid,
-        ])
-        .any((o) => objectIsHidden(engine, o['object_id']! as Uint8List));
+/// SYNC-10-f: whether an object of the index with this content is hidden now;
+/// where [cid] is not known on either side the [size] stands for it.
+bool contentIsHidden(SyncEngine engine, Uint8List? cid, {required int size}) =>
+    [
+      if (cid != null)
+        ...engine.sql.select(
+          'SELECT object_id FROM objects WHERE cid = ? AND type = 1',
+          [cid],
+        ),
+      ...engine.sql.select(
+        'SELECT object_id FROM objects WHERE '
+        '${cid == null ? '' : 'cid IS NULL AND '}size = ? AND type = 1',
+        [size],
+      ),
+    ].any((o) => objectIsHidden(engine, o['object_id']! as Uint8List));
 
 /// SYNC-10-f: whether [folder] exists, is hidden (itself or by a folder
 /// above) and neither it nor a folder above is in the bin.
@@ -465,6 +431,7 @@ bool isHiddenPlace(Sql sql, Uint8List? folder) {
   var hidden = false;
   Uint8List? at = folder;
   for (var depth = 0; at != null && depth < 10000; depth++) {
+    if (bytesEqual(at, hiddenFolderId)) return true; // maybe not made yet
     final n = sql.one(
       'SELECT parent_id, hidden, trashed_at, purged FROM nodes '
       'WHERE node_id = ?',
@@ -838,13 +805,14 @@ final class Recovery {
       nowSeconds,
       adopt: containers,
     );
-    bool hidden(bool marked, Uint8List? cid) =>
+    bool hidden(bool marked, Uint8List? cid, int size) =>
         marked ||
         cid != null && hiddenCids.contains(hexOf(cid)) ||
-        contentIsHidden(engine, cid);
+        contentIsHidden(engine, cid, size: size);
     var n = 0;
     final taken = <String>{};
     final found = <FoundFile>[];
+    final hiddenFiles = <String>{};
     for (final f in files) {
       if (_known(f.objectId)) continue;
       if (_abandoned(f.objectId)) {
@@ -855,13 +823,15 @@ final class Recovery {
         if (nowSeconds - f.date < orphanMinAgeSeconds) continue;
         if (_ownUploading(f.objectId)) continue;
       }
-      final hides = hidden(f.hidden, f.first.caption.cid);
+      final c = f.first.caption;
+      final hides = hidden(f.hidden, c.cid, c.size);
       if (!hides && f.keyVersion < waitFor) {
         waiting++;
         continue;
       }
       await readPadded(channel, f);
       placer.addFile(f, hidden: hides);
+      if (hides) hiddenFiles.add(hexOf(f.objectId));
       found.add(f);
       taken.add(hexOf(f.objectId));
       n++;
@@ -877,7 +847,6 @@ final class Recovery {
             nowMs: 0,
             adoption: adoption,
           );
-      if (placer.hiddenRoot.isNotEmpty) group([placer.hiddenRoot]);
       if (placer.ops.isNotEmpty) engine.enqueue(placer.ops, nowMs: 0);
       group(
         placer.fileRecords,
@@ -890,10 +859,7 @@ final class Recovery {
             for (final f in found)
               if (f.first.caption.pathTruncated) hexOf(f.objectId),
           },
-          hidden: {
-            for (final f in found)
-              if (hidden(f.hidden, f.first.caption.cid)) hexOf(f.objectId),
-          },
+          hidden: hiddenFiles,
         ),
       );
       for (final (c, records, adoption) in boxes) {
@@ -1040,7 +1006,7 @@ final class Recovery {
     List<(FoundCaption, List<List<KnownOp>>, Adoption)> boxes,
     List<(FoundCaption, ContainerIndex, bool)> read,
     int waitFor,
-    bool Function(bool marked, Uint8List? cid) hidden,
+    bool Function(bool marked, Uint8List? cid, int size) hidden,
     int? nowSeconds,
   ) {
     final orphans = nowSeconds != null;
@@ -1063,7 +1029,7 @@ final class Recovery {
       };
       final hides = {
         for (final e in entries)
-          if (hidden(e.hidden, e.cid)) e,
+          if (hidden(e.hidden, e.cid, e.size)) e,
       };
       final out = <ContainerEntry>{};
       // SYNC-10-f: an unread container may say that they are hidden.

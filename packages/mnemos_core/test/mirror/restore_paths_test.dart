@@ -1620,6 +1620,42 @@ void main() {
       );
     });
 
+    test('a purge by the trash term is not sent again, one of the user is '
+        '(SYNC-12.6-e, SYNC-7.1-p)', () async {
+      final (mid, fs) = await before();
+      await upload(a, 'two', 'Документы/второй.txt', patternBytes(3100, 2));
+      final ids = [
+        for (final p in ['Документы/отчёт.txt', 'Документы/второй.txt'])
+          a.stat(p)!.nodeId,
+      ];
+      a
+        ..trash('Документы/отчёт.txt')
+        ..trash('Документы/второй.txt');
+      await a.flush();
+      await a.snapshotNow();
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      channel.clock += 31 * 24 * 3600;
+      nowMs = channel.clock * 1000;
+      a.engine.enqueue([
+        KnownOp('node.purge', {'node_id': ids[0], 'expired': true}),
+        KnownOp('node.purge', {'node_id': ids[1]}),
+      ], nowMs: nowMs);
+      final (fresh, rp) = await switchTo(fs);
+      fresh.clock = channel.clock;
+      await moveA(fresh);
+      await rp.sync();
+      expect(
+        [
+          for (final id in ids)
+            rp.engine.sql.one('SELECT purged FROM nodes WHERE node_id = ?', [
+              id,
+            ])!['purged'],
+        ],
+        [0, 1],
+      );
+    });
+
     test('a move cut off after its transaction resumes on the next start: '
         'the re-upload keeps the final state, the list is shown once '
         '(SYNC-12.6-g, SYNC-12.6-e)', () async {

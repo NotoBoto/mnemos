@@ -586,7 +586,11 @@ void main() {
             ]);
             later(25);
             await check(b); // makes «Восстановленные скрытые»
-            final root = nodeNamed(b, recoveredHiddenFolderName);
+            // «Восстановленные скрытые» itself stays (SYNC-5.2-h).
+            final root = nodeNamed(
+              b,
+              op_ == null ? recoveredHiddenFolderName : 'Личное',
+            );
             await send(a, [for (final n in names) '${n}2'], parent: secret);
             later(25);
             await decide(b);

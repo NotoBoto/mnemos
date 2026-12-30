@@ -34,6 +34,32 @@ final Uint8List lostFolderId = Uint8List.fromList([
 /// Name of the «Потерянные» folder (rules v1 text, SYNC-5.2-l).
 const String lostFolderName = 'Потерянные';
 
+/// Name of the folder [hiddenFolderId] (rules v1 text, SYNC-5.2-h).
+const String recoveredHiddenFolderName = 'Восстановленные скрытые';
+
+/// SYNC-8-b: default trash term (profile setting `trash_days`).
+const int defaultTrashDays = 30;
+
+/// SYNC-8-b: the only accepted `trash_days` values; 0 = «не очищать».
+const Set<int> allowedTrashDays = {0, 7, 30, 60, 90};
+
+/// SYNC-8-b: the `trash_days` value meaning «не очищать».
+const int trashNeverPurge = 0;
+
+/// Trash term in days, or [trashNeverPurge] (SYNC-8-b). A value outside
+/// [allowedTrashDays] reads as not set: [defaultTrashDays] on every device.
+/// Part of rules v1 (SYNC-7.1-p).
+int trashDaysIn(Sql sql) {
+  final v = sql.one(
+    "SELECT value FROM synced_settings WHERE scope = 'profile' AND key = "
+    "'trash_days'",
+  )?['value'];
+  final days = v is Uint8List ? cborDecode(v) : null;
+  return days is int && allowedTrashDays.contains(days)
+      ? days
+      : defaultTrashDays;
+}
+
 /// Where and by whom an operation arrived.
 final class ApplyContext {
   ApplyContext({
@@ -104,6 +130,7 @@ final class _Node {
       objectId = r['object_id'] as Uint8List?,
       modifiedAt = r['modified_at']! as int,
       trashedAt = r['trashed_at'] as int?,
+      hidden = r['hidden'] == 1,
       purged = r['purged'] == 1;
 
   final Uint8List id;
@@ -113,6 +140,9 @@ final class _Node {
   final Uint8List? objectId;
   final int modifiedAt;
   final int? trashedAt;
+
+  /// Its own flag; of a tombstone also that of its folders (SYNC-5.3-p).
+  final bool hidden;
   final bool purged;
 
   bool get isFolder => kind == 1;
@@ -163,7 +193,7 @@ final class RulesV1 implements Rules {
     'node.revert' => _nodeRevert(op, c),
     'node.trash' => _nodeTrash(op, c),
     'node.untrash' => _nodeUntrash(op, c),
-    'node.purge' => _nodePurge(op),
+    'node.purge' => _nodePurge(op, c),
     'conflict.resolve' => _conflictResolve(op, c),
     'media.edit' => _mediaEdit(op),
     'thumbs.add' => _thumbsAdd(op),
@@ -205,7 +235,13 @@ final class RulesV1 implements Rules {
     return r == null ? null : _Node(r);
   }
 
-  bool _isLost(Uint8List id) => bytesEqual(id, lostFolderId);
+  /// The folders apply makes itself (SYNC-5.2-l, SYNC-5.2-h).
+  bool _isService(Uint8List id) =>
+      bytesEqual(id, lostFolderId) || bytesEqual(id, hiddenFolderId);
+
+  /// SYNC-5.2-h: whether [n] or a folder above it is hidden; of a tombstone,
+  /// when it was purged.
+  bool _isHidden(_Node n) => n.purged ? n.hidden : _markOf(n.id).hidden;
 
   /// SYNC-7.1-r: objects of the files this operation deleted for good.
   final Set<String> _purgedFiles = {};
@@ -244,25 +280,36 @@ final class RulesV1 implements Rules {
   }
 
   /// The folder a node may live in: [parent] itself if it is a live folder
-  /// (not a tombstone), root for null, otherwise «Потерянные» (5.2).
+  /// (not a tombstone), root for null, otherwise «Потерянные» or, for a
+  /// hidden one, «Восстановленные скрытые» (5.2, SYNC-5.2-h).
   Uint8List? _resolveParent(Uint8List? parent, ApplyContext c) {
     if (parent == null) return null;
     final p = _node(parent);
     if (p != null && p.isFolder && !p.purged) return parent;
-    return _ensureLost(c);
+    return _ensureLost(
+      c,
+      hidden: p == null ? bytesEqual(parent, hiddenFolderId) : _isHidden(p),
+    );
   }
 
-  /// SYNC-5.2-l: creates «Потерянные» on first need.
-  Uint8List _ensureLost(ApplyContext c) {
-    if (_node(lostFolderId) != null) return lostFolderId;
-    final name = _placeName(lostFolderId, null, lostFolderName, false);
-    _sql.exec(
-      'INSERT INTO nodes(node_id, parent_id, kind, name, name_key, created_at, '
-      'modified_at) VALUES (?, NULL, 1, ?, ?, ?, ?)',
-      [lostFolderId, name, nameKey(name), c.date, c.date],
+  /// SYNC-5.2-l: creates «Потерянные» on first need; [hidden]: the folder of
+  /// SYNC-5.2-h instead.
+  Uint8List _ensureLost(ApplyContext c, {required bool hidden}) {
+    final id = hidden ? hiddenFolderId : lostFolderId;
+    if (_node(id) != null) return id;
+    final name = _placeName(
+      id,
+      null,
+      hidden ? recoveredHiddenFolderName : lostFolderName,
+      false,
     );
-    _ftsSet(lostFolderId, name);
-    return lostFolderId;
+    _sql.exec(
+      'INSERT INTO nodes(node_id, parent_id, kind, name, name_key, hidden, '
+      'created_at, modified_at) VALUES (?, NULL, 1, ?, ?, ?, ?, ?)',
+      [id, name, nameKey(name), hidden ? 1 : 0, c.date, c.date],
+    );
+    _ftsSet(id, name);
+    return id;
   }
 
   bool _nameTaken(Uint8List? parent, String key, Uint8List self) => _sql.exists(
@@ -363,11 +410,12 @@ final class RulesV1 implements Rules {
     _touch(object);
   }
 
-  /// SYNC-5.2-t: an edit of a tombstone becomes a new file in «Потерянные».
+  /// SYNC-5.2-t: an edit of a tombstone becomes a new file in «Потерянные»,
+  /// of a hidden one in «Восстановленные скрытые» (SYNC-5.2-h).
   bool _lostCopy(_Node tomb, Uint8List object, int modifiedAt, ApplyContext c) {
     _derivedFile(
       id: _derivedId('lost', tomb.id, object),
-      parent: _ensureLost(c),
+      parent: _ensureLost(c, hidden: _isHidden(tomb)),
       name: tomb.name,
       object: object,
       modifiedAt: modifiedAt,
@@ -395,14 +443,17 @@ final class RulesV1 implements Rules {
   }
 
   /// An edit restores a trashed file (5.3); when its parent is trashed or
-  /// gone it goes to «Потерянные». Returns the node as it is afterwards.
+  /// gone it goes to «Потерянные» (SYNC-5.2-h: if hidden, to «Восстановленные
+  /// скрытые»). Returns the node as it is afterwards.
   _Node _restoreForEdit(_Node n, ApplyContext c) {
     final selfTrashed = n.trashedAt != null;
     final parentTrashed = _ancestorTrashed(n.parent);
     if (!selfTrashed && !parentTrashed) return n;
     _sql.exec('UPDATE nodes SET trashed_at = NULL WHERE node_id = ?', [n.id]);
     final restored = _node(n.id)!;
-    final parent = parentTrashed ? _ensureLost(c) : n.parent;
+    final parent = parentTrashed
+        ? _ensureLost(c, hidden: _isHidden(n))
+        : n.parent;
     _setPlace(restored, parent, restored.name, trashed: false);
     return _node(n.id)!;
   }
@@ -748,7 +799,7 @@ final class RulesV1 implements Rules {
     _requireFile(op.idOrNull('object_id'));
     if (_repeatedNested(op.idOrNull('object_id'), c)) return false;
     final id = op.id('node_id');
-    if (_isLost(id)) return false; // reserved id
+    if (_isService(id)) return false; // reserved id
     if (_node(id) != null) return false; // repeated create (5.2)
     final kind = op.integer('kind');
     final parent = _resolveParent(op.idOrNull('parent_id'), c);
@@ -789,7 +840,7 @@ final class RulesV1 implements Rules {
 
   bool _nodeMove(KnownOp op, ApplyContext c) {
     final n = _node(op.id('node_id'));
-    if (n == null || n.purged || _isLost(n.id)) return false;
+    if (n == null || n.purged || _isService(n.id)) return false;
     final target = op.idOrNull('parent_id');
     if (target != null) {
       final t = _node(target);
@@ -816,6 +867,8 @@ final class RulesV1 implements Rules {
     var any = false;
     for (final MapEntry(:key, :value) in cols.entries) {
       if (!op.has(key)) continue;
+      // SYNC-5.2-h: that folder stays hidden.
+      if (key == 'hidden' && bytesEqual(id, hiddenFolderId)) continue;
       final v = op[key];
       _sql.exec('UPDATE nodes SET $value = ? WHERE node_id = ?', [
         v is bool ? (v ? 1 : 0) : v,
@@ -898,7 +951,7 @@ final class RulesV1 implements Rules {
 
   bool _nodeTrash(KnownOp op, ApplyContext c) {
     final n = _node(op.id('node_id'));
-    if (n == null || n.purged || _isLost(n.id) || n.trashedAt != null) {
+    if (n == null || n.purged || _isService(n.id) || n.trashedAt != null) {
       return false;
     }
     _sql.exec('UPDATE nodes SET trashed_at = ? WHERE node_id = ?', [
@@ -909,14 +962,16 @@ final class RulesV1 implements Rules {
   }
 
   /// SYNC-5.3-k: untrash; a child whose folder is still in the trash goes to
-  /// «Потерянные».
+  /// «Потерянные» (SYNC-5.2-h: if hidden, to «Восстановленные скрытые»).
   bool _nodeUntrash(KnownOp op, ApplyContext c) {
     final n = _node(op.id('node_id'));
     if (n == null || n.purged) return false;
     final parentTrashed = _ancestorTrashed(n.parent);
     if (n.trashedAt == null && !parentTrashed) return false;
     _sql.exec('UPDATE nodes SET trashed_at = NULL WHERE node_id = ?', [n.id]);
-    final parent = parentTrashed ? _ensureLost(c) : n.parent;
+    final parent = parentTrashed
+        ? _ensureLost(c, hidden: _isHidden(n))
+        : n.parent;
     _setPlace(_node(n.id)!, parent, n.name, trashed: false);
     return true;
   }
@@ -950,10 +1005,21 @@ final class RulesV1 implements Rules {
     return chain.reversed.fold(_rootMark, _markIn);
   }
 
+  /// SYNC-7.1-p: whether [n] is in the trash longer than the term allows by
+  /// the date of the message: it may have been restored, or the term made
+  /// longer, while the operation waited to be sent.
+  bool _binExpired(_Node n, ApplyContext c) {
+    final at = n.trashedAt, days = trashDaysIn(_sql);
+    return at != null &&
+        days != trashNeverPurge &&
+        c.date - at > days * 24 * 3600;
+  }
+
   /// SYNC-5.3-k: a folder and all its descendants become tombstones.
-  bool _nodePurge(KnownOp op) {
+  bool _nodePurge(KnownOp op, ApplyContext c) {
     final n = _node(op.id('node_id'));
-    if (n == null || n.purged || _isLost(n.id)) return false;
+    if (n == null || n.purged || _isService(n.id)) return false;
+    if (op['expired'] == true && !_binExpired(n, c)) return false;
     final ids = <Uint8List>[
       // A folder always comes before what lies in it.
       for (final r in _sql.select(
@@ -1008,7 +1074,7 @@ final class RulesV1 implements Rules {
     final n = _node(op.id('node_id'));
     if (n == null) return false;
     if (n.purged) {
-      // SYNC-5.2-t: the decision is not lost — copies in «Потерянные».
+      // SYNC-5.2-t: the decision is not lost — copies as above.
       if (op.has('keep')) return _lostCopy(n, op.id('keep'), n.modifiedAt, c);
       for (final s in op.structs('split')) {
         _lostCopy(n, s['object_id']! as Uint8List, n.modifiedAt, c);
@@ -1040,7 +1106,7 @@ final class RulesV1 implements Rules {
     for (final s in op.structs('split')) {
       final o = s['object_id']! as Uint8List;
       final newId = s['new_node_id']! as Uint8List;
-      if (!inConflict(o) || _isLost(newId) || _node(newId) != null) continue;
+      if (!inConflict(o) || _isService(newId) || _node(newId) != null) continue;
       final author = _sql.one(
         'SELECT created_by, created_at FROM versions WHERE node_id = ? AND '
         'object_id = ?',

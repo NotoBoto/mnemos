@@ -45,3 +45,9 @@ Uint8List placeIn(CryptoPrimitives crypto, Uint8List parent, String nameKey) =>
           concatBytes([label('mnemos-place'), parent, utf8.encode(nameKey)]),
         )
         .sublist(0, 16);
+
+/// Fixed id of the folder for hidden files that lost their own: "HIDD" and
+/// zeros. Always hidden (SYNC-5.2-h).
+final Uint8List hiddenFolderId = Uint8List.fromList([
+  0x48, 0x49, 0x44, 0x44, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, //
+]);
