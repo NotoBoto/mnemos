@@ -985,83 +985,111 @@ void main() {
       expect(hexOf(engine.sql.local('loaded_snapshot')! as Uint8List), newest);
     });
 
-    test('the emergency map: a snapshot that cannot be read stops the '
-        'restore and is not marked bad, a damaged one is skipped '
-        '(SYNC-12.2-b)', () async {
-      final fs = await before();
-      final mid =
-          a.engine.sql.one('SELECT mirror_id FROM mirrors')!['mirror_id']!
-              as Uint8List;
-      a.mkdirs('ещё');
-      await a.flush();
-      await a.snapshotNow();
-      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
-      fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
-      final snapshots = [
-        for (final r in a.engine.sql.select(
-          'SELECT object_id FROM channel_snapshots GROUP BY object_id '
-          'ORDER BY max(msg_id)',
-        ))
-          hexOf(r['object_id']! as Uint8List),
-      ];
-      expect(snapshots, hasLength(2));
-      final disk = _UnreadableFiles(fs);
-      final store = DiskMirrorStore(disk);
-      final (st, _) = await openMirrorStorage(
-        crypto: crypto,
-        store: store,
-        password: password,
-        keysService: fastKeys(),
-      );
-      final view = MirrorView(
-        store,
-        await readMirror(
+    for (final account in [false, true]) {
+      test('the emergency map: a snapshot that cannot be read stops the '
+          'restore and is not marked bad, a damaged one is skipped '
+          '(${account ? 'second account' : 'disk'}; SYNC-12.2-b)', () async {
+        final fs = await before();
+        final mid =
+            a.engine.sql.one('SELECT mirror_id FROM mirrors')!['mirror_id']!
+                as Uint8List;
+        a.mkdirs('ещё');
+        await a.flush();
+        await a.snapshotNow();
+        await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+        fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
+        final snapshots = [
+          for (final r in a.engine.sql.select(
+            'SELECT object_id FROM channel_snapshots GROUP BY object_id '
+            'ORDER BY max(msg_id)',
+          ))
+            hexOf(r['object_id']! as Uint8List),
+        ];
+        expect(snapshots, hasLength(2));
+        final disk = _UnreadableFiles(fs);
+        final copies = InMemoryChannelBackend(random: null, chatId: -1003);
+        for (final m in channel.messages) {
+          copies.post(
+            m.text,
+            fileName: m.fileName,
+            caption: m.caption,
+            bytes: channel.documents[m.id],
+          );
+        }
+        bool isOf(int id, String object) =>
+            copies.messages
+                .firstWhere((m) => m.id == id)
+                .fileName
+                ?.contains(object) ??
+            false;
+        copies.onDownload = (id, bytes) =>
+            disk.unreadable.any((o) => isOf(id, o))
+            ? throw const NetworkError()
+            : bytes;
+        final MirrorStore store = account
+            ? ChannelMirrorStore(mirror: copies)
+            : DiskMirrorStore(disk);
+        final (st, _) = await openMirrorStorage(
+          crypto: crypto,
+          store: store,
+          password: password,
+          keysService: fastKeys(),
+        );
+        final view = MirrorView(
+          store,
+          await readMirror(
+            crypto: crypto,
+            keys: st.keys,
+            store: store,
+            lastKnownDate: 0,
+          ),
+        );
+        expect(view.contents.emergency, isTrue);
+        final engine = SyncEngine(
+          db: newDb(),
           crypto: crypto,
           keys: st.keys,
-          store: store,
-          lastKnownDate: 0,
-        ),
-      );
-      expect(view.contents.emergency, isTrue);
-      final engine = SyncEngine(
-        db: newDb(),
-        crypto: crypto,
-        keys: st.keys,
-        storageId: st.storageId,
-        deviceId: crypto.randomBytes(16),
-        blockLoader: mirrorBlockLoader(crypto, view),
-      );
-      Future<RestoredState> run() =>
-          restoreFromMirror(engine: engine, view: view, sqlite: sqlite3);
-      for (final unread in [
-        {snapshots.first}, // also when only the older one cannot be read
-        {snapshots.last},
-        snapshots.toSet(),
-      ]) {
-        disk.unreadable = unread;
-        await expectLater(run(), throwsA(isA<_ReadError>()));
-        expect(engine.sql.local('bad_snapshots'), isNull);
-        expect(engine.sql.local('loaded_snapshot'), isNull);
-        expect(engine.appliedUpto, 0);
-      }
-      // The error passed: the same device goes on.
-      disk.unreadable = {};
-      expect(hexOf((await run()).snapshot!.objectId), snapshots.last);
+          storageId: st.storageId,
+          deviceId: crypto.randomBytes(16),
+          blockLoader: mirrorBlockLoader(crypto, view),
+        );
+        Future<RestoredState> run() =>
+            restoreFromMirror(engine: engine, view: view, sqlite: sqlite3);
+        for (final unread in [
+          {snapshots.first}, // also when only the older one cannot be read
+          {snapshots.last},
+          snapshots.toSet(),
+        ]) {
+          disk.unreadable = unread;
+          await expectLater(
+            run(),
+            throwsA(account ? isA<NetworkError>() : isA<_ReadError>()),
+          );
+          expect(engine.sql.local('bad_snapshots'), isNull);
+          expect(engine.sql.local('loaded_snapshot'), isNull);
+          expect(engine.appliedUpto, 0);
+        }
+        // The error passed: the same device goes on.
+        disk.unreadable = {};
+        expect(hexOf((await run()).snapshot!.objectId), snapshots.last);
 
-      final part = fs.files.keys.singleWhere(
-        (k) => k.contains(snapshots.last) && k.endsWith('.mnm'),
-      );
-      fs.files[part] = Uint8List(fs.files[part]!.length);
-      final (other, _, _, _, _) = await restore(store);
-      expect(
-        hexOf(other.sql.local('loaded_snapshot')! as Uint8List),
-        snapshots.first,
-      );
-      expect(
-        other.sql.select("SELECT 1 FROM nodes WHERE name = 'ещё'"),
-        hasLength(1),
-      );
-    });
+        final part = fs.files.keys.singleWhere(
+          (k) => k.contains(snapshots.last) && k.endsWith('.mnm'),
+        );
+        fs.files[part] = Uint8List(fs.files[part]!.length);
+        copies.onDownload = (id, bytes) =>
+            isOf(id, snapshots.last) ? Uint8List(bytes.length) : bytes;
+        final (other, _, _, _, _) = await restore(store);
+        expect(
+          hexOf(other.sql.local('loaded_snapshot')! as Uint8List),
+          snapshots.first,
+        );
+        expect(
+          other.sql.select("SELECT 1 FROM nodes WHERE name = 'ещё'"),
+          hasLength(1),
+        );
+      });
+    }
 
     test('by content, a snapshot of a later epoch is newer though it holds '
         'fewer records (SYNC-12.2-b)', () async {
