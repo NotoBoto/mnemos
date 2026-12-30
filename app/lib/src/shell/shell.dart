@@ -110,6 +110,9 @@ class _AccountBannerAreaState extends ConsumerState<AccountBannerArea> {
   /// The profile whose screens are in the tree; null: of none.
   String? _shown;
 
+  /// The current profile when the interface was last drawn, open or not.
+  String? _current;
+
   @override
   Widget build(BuildContext context) {
     final locks = ref.watch(profileLocksProvider);
@@ -206,9 +209,15 @@ class _AccountBannerAreaState extends ConsumerState<AccountBannerArea> {
       // closed and opens again (review of PR 159). Its screens in the tree
       // ([before]): no switch, they stay.
       if (before == null && !open && startup.isLoading) return wait;
-      _shown = record.id;
+      _shown = _current = record.id;
       return _content(context, startup);
     }
+    // Switched before the start-up path ever gave a value: the profile left
+    // was still opening, or its opening failed (review A of PR 159).
+    if (startup.isLoading && _current != null && _current != list?.defaultId) {
+      return wait;
+    }
+    _current = list?.defaultId;
     _shown = before;
     // Still opening (it may take long, a network wait): the interface
     // stays, but the splash is let go only once it is known which screen
