@@ -2623,6 +2623,9 @@ class MnemosL10nRu extends MnemosL10n {
       'Пока работает только текущий профиль. Остальные ждут, параллельная работа появится позже.';
 
   @override
+  String get pfOpening => 'Открываем профиль…';
+
+  @override
   String get frBackToApp => 'Вернуться в приложение';
 
   @override

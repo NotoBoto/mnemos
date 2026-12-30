@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -124,7 +126,7 @@ class _AccountBannerAreaState extends ConsumerState<AccountBannerArea> {
   Widget _gate(BuildContext context, AsyncValue<ProfileLocks> state) {
     final before = _shown;
     _shown = null;
-    const wait = Scaffold(key: ValueKey('profile-locks-wait'));
+    const wait = _ProfileWait(key: ValueKey('profile-locks-wait'));
     final startup = ref.watch(startupProvider);
     // A strict profile: its password first (requirements 8.5).
     if (startup.error case final ProfileLocked locked) {
@@ -217,6 +219,57 @@ class _AccountBannerAreaState extends ConsumerState<AccountBannerArea> {
         banners: shellBanners(context, ref, startup),
         child: widget.child,
       );
+}
+
+/// In place of the screens while the profile is switched: empty at first,
+/// «Открываем профиль…» once it takes longer than [delay] (requirements
+/// 3.6). A quick switch shows no flash of an indicator.
+class _ProfileWait extends StatefulWidget {
+  const _ProfileWait({super.key});
+
+  static const delay = Duration(milliseconds: 500);
+
+  @override
+  State<_ProfileWait> createState() => _ProfileWaitState();
+}
+
+class _ProfileWaitState extends State<_ProfileWait> {
+  bool _long = false;
+  late final Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(_ProfileWait.delay, () => setState(() => _long = true));
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: !_long
+        ? null
+        : Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const CircularProgressIndicator(),
+                const SizedBox(height: 16),
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    MnemosL10n.of(context).pfOpening,
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ],
+            ),
+          ),
+  );
 }
 
 /// The banners of the app, in their order (requirements 8.1): the profile

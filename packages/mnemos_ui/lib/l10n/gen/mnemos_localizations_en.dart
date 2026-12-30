@@ -2614,6 +2614,9 @@ class MnemosL10nEn extends MnemosL10n {
       'Only the current profile works for now. The others wait; working in parallel comes later.';
 
   @override
+  String get pfOpening => 'Opening the profile…';
+
+  @override
   String get frBackToApp => 'Back to the app';
 
   @override

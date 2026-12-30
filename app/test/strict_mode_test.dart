@@ -59,6 +59,9 @@ final class StrictOpener implements ProfileOpener {
   /// Profiles that do not open.
   final broken = <String>{};
 
+  /// Set: an opening waits for it.
+  Completer<void>? hold;
+
   Future<KeyRing> _open(StrictSecret secret) async {
     given.add(secret);
     try {
@@ -114,6 +117,7 @@ final class StrictOpener implements ProfileOpener {
     StrictSecret? secret,
   }) async {
     if (r.strict && secret == null) throw ProfileLocked(r);
+    await hold?.future;
     if (broken.contains(r.id)) throw const SocketLikeError();
     final KeyRing ring;
     if (r.strict) {
@@ -805,6 +809,69 @@ void main() {
     }
     await closeAll();
   });
+
+  // The user's decision of 30.12.2026 (requirements 3.6).
+  for (final (how, long, opens) in [
+    ('long, the profile opens', true, true),
+    ('long, the profile does not open', true, false),
+    ('short', false, true),
+  ]) {
+    testWidgets('a switch ($how): the screens of the profile left go at once, '
+        '«Открываем профиль…» only after half a second', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final (:file, :opener, :vault, :c) = await start(
+        tester,
+        strict: false,
+        other: other,
+      );
+      final l = await MnemosL10n.delegate.load(const Locale('ru'));
+      final spinner = find.byType(CircularProgressIndicator);
+      final text = find.text(l.pfOpening);
+      final hold = opener.hold = Completer<void>();
+      if (!opens) opener.broken.add(other.id);
+      await tester.runAsync(
+        () => c.read(profilesProvider.notifier).setDefault(other.id),
+      );
+      // The first frame of the switch starts the half second.
+      await tester.pump();
+      expect(wait, findsOneWidget);
+      expect(content, findsNothing);
+      await tester.pump(Duration(milliseconds: long ? 499 : 400));
+      expect(wait, findsOneWidget);
+      expect(spinner, findsNothing);
+      expect(text, findsNothing);
+      if (long) {
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(content, findsNothing);
+        expect(spinner, findsOneWidget);
+        expect(
+          tester.getSemantics(text),
+          isSemantics(label: 'Открываем профиль…', isLiveRegion: true),
+        );
+      }
+      hold.complete();
+      // Real I/O, the test's clock moving little: a short switch stays short.
+      for (var i = 0; i < 90 && wait.evaluate().isNotEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(milliseconds: 1));
+        if (!long) expect(spinner, findsNothing);
+      }
+      expect(wait, findsNothing);
+      // A timer left behind would fire here.
+      await tester.pump(const Duration(seconds: 1));
+      await settle(tester);
+      expect(spinner, findsNothing);
+      expect(text, findsNothing);
+      expect(content, findsOneWidget);
+      expect(c.read(startupProvider).hasError, !opens);
+      semantics.dispose();
+      // Opened in the test's fake time: closed in it too.
+      unawaited(c.read(sessionsProvider).value!.closeAll());
+      await settle(tester);
+    });
+  }
 
   final gate = find.byKey(const ValueKey('sec-current'));
 

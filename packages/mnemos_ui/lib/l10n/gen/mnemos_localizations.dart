@@ -4715,6 +4715,12 @@ abstract class MnemosL10n {
   /// **'Пока работает только текущий профиль. Остальные ждут, параллельная работа появится позже.'**
   String get pfOneOpen;
 
+  /// No description provided for @pfOpening.
+  ///
+  /// In ru, this message translates to:
+  /// **'Открываем профиль…'**
+  String get pfOpening;
+
   /// No description provided for @frBackToApp.
   ///
   /// In ru, this message translates to:
