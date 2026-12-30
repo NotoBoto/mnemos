@@ -176,6 +176,76 @@ void main() {
     },
   );
 
+  /// The hidden folder «Личное» with a file, known to both devices.
+  Future<(Uint8List, Uint8List, Uint8List)> hiddenFile() async {
+    final dir = net.id(), f = net.id(), o = net.id();
+    await a.run([
+      folder(dir, null, 'Личное'),
+      op('node.set', {'node_id': dir, 'hidden': true}),
+      objectAdd(net, o),
+      fileNode(f, dir, 'тайна.txt', o),
+    ]);
+    await b.pull();
+    return (dir, f, o);
+  }
+
+  KnownOp edit(Uint8List f, Uint8List base, Uint8List o) => op('node.version', {
+    'node_id': f,
+    'object_id': o,
+    'base_object_id': base,
+    'modified_at': 5,
+  });
+
+  for (final (what, first, second) in [
+    ('edit of a file purged with its hidden folder', 'purge', 'edit'),
+    ('edit of a file purged alone', 'purge file', 'edit'),
+    ('edit of a file of a hidden folder in the trash', 'trash', 'edit'),
+    ('untrash of a file of a hidden folder in the trash', 'trash', 'untrash'),
+    ('new file in a purged hidden folder', 'purge', 'create'),
+    ('move into a purged hidden folder', 'purge', 'move'),
+    ('revert of a purged hidden file', 'purge', 'revert'),
+    ('conflict decision on a purged hidden file', 'purge', 'resolve'),
+  ]) {
+    test('$what stays hidden (SYNC-5.2-h)', () async {
+      final (dir, f, o) = await hiddenFile();
+      final o2 = net.id(), x = net.id();
+      if (second == 'move') {
+        await b.run([objectAdd(net, o2), fileNode(x, null, 'x', o2)]);
+        await a.pull();
+      }
+      await a.run([
+        op(first == 'trash' ? 'node.trash' : 'node.purge', {
+          'node_id': first == 'purge file' ? f : dir,
+        }),
+      ]);
+      await b.run(switch (second) {
+        'edit' => [objectAdd(net, o2), edit(f, o, o2)],
+        'untrash' => [
+          op('node.untrash', {'node_id': f}),
+        ],
+        'create' => [objectAdd(net, o2), fileNode(x, dir, 'x', o2)],
+        'move' => [
+          op('node.move', {'node_id': x, 'parent_id': dir}),
+        ],
+        'revert' => [
+          op('node.revert', {'node_id': f, 'object_id': o}),
+        ],
+        _ => [
+          op('conflict.resolve', {'node_id': f, 'keep': o}),
+        ],
+      });
+      await both();
+      final live = a.engine.sql
+          .select('SELECT * FROM nodes WHERE kind = 2 AND purged = 0')
+          .single;
+      expect(
+        isHiddenPlace(a.engine.sql, live['parent_id'] as Uint8List?),
+        isTrue,
+      );
+      expect(nodeRow(a.engine.sql, lostFolderId), isNull);
+    });
+  }
+
   test(
     'trash inheritance, untrash of a child, purge of a folder (SYNC-5.3-k)',
     () async {

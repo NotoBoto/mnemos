@@ -111,6 +111,65 @@ void main() {
       expect(a.hash, b.hash);
     });
 
+    for (final sealed in [false, true]) {
+      test('a purge by the term that waited ${sealed ? 'sealed' : 'queued'} '
+          'deletes only what is still due (SYNC-7.1-p)', () async {
+        final ids = {
+          for (final n in ['restored', 'again', 'due']) n: net.id(),
+        };
+        await a.run([
+          for (final e in ids.entries) folder(e.value, null, e.key),
+          for (final id in ids.values) op('node.trash', {'node_id': id}),
+        ]);
+        await b.pull();
+        net.clock += 31 * day;
+        trust(b);
+        expect(await deletions(b, net.clock), hasLength(3));
+        if (sealed) b.push(lost: true); // the send fails
+        await a.run([
+          op('node.untrash', {'node_id': ids['restored']}),
+          op('node.untrash', {'node_id': ids['again']}),
+          op('node.trash', {'node_id': ids['again']}),
+        ]);
+        await b.settle();
+        await a.settle();
+        int purged(String n) =>
+            nodeRow(a.engine.sql, ids[n]!)!['purged']! as int;
+        expect(purged('restored'), 0);
+        expect(purged('again'), 0);
+        expect(purged('due'), 1);
+        expect(a.hash, b.hash);
+        // The user deletes at any time.
+        await a.run([
+          op('node.purge', {'node_id': ids['again']}),
+        ]);
+        expect(purged('again'), 1);
+      });
+    }
+
+    test('a purge by the term sent before the term was made longer deletes '
+        'nothing (SYNC-7.1-p, SYNC-8-b)', () async {
+      for (final days in [60, trashNeverPurge]) {
+        await a.run([SyncedSettings(a.engine).trashDaysOp(30)]);
+        final f = net.id();
+        await a.run([
+          folder(f, null, 'x'),
+          op('node.trash', {'node_id': f}),
+        ]);
+        await b.pull();
+        net.clock += 31 * day;
+        trust(b);
+        expect(await deletions(b, net.clock), ['node.purge']);
+        await a.run([SyncedSettings(a.engine).trashDaysOp(days)]);
+        await b.settle();
+        expect(nodeRow(b.engine.sql, f)!['purged'], 0);
+        await b.run([
+          op('node.untrash', {'node_id': f}),
+        ]);
+        await a.pull();
+      }
+    });
+
     test('trash term: only 7/30/60/90 or «не очищать»; anything else reads '
         'as 30 everywhere (SYNC-8-b)', () async {
       final s = SyncedSettings(a.engine);

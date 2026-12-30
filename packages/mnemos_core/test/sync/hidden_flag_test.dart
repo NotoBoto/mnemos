@@ -178,7 +178,7 @@ void main() {
   );
 
   /// Captions of an object of [count] parts, the first [sent] of them sent;
-  /// `hd` in those of [hd], `c` in all.
+  /// `hd` in those of [hd], `c` in all or ([cid]) in none.
   Future<void> partly({
     required int seed,
     required String path,
@@ -186,6 +186,7 @@ void main() {
     required int sent,
     required Set<int> hd,
     int keyVersion = 1,
+    bool cid = true,
   }) async {
     final data = patternBytes(1000, seed);
     final ring = net.ringFor(keyVersion);
@@ -203,7 +204,7 @@ void main() {
         mime: 'text/plain',
         partHash: partHash(crypto, parts.single),
         fk: fk.extractBytes(),
-        cid: await contentId(crypto, ring, Stream.value(data)),
+        cid: cid ? await contentId(crypto, ring, Stream.value(data)) : null,
         path: path,
         hidden: hd.contains(i),
       );
@@ -737,6 +738,45 @@ void main() {
     await b.settle();
     expect(tree(b), {'!Личное/copy', '!Восстановленные скрытые/x/a'});
   });
+
+  for (final purge in [false, true]) {
+    test('SYNC-10-f: a copy without hd and without c of a hidden file '
+        '${purge ? 'deleted for good ' : ''}is not shown', () async {
+      await send(a, ['f'], parent: secret, seeds: [1]);
+      await a.settle();
+      await b.pull();
+      if (purge) {
+        await b.run([
+          op('node.purge', {'node_id': nodeNamed(b, 'f')}),
+        ]);
+      }
+      await partly(seed: 1, path: 'x/a', count: 1, sent: 1, hd: {}, cid: false);
+      // With c it is known to be another file, whatever its size.
+      await partly(seed: 2, path: 'x/b', count: 1, sent: 1, hd: {});
+      later(25);
+      await check(b);
+      expect(tree(b), {
+        if (!purge) '!Личное/f',
+        '!Восстановленные скрытые/x/a',
+        'x/b',
+      });
+    });
+  }
+
+  test(
+    'SYNC-10-f: the same, hidden between the check and the sealing',
+    () async {
+      await partly(seed: 1, path: 'x/a', count: 1, sent: 1, hd: {}, cid: false);
+      later(25);
+      await decide(b);
+      final c = device('C');
+      await c.run([register(c)]);
+      await send(c, ['copy'], parent: secret, seeds: [1]);
+      await c.settle();
+      await b.settle();
+      expect(tree(b), {'!Личное/copy', '!Восстановленные скрытые/x/a'});
+    },
+  );
 
   for (final (what, single, young) in [
     ('a stand-alone file, its copy is too young', true, true),
