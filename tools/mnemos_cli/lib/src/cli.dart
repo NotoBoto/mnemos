@@ -452,7 +452,17 @@ final class _Run {
         deviceId: state.deviceId!,
         blockLoader: mirrorBlockLoader(crypto, view),
       );
-      await restoreFromMirror(engine: engine, view: view, sqlite: sqlite3);
+      final restored = await restoreFromMirror(
+        engine: engine,
+        view: view,
+        sqlite: sqlite3,
+      );
+      if (restored.newerKeyMissing) {
+        out.writeln(
+          'warning: the mirror holds records this key does not open; '
+          'the restored state may not be the last one',
+        );
+      }
       final r = await ChannelSwitch(
         engine: engine,
         view: view,

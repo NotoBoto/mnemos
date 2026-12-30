@@ -68,6 +68,7 @@ void main() {
     Database? db,
     Uint8List? deviceId,
     int? channelRef,
+    AcceptedKeys? loginKeys,
   }) => host.openProfile(
     ProfileConfig(
       id: id,
@@ -83,6 +84,7 @@ void main() {
           sinks.putIfAbsent(k, MemorySink.new),
       batchDelay: Duration.zero,
       channelRef: channelRef,
+      loginKeys: loginKeys,
     ),
   );
 
@@ -1099,6 +1101,87 @@ void main() {
       expect(again.channelEpoch, 1);
     });
 
+    test('a history compaction in the new epoch took the record of the '
+        'switch: a restore without its snapshot stops, with a snapshot of '
+        'the old epoch left or without any (SYNC-12.2-b)', () async {
+      final (engine, db, dev, view, keysBin) = await restore(
+        DiskMirrorStore(await before()),
+      );
+      final fresh = InMemoryChannelBackend(random: null, chatId: -1002);
+      await ChannelSwitch(
+        engine: engine,
+        view: view,
+        sqlite: sqlite3,
+        newChannel: fresh,
+        newChannelRef: 2,
+        keysBin: keysBin,
+        fromMirrorChannel: false,
+        nowMs: () => nowMs,
+      ).run();
+      // The copies of the old epoch lie in the same channel.
+      final old = <String>{};
+      for (final r in a.engine.sql.select(
+        'SELECT object_id, msg_id FROM channel_snapshots',
+      )) {
+        old.add(hexOf(r['object_id']! as Uint8List));
+        final id = r['msg_id']! as int;
+        final m = channel.messages.firstWhere((m) => m.id == id);
+        fresh.post(
+          null,
+          fileName: m.fileName,
+          caption: m.caption,
+          bytes: channel.documents[id],
+        );
+      }
+      final p = await open(
+        'R',
+        s,
+        on: fresh,
+        db: db,
+        deviceId: dev,
+        channelRef: 2,
+      );
+      await upload(p, 'new', 'new.bin', patternBytes(4000, 9));
+      final dir = MemoryMirrorFileSystem();
+      final copies = DiskMirrorStore(dir, source: fresh);
+      final mid = await p.setMirror(kind: MirrorKinds.disk, enabled: true);
+      await p.runMirror(mid, copies);
+      final left = Map.of(dir.files)
+        ..removeWhere((k, _) => !old.any(k.contains));
+      expect(left, isNotEmpty);
+      var started = false;
+      for (var k = 0; k < 4 && !started; k++) {
+        started = await p.compactNow();
+      }
+      expect(started, isTrue);
+      await p.runMaintenance(unmeteredOrPc: true);
+      expect((await p.runMirror(mid, copies)).removed, greaterThan(0));
+      dir.files.removeWhere((k, _) => old.any(k.contains));
+      final compacted = hexOf(
+        (p.engine.sql.local('compact_snapshot')! as List)[1] as Uint8List,
+      );
+
+      final store = _DamagedStore(DiskMirrorStore(dir));
+      for (final withOld in [false, true]) {
+        if (withOld) dir.files.addAll(left);
+        store
+          ..damaged = {}
+          ..unreadable = {};
+        final (r, _, _, _, _) = await restore(store);
+        expect(r.channelEpoch, 1);
+        expect(
+          r.sql.select('SELECT 1 FROM nodes WHERE kind = 2 AND purged = 0'),
+          hasLength(4),
+        );
+        store.unreadable = {compacted};
+        await expectLater(restore(store), throwsA(isA<_ReadError>()));
+        store
+          ..unreadable = {}
+          ..damaged = {compacted};
+        await expectLater(restore(store), throwsA(isA<MirrorHistoryMissing>()));
+      }
+    });
+
     for (final (which, onlyOld, early) in [
       ('all snapshots', false, false),
       ('only the first snapshot', true, false),
@@ -1560,14 +1643,25 @@ void main() {
     );
   });
 
-  for (final kind in [MirrorKinds.disk, MirrorKinds.account]) {
+  for (final (kind, rotated) in [
+    (MirrorKinds.disk, false),
+    (MirrorKinds.account, false),
+    (MirrorKinds.disk, true),
+    (MirrorKinds.account, true),
+  ]) {
     test('the emergency map after a history compaction: when its snapshot '
         'cannot be read, an older one left in the mirror is not enough '
-        '(${kind == MirrorKinds.disk ? 'disk' : 'second account'}; '
+        '(${kind == MirrorKinds.disk ? 'disk' : 'second account'}'
+        '${rotated ? ', the master key was changed before it' : ''}; '
         'SYNC-12.2-b, SYNC-7.4-c)', () async {
       // The copies in a mirror channel have smaller ids than the originals.
       channel.lastId += 1000;
-      final a = await open('A', await create());
+      final created = await create();
+      final a = await open(
+        'A',
+        created,
+        loginKeys: AcceptedKeys(hash: created.keysHash, keyVersion: 1),
+      );
       await upload(a, 'x', 'x.bin', patternBytes(5000, 1));
       await a.snapshotNow();
       final older = hexOf(
@@ -1600,6 +1694,11 @@ void main() {
             (m.fileName, m.caption, mirror.documents[m.id]),
       ];
       expect(disk ? files : posts, isNotEmpty);
+      if (rotated) {
+        await a.rotate(password, keysService: fastKeys());
+        await a.flush();
+        expect(a.engine.keyVersion, 2);
+      }
       await upload(a, 'z', 'z.bin', patternBytes(7000, 3));
       a.purge('x.bin');
       await a.flush();
@@ -1620,7 +1719,7 @@ void main() {
       );
 
       final store = _DamagedStore(copies);
-      Future<SyncEngine> restore() async {
+      Future<(SyncEngine, RestoredState)> restore() async {
         final (st, _) = await openMirrorStorage(
           crypto: crypto,
           store: store,
@@ -1645,9 +1744,20 @@ void main() {
           deviceId: crypto.randomBytes(16),
           blockLoader: mirrorBlockLoader(crypto, view),
         );
-        await restoreFromMirror(engine: r, view: view, sqlite: sqlite3);
-        return r;
+        final state = await restoreFromMirror(
+          engine: r,
+          view: view,
+          sqlite: sqlite3,
+        );
+        return (r, state);
       }
+
+      List<Object?> names(SyncEngine r) => [
+        for (final n in r.sql.select(
+          'SELECT name FROM nodes WHERE kind = 2 AND purged = 0',
+        ))
+          n['name'],
+      ];
 
       // An unreadable older one does not matter.
       for (final lost in [
@@ -1655,16 +1765,9 @@ void main() {
         {older},
       ]) {
         store.unreadable = lost;
-        final r = await restore();
-        expect(
-          [
-            for (final n in r.sql.select(
-              'SELECT name FROM nodes WHERE kind = 2 AND purged = 0',
-            ))
-              n['name'],
-          ],
-          ['z.bin'],
-        );
+        final (r, state) = await restore();
+        expect(names(r), ['z.bin']);
+        expect(state.newerKeyMissing, isFalse);
       }
       store.unreadable = {compacted};
       await expectLater(restore(), throwsA(isA<_ReadError>()));
@@ -1677,6 +1780,16 @@ void main() {
         store.damaged = lost;
         await expectLater(restore(), throwsA(isA<MirrorHistoryMissing>()));
       }
+      if (!rotated || !disk) return;
+      // The new keys.bin is lost: the records after the older snapshot cannot
+      // be checked. They do not stop the restore, but it tells.
+      store.damaged = {};
+      final keys = fs.files.keys.where((k) => k.endsWith('keys.bin')).toList();
+      expect(keys, hasLength(2));
+      fs.files.remove((keys..sort()).last);
+      final (r, state) = await restore();
+      expect(names(r), ['x.bin']);
+      expect(state.newerKeyMissing, isTrue);
     });
   }
 

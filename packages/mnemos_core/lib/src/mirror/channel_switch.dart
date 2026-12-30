@@ -79,6 +79,7 @@ final class RestoredState {
     required this.snapshot,
     required this.emergency,
     required this.appliedUpto,
+    required this.newerKeyMissing,
   });
 
   /// The snapshot the state started from, if any.
@@ -89,6 +90,11 @@ final class RestoredState {
 
   /// Last applied message of the old epoch (`from_upto_msg`).
   final int appliedUpto;
+
+  /// SYNC-12.2-b: the emergency map holds records of a key version not held
+  /// here; the user is warned that the state may not be the last one, and
+  /// confirms before [ChannelSwitch.run].
+  final bool newerKeyMissing;
 }
 
 /// Step 1 of 12.6: connects [engine] (a fresh database whose
@@ -125,6 +131,7 @@ Future<RestoredState> restoreFromMirror({
         snapshot: c,
         emergency: emergency,
         appliedUpto: engine.appliedUpto,
+        newerKeyMissing: engine.newerKeyMissing,
       );
     }
     if (stop.reason != StopReason.hashMismatch) {

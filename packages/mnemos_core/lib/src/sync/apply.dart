@@ -77,9 +77,19 @@ final class SkippedPurges {
 
   /// Snapshots (hex ids) named by `history.compact` and `channel.switch` in
   /// the applied journal: the records before them are gone. Another
-  /// snapshot stands in only if it reaches the message given here; null:
-  /// none does (a new epoch).
-  final Map<String, int?> startsFrom = {};
+  /// snapshot stands in only if it is of the epoch and reaches the message
+  /// given here; null: none does (a new epoch).
+  final Map<String, (int epoch, int upto)?> startsFrom = {};
+
+  /// Epoch of the loaded snapshot.
+  int loadedEpoch = 0;
+
+  /// Key version and epoch of the authentic records skipped before apply.
+  final Set<(int, int)> unapplied = {};
+
+  /// A record of a later key version was skipped that no key held here can
+  /// check.
+  bool newerKeyMissing = false;
 }
 
 /// Where and by whom an operation arrived.
@@ -1692,7 +1702,7 @@ final class RulesV1 implements Rules {
     final upto = op.integer('upto_msg');
     c.skipped?.startsFrom.putIfAbsent(
       hexOf(op.id('snapshot_object')),
-      () => upto,
+      () => (_sql.metaInt('channel_epoch', 0), upto),
     );
     if (upto >= c.msgId) return false;
     final start = _sql.meta('history_start_msg') as int?;
