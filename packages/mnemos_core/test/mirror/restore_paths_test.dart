@@ -2148,46 +2148,43 @@ void main() {
       ]);
     });
 
+    /// A mirror where the folder «Работа/Проект» with a file is purged by the
+    /// term.
+    Future<(MemoryMirrorFileSystem, Uint8List, Uint8List, Uint8List)>
+    purgedInMirror() async {
+      s = await createStorage(
+        crypto: crypto,
+        channel: channel,
+        password: password,
+        keysService: fastKeys(),
+      );
+      dbA = newDb();
+      devA = crypto.randomBytes(16);
+      a = await open('A', await join(), db: dbA, deviceId: devA, channelRef: 1);
+      await upload(a, 'doc', 'Работа/Проект/отчёт.txt', patternBytes(3000, 1));
+      final work = a.stat('Работа')!.nodeId;
+      final dir = a.stat('Работа/Проект')!.nodeId;
+      final f = a.stat('Работа/Проект/отчёт.txt')!.nodeId;
+      a.trash('Работа/Проект');
+      await a.flush();
+      channel.clock += 31 * 24 * 3600;
+      nowMs = channel.clock * 1000;
+      await queueOps(a, [
+        KnownOp('node.purge', {'node_id': dir, 'expired': true}),
+      ]);
+      await a.snapshotNow();
+      final mid = await a.setMirror(kind: MirrorKinds.disk, enabled: true);
+      final fs = MemoryMirrorFileSystem();
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      return (fs, work, dir, f);
+    }
+
     test(
       'a file restored after a purge by the term stays hidden, though its '
       'folder was hidden after the mirror (SYNC-12.6-j, SYNC-5.3-r)',
       () async {
-        s = await createStorage(
-          crypto: crypto,
-          channel: channel,
-          password: password,
-          keysService: fastKeys(),
-        );
-        dbA = newDb();
-        devA = crypto.randomBytes(16);
-        a = await open(
-          'A',
-          await join(),
-          db: dbA,
-          deviceId: devA,
-          channelRef: 1,
-        );
-        await upload(
-          a,
-          'doc',
-          'Работа/Проект/отчёт.txt',
-          patternBytes(3000, 1),
-        );
-        final work = a.stat('Работа')!.nodeId;
-        final dir = a.stat('Работа/Проект')!.nodeId;
-        final f = a.stat('Работа/Проект/отчёт.txt')!.nodeId;
-        a.trash('Работа/Проект');
-        await a.flush();
-        channel.clock += 31 * 24 * 3600;
-        nowMs = channel.clock * 1000;
-        await queueOps(a, [
-          KnownOp('node.purge', {'node_id': dir, 'expired': true}),
-        ]);
-        await a.snapshotNow();
-        final mid = await a.setMirror(kind: MirrorKinds.disk, enabled: true);
-        final fs = MemoryMirrorFileSystem();
-        await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
-        await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+        final (fs, work, _, f) = await purgedInMirror();
         await queueOps(a, [
           KnownOp('node.set', {'node_id': work, 'hidden': true}),
         ]);
@@ -2215,6 +2212,57 @@ void main() {
         expect([n['purged'], n['hidden']], [0, 1]);
       },
     );
+
+    for (final how in ['untrash', 'move']) {
+      test('$how of a folder purged by the term: the own flag of a file in it '
+          'goes right after, though its place is the same (SYNC-12.6-j, '
+          'SYNC-5.3-r)', () async {
+        final (fs, _, dir, f) = await purgedInMirror();
+        final b = await open(
+          'B',
+          await join(),
+          db: newDb(),
+          deviceId: crypto.randomBytes(16),
+          channelRef: 1,
+        );
+        await b.flush();
+        await queueOps(b, [
+          KnownOp('node.$how', {
+            'node_id': dir,
+            if (how == 'move') 'parent_id': null,
+          }),
+          KnownOp('node.rename', {'node_id': dir, 'name': 'Другая'}),
+        ]);
+        // Another device hides the file: only this tells the new channel.
+        await a.sync();
+        await queueOps(a, [
+          KnownOp('node.set', {'node_id': f, 'hidden': true}),
+        ]);
+        await b.sync();
+        expect(hiddenOn(b, f), isTrue);
+        final (fresh, _) = await switchTo(fs);
+        await relocate(
+          engine: b.engine,
+          channel: fresh,
+          sqlite: sqlite3,
+          channelRef: 2,
+        );
+        final sent = [
+          for (final r in b.engine.sql.select(
+            'SELECT op FROM pending_ops ORDER BY local_id',
+          ))
+            if (Op.fromCbor(cborDecode(r['op']! as Uint8List))
+                case KnownOp(:final type, :final fields)
+                when type.startsWith('node.'))
+              (type, hexOf(fields['node_id']! as Uint8List)),
+        ];
+        expect(sent, [
+          ('node.$how', hexOf(dir)),
+          ('node.set', hexOf(f)),
+          ('node.rename', hexOf(dir)),
+        ]);
+      });
+    }
 
     for (final erased in [false, true]) {
       test(

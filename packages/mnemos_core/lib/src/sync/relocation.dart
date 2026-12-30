@@ -617,7 +617,7 @@ const Set<String> _placing = {
     if (n == null || n['purged'] != 0) continue;
     // By what the operations did, whatever their type.
     final was = before.select(
-      'SELECT 1 FROM nodes WHERE node_id = ? AND parent_id IS ?',
+      'SELECT 1 FROM nodes WHERE node_id = ? AND parent_id IS ? AND purged = 0',
       [id, n['parent_id']],
     );
     if (was.isEmpty || named.contains(hex)) check(open, hex, id);
@@ -672,22 +672,36 @@ List<(KnownOp, int)> _withHidden(
       at,
     ));
     if (!_placing.contains(o.type)) continue;
-    for (final id in _madeBy(engine, o)) {
+    for (final id in _madeBy(engine, before, o)) {
       if (late.remove(hexOf(id))) out.add(hide(hexOf(id), at));
     }
   }
-  // Came back with a folder above.
+  // Came back after a purge that is itself among [ops].
   for (final hex in late) {
     out.add(hide(hex, ops.last.$2));
   }
   return out;
 }
 
-/// The nodes [o] may create or bring back: its own and those apply derives
-/// from it (SYNC-5.2-n).
-Iterable<Uint8List> _madeBy(SyncEngine engine, KnownOp o) sync* {
+/// The nodes [o] may create or bring back: its own with what is purged under
+/// it in [before] (SYNC-5.3-r), and those apply derives from it (SYNC-5.2-n).
+Iterable<Uint8List> _madeBy(
+  SyncEngine engine,
+  CommonDatabase before,
+  KnownOp o,
+) sync* {
   final node = o.id('node_id');
-  if (o.type == 'node.create' || o.type == 'node.untrash') yield node;
+  if (o.type == 'node.create') yield node;
+  if (o.type == 'node.untrash' || o.type == 'node.move') {
+    yield node;
+    for (final r in before.select(
+      'WITH RECURSIVE sub(id) AS (SELECT ? UNION SELECT node_id FROM nodes '
+      'JOIN sub ON parent_id = sub.id WHERE purged = 2) SELECT id FROM sub',
+      [node],
+    )) {
+      yield r['id']! as Uint8List;
+    }
+  }
   final objects = [
     if (o.type == 'node.version' || o.type == 'node.revert') o.id('object_id'),
     if (o.type == 'conflict.resolve') ...[
