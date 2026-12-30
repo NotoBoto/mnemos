@@ -607,7 +607,7 @@ final class SyncEngine {
   }
 
   /// SYNC-12.2-b: every epoch is a restore into another channel, made by
-  /// hand; trying them all costs milliseconds for a planted message.
+  /// hand; trying them all takes about 50 ms for a planted message.
   static const maxEpochsAhead = 1000;
 
   Skipped _skip(ChannelMessage m, String reason) {
