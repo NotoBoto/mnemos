@@ -317,9 +317,9 @@ final class EnvelopeCodec {
   }
 
   /// SYNC-12.2-b: the epoch, from 0 to [maxEpoch], that journal record
-  /// [text] was sealed in; null if it opens in none. The key of its version
-  /// must be held.
-  int? journalEpochOf(
+  /// [text] was sealed in, with its padded payload; null if it opens in
+  /// none. The key of its version must be held.
+  (int, Uint8List)? openJournalAnyEpoch(
     String text, {
     required Uint8List storageId,
     required int maxEpoch,
@@ -331,13 +331,13 @@ final class EnvelopeCodec {
     final key = _keys.journalKey(h.keyVersion);
     for (var epoch = 0; epoch <= maxEpoch; epoch++) {
       try {
-        _crypto.aeadDecrypt(
+        final padded = _crypto.aeadDecrypt(
           key: key,
           nonce: h.nonce,
           ciphertext: h.ciphertext,
           ad: journalAd(h.keyVersion, storageId, epoch),
         );
-        return epoch;
+        return (epoch, padded);
       } on MnemosCryptoException {
         // Not this one.
       }

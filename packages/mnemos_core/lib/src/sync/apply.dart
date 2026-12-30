@@ -87,6 +87,11 @@ final class SkippedPurges {
   /// Key version and epoch of the authentic records skipped before apply.
   final Set<(int, int)> unapplied = {};
 
+  /// `history.compact` of those records: key version of the record, snapshot
+  /// (hex id) and as in [startsFrom]. Null: the record is not readable, no
+  /// snapshot stands in.
+  final List<(int, String?, (int epoch, int upto)?)> unappliedStarts = [];
+
   /// A record of a later key version was skipped that no key held here can
   /// check.
   bool newerKeyMissing = false;

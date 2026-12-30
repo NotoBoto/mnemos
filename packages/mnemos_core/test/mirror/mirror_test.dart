@@ -1650,16 +1650,19 @@ void main() {
     );
   });
 
-  for (final (kind, rotated) in [
-    (MirrorKinds.disk, false),
-    (MirrorKinds.account, false),
-    (MirrorKinds.disk, true),
-    (MirrorKinds.account, true),
+  for (final (kind, rotated, repeated) in [
+    (MirrorKinds.disk, false, false),
+    (MirrorKinds.account, false, false),
+    (MirrorKinds.disk, true, false),
+    (MirrorKinds.account, true, false),
+    (MirrorKinds.disk, true, true),
+    (MirrorKinds.account, true, true),
   ]) {
     test('the emergency map after a history compaction: when its snapshot '
         'cannot be read, an older one left in the mirror is not enough '
         '(${kind == MirrorKinds.disk ? 'disk' : 'second account'}'
-        '${rotated ? ', the master key was changed before it' : ''}; '
+        '${rotated ? ', the master key was changed before it' : ''}'
+        '${repeated ? ', its keys.rotate repeated after it' : ''}; '
         'SYNC-12.2-b, SYNC-7.4-c)', () async {
       // The copies in a mirror channel have smaller ids than the originals.
       channel.lastId += 1000;
@@ -1701,10 +1704,19 @@ void main() {
             (m.fileName, m.caption, mirror.documents[m.id]),
       ];
       expect(disk ? files : posts, isNotEmpty);
+      String? rotation;
       if (rotated) {
+        final from = channel.lastId;
         await a.rotate(password, keysService: fastKeys());
         await a.flush();
         expect(a.engine.keyVersion, 2);
+        rotation = channel.messages
+            .firstWhere(
+              (m) =>
+                  m.id > from &&
+                  (m.text?.startsWith(EnvelopeFormat.journalPrefix) ?? false),
+            )
+            .text;
       }
       await upload(a, 'z', 'z.bin', patternBytes(7000, 3));
       a.purge('x.bin');
@@ -1715,6 +1727,10 @@ void main() {
       }
       expect(started, isTrue);
       await a.runMaintenance(unmeteredOrPc: true); // device.seen, finish
+      if (repeated) {
+        channel.post(rotation); // needs no key
+        await a.sync();
+      }
       expect((await a.runMirror(mid, copies)).removed, greaterThan(0));
       // The removal of the older snapshot did not get through.
       fs.files.addAll(files);
@@ -1787,7 +1803,7 @@ void main() {
         store.damaged = lost;
         await expectLater(restore(), throwsA(isA<MirrorHistoryMissing>()));
       }
-      if (!rotated || !disk) return;
+      if (!rotated || !disk || repeated) return;
       // The new keys.bin is lost: the records after the older snapshot cannot
       // be checked. They do not stop the restore, but it tells.
       store.damaged = {};

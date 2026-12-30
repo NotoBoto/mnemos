@@ -24,10 +24,11 @@ void main() {
   var seq = 0;
   // Posts a record of another device sealed with key [kv] in [epoch].
   void post(
-    List<KnownOp> ops, {
+    List<Op> ops, {
     int kv = 1,
     int epoch = 0,
     Uint8List? storage,
+    JournalBlockRef? block,
   }) {
     final ring = net.ringFor(kv);
     net.post(
@@ -39,7 +40,8 @@ void main() {
             dev: Uint8List(16)..[0] = 9,
             seq: ++seq,
             at: 0,
-            ops: ops,
+            ops: block == null ? ops : null,
+            block: block,
           ),
         ),
       ),
@@ -68,6 +70,74 @@ void main() {
     expect(d.stopped, isNull);
     return d.engine.historyGap(null, 0);
   }
+
+  test('a compaction skipped for its key is a gap also when a repeated '
+      'keys.rotate brings the state to that key; the same rule as for an '
+      'applied one (SYNC-12.2-b)', () async {
+    final s = net.id(), other = net.id();
+    for (var i = 0; i < 5; i++) {
+      post([seen()]);
+    }
+    post([seen(), compact(s, 4)], kv: 2);
+    post([rotate()]);
+    post([seen()], kv: 2);
+    expect(await gap(), isTrue);
+    expect(d.engine.keyVersion, 2);
+    bool at(Uint8List loaded, int upto) => d.engine.historyGap(loaded, upto);
+    expect([at(s, 0), at(other, 4), at(other, 3)], [false, false, true]);
+  });
+
+  test('a skipped compaction of the epoch before, or of a key older than '
+      'the final one, is not', () async {
+    d.engine.sql.setMeta('channel_epoch', 1);
+    d.engine.rewindForEmergency(); // loaded in epoch 1
+    post([compact(net.id(), 5)], kv: 2);
+    post([compact(net.id(), 5)], epoch: 2); // the holder of the old key
+    post([rotate()], epoch: 1);
+    expect(await gap(), isFalse);
+    expect(d.engine.keyVersion, 2);
+  });
+
+  test('a skipped compaction in a journal block is found; a block or a '
+      'record that cannot be read is a gap', () async {
+    final s = net.id();
+    final plain = encodeBlockPlaintext([seen(), compact(s, 4)]);
+    JournalBlockRef block(int size) => JournalBlockRef(
+      objectId: net.id(),
+      fk: net.bytes(32),
+      partMsgIds: [1],
+      partHashes: [net.bytes(32)],
+      size: size,
+    );
+    Future<List<bool>> gaps(JournalBlockRef? ref, {List<Op>? ops}) async {
+      final e = SimDevice(net, 'E', keyVersion: 2)..lastId = net.lastId;
+      addTearDown(e.dispose);
+      e.engine.rewindForEmergency();
+      post(ops ?? const [], block: ref, kv: 2);
+      post([rotate()]);
+      await e.pull();
+      expect((e.stopped, e.engine.keyVersion), (null, 2));
+      return [e.engine.historyGap(s, 0), e.engine.historyGap(null, 0)];
+    }
+
+    final whole = block(plain.length), short = block(plain.length + 1);
+    for (final b in [whole, short]) {
+      net.blocks[hexOf(b.objectId)] = plain;
+    }
+    expect(await gaps(whole), [false, true]);
+    expect(await gaps(short), [true, true]);
+    expect(await gaps(block(9)), [true, true], reason: 'no such block');
+    expect(
+      await gaps(
+        null,
+        ops: [
+          Op.fromCbor(['x.new', <Object, Object?>{}]),
+        ],
+      ),
+      [true, true],
+    );
+    expect(await gaps(null, ops: [seen()]), [false, false]);
+  });
 
   test('a record of a later key version is a gap (SYNC-12.2-b)', () async {
     post([seen()], kv: 2);
