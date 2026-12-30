@@ -1620,8 +1620,8 @@ void main() {
       );
     });
 
-    test('a purge by the trash term is not sent again, one of the user is '
-        '(SYNC-12.6-e, SYNC-7.1-p)', () async {
+    test('a purge and a revocation by the term are not sent again, those of '
+        'the user are (SYNC-12.6-e, SYNC-7.1-p, SYNC-5.3-e)', () async {
       final (mid, fs) = await before();
       await upload(a, 'two', 'Документы/второй.txt', patternBytes(3100, 2));
       final ids = [
@@ -1631,7 +1631,22 @@ void main() {
       a
         ..trash('Документы/отчёт.txt')
         ..trash('Документы/второй.txt');
-      await a.flush();
+      final shares = [crypto.randomBytes(16), crypto.randomBytes(16)];
+      await queueOps(a, [
+        for (final s in shares)
+          KnownOp('share.create', {
+            'share_id': s,
+            'kind': 'file',
+            'live': false,
+            'mfk': crypto.randomBytes(32),
+            'password': false,
+            'share_msg_ids': <int>[],
+            'node_ids': <Uint8List>[],
+            'expires_at': channel.clock + 10,
+            'title': 'a.txt',
+            'allow_save': false,
+          }),
+      ]);
       await a.snapshotNow();
       await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
       await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
@@ -1640,6 +1655,8 @@ void main() {
       a.engine.enqueue([
         KnownOp('node.purge', {'node_id': ids[0], 'expired': true}),
         KnownOp('node.purge', {'node_id': ids[1]}),
+        KnownOp('share.revoke', {'share_id': shares[0], 'expired': true}),
+        KnownOp('share.revoke', {'share_id': shares[1]}),
       ], nowMs: nowMs);
       final (fresh, rp) = await switchTo(fs);
       fresh.clock = channel.clock;
@@ -1653,6 +1670,16 @@ void main() {
             ])!['purged'],
         ],
         [0, 1],
+      );
+      expect(
+        [
+          for (final s in shares)
+            rp.engine.sql.one(
+              'SELECT revoked_at FROM shares WHERE share_id = ?',
+              [s],
+            )!['revoked_at'],
+        ],
+        [isNull, isNotNull],
       );
     });
 

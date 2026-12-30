@@ -368,7 +368,10 @@ List<KnownOp> _shareOps(_Sim s, Sql sql, Uint8List node, Uint8List me) {
   final mine = current > 0 && owner != null && _bytesEq(owner, me);
   if (s.chance(0.1)) {
     return [
-      op('share.revoke', {'share_id': sid}),
+      op('share.revoke', {
+        'share_id': sid,
+        if (s.chance(0.5)) 'expired': true, // SYNC-5.3-e
+      }),
     ];
   }
   final claim = !mine && s.chance(0.7);

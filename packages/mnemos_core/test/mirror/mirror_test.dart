@@ -910,7 +910,7 @@ void main() {
     for (final restored in [true, false]) {
       test('the emergency map deletes nothing by the trash term: a file '
           '${restored ? 'restored later is live' : 'purged is in the bin'} '
-          '(SYNC-12.2-b, SYNC-7.1-p)', () async {
+          '(SYNC-12.2-b, SYNC-7.1-p, SYNC-5.3-e)', () async {
         // In the snapshot, so its date is a real one.
         final fs = await before(trashed: 'Фото/два.jpg');
         final f = a.stat('Фото/два.jpg', includeTrashed: true)!.nodeId;
@@ -940,6 +940,24 @@ void main() {
         await run(b, 'node.purge', {'node_id': f, 'expired': true});
         expect(node(a.engine)['purged'], restored ? 0 : 1);
         if (restored) await run(a, 'node.untrash', {'node_id': f});
+        // Nor does it revoke a share by its term.
+        final share = crypto.randomBytes(16);
+        await run(a, 'share.create', {
+          'share_id': share,
+          'kind': 'file',
+          'live': false,
+          'mfk': crypto.randomBytes(32),
+          'password': false,
+          'share_msg_ids': <int>[],
+          'node_ids': <Uint8List>[],
+          'expires_at': channel.clock - 10,
+          'title': 'a.txt',
+          'allow_save': false,
+        });
+        await run(b, 'share.revoke', {'share_id': share, 'expired': true});
+        Object? revoked(SyncEngine e) =>
+            e.sql.one('SELECT revoked_at FROM shares')!['revoked_at'];
+        expect(revoked(a.engine), isNotNull);
 
         final mid =
             a.engine.sql.one('SELECT mirror_id FROM mirrors')!['mirror_id']!
@@ -953,6 +971,7 @@ void main() {
         expect(view.contents.emergency, isTrue);
         expect(node(engine)['purged'], 0);
         expect(node(engine)['trashed_at'], restored ? isNull : isNotNull);
+        expect(revoked(engine), isNull);
       });
     }
 

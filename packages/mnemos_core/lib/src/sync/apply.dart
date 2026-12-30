@@ -1599,11 +1599,15 @@ final class RulesV1 implements Rules {
     return true;
   }
 
+  /// SYNC-5.3-e: a revocation by the term only while the term is over by the
+  /// date of the message; the dates of an emergency mirror map say nothing.
   bool _shareRevoke(KnownOp op, ApplyContext c) {
+    final expired = op['expired'] == true;
+    if (expired && c.skipped != null) return false;
     _sql.exec(
-      'UPDATE shares SET revoked_at = ? WHERE share_id = ? AND revoked_at IS '
-      'NULL',
-      [c.date, op.id('share_id')],
+      'UPDATE shares SET revoked_at = ?1 WHERE share_id = ?2 AND revoked_at '
+      'IS NULL AND (?3 = 0 OR expires_at < ?1)',
+      [c.date, op.id('share_id'), expired ? 1 : 0],
     );
     return _sql.changes > 0;
   }
