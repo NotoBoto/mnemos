@@ -128,8 +128,12 @@ class _AccountBannerAreaState extends ConsumerState<AccountBannerArea> {
     _shown = null;
     const wait = _ProfileWait(key: ValueKey('profile-locks-wait'));
     final startup = ref.watch(startupProvider);
+    final list = ref.watch(profilesProvider).value;
     // A strict profile: its password first (requirements 8.5).
     if (startup.error case final ProfileLocked locked) {
+      // Switched away from: the error stays until the next one is open, its
+      // screen does not (review of PR 159).
+      if (locked.profile.id != list?.defaultId) return wait;
       // The first screen that stays (review A of PR 112, В1).
       SplashRelease.ready();
       return ProfileUnlockScreen(
@@ -141,13 +145,11 @@ class _AccountBannerAreaState extends ConsumerState<AccountBannerArea> {
     // while the locks are read or cannot be (never open by failure), and
     // while a switch is under way (review): that also drops the screens of
     // the profile being left, with a storage password already entered there.
-    final list = ref.watch(profilesProvider).value;
     // The open session decides: it is there a little before the start-up
     // path ends, and also when that path fails after it (review A of PR
     // 140, B1).
-    var id = ref.watch(keyChangesProvider) != null
-        ? list?.defaultId
-        : startup.value;
+    final open = ref.watch(keyChangesProvider) != null;
+    var id = open ? list?.defaultId : startup.value;
     // Switched, but the next profile did not open: nothing is open, the
     // value is of the one before. Its banner says why, as at a start.
     if (startup.hasError && !startup.isLoading && id != list?.defaultId) {
@@ -200,6 +202,10 @@ class _AccountBannerAreaState extends ConsumerState<AccountBannerArea> {
         });
         return wait;
       }
+      // Back to the profile opened last, after a switch that failed: it is
+      // closed and opens again (review of PR 159). Its screens in the tree
+      // ([before]): no switch, they stay.
+      if (before == null && !open && startup.isLoading) return wait;
       _shown = record.id;
       return _content(context, startup);
     }

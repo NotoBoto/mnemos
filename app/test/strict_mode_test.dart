@@ -873,6 +873,155 @@ void main() {
     });
   }
 
+  // Review of PR 159: the two ways that showed no empty frame.
+  final spinner = find.byType(CircularProgressIndicator, skipOffstage: false);
+  final unlockScreen = find.byKey(
+    const ValueKey('profile-locked'),
+    skipOffstage: false,
+  );
+
+  /// Makes [id] the current profile; one frame.
+  Future<void> switchTo(
+    WidgetTester tester,
+    ProviderContainer c,
+    String id,
+  ) async {
+    await tester.runAsync(
+      () => c.read(profilesProvider.notifier).setDefault(id),
+    );
+    await tester.pump();
+  }
+
+  /// Opened in the test's fake time: closed in it too.
+  Future<void> closeFake(WidgetTester tester, ProviderContainer c) async {
+    unawaited(c.read(sessionsProvider).value!.closeAll());
+    await settle(tester);
+  }
+
+  testWidgets('a switch away from a locked strict profile: its password '
+      'screen goes at once, then «Открываем профиль…»', (tester) async {
+    final (:file, :opener, :vault, :c) = await start(
+      tester,
+      strict: true,
+      other: other,
+    );
+    expect(unlockScreen, findsOneWidget);
+    final hold = opener.hold = Completer<void>();
+    await switchTo(tester, c, other.id);
+    expect(unlockScreen, findsNothing);
+    expect(wait, findsOneWidget);
+    expect(content, findsNothing);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(spinner, findsOneWidget);
+    expect(unlockScreen, findsNothing);
+    hold.complete();
+    await settle(tester);
+    expect(wait, findsNothing);
+    expect(content, findsOneWidget);
+    // And back: its password is asked again.
+    await switchTo(tester, c, record().id);
+    await settle(tester);
+    expect(unlockScreen, findsOneWidget);
+    expect(content, findsNothing);
+    await closeFake(tester, c);
+  });
+
+  for (final lockPin in [null, '246813']) {
+    testWidgets('back to the profile open before, after a switch that failed'
+        '${lockPin == null ? '' : '; with a PIN: its screen comes first'}', (
+      tester,
+    ) async {
+      final (:file, :opener, :vault, :c) = await start(
+        tester,
+        strict: false,
+        other: other,
+        profilePin: lockPin,
+      );
+      if (lockPin != null) await pin(tester, lockPin);
+      expect(content, findsOneWidget);
+      opener.broken.add(other.id);
+      await switchTo(tester, c, other.id);
+      await settle(tester);
+      expect(find.byKey(const ValueKey('startup-error')), findsOneWidget);
+      final hold = opener.hold = Completer<void>();
+      await switchTo(tester, c, record().id);
+      expect(content, findsNothing);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(content, findsNothing);
+      expect(spinner, lockPin == null ? findsOneWidget : findsNothing);
+      expect(pinScreen, lockPin == null ? findsNothing : findsOneWidget);
+      hold.complete();
+      await settle(tester);
+      expect(wait, findsNothing);
+      if (lockPin != null) {
+        expect(content, findsNothing);
+        await pin(tester, lockPin);
+      }
+      expect(content, findsOneWidget);
+      await closeFake(tester, c);
+    });
+  }
+
+  testWidgets('the app locked during a switch: the lock, neither the '
+      'indicator nor the content, also once the profile is open', (
+    tester,
+  ) async {
+    final (:file, :opener, :vault, :c) = await start(
+      tester,
+      strict: false,
+      other: other,
+      pin: '123456',
+    );
+    final lock = c.read(appLockProvider).value!;
+    await tester.runAsync(() => lock.unlock(pw('123456')));
+    await settle(tester);
+    final hold = opener.hold = Completer<void>();
+    await switchTo(tester, c, other.id);
+    lock.lock();
+    await tester.pump(const Duration(seconds: 1));
+    final lockScreen = find.byKey(const ValueKey('lock-screen'));
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    expect(lockScreen, findsOneWidget);
+    expect(find.text(l.pfOpening), findsNothing);
+    expect(content, findsNothing);
+    hold.complete();
+    await settle(tester);
+    expect(c.read(sessionsProvider).value![other.id], isNotNull);
+    expect(lockScreen, findsOneWidget);
+    expect(find.byType(BannerHost), findsNothing, reason: 'covered');
+    await tester.runAsync(() => lock.unlock(pw('123456')));
+    await settle(tester);
+    expect(lockScreen, findsNothing);
+    expect(find.byType(BannerHost), findsOneWidget);
+    await closeFake(tester, c);
+  });
+
+  testWidgets('a password sent on the screen of one strict profile does not '
+      'open the next one', (tester) async {
+    final next = record(strict: true, id: other.id, name: other.name);
+    final (:file, :opener, :vault, :c) = await start(
+      tester,
+      strict: true,
+      other: next,
+    );
+    final field = find.byKey(const ValueKey('profile-unlock-field'));
+    final hold = opener.hold = Completer<void>();
+    // Both profiles are on one storage: the password would fit.
+    await tester.enterText(field, 'correct horse battery');
+    await tester.tap(find.byKey(const ValueKey('profile-unlock')));
+    await tester.pump();
+    await switchTo(tester, c, next.id);
+    expect(unlockScreen, findsNothing);
+    hold.complete();
+    await settle(tester);
+    expect(find.byKey(ValueKey('unlock-${next.id}')), findsOneWidget);
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    expect(content, findsNothing);
+    expect(opener.opened, isNot(contains(next.id)));
+    expect(c.read(sessionsProvider).value![next.id], isNull);
+    await closeFake(tester, c);
+  });
+
   final gate = find.byKey(const ValueKey('sec-current'));
 
   /// Two profiles; the storage password entered on a security screen of the
