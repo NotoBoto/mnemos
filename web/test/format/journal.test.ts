@@ -244,6 +244,7 @@ describe('corpus of hidden files deleted before (SYNC-5.2-h, SYNC-7.1-p)', () =>
     const purges = res.flatMap((r) => r.rec?.ops ?? []).filter((o) => o.get('t') === 'node.purge');
     expect(purges.map((o) => o.get('expired'))).toEqual([
       undefined, undefined, true, true, true, true, true, true, true, true, false,
+      true, true, true, true, true, true, true, true, // into a folder of the bin (SYNC-5.3-b)
     ]);
   });
 });

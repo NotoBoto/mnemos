@@ -130,6 +130,7 @@ final class _Node {
       objectId = r['object_id'] as Uint8List?,
       modifiedAt = r['modified_at']! as int,
       trashedAt = r['trashed_at'] as int?,
+      binFrom = r['bin_from'] as int?,
       hidden = r['hidden'] == 1,
       purged = r['purged'] == 1;
 
@@ -140,6 +141,9 @@ final class _Node {
   final Uint8List? objectId;
   final int modifiedAt;
   final int? trashedAt;
+
+  /// SYNC-5.3-b: the trash term counts from here, not from [trashedAt].
+  final int? binFrom;
 
   /// Its own flag; of a tombstone also that of its folders (SYNC-5.3-p).
   final bool hidden;
@@ -265,6 +269,19 @@ final class RulesV1 implements Rules {
     return false;
   }
 
+  /// SYNC-5.3-b: a node was put into [folder]: the trash term of it and of
+  /// the folders above, where they are in the trash themselves, starts again.
+  void _restartTerm(Uint8List? folder, ApplyContext c) {
+    if (folder == null) return;
+    _sql.exec(
+      'WITH RECURSIVE up(id) AS (SELECT ? UNION SELECT parent_id FROM nodes '
+      'JOIN up ON node_id = up.id WHERE parent_id IS NOT NULL) '
+      'UPDATE nodes SET bin_from = max(bin_from, ?) '
+      'WHERE node_id IN (SELECT id FROM up) AND trashed_at IS NOT NULL',
+      [folder, c.date],
+    );
+  }
+
   /// Whether [candidate] is [node] or one of its descendants.
   bool _isSelfOrDescendant(Uint8List candidate, Uint8List node) {
     Uint8List? p = candidate;
@@ -376,15 +393,15 @@ final class RulesV1 implements Rules {
     required Uint8List object,
     required int modifiedAt,
     required ApplyContext c,
-    Uint8List? conflictOf,
+    _Node? conflictOf,
   }) {
     final existing = _node(id);
     if (existing == null) {
       final placed = _placeName(id, parent, name, true);
       _sql.exec(
         'INSERT INTO nodes(node_id, parent_id, kind, name, name_key, '
-        'object_id, created_at, modified_at, conflict_of) '
-        'VALUES (?, ?, 2, ?, ?, ?, ?, ?, ?)',
+        'object_id, created_at, modified_at, conflict_of, hidden) '
+        'VALUES (?, ?, 2, ?, ?, ?, ?, ?, ?, ?)',
         [
           id,
           parent,
@@ -393,10 +410,12 @@ final class RulesV1 implements Rules {
           object,
           c.date,
           modifiedAt,
-          conflictOf,
+          conflictOf?.id, // SYNC-5.4-c
+          conflictOf?.hidden ?? false ? 1 : 0, // SYNC-5.4-h
         ],
       );
       _ftsSet(id, placed);
+      _restartTerm(parent, c);
     } else if (existing.purged || !existing.isFile) {
       return; // cannot be revived; the version stays in the original's history
     } else {
@@ -442,6 +461,11 @@ final class RulesV1 implements Rules {
     return 'ask';
   }
 
+  void _untrash(Uint8List id) => _sql.exec(
+    'UPDATE nodes SET trashed_at = NULL, bin_from = NULL WHERE node_id = ?',
+    [id],
+  );
+
   /// An edit restores a trashed file (5.3); when its parent is trashed or
   /// gone it goes to «Потерянные» (SYNC-5.2-h: if hidden, to «Восстановленные
   /// скрытые»). Returns the node as it is afterwards.
@@ -449,7 +473,7 @@ final class RulesV1 implements Rules {
     final selfTrashed = n.trashedAt != null;
     final parentTrashed = _ancestorTrashed(n.parent);
     if (!selfTrashed && !parentTrashed) return n;
-    _sql.exec('UPDATE nodes SET trashed_at = NULL WHERE node_id = ?', [n.id]);
+    _untrash(n.id);
     final restored = _node(n.id)!;
     final parent = parentTrashed
         ? _ensureLost(c, hidden: _isHidden(n))
@@ -827,6 +851,7 @@ final class RulesV1 implements Rules {
     );
     _ftsSet(id, name);
     if (object != null) _addVersion(id, object, c);
+    _restartTerm(parent, c);
     return true;
   }
 
@@ -850,6 +875,7 @@ final class RulesV1 implements Rules {
     }
     final parent = _resolveParent(target, c);
     _setPlace(n, parent, n.name);
+    _restartTerm(parent, c);
     return true;
   }
 
@@ -913,7 +939,7 @@ final class RulesV1 implements Rules {
           object: object,
           modifiedAt: modifiedAt,
           c: c,
-          conflictOf: cur.id, // SYNC-5.4-c
+          conflictOf: cur,
         );
       default: // 'last' or a fresh edit
         _sql.exec(
@@ -954,10 +980,10 @@ final class RulesV1 implements Rules {
     if (n == null || n.purged || _isService(n.id) || n.trashedAt != null) {
       return false;
     }
-    _sql.exec('UPDATE nodes SET trashed_at = ? WHERE node_id = ?', [
-      c.date,
-      n.id,
-    ]);
+    _sql.exec(
+      'UPDATE nodes SET trashed_at = ?, bin_from = ? WHERE node_id = ?',
+      [c.date, c.date, n.id],
+    );
     return true;
   }
 
@@ -968,7 +994,7 @@ final class RulesV1 implements Rules {
     if (n == null || n.purged) return false;
     final parentTrashed = _ancestorTrashed(n.parent);
     if (n.trashedAt == null && !parentTrashed) return false;
-    _sql.exec('UPDATE nodes SET trashed_at = NULL WHERE node_id = ?', [n.id]);
+    _untrash(n.id);
     final parent = parentTrashed
         ? _ensureLost(c, hidden: _isHidden(n))
         : n.parent;
@@ -1007,9 +1033,10 @@ final class RulesV1 implements Rules {
 
   /// SYNC-7.1-p: whether [n] is in the trash longer than the term allows by
   /// the date of the message: it may have been restored, or the term made
-  /// longer, while the operation waited to be sent.
+  /// longer, or its folder got a new node (SYNC-5.3-b), while the operation
+  /// waited to be sent.
   bool _binExpired(_Node n, ApplyContext c) {
-    final at = n.trashedAt, days = trashDaysIn(_sql);
+    final at = n.binFrom, days = trashDaysIn(_sql);
     return at != null &&
         days != trashNeverPurge &&
         c.date - at > days * 24 * 3600;
@@ -1059,7 +1086,7 @@ final class RulesV1 implements Rules {
       // SYNC-5.3-p: a tombstone below keeps what it recorded when purged.
       _sql.exec(
         'UPDATE nodes SET purged = 1, purged_place = ?, hidden = ?, '
-        'trashed_at = ? WHERE node_id = ? AND purged = 0',
+        'trashed_at = ?, bin_from = NULL WHERE node_id = ? AND purged = 0',
         [mark.place, mark.hidden ? 1 : 0, mark.trashedAt, id],
       );
       _sql.exec('DELETE FROM conflicts WHERE node_id = ?', [id]);
@@ -1121,7 +1148,7 @@ final class RulesV1 implements Rules {
         object: o,
         modifiedAt: n.modifiedAt,
         c: c,
-        conflictOf: n.id, // SYNC-5.4-c
+        conflictOf: n,
       );
       _sql.exec('DELETE FROM conflicts WHERE node_id = ? AND object_id = ?', [
         n.id,

@@ -551,6 +551,44 @@ void main() {
       expect(nodeRow(a.engine.sql, copy)!['conflict_of'], f);
     });
 
+    for (final split in [true, false]) {
+      for (final hidden in [true, false]) {
+        test('a ${split ? 'split' : 'copy mode'} copy of a file '
+            '${hidden ? 'hidden by its own flag is hidden' : 'in the open is '
+                      'not hidden'} (SYNC-5.4-h)', () async {
+          await a.run([
+            op('node.set', {'node_id': f, 'hidden': hidden, 'starred': true}),
+            if (!split)
+              op('setting.set', {
+                'scope': 'profile',
+                'key': 'conflicts',
+                'value': 'copy',
+              }),
+          ]);
+          await b.pull();
+          await parallelEdits();
+          if (split) {
+            await a.run([
+              op('conflict.resolve', {
+                'node_id': f,
+                'split': [
+                  {'object_id': o3, 'new_node_id': net.id()},
+                ],
+              }),
+            ]);
+            await both();
+          }
+          final copy = a.engine.sql.select(
+            'SELECT * FROM nodes WHERE conflict_of = ?',
+            [f],
+          ).single;
+          expect(copy['object_id'], o3);
+          expect(copy['hidden'], hidden ? 1 : 0);
+          expect(copy['starred'], 0);
+        });
+      }
+    }
+
     test('copy names taken already get a deterministic suffix (SYNC-5.4-n, SYNC-5.6-d)', () async {
       await a.run([
         op('setting.set', {

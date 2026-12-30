@@ -701,6 +701,30 @@ void main() {
       });
     }
 
+    test('its folder in the bin got a new node after the upload: the start of '
+        'the term moves, the date in the bin does not (SYNC-5.3-b)', () async {
+      final d = net.id();
+      await b.run([folder(d, null, 'dir')]);
+      final f = await uploadB(1, 'f0.bin', parent: d);
+      await b.run([
+        op('node.trash', {'node_id': d}),
+      ]);
+      net.clock += 5;
+      final o = await orphan([1, 2], paths: ['dir/f0.bin', 'dir/f1.bin']);
+      net.clock += 5;
+      await b.run([folder(net.id(), d, 'new')]);
+      later(25);
+      expect(await check(b), 2);
+      expect(nodeRow(b.engine.sql, f)!['purged'], 0);
+      final live = rows(
+        b,
+        'SELECT node_id FROM nodes WHERE object_id = ? AND purged = 0',
+        [o.first],
+      );
+      expect(live, hasLength(1), reason: 'the later upload has its node');
+      expect(state(o.first), 0);
+    });
+
     test('as an older version of the file at that path', () async {
       final f = await uploadB(1, 'f0.bin');
       final old = rows(b, 'SELECT object_id FROM nodes WHERE node_id = ?', [

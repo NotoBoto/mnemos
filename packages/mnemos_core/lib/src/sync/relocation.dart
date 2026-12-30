@@ -350,6 +350,11 @@ Future<RelocationReport> relocate({
             parentId: st.parentId,
             name: conflictCopyName(st.name, device, date),
             modifiedAt: e.value.integer('modified_at'),
+            // As a conflict copy made by apply (SYNC-5.4-h).
+            after: [
+              if (st.row['hidden'] != 0)
+                KnownOp('node.set', {'node_id': copy, 'hidden': true}),
+            ],
           ),
         );
         assetSource[hexOf(copy)] = node;

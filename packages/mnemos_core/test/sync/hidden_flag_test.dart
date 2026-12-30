@@ -767,6 +767,19 @@ void main() {
     });
   }
 
+  test('SYNC-10-f: a copy with c but without hd of a hidden file registered '
+      'without c is not shown when the size is the same', () async {
+    final o = net.id();
+    await b.run([
+      op('object.add', {...objectAdd(net, o).fields, 'size': 1000}),
+      fileNode(net.id(), secret, 'f', o),
+    ]);
+    await partly(seed: 1, path: 'x/a', count: 1, sent: 1, hd: {});
+    later(25);
+    await check(b);
+    expect(tree(b), {'!Личное/f', '!Восстановленные скрытые/x/a'});
+  });
+
   test(
     'SYNC-10-f: the same, hidden between the check and the sealing',
     () async {

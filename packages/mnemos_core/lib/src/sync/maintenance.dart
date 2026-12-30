@@ -138,8 +138,8 @@ final class Maintenance {
     return [
       for (final r in engine.optimisticNodes(
         (sql) => sql.select(
-          'SELECT node_id FROM nodes WHERE purged = 0 AND trashed_at IS NOT '
-          'NULL AND trashed_at < ? ORDER BY node_id',
+          // SYNC-5.3-b; NULL outside the trash and in tombstones.
+          'SELECT node_id FROM nodes WHERE bin_from < ? ORDER BY node_id',
           [limit],
         ),
         nowSeconds: nowSeconds,
