@@ -717,6 +717,7 @@ class _LockScreenState extends ConsumerState<LockScreen> {
       return SeverityBanner(
         key: const ValueKey('lock-notice'),
         severity: left == 1 ? Severity.risk : Severity.waiting,
+        countdown: true,
         text: left == null
             ? l.lkWait(time)
             : left == 1
@@ -835,21 +836,24 @@ class _ForgotDialogState extends ConsumerState<_ForgotDialog> {
         children: [
           Text(l.lkForgotText(name)),
           const SizedBox(height: 16),
-          TextField(
-            key: const ValueKey('forgot-field'),
-            controller: _field,
-            obscureText: true,
-            autofocus: true,
-            enabled: !_busy,
-            enableSuggestions: false,
-            autocorrect: false,
-            decoration: InputDecoration(
-              labelText: l.lkStoragePassword,
-              border: const OutlineInputBorder(),
-              errorText: _error,
-              errorMaxLines: 3,
+          LiveRegion.field(
+            text: _error,
+            child: TextField(
+              key: const ValueKey('forgot-field'),
+              controller: _field,
+              obscureText: true,
+              autofocus: true,
+              enabled: !_busy,
+              enableSuggestions: false,
+              autocorrect: false,
+              decoration: InputDecoration(
+                labelText: l.lkStoragePassword,
+                border: const OutlineInputBorder(),
+                errorText: _error,
+                errorMaxLines: 3,
+              ),
+              onSubmitted: (_) => _check(),
             ),
-            onSubmitted: (_) => _check(),
           ),
         ],
       ),

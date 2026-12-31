@@ -437,7 +437,7 @@ bool isHiddenPlace(Sql sql, Uint8List? folder) {
       'WHERE node_id = ?',
       [at],
     );
-    if (n == null || n['purged'] == 1 || n['trashed_at'] != null) return false;
+    if (n == null || n['purged'] != 0 || n['trashed_at'] != null) return false;
     hidden |= n['hidden'] == 1;
     at = n['parent_id'] as Uint8List?;
   }
@@ -538,7 +538,7 @@ bool? entryStaysOut(
 /// tombstones ([purged]) or the others.
 List<Uint8List> _nodesOf(Sql sql, Uint8List object, {required bool purged}) => [
   for (final r in sql.select(
-    'SELECT n.node_id FROM nodes n WHERE n.purged = ?2 AND '
+    'SELECT n.node_id FROM nodes n WHERE (n.purged != 0) = ?2 AND '
     '(n.object_id = ?1 OR n.node_id IN '
     '(SELECT node_id FROM versions WHERE object_id = ?1)) '
     'ORDER BY n.node_id',

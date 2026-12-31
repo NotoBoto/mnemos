@@ -3,7 +3,8 @@
 // «Инструменты проверки»). Invariant: the app started again on the files
 // and the key store of that moment finishes the wipe in AppLock.load,
 // before the lock takes a single try — no profile key, folder or listed
-// profile is left, and nothing opens the lock. Killed after the wrong try
+// profile is left, no diagnostic log (the app's or a profile's) and no mark
+// of a crash, and nothing opens the lock. Killed after the wrong try
 // was counted but before the wipe's mark (`lock.wipe.counted`): nothing is
 // wiped yet and the try was never answered; the count stays at the limit,
 // so the next wrong try wipes.
@@ -15,6 +16,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mnemos/src/core/key_vault.dart';
 import 'package:mnemos/src/core/profile_keys.dart';
 import 'package:mnemos/src/core/profiles.dart';
+import 'package:mnemos/src/diag/app_diag.dart';
+import 'package:mnemos/src/diag/profile_log.dart';
 import 'package:mnemos/src/lock/app_lock.dart';
 import 'package:mnemos/src/lock/local_data_wiper.dart';
 import 'package:mnemos_core/mnemos_core.dart';
@@ -53,6 +56,12 @@ void main() {
   JsonProfilesFile listOf(Directory d) =>
       JsonProfilesFile('${d.path}${sep}profiles.json');
 
+  /// The diagnostic files left: the profiles' logs and all in `diag/`.
+  List<String> logsIn(Directory d) => [
+    for (final p in FilesCopy.of(d).paths)
+      if (p.endsWith(profileLogName) || p.startsWith('diag$sep')) p,
+  ];
+
   /// The lock of an app on [support] and [vault], wiping with the real
   /// [LocalDataWiper].
   AppLock lockOf(Directory support, MemoryKeyVault vault) {
@@ -67,6 +76,8 @@ void main() {
         profiles: listOf(support),
         keys: ProfileKeyStore(vault, crypto),
         closeAll: () async {},
+        eraseDiag: () =>
+            AppDiag(echo: false).erase('${support.path}${sep}diag'),
         logOut: (_, _) async {},
       ).wipe(),
     );
@@ -77,6 +88,7 @@ void main() {
     late Directory support;
     late MemoryKeyVault vault;
     const ids = ['p-0000000a', 'p-0000000b'];
+    final logs = AppDiag.filesOnDisk.length + ids.length;
 
     final points = await checkCrashPoints<Left>(
       operations: ['lock.wipe'],
@@ -90,6 +102,8 @@ void main() {
           File('${support.path}${sep}profiles$sep$id${sep}local.db')
             ..createSync(recursive: true)
             ..writeAsStringSync('data');
+          File('${support.path}${sep}profiles$sep$id$sep$profileLogName')
+              .writeAsStringSync('log');
           await keys.databaseKey(id, create: true);
           await keys.tdlibKey(id, create: true);
           list = list.put(
@@ -101,6 +115,11 @@ void main() {
               deviceId: Uint8List(16),
             ),
           );
+        }
+        for (final name in AppDiag.filesOnDisk) {
+          File('${support.path}${sep}diag$sep$name')
+            ..createSync(recursive: true)
+            ..writeAsStringSync('log');
         }
         await listOf(support).write(list);
         final lock = lockOf(support, vault);
@@ -139,6 +158,7 @@ void main() {
               reason: '$why: no data lost',
             );
           }
+          expect(logsIn(again), hasLength(logs), reason: '$why: logs kept');
           // One more wrong try (the count is at the limit) wipes.
           expect(await lock.unlock(_b('000000')), isA<DataWiped>());
         } else if (point != null) {
@@ -170,6 +190,7 @@ void main() {
             reason: '$why: folder of $id',
           );
         }
+        expect(logsIn(again), isEmpty, reason: '$why: diagnostic logs');
         expect((await listOf(again).read()).isEmpty, isTrue, reason: why);
       },
     );

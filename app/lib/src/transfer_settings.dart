@@ -21,6 +21,9 @@ TransferPolicy transferPolicyOf(SettingsReader r) => TransferPolicy(
 Duration restrictionRecheckOf(SettingsReader r) =>
     Duration(hours: (r.value('restriction_recheck_hours') as int?) ?? 6);
 
+/// `diag_log_kib` («Размер журнала ошибок»), for each log on its own.
+int diagLimitKib(SettingsReader r) => (r.value('diag_log_kib') as int?) ?? 1024;
+
 /// «Данные и обслуживание» → the host's `MaintenanceSchedule`
 /// (docs/ARCHITECTURE.md, section 3): the integrity check every N days
 /// (0: by hand only) and «сжать историю раз в год» (off: by hand only).

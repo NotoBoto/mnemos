@@ -11,6 +11,8 @@
 # So is live_public_test.dart: it logs a second session of -Account in by QR
 # (no code typed; the account must have no cloud password), creates one channel
 # and deletes it, logs the second session out and deletes its folder.
+# live_container_test.dart (test servers only) uploads and downloads a container
+# of 32 MiB in a channel of its own and deletes the channel.
 # -SecondAccount: live_rights_test.dart runs too (test servers only): the second
 # account creates two channels, takes the rights of -Account away, removes it,
 # deletes both channels; neither account is logged out. Not the same as

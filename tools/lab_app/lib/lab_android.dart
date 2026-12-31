@@ -15,7 +15,7 @@ const labChannel = MethodChannel('mnemos/lab');
 /// `am start ... --es lab_args "--lab-run=19 --lab-param=bg=close"`.
 ///
 /// Any app on the phone can start the exported activity with this extra, so
-/// it may only run checks that write nothing to Telegram (6, 17, 19s) and
+/// it may only run checks that write nothing to Telegram (6, 17, 19s, mem) and
 /// the background probe of check 19; everything else needs the Lab screen.
 Future<List<String>> androidLabArgs() async {
   try {
@@ -32,8 +32,9 @@ Future<List<String>> androidLabArgs() async {
   }
 }
 
-/// Checks the Android intent may start (see [androidLabArgs]).
-const intentRunAllowed = {'6', '17', '19s'};
+/// Checks that do not touch Telegram: the only ones the Android intent may
+/// start (see [androidLabArgs]).
+const intentRunAllowed = {'6', '17', '19s', 'mem'};
 
 /// Check 17: original photo bytes through MediaStore with
 /// ACCESS_MEDIA_LOCATION + setRequireOriginal() and without it.

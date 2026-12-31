@@ -121,10 +121,6 @@ Future<RestoredState> restoreFromMirror({
     final stop = await _pullAll(engine, view);
     if (stop == null) {
       if (emergency && engine.historyGap(c?.objectId, loadedUpto)) {
-        // The read error may pass, so it is the more useful one.
-        if (snapshots.unread case (final e, final st)) {
-          Error.throwWithStackTrace(e, st);
-        }
         throw const MirrorHistoryMissing();
       }
       return RestoredState(

@@ -6,12 +6,13 @@
 //   those found in the folder (stage 3 review, V2: an unreadable list or a
 //   half-made profile must not survive); never a mask, a parent folder or a
 //   link's target, never anything outside the app's data folder;
+// - the app's own diagnostic log and crash marks, by name (`AppDiag.erase`);
 // - the profiles' keys in the system key store: every `mnemos.*` name;
 // - a logout from Telegram of every profile in between (its data in
 //   Telegram stay: the user gets them back by logging in with the storage
 //   password).
-// Order (B1): keys but TDLib's → close → logout → TDLib keys → folders →
-// an empty list; «стёрто» only when no `mnemos.*` key is left.
+// Order (B1): keys but TDLib's → close → logout → TDLib keys → folders,
+// the app's log → an empty list; «стёрто» only when no `mnemos.*` key is left.
 
 import 'dart:async';
 import 'dart:io';
@@ -37,6 +38,7 @@ final class LocalDataWiper {
     required this.profiles,
     required this.keys,
     required this.closeAll,
+    required this.eraseDiag,
     required this.logOut,
     this.logOutTimeout = const Duration(seconds: 20),
   });
@@ -48,6 +50,9 @@ final class LocalDataWiper {
 
   /// Closes the open profiles (their databases and TDLib clients).
   final Future<void> Function() closeAll;
+
+  /// Erases the app's diagnostic log and what crashes left; never throws.
+  final void Function() eraseDiag;
 
   /// Logs profile [id] out of Telegram, its folder being [dir] (checked by
   /// [profileDir]); errors and timeouts are ignored (the local data are
@@ -139,6 +144,8 @@ final class LocalDataWiper {
         _markUnfinished(id);
       }
     }
+    // After the profiles are closed: nothing they say is written again.
+    eraseDiag();
     crashPoint('lock.wipe.folders_gone');
     try {
       await profiles.write(ProfileList.empty);

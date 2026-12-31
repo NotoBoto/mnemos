@@ -6,6 +6,7 @@
 /// and sends the texts this engine hands out (stage 2d wires it to TDLib).
 library;
 
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:sqlite3/common.dart';
@@ -1588,7 +1589,29 @@ final class SyncEngine {
 
   /// Every message after this one lies after the last winning rotation, also
   /// when that one came inside the loaded snapshot.
-  int get afterRotation => lastRotation()?.$1 ?? loadedSnapshotUpto ?? 0;
+  int get afterRotation =>
+      lastRotation()?.$1 ?? _versionSeen?.$1 ?? loadedSnapshotUpto ?? 0;
+
+  /// CRYPTO-4.5-g: position and date of the first snapshot this device
+  /// learned the current key version from. A later one does not move it.
+  (int, int)? get _versionSeen {
+    final v = _sql.local(_versionSeenKey) as List?;
+    return v == null || v[0] != keyVersion ? null : (v[1] as int, v[2] as int);
+  }
+
+  static const _versionSeenKey = 'key_version_seen';
+
+  /// SYNC-7.5-a: the ids this device had before it was reconnected.
+  static const _formerIdsKey = 'former_device_ids';
+
+  /// This device under all its ids, as `hex()` of SQLite gives them.
+  List<String> get _allIds => [
+    for (final id in [
+      _deviceId,
+      ...(_sql.local(_formerIdsKey) as List? ?? const []).cast<Uint8List>(),
+    ])
+      hexOf(id).toUpperCase(),
+  ];
 
   /// CRYPTO-4.5-g, «старый по загрузке»: stand-alone objects and containers
   /// registered after the last winning rotation although a part of them went
@@ -1599,25 +1622,30 @@ final class SyncEngine {
   // rotation, keep the first part id in a column if the screen gets slow.
   ///
   /// [hidden]: only those no other device can tell are old, all their parts
-  /// lie after the rotation (SYNC-4.3-g). With no rotation read, only those
-  /// after the loaded snapshot can be told, and they are hidden ones.
+  /// lie after the rotation (SYNC-4.3-g). With no rotation read, those
+  /// registered since [_versionSeen]: a registration under the old key past
+  /// the rotation is rejected, so it came after that snapshot.
   List<Uint8List> oldByUpload({Uint8List? only, bool hidden = false}) {
     final rot = rotationBound();
-    final base = loadedSnapshotUpto;
-    if (rot == null && (base == null || keyVersion == 1)) return const [];
-    final (msg, date) = rot ?? (base! + 1, 0);
+    final seen = _versionSeen;
+    if (rot == null && (seen == null || keyVersion == 1)) return const [];
+    final date = rot?.$2 ?? seen!.$2 - 1;
     return [
       for (final r in _sql.select(
         'SELECT object_id, part_msg_ids, object_id IN (SELECT object_id FROM '
         'own_parts WHERE coalesce(sent_version, key_version) < ?1) AS own '
         'FROM objects WHERE type IN (1, 3, 6, 7) AND container IS NULL AND '
-        'created_at > ?2 AND (?3 IS NULL OR object_id = ?3)',
-        [keyVersion, date, only],
+        '(created_at > ?2 OR ?4 IS NOT NULL AND hex(created_by) NOT IN '
+        '(SELECT value FROM json_each(?4))) AND '
+        '(?3 IS NULL OR object_id = ?3)',
+        // An orphan of this device may have been adopted before the snapshot.
+        [keyVersion, date, only, rot == null ? jsonEncode(_allIds) : null],
       ))
-        if ((cborDecode(r['part_msg_ids']! as Uint8List)! as List)
-                .cast<int>()
-                .any((p) => p < msg)
-            ? !hidden && rot != null
+        if (rot != null &&
+                (cborDecode(r['part_msg_ids']! as Uint8List)! as List)
+                    .cast<int>()
+                    .any((p) => p < rot.$1)
+            ? !hidden
             : r['own'] == 1)
           r['object_id']! as Uint8List,
     ];
@@ -1687,6 +1715,16 @@ final class SyncEngine {
       _sql.setLocal('last_applied_date', info.createdAt);
       _sql.setLocal('snapshot_upto', info.appliedUpto);
       _sql.setLocal('snapshot_key_version', info.keyVersion);
+      final first = _sql.local(_versionSeenKey) as List?;
+      final version = first?[0] as int? ?? 0;
+      if (version < info.keyVersion ||
+          version == info.keyVersion && (first![1] as int) > info.appliedUpto) {
+        _sql.setLocal(_versionSeenKey, [
+          info.keyVersion,
+          info.appliedUpto,
+          info.createdAt,
+        ]);
+      }
       _sql.setLocal('mismatch_open', null);
       // SYNC-6.6-c: a snapshot is a new base; the next candidate may fail
       // the same checkpoint without making the profile read-only.
@@ -2052,6 +2090,10 @@ final class SyncEngine {
     for (final k in const ['last_seq', 'last_own_msg']) {
       _sql.setLocal(k, null);
     }
+    _sql.setLocal(_formerIdsKey, [
+      ...?(_sql.local(_formerIdsKey) as List?),
+      _deviceId,
+    ]);
     // Records of the old device kept for a mirror are keyed by seq, which
     // starts again at 1 (review M2); re-sent under the retired id they
     // would be ignored anyway.
@@ -3106,6 +3148,7 @@ final class SyncEngine {
       'mismatch_at',
       'rebuilt_for',
       'reencrypt_progress_msg',
+      _versionSeenKey,
       'compact_snapshot',
       'history_start_known',
       'compact_from_s',
@@ -3122,6 +3165,7 @@ final class SyncEngine {
       // original whose copy in the new channel nobody read (rule 17).
       'container_repack_jobs',
       'container_rotation_tries',
+      'container_holds',
       'compact_containers_left',
     ]) {
       _sql.setLocal(k, null);

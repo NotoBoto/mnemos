@@ -373,6 +373,19 @@ jobs:
       - name: Restart without network
         working-directory: app
         run: flutter test integration_test/channel_2_restart_test.dart -d windows --dart-define=MNEMOS_TEST_BACKEND=inmemory
+      # Requirements 8.6: a crash of native code, on purpose. The first run
+      # always fails (its app is gone); the start after it is the check.
+      - name: Crash of native code
+        shell: bash
+        working-directory: app
+        run: |
+          if flutter test integration_test/crash_1_native_test.dart -d windows --dart-define=MNEMOS_TEST_BACKEND=inmemory; then
+            echo "::error::the app did not crash"
+            exit 1
+          fi
+      - name: The start after the crash offers the report
+        working-directory: app
+        run: flutter test integration_test/crash_2_report_test.dart -d windows --dart-define=MNEMOS_TEST_BACKEND=inmemory
       # The release check must see the test backend where it is: the debug
       # runner the tests ran carries the test-backend mutex. A script that
       # stops seeing its strings fails here.

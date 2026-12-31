@@ -92,6 +92,7 @@ void main() {
       profiles: profilesFile,
       keys: keys,
       closeAll: () async => closed = true,
+      eraseDiag: () {},
       logOut: (id, dir) async {
         expect(dir, endsWith('profiles$sep$id'));
         loggedOut.add(id);
@@ -132,6 +133,7 @@ void main() {
       profiles: profilesFile,
       keys: ProfileKeyStore(MemoryKeyVault(), crypto),
       closeAll: () async => throw StateError('x'),
+      eraseDiag: () {},
       logOut: (_, _) => Completer<void>().future,
       logOutTimeout: const Duration(milliseconds: 10),
     ).wipe();
@@ -165,6 +167,7 @@ void main() {
         profiles: profilesFile,
         keys: keys,
         closeAll: () async {},
+        eraseDiag: () {},
         logOut: (_, _) async {},
       ).wipe();
     } finally {
@@ -209,6 +212,7 @@ void main() {
       profiles: profilesFile,
       keys: keys,
       closeAll: () async {},
+      eraseDiag: () {},
       logOut: (id, _) async => seenAtLogout.addAll(await vault.names()),
     ).wipe();
     expect(seenAtLogout, {
@@ -238,6 +242,7 @@ void main() {
       profiles: MemoryProfilesFile(),
       keys: ProfileKeyStore(_UnlistableVault(inner), crypto),
       closeAll: () async {},
+      eraseDiag: () {},
       logOut: (_, _) async {},
     ).wipe();
     expect(inner.values, isEmpty);
@@ -255,6 +260,7 @@ void main() {
         profiles: MemoryProfilesFile(),
         keys: ProfileKeyStore(_StuckVault(inner), crypto),
         closeAll: () async {},
+        eraseDiag: () {},
         logOut: (_, _) async {},
       ).wipe(),
       throwsA(isA<WipeIncomplete>()),
@@ -275,6 +281,7 @@ void main() {
         profiles: MemoryProfilesFile(),
         keys: ProfileKeyStore(_StuckUnlistableVault(inner), crypto),
         closeAll: () async {},
+        eraseDiag: () {},
         logOut: (_, _) async {},
       ).wipe(),
       throwsA(isA<WipeIncomplete>()),
@@ -292,6 +299,7 @@ void main() {
       profiles: MemoryProfilesFile(),
       keys: ProfileKeyStore(MemoryKeyVault(), crypto),
       closeAll: () async {},
+      eraseDiag: () {},
       logOut: (_, _) async {},
     );
     expect(w.profileDir('p-0000000a'), isNull);
@@ -303,6 +311,7 @@ void main() {
       profiles: MemoryProfilesFile(),
       keys: ProfileKeyStore(MemoryKeyVault(), crypto),
       closeAll: () async {},
+      eraseDiag: () {},
       logOut: (_, _) async {},
     );
     expect(w.profileDir('p-0123abcd'), endsWith('profiles${sep}p-0123abcd'));

@@ -51,6 +51,22 @@ class EmptyState extends StatelessWidget {
   }
 }
 
+/// [TabBarView] with its controller given. Left to find it by itself, it
+/// jumps to its page whenever the section is hidden or shown (the scope
+/// follows [TickerMode]); a swipe still settling then calls setState during
+/// build (the user's check of 31.12.2026).
+class _TabPages extends StatelessWidget {
+  const _TabPages({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => TabBarView(
+    controller: DefaultTabController.of(context),
+    children: children,
+  );
+}
+
 /// «Фото»: tabs Лента · Альбомы · Места · Воспоминания (stage 5).
 class PhotosScreen extends StatelessWidget {
   const PhotosScreen({super.key});
@@ -80,7 +96,7 @@ class PhotosScreen extends StatelessWidget {
           ),
         ),
         body: BannerSlot(
-          child: TabBarView(
+          child: _TabPages(
             children: [
               EmptyState(
                 icon: Icons.photo_library_outlined,
@@ -152,7 +168,7 @@ class SharedScreen extends StatelessWidget {
           ),
         ),
         body: BannerSlot(
-          child: TabBarView(
+          child: _TabPages(
             children: [
               EmptyState(icon: Icons.share_outlined, text: l.emptyShared),
               EmptyState(icon: Icons.people_outline, text: l.emptyShared),

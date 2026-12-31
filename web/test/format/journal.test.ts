@@ -6,6 +6,7 @@ import { KeyRing } from '../../src/format/keys';
 import { JournalRecord, openRecord, parseBlockPlaintext, readBlock, RecordError } from '../../src/format/journal';
 import { CborMap, decodeCbor } from '../../src/format/cbor';
 import { OP_SHAPES, validateOp } from '../../src/format/ops';
+import { readSnapshot, SYNCED_TABLES } from '../../src/format/snapshot';
 import { V } from './vectors';
 
 beforeAll(initSodium);
@@ -23,7 +24,7 @@ type Outcome = { id: number; rec?: JournalRecord; error?: RecordError };
  * Reads every message of a corpus in channel order the way a restoring reader would:
  * minimum key version after a winning keys.rotate (CRYPTO-4.5-e), blocks by `blk`.
  */
-function readCorpus(c: Corpus): Outcome[] {
+function readCorpus(c: Corpus, epoch = 0): Outcome[] {
   const ring = new KeyRing(Object.fromEntries(Object.entries(c.masters).map(([k, v]) => [k, fromHex(v)])));
   const sid = fromHex(c.storage_id);
   let minKeyVersion = 0;
@@ -31,7 +32,7 @@ function readCorpus(c: Corpus): Outcome[] {
   for (const m of c.messages) {
     if (m.text === null) continue; // a document (block part); read through `blk`
     try {
-      const rec = openRecord(m.text, { ring, storageId: sid, epoch: 0, minKeyVersion });
+      const rec = openRecord(m.text, { ring, storageId: sid, epoch, minKeyVersion });
       const ops = rec.ops ?? parseBlockPlaintext(fromBase64(c.blocks![toHex(rec.blk!.objectId)]!));
       for (const op of ops) {
         // keys.rotate counts only when sealed with JK of new_version − 1 (CRYPTO-4.5-d).
@@ -226,6 +227,28 @@ describe('corpus journal-v1-rules1-containers (INDEX_SYNC_SPEC.md 4.5, SYNC-5.8-
   });
 });
 
+describe('corpus journal-v1-rules1-containers-moved (SYNC-12.6-b, SYNC-5.8-c)', () => {
+  it("S' has the container left out of the mirror in state 4; every record of the new epoch opens", () => {
+    const c = V.corpusContainersMoved;
+    const s = readSnapshot(fromBase64(c.snapshot_gz));
+    expect(s.meta.get('channel_epoch')).toBe(1);
+    const cols = SYNCED_TABLES.find((t) => t.name === 'objects')!.columns;
+    const states = s.tables.get('objects')!.map((r) => `${r[cols.indexOf('type')]}:${r[cols.indexOf('state')]}`);
+    const count = (k: string) => states.filter((x) => x === k).length;
+    expect({ out: count('7:4'), kept: count('7:0'), filesOut: count('1:4'), collected: count('1:3') }).toEqual({
+      out: 1,
+      kept: 1,
+      filesOut: 7,
+      collected: 1,
+    });
+    const upto = s.meta.get('applied_upto_msg') as number;
+    const res = readCorpus({ ...c, messages: c.messages.filter((m) => m.id > upto) } as unknown as Corpus, 1);
+    expect(res.filter((r) => r.error).map((r) => `${r.id}: ${r.error!.message}`)).toEqual([]);
+    expect(res.length).toBe(Object.keys(c.expect.hashes).length);
+    expect(res[0]!.rec!.ops!.map((o) => o.get('t'))).toEqual(['checkpoint', 'channel.switch', 'history.compact']);
+  });
+});
+
 describe('hidden files corpus (SYNC-10-f)', () => {
   it('every record opens; no operation makes the folder of recovered hidden files (SYNC-5.2-h)', () => {
     const res = readCorpus(V.corpusHidden as unknown as Corpus);
@@ -245,6 +268,8 @@ describe('corpus of hidden files deleted before (SYNC-5.2-h, SYNC-7.1-p)', () =>
     expect(purges.map((o) => o.get('expired'))).toEqual([
       undefined, undefined, true, true, true, true, true, true, true, true, false,
       true, true, true, true, true, true, true, true, // into a folder of the bin (SYNC-5.3-b)
+      undefined, undefined, // the user, before the late restores (SYNC-5.3-r)
+      true, true, true, true, true, undefined, // before the late moves (SYNC-5.3-r)
     ]);
   });
 });

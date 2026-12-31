@@ -30,6 +30,7 @@ void main() {
     ('journal-v1-rules1-unknown-op', _unknownOpScenario),
     ('journal-v1-rules1-channel-switch', _channelSwitchScenario),
     ('journal-v1-rules1-containers', _containersScenario),
+    ('journal-v1-rules1-containers-moved', _containersMovedScenario),
     ('journal-v1-rules1-hidden', _hiddenScenario),
     ('journal-v1-rules1-purged-place', _purgedPlaceScenario),
     ('journal-v1-rules1-hidden-purged', _hiddenPurgedScenario),
@@ -301,7 +302,22 @@ Future<Map<String, Object?>> _replay(
   final hashes = <String, Object?>{};
   String? stoppedAt;
   try {
+    // A journal of a new channel (12.6) starts from its snapshot S'.
+    if (c['snapshot_gz'] case final String gz) {
+      final snap = openSnapshotFile(
+        sqlite: sqlite3,
+        crypto: crypto,
+        gz: base64.decode(gz),
+      );
+      try {
+        engine.loadSnapshot(snap);
+      } finally {
+        snap.close();
+      }
+    }
+    final start = engine.appliedUpto;
     for (final m in (c['messages']! as List).cast<Map<String, Object?>>()) {
+      if (m['id']! as int <= start) continue;
       final msg = ChannelMessage(
         id: m['id']! as int,
         date: m['date']! as int,
@@ -367,6 +383,7 @@ Future<String> _record(SimNet net, String name) async {
       for (final MapEntry(:key, :value) in net.blocks.entries)
         key: base64.encode(value),
     },
+    if (net is _MovedNet) 'snapshot_gz': base64.encode(net.sPrime),
   };
   c['expect'] = await _replay(c);
   return '${const JsonEncoder.withIndent(' ').convert(c)}\n';
@@ -977,7 +994,9 @@ Future<SimNet> _hiddenScenario() async {
 /// term was changed, of a node in the bin only with its folder. The reserved
 /// id of that folder before it exists; conflict copies of a hidden file
 /// (SYNC-5.4-h); nodes put into a folder of the bin before and after its
-/// purge (SYNC-5.3-b).
+/// purge (SYNC-5.3-b); restores and moves after a purge by the term
+/// (SYNC-5.3-r);
+/// a share revoked by its term (SYNC-5.3-e).
 Future<SimNet> _hiddenPurgedScenario() async {
   const day = 24 * 3600;
   final net = SimNet(seed: 2034);
@@ -1131,8 +1150,8 @@ Future<SimNet> _hiddenPurgedScenario() async {
     await due(4);
     await a.run([purge(t[2], expired: false)]); // the user
     expect(nodeRow(a.engine.sql, t[2])!['purged'], 1);
-    expect(nodeRow(a.engine.sql, inner)!['purged'], 1);
-    expect(purged, [0, 1, 0, 0, 0, 0, 1]);
+    expect(nodeRow(a.engine.sql, inner)!['purged'], 2);
+    expect(purged, [0, 2, 0, 0, 0, 0, 2]);
 
     // SYNC-5.3-b: top / {deep, side, full}, all in the bin.
     final top = net.id(), deep = net.id(), side = net.id(), full = net.id();
@@ -1158,7 +1177,11 @@ Future<SimNet> _hiddenPurgedScenario() async {
         }),
       for (final (i, id) in put.indexed)
         if (i.isOdd) folder(id, null, 'Перенос $i'),
-      for (final id in [deep, side, full, top]) trash(id),
+      trash(side),
+    ]);
+    net.clock += 10; // [side] lay in the bin before its folder (SYNC-5.3-r)
+    await a.run([
+      for (final id in [deep, full, top]) trash(id),
     ]);
     net.clock += 31 * day;
     await a.run([
@@ -1173,21 +1196,125 @@ Future<SimNet> _hiddenPurgedScenario() async {
     await a.run([
       for (final id in [deep, side, full, top]) purge(id, expired: true),
     ]);
-    expect([deep, side, full, top].map(isPurged), [0, 1, 0, 0]);
+    expect([deep, side, full, top].map(isPurged), [0, 2, 0, 0]);
     net.clock += 29 * day;
     await a.run([into(1, deep)]);
     net.clock += 2 * day;
     await a.run([
       for (final id in [deep, full, top]) purge(id, expired: true),
     ]);
-    expect([deep, full, top].map(isPurged), [0, 1, 0]);
+    expect([deep, full, top].map(isPurged), [0, 2, 0]);
     net.clock += 31 * day;
     await a.run([purge(top, expired: true)]);
     await a.run([folder(put[2], deep, 'Поздняя'), into(3, top)]);
-    expect([top, deep, ...put].map(isPurged), [1, 1, 1, 1, 0, 0]);
+    expect([top, deep, ...put].map(isPurged), [2, 2, 2, 2, 0, 0]);
     for (final id in [put[2], put[3]]) {
       expect(nodeRow(a.engine.sql, id)!['parent_id'], lostFolderId);
     }
+
+    // SYNC-5.3-r: a restore after the purge by the term, of a folder with
+    // something the user deleted, something erased and something that lay in
+    // the bin itself; of a folder the user then deleted for good.
+    await a.run([
+      purge(put[1]),
+      purge(t[0]),
+      op('object.gc', {'object_id': w[0]}),
+    ]);
+    await a.run([untrash(top), untrash(t[0]), untrash(put[1])]);
+    expect([top, deep, side, full, third, put[0], put[1], t[0]].map(isPurged), [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+    ]);
+    expect(nodeRow(a.engine.sql, top)!['parent_id'], lostFolderId);
+    expect(nodeRow(a.engine.sql, side)!['bin_from'], net.clock);
+
+    // SYNC-5.3-e: a revocation by the term, too early and in time.
+    final share = net.id();
+    final revoke = op('share.revoke', {'share_id': share, 'expired': true});
+    final term = net.clock + day;
+    Object? revoked() =>
+        a.engine.sql.one('SELECT revoked_at FROM shares')!['revoked_at'];
+    await a.run([
+      op('share.create', {
+        'share_id': share,
+        'kind': 'file',
+        'live': false,
+        'mfk': net.bytes(32),
+        'password': false,
+        'share_msg_ids': <int>[],
+        'node_ids': <Uint8List>[],
+        'expires_at': term,
+        'title': 'a.txt',
+        'allow_save': false,
+      }),
+      revoke,
+    ]);
+    expect(revoked(), isNull);
+    // The very second of the term, then the next one.
+    net.clock = term - 1;
+    await a.run([revoke]);
+    expect(net.clock, term);
+    expect(revoked(), isNull);
+    await a.run([revoke]);
+    expect(revoked(), term + 1);
+
+    // SYNC-5.3-r: a move after the purge by the term. m: a folder with a
+    // file, moved to [open]; a file that lay in the bin itself, to the root;
+    // a folder moved into itself; a hidden file, to a deleted hidden folder; a
+    // file the user deleted; a file erased from the channel.
+    final m = [for (var i = 0; i < 6; i++) net.id()];
+    final inM = net.id();
+    final mo = [for (var i = 0; i < 6; i++) net.id()];
+    KnownOp move(int i, Uint8List? to) =>
+        op('node.move', {'node_id': m[i], 'parent_id': to});
+    await a.run([
+      for (final x in mo) objectAdd(net, x),
+      folder(m[0], null, 'Переезд'),
+      fileNode(inM, m[0], 'Внутри.TXT', mo[0]),
+      fileNode(m[1], m[0], 'Отдельно.TXT', mo[1]),
+      folder(m[2], null, 'В себя'),
+      for (final i in [3, 4, 5]) fileNode(m[i], null, 'Файл $i.TXT', mo[i]),
+      op('node.set', {'node_id': m[3], 'hidden': true}),
+      trash(m[1]),
+    ]);
+    net.clock += 10;
+    await a.run([
+      for (final i in [0, 2, 3, 4, 5]) trash(m[i]),
+    ]);
+    net.clock += 31 * day;
+    await a.run([
+      for (final i in [0, 2, 3, 4, 5]) purge(m[i], expired: true),
+    ]);
+    expect([inM, ...m].map(isPurged), [2, 2, 2, 2, 2, 2, 2]);
+    net.clock += 31 * day;
+    await a.run([
+      purge(m[4]),
+      op('object.gc', {'object_id': mo[5]}),
+    ]);
+    await a.run([
+      move(1, null),
+      move(0, open),
+      move(2, m[2]),
+      move(3, secret),
+      move(4, open),
+      move(5, open),
+    ]);
+    expect([inM, ...m].map(isPurged), [0, 0, 0, 0, 0, 1, 2]);
+    expect(
+      [
+        for (final id in [inM, m[0], m[1], m[2], m[3]])
+          nodeRow(a.engine.sql, id)!['parent_id'],
+      ],
+      [m[0], open, null, lostFolderId, hiddenFolderId],
+    );
+    expect(nodeRow(a.engine.sql, m[1])!['trashed_at'], isNull);
+    expect(nodeRow(a.engine.sql, m[3])!['hidden'], 1);
     await a.run([a.engine.makeCheckpoint()]);
     return net;
   } finally {
@@ -1575,5 +1702,280 @@ Future<SimNet> _containersScenario() async {
   } finally {
     a.dispose();
     b.dispose();
+  }
+}
+
+/// The new channel of a moved storage and the plaintext file of its S'.
+final class _MovedNet extends SimNet {
+  _MovedNet(SimNet from) : super(seed: 2037, movedFrom: from);
+  late final Uint8List sPrime;
+}
+
+/// SYNC-12.6-b, SYNC-12.1-d, SYNC-7.1-r: the storage moves to a new channel
+/// from a mirror whose filter left a container out. The journal starts from
+/// S' of the real [ChannelSwitch], where that container and its files are in
+/// `state = 4`; then every operation that meets such a container or file.
+Future<SimNet> _containersMovedScenario() async {
+  const day = 24 * 3600;
+  final old = SimNet(seed: 2036);
+  final a = SimDevice(old, 'ПК');
+  final devices = [a];
+  final restoreDb = sqlite3.openInMemory();
+  final restoreRing = old.ringFor(1);
+  try {
+    await a.run([register(a)]);
+    int off(int i) => 104 + 200 * i;
+    final kept = old.id(), out = old.id();
+    await a.run([folder(kept, null, 'В зеркале'), folder(out, null, 'Вне')]);
+    // Real documents: the mirror knows parts by their name and caption.
+    Future<(Uint8List, KnownOp)> box(SimNet net, SimDevice d, int files) async {
+      final up = await uploadObject(
+        crypto: crypto,
+        keys: d.ring,
+        channel: net,
+        type: ObjectType.container,
+        data: net.bytes(off(files)),
+        mime: ContainerFormat.captionMime,
+        mtimeMs: 0,
+        padded: true,
+      );
+      return (up.objectId, up.addOp());
+    }
+
+    final f = [for (var i = 0; i < 9; i++) old.id()];
+    final n = [for (var i = 0; i < 9; i++) old.id()];
+    final m = [for (var i = 0; i < 3; i++) old.id()];
+    final mn = [for (var i = 0; i < 3; i++) old.id()];
+    final (x, addX) = await box(old, a, 9);
+    final (y, addY) = await box(old, a, 3);
+    await a.run([
+      addX,
+      for (var i = 0; i < 8; i++) ...[
+        fileIn(old, f[i], x, off: off(i)),
+        fileNode(n[i], out, 'вне $i.txt', f[i]),
+      ],
+      addY,
+      for (var i = 0; i < 3; i++) ...[
+        fileIn(old, m[i], y, off: off(i)),
+        fileNode(mn[i], kept, 'есть $i.txt', m[i]),
+      ],
+    ]);
+    // Before the move: f6 is collected (stays 3), f7 waits for its GC (→ 4).
+    await a.run([
+      for (final i in [6, 7]) op('node.purge', {'node_id': n[i]}),
+      op('object.gc', {'object_id': f[6]}),
+    ]);
+    final mirror = old.id();
+    await a.run([
+      MirrorCopier.setOp(
+        mirrorId: mirror,
+        kind: MirrorKinds.disk,
+        enabled: true,
+        // Room for y only (SYNC-12.1-e: x is not complete, f8 is missing).
+        filter: MirrorFilter(limit: off(3)),
+      ),
+    ]);
+    final fs = MemoryMirrorFileSystem();
+    final copied = await MirrorCopier(
+      engine: a.engine,
+      source: old,
+      store: DiskMirrorStore(fs, source: old),
+      mirrorId: mirror,
+    ).run();
+    expect((copied.caughtUp, copied.filtered), (true, 1));
+
+    // ---- the move ----
+    final store = DiskMirrorStore(fs);
+    final view = MirrorView(
+      store,
+      await readMirror(crypto: crypto, keys: restoreRing, store: store),
+    );
+    final restorer = old.id();
+    final engine = SyncEngine(
+      db: restoreDb,
+      crypto: crypto,
+      keys: restoreRing,
+      storageId: old.storageId,
+      deviceId: restorer,
+      blockLoader: mirrorBlockLoader(crypto, view),
+    );
+    final net = _MovedNet(old);
+    try {
+      await restoreFromMirror(engine: engine, view: view, sqlite: sqlite3);
+      expect(engine.stateHash(), a.hash);
+      final moved = await ChannelSwitch(
+        engine: engine,
+        view: view,
+        sqlite: sqlite3,
+        newChannel: net,
+        newChannelRef: 2,
+        keysBin: old.bytes(64),
+        fromMirrorChannel: false,
+      ).run();
+      expect(moved.epoch, 1);
+      expect(moved.uploadedParts, 1);
+      expect(moved.outsideMirror, 8, reason: 'x, f0…f5 and f7');
+    } finally {
+      engine.dispose();
+    }
+    final r = SimDevice(net, 'Новый ПК', id: restorer, database: restoreDb)
+      ..lastId = net.messages.last.id;
+    final b = SimDevice(net, 'Телефон');
+    devices.addAll([r, b]);
+    final sPrime = (await b.join())!;
+    final fk = unwrapObjectKey(
+      crypto: crypto,
+      keys: b.ring,
+      type: ObjectType.indexSnapshot,
+      objectId: sPrime.objectId,
+      fkWrapped: sPrime.fkWrapped,
+      minKeyVersion: 1,
+    );
+    net.sPrime = await downloadObject(
+      crypto: crypto,
+      channel: net,
+      fk: fk,
+      objectId: sPrime.objectId,
+      type: ObjectType.indexSnapshot,
+      size: sPrime.size,
+      msgIds: sPrime.msgIds,
+      partHashes: sPrime.partHashes,
+    );
+    fk.dispose();
+    expect(b.hash, r.hash);
+    int state(Uint8List id) => objectState(r.engine.sql, id);
+    expect(
+      [
+        for (final o in [x, y, ...f.take(8)]) state(o),
+      ],
+      [
+        4, 0, 4, 4, 4, 4, 4, 4, 3, 4, //
+      ],
+    );
+
+    // ---- the new epoch ----
+    await r.run([register(r)]);
+    await b.run([register(b)]);
+    await r.pull();
+    // SYNC-4.5-b: a file registered late in a container outside the mirror.
+    await r.run([
+      fileIn(net, f[8], x, off: off(8)),
+      fileNode(n[8], out, 'поздний.txt', f[8]),
+    ]);
+    expect(state(f[8]), 4);
+    // References do not change state 4: a second node, a purge, a gc.
+    await r.run([fileNode(net.id(), kept, 'ссылка.txt', f[0])]);
+    await r.run([
+      op('node.purge', {'node_id': n[1]}),
+      for (final o in [f[1], x]) op('object.gc', {'object_id': o}),
+    ]);
+    expect(
+      [
+        for (final o in [f[0], f[1], x]) state(o),
+      ],
+      [4, 4, 4],
+    );
+    expect(objectRow(r.engine.sql, f[1])['unref_since_msg'], isNotNull);
+    // SYNC-7.3-d: a container outside the mirror is not repacked.
+    final (z, addZ) = await box(net, r, 8);
+    await r.run([
+      addZ,
+      containerRepack(x, z, [
+        for (final (j, i) in [0, 1, 2, 3, 4, 5, 7, 8].indexed)
+          (f[i], off(j), 200),
+      ]),
+    ]);
+    expect((state(x), state(z)), (4, 2));
+    expect(objectRow(r.engine.sql, z)['repacked'], 1);
+    // The device still had the file: uploaded again, a new version.
+    final (w, addW) = await box(net, r, 3);
+    final again = net.id();
+    await r.run([
+      addW,
+      fileIn(net, again, w, off: off(0)),
+      op('node.version', {
+        'node_id': n[2],
+        'object_id': again,
+        'base_object_id': f[2],
+        'modified_at': 1,
+      }),
+    ]);
+    expect((state(again), state(f[2])), (0, 4));
+    // SYNC-4.5-c: the new object has the state of the place in `in`.
+    final g3 = net.id(), g4 = net.id(), gm = net.id();
+    KnownOp reenc(Uint8List from, Uint8List to, Uint8List box, int at) =>
+        op('object.reencrypt', {
+          'old_object_id': from,
+          'new_object_id': to,
+          'fk': net.bytes(32),
+          'parts': <Object?>[],
+          'in': {'o': box, 'off': off(at), 'len': 200},
+        });
+    await r.run([
+      reenc(f[3], g3, w, 1),
+      reenc(f[4], g4, x, 4),
+      reenc(m[2], gm, x, 5),
+    ]);
+    expect(
+      [
+        for (final o in [g3, g4, gm, f[3], f[4], m[2]]) state(o),
+      ],
+      [
+        0, 4, 4, 4, 4, 2, //
+      ],
+    );
+    // SYNC-5.3-r: restored after a purge by the term: the file of the mirror
+    // comes back, the one outside it stays deleted.
+    await r.run([
+      for (final i in [mn[0], n[5]]) op('node.trash', {'node_id': i}),
+    ]);
+    net.clock += 31 * day;
+    await b.pull();
+    await b.run([
+      for (final i in [mn[0], n[5]])
+        op('node.purge', {'node_id': i, 'expired': true}),
+    ]);
+    await r.run([
+      for (final i in [mn[0], n[5]]) op('node.untrash', {'node_id': i}),
+    ]);
+    expect(
+      [
+        for (final i in [mn[0], n[5]]) nodeRow(r.engine.sql, i)!['purged'],
+      ],
+      [0, 2],
+    );
+    // The mirrored container works as before: repacked, collected.
+    final (q, addQ) = await box(net, r, 2);
+    await b.run([
+      op('object.gc', {'object_id': m[2]}),
+    ]);
+    await r.pull();
+    await r.run([
+      addQ,
+      containerRepack(y, q, [(m[0], off(0), 200), (m[1], off(1), 200)]),
+      op('object.gc', {'object_id': y}),
+    ]);
+    // Nothing of x is referenced any more: it still stays outside.
+    await r.run([
+      op('node.purge', {'node_id': out}),
+      op('object.gc', {'object_id': x}),
+    ]);
+    expect(
+      [
+        for (final o in [x, y, q]) state(o),
+      ],
+      [4, 3, 0],
+    );
+    await r.run([r.engine.makeCheckpoint()]);
+    await b.pull();
+    expect(b.stopped, isNull);
+    expect(b.hash, r.hash);
+    expect(r.engine.channelEpoch, 1);
+    return net;
+  } finally {
+    for (final d in devices) {
+      d.dispose();
+    }
+    restoreRing.dispose();
   }
 }

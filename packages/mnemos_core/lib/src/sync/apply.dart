@@ -64,15 +64,34 @@ int trashDaysIn(Sql sql) {
 /// mirror map, had deleted in the channel. In memory: such a restore always
 /// starts from a fresh database.
 final class SkippedPurges {
-  /// Nodes of the skipped purges, with all that lay in them (hex ids).
-  final Set<String> nodes = {};
+  /// Nodes of the skipped purges, with all that lay in them (hex ids), and
+  /// the numbers of the purges that covered each.
+  final Map<String, Set<int>> nodes = {};
+
+  /// How many purges were skipped.
+  int count = 0;
+
+  /// Where else than here the channel may have a node, as each purge was
+  /// empty there or not (hex ids of the node and of the folders): it is
+  /// hidden with any of them, and is deleted only with the folder it is
+  /// surely in.
+  final Map<String, Set<String>> elsewhere = {};
+
+  /// Nodes that may be in the bin of the channel and not here, or the other
+  /// way round (hex ids).
+  final Set<String> placed = {};
+
+  /// Nodes on view here (hex ids) that a purge by the term may have deleted
+  /// in the channel: a move took them out of the bin only here, or it covered
+  /// a folder of [elsewhere], or they came back with their folder only here.
+  final Set<String> moved = {};
 
   /// Copies made of [nodes] and of files the channel edited under a node
-  /// unknown here (hex ids).
+  /// unknown here, and what the user may have deleted there with a folder of
+  /// [elsewhere] (hex ids).
   final Set<String> copies = {};
 
-  /// Objects collected in the channel though only [nodes] and [copies] hold
-  /// them here (hex ids).
+  /// Objects collected in the channel though held here (hex ids).
   final Set<String> collected = {};
 
   /// Snapshots (hex ids) named by `history.compact` and `channel.switch` in
@@ -174,7 +193,8 @@ final class _Node {
       trashedAt = r['trashed_at'] as int?,
       binFrom = r['bin_from'] as int?,
       hidden = r['hidden'] == 1,
-      purged = r['purged'] == 1;
+      purged = r['purged'] != 0,
+      purgedByTerm = r['purged'] == 2;
 
   final Uint8List id;
   final Uint8List? parent;
@@ -190,6 +210,9 @@ final class _Node {
   /// Its own flag; of a tombstone also that of its folders (SYNC-5.3-p).
   final bool hidden;
   final bool purged;
+
+  /// SYNC-5.3-r: a tombstone `node.untrash` or `node.move` brings back.
+  final bool purgedByTerm;
 
   bool get isFolder => kind == 1;
   bool get isFile => kind == 2;
@@ -234,7 +257,7 @@ final class RulesV1 implements Rules {
     'node.create' => _nodeCreate(op, c),
     'node.rename' => _nodeRename(op, c),
     'node.move' => _nodeMove(op, c),
-    'node.set' => _nodeSet(op),
+    'node.set' => _nodeSet(op, c),
     'node.version' => _nodeVersion(op, c),
     'node.revert' => _nodeRevert(op, c),
     'node.trash' => _nodeTrash(op, c),
@@ -285,16 +308,39 @@ final class RulesV1 implements Rules {
   bool _isService(Uint8List id) =>
       bytesEqual(id, lostFolderId) || bytesEqual(id, hiddenFolderId);
 
-  /// SYNC-5.2-h: whether [n] or a folder above it is hidden; of a tombstone,
-  /// when it was purged.
-  bool _isHidden(_Node n) => n.purged ? n.hidden : _markOf(n.id).hidden;
+  /// SYNC-5.2-h: whether [n] or a folder above it is hidden; of a tombstone too,
+  /// with the folders above it now: one of them may have been hidden offline
+  /// before the purge arrived.
+  bool _isHidden(_Node n) => _markOf(n.id).hidden;
 
   /// A tombstone; on an emergency mirror map also a node of a skipped purge
-  /// that is still in the bin (SYNC-12.2-b).
-  bool _gone(_Node n, ApplyContext c) =>
-      n.purged ||
-      (c.skipped?.nodes.contains(hexOf(n.id)) ?? false) &&
-          (n.trashedAt != null || _ancestorTrashed(n.parent));
+  /// that is still in the bin, or would be but for a move (SYNC-12.2-b).
+  bool _gone(_Node n, ApplyContext c) {
+    if (n.purged) return true;
+    final skipped = c.skipped;
+    return skipped != null &&
+        skipped.nodes.containsKey(hexOf(n.id)) &&
+        (n.trashedAt != null ||
+            _ancestorTrashed(n.parent) ||
+            _isUnder(n.id, skipped.moved));
+  }
+
+  /// SYNC-12.2-b: the channel may have [node] in [folder].
+  void _maybeIn(Uint8List? folder, Uint8List node, ApplyContext c) {
+    final skipped = c.skipped;
+    if (skipped == null || folder == null) return;
+    skipped.elsewhere.putIfAbsent(hexOf(node), () => {}).add(hexOf(folder));
+    skipped.placed.add(hexOf(node));
+  }
+
+  /// Whether [id] or a folder above it is one of [nodes] (hex ids).
+  bool _isUnder(Uint8List? id, Set<String> nodes) {
+    var at = nodes.isEmpty ? null : id;
+    while (at != null && !nodes.contains(hexOf(at))) {
+      at = _node(at)?.parent;
+    }
+    return at != null;
+  }
 
   /// SYNC-12.2-b: a file that has or had [object], a hidden one first, or
   /// null.
@@ -362,15 +408,21 @@ final class RulesV1 implements Rules {
   /// The folder a node may live in: [parent] itself if it is a live folder
   /// (not a tombstone), root for null, otherwise «Потерянные» or, for a
   /// hidden one, «Восстановленные скрытые» (5.2, SYNC-5.2-h).
-  Uint8List? _resolveParent(Uint8List? parent, ApplyContext c) {
+  /// [node]: which one is put there.
+  Uint8List? _resolveParent(Uint8List? parent, Uint8List node, ApplyContext c) {
     if (parent == null) return null;
     final p = _node(parent);
     if (p != null && p.isFolder && !_gone(p, c)) return parent;
-    return _ensureLost(
-      c,
-      hidden: p == null ? bytesEqual(parent, hiddenFolderId) : _isHidden(p),
-    );
+    if (p != null && !p.purged) _maybeIn(parent, node, c);
+    return _ensureLost(c, hidden: _isHiddenTarget(parent));
   }
+
+  /// SYNC-5.2-h: of a folder that is not there only «Восстановленные скрытые»
+  /// is known to be hidden.
+  bool _isHiddenTarget(Uint8List folder) => switch (_node(folder)) {
+    final f? => _isHidden(f),
+    null => bytesEqual(folder, hiddenFolderId),
+  };
 
   /// SYNC-5.2-l: creates «Потерянные» on first need; [hidden]: the folder of
   /// SYNC-5.2-h instead.
@@ -479,6 +531,9 @@ final class RulesV1 implements Rules {
       );
       _ftsSet(id, placed);
       _restartTerm(parent, c);
+      if (c.skipped?.elsewhere[hexOf(conflictOf?.id ?? id)] case final of?) {
+        c.skipped!.elsewhere[hexOf(id)] = {...of};
+      }
     } else if (existing.purged || !existing.isFile) {
       return; // cannot be revived; the version stays in the original's history
     } else {
@@ -507,6 +562,10 @@ final class RulesV1 implements Rules {
     // same: then it holds the object there but does not count as a holder
     // here (SYNC-12.2-b, item 2 of the known limit).
     if (!tomb.purged || unknownNode) c.skipped?.copies.add(hexOf(id));
+    if (!tomb.purged) {
+      _maybeIn(_isHidden(tomb) ? hiddenFolderId : lostFolderId, tomb.id, c);
+      _maybeIn(tomb.id, id, c); // the edit may be in the file itself
+    }
     _derivedFile(
       id: id,
       parent: _ensureLost(c, hidden: _isHidden(tomb)),
@@ -545,14 +604,13 @@ final class RulesV1 implements Rules {
   /// gone it goes to «Потерянные» (SYNC-5.2-h: if hidden, to «Восстановленные
   /// скрытые»). Returns the node as it is afterwards.
   _Node _restoreForEdit(_Node n, ApplyContext c) {
+    _escape(n, c);
     final selfTrashed = n.trashedAt != null;
     final parentTrashed = _ancestorTrashed(n.parent);
     if (!selfTrashed && !parentTrashed) return n;
     _untrash(n.id);
     final restored = _node(n.id)!;
-    final parent = parentTrashed
-        ? _ensureLost(c, hidden: _isHidden(n))
-        : n.parent;
+    final parent = parentTrashed ? _takeOut(n, c) : n.parent;
     _setPlace(restored, parent, restored.name, trashed: false);
     return _node(n.id)!;
   }
@@ -893,8 +951,8 @@ final class RulesV1 implements Rules {
     return true;
   }
 
-  /// SYNC-12.2-b: whether file [id] has holders and all come from
-  /// [skipped].
+  /// SYNC-12.2-b: whether file [id] has holders and the channel may have
+  /// deleted all of them.
   bool _heldOnlyBy(Uint8List id, SkippedPurges skipped) {
     final holders = _sql.select(
       'SELECT node_id FROM nodes WHERE object_id = ?1 AND purged = 0 UNION '
@@ -905,7 +963,8 @@ final class RulesV1 implements Rules {
     return holders.isNotEmpty &&
         holders.every((r) {
           final node = hexOf(r['node_id']! as Uint8List);
-          return skipped.nodes.contains(node) || skipped.copies.contains(node);
+          return skipped.nodes.containsKey(node) ||
+              skipped.copies.contains(node);
         }) &&
         !_sql.exists(
           'SELECT 1 FROM transfers WHERE object_id = ? AND done = 0',
@@ -927,7 +986,7 @@ final class RulesV1 implements Rules {
     if (_isService(id)) return false; // reserved id
     if (_node(id) != null) return false; // repeated create (5.2)
     final kind = op.integer('kind');
-    final parent = _resolveParent(op.idOrNull('parent_id'), c);
+    final parent = _resolveParent(op.idOrNull('parent_id'), id, c);
     final name = _placeName(
       id,
       parent,
@@ -958,32 +1017,66 @@ final class RulesV1 implements Rules {
 
   bool _nodeRename(KnownOp op, ApplyContext c) {
     final n = _node(op.id('node_id'));
-    if (n == null || n.purged) return false;
+    if (n == null || n.purged && !n.purgedByTerm) return false;
     final name = sanitizeName(op.text('name'), isFile: n.isFile);
+    if (n.purged) {
+      // SYNC-5.3-r: it may come back; its name is checked then.
+      _sql.exec('UPDATE nodes SET name = ?, name_key = ? WHERE node_id = ?', [
+        name,
+        nameKey(name),
+        n.id,
+      ]);
+      return true;
+    }
     _setPlace(n, n.parent, name);
     return true;
   }
 
   bool _nodeMove(KnownOp op, ApplyContext c) {
     final n = _node(op.id('node_id'));
-    if (n == null || n.purged || _isService(n.id)) return false;
+    if (n == null || _isService(n.id)) return false;
     final target = op.idOrNull('parent_id');
+    if (n.purged && !_mayReturn(n)) {
+      // SYNC-5.2-h: it stays deleted, but a late edit of it stays hidden.
+      if (target == null || !_isHiddenTarget(target)) return false;
+      _sql.exec('UPDATE nodes SET hidden = 1 WHERE node_id = ?', [n.id]);
+      _hideElsewhere(c);
+      return true;
+    }
     if (target != null) {
       final t = _node(target);
       final live = t != null && t.isFolder && !_gone(t, c);
       // A folder inside itself or its descendant: empty (5.2).
       if (live && _isSelfOrDescendant(target, n.id)) return false;
     }
-    final parent = _resolveParent(target, c);
-    _setPlace(n, parent, n.name);
+    c.skipped?.elsewhere.remove(hexOf(n.id));
+    // SYNC-12.2-b: it takes along whether it is in the bin of the channel.
+    if (c.skipped?.placed case final placed? when _isUnder(n.id, placed)) {
+      placed.add(hexOf(n.id));
+    }
+    // Before a return: a target inside a purged folder is a tombstone too.
+    final parent = _resolveParent(target, n.id, c);
+    if (n.purged) {
+      _returnPurged(n, parent, c, hidden: n.hidden);
+    } else if (c.skipped case final skipped?
+        when skipped.nodes.containsKey(hexOf(n.id))) {
+      _returnSkipped(n, parent, skipped, c, hidden: n.hidden);
+      skipped.moved.add(hexOf(n.id));
+    } else {
+      _setPlace(n, parent, n.name);
+    }
     _restartTerm(parent, c);
+    _hideElsewhere(c);
     return true;
   }
 
-  bool _nodeSet(KnownOp op) {
+  bool _nodeSet(KnownOp op, ApplyContext c) {
     final id = op.id('node_id');
     final n = _node(id);
-    if (n == null || n.purged) return false;
+    if (n == null) return false;
+    // SYNC-5.3-r: a tombstone of the term may come back; what the user deleted
+    // can only be hidden, for late edits (SYNC-5.2-h).
+    final deleted = n.purged && !n.purgedByTerm;
     const cols = {
       'starred': 'starred',
       'color': 'color',
@@ -997,12 +1090,19 @@ final class RulesV1 implements Rules {
       // SYNC-5.2-h: that folder stays hidden.
       if (key == 'hidden' && bytesEqual(id, hiddenFolderId)) continue;
       final v = op[key];
+      // SYNC-5.3-r: a tombstone stays hidden; SYNC-12.2-b: the channel may
+      // have one.
+      if (key == 'hidden' && v == false && _gone(n, c)) {
+        continue;
+      }
+      if (deleted && key != 'hidden') continue;
       _sql.exec('UPDATE nodes SET $value = ? WHERE node_id = ?', [
         v is bool ? (v ? 1 : 0) : v,
         id,
       ]);
       any = true;
     }
+    if (op.has('hidden')) _hideElsewhere(c);
     return any;
   }
 
@@ -1065,8 +1165,10 @@ final class RulesV1 implements Rules {
     if (n == null) return false;
     if (_gone(n, c)) return _lostCopy(n, object, n.modifiedAt, c);
     if (!n.isFile) return false;
+    // A version without bytes may stay in the history (SYNC-5.3-r).
     if (!_sql.exists(
-      'SELECT 1 FROM versions WHERE node_id = ? AND object_id = ?',
+      'SELECT 1 FROM versions v JOIN objects o ON o.object_id = v.object_id '
+      'WHERE v.node_id = ? AND v.object_id = ? AND o.state != 3',
       [n.id, object],
     )) {
       return false;
@@ -1086,6 +1188,7 @@ final class RulesV1 implements Rules {
     if (n == null || n.purged || _isService(n.id) || n.trashedAt != null) {
       return false;
     }
+    _rescue(n, c);
     _sql.exec(
       'UPDATE nodes SET trashed_at = ?, bin_from = ? WHERE node_id = ?',
       [c.date, c.date, n.id],
@@ -1097,16 +1200,227 @@ final class RulesV1 implements Rules {
   /// «Потерянные» (SYNC-5.2-h: if hidden, to «Восстановленные скрытые»).
   bool _nodeUntrash(KnownOp op, ApplyContext c) {
     final n = _node(op.id('node_id'));
-    if (n == null || n.purged) return false;
+    if (n == null) return false;
+    if (n.purged) {
+      if (!_mayReturn(n)) return false;
+      // Its folder may have been hidden since.
+      final hidden = _markOf(n.id).hidden;
+      _returnPurged(n, _ensureLost(c, hidden: hidden), c, hidden: hidden);
+      return true;
+    }
+    if (c.skipped case final skipped?
+        when skipped.nodes.containsKey(hexOf(n.id))) {
+      final hidden = _isHidden(n);
+      final lost = _ensureLost(c, hidden: hidden);
+      _returnSkipped(n, lost, skipped, c, hidden: hidden);
+      _maybeIn(n.parent, n.id, c);
+      skipped.moved.remove(hexOf(n.id));
+      return true;
+    }
+    c.skipped?.moved.remove(hexOf(n.id));
+    _escape(n, c);
     final parentTrashed = _ancestorTrashed(n.parent);
     if (n.trashedAt == null && !parentTrashed) return false;
     _untrash(n.id);
-    final parent = parentTrashed
-        ? _ensureLost(c, hidden: _isHidden(n))
-        : n.parent;
+    final parent = parentTrashed ? _takeOut(n, c) : n.parent;
     _setPlace(_node(n.id)!, parent, n.name, trashed: false);
     return true;
   }
+
+  /// SYNC-5.3-r: the tombstone [n] is of a purge by the term, and its bytes
+  /// are in the channel.
+  bool _mayReturn(_Node n) => n.purgedByTerm && !_erased(n.objectId);
+
+  /// SYNC-5.3-r: the file or folder [n] was restored or moved before a purge
+  /// by the term, but the operation came after it: it goes to [parent] with
+  /// all that lay in it and is still in the channel.
+  void _returnPurged(
+    _Node n,
+    Uint8List? parent,
+    ApplyContext c, {
+    required bool hidden,
+  }) {
+    if (hidden) {
+      _sql.exec('UPDATE nodes SET hidden = 1 WHERE node_id = ?', [n.id]);
+    }
+    _revive([(_node(n.id)!, parent: parent, above: n.trashedAt)], c);
+  }
+
+  /// Tombstones of a purge by the term under the folder [id].
+  List<_Node> _purgedIn(Uint8List id) => [
+    for (final r in _sql.select(
+      'SELECT * FROM nodes WHERE parent_id = ? AND purged = 2 '
+      'ORDER BY node_id',
+      [id],
+    ))
+      if (_Node(r) case final n when !_erased(n.objectId)) n,
+  ];
+
+  /// SYNC-5.3-r: makes the tombstones of [queue] and those under them live, a
+  /// folder before what lies in it, neighbours by node_id; `above`: since
+  /// when the tombstone of the folder is in the bin.
+  void _revive(
+    List<(_Node, {Uint8List? parent, int? above})> queue,
+    ApplyContext c,
+  ) {
+    for (var i = 0; i < queue.length; i++) {
+      final (t, :parent, :above) = queue[i];
+      final trashedAt = t.trashedAt == above ? null : t.trashedAt;
+      _sql.exec(
+        'UPDATE nodes SET purged = 0, purged_place = NULL, trashed_at = ?, '
+        'bin_from = ? WHERE node_id = ?',
+        [trashedAt, trashedAt == null ? null : c.date, t.id],
+      );
+      _setPlace(t, parent, t.name, trashed: trashedAt != null);
+      // Of a hidden file they stay: they tell that content was hidden.
+      if (t.isFile && !_markOf(t.id).hidden) {
+        _sql.exec(
+          'DELETE FROM versions WHERE node_id = ? AND object_id IN '
+          '(SELECT object_id FROM objects WHERE state = 3)',
+          [t.id],
+        );
+      }
+      for (final v in _sql.select(
+        'SELECT object_id FROM versions WHERE node_id = ?',
+        [t.id],
+      )) {
+        _touch(v['object_id']! as Uint8List);
+      }
+      for (final child in _purgedIn(t.id)) {
+        queue.add((child, parent: t.id, above: t.trashedAt));
+      }
+    }
+  }
+
+  /// Whether the bytes of [object] are gone from the channel.
+  bool _erased(Uint8List? object) => _sql.exists(
+    'SELECT 1 FROM objects WHERE object_id = ? AND state IN (3, 4)',
+    [object],
+  );
+
+  /// SYNC-12.2-b: [n] of a skipped purge goes to [parent], where the channel
+  /// put it by SYNC-5.3-r. It is alive there, and so is what only the same
+  /// purges deleted; but not files without bytes, nor what another purge
+  /// deleted.
+  void _returnSkipped(
+    _Node n,
+    Uint8List? parent,
+    SkippedPurges skipped,
+    ApplyContext c, {
+    required bool hidden,
+  }) {
+    final purges = {...skipped.nodes[hexOf(n.id)]!};
+    // What the snapshot has as purged by the term.
+    final purged = <(_Node, {Uint8List? parent, int? above})>[];
+    for (final r in _sql.select(
+      '$_subtree SELECT node_id, object_id, purged FROM nodes JOIN sub ON '
+      'node_id = sub.id',
+      [n.id],
+    )) {
+      if (r['purged'] != 0) continue;
+      final id = r['node_id']! as Uint8List, hex = hexOf(id);
+      // Before [n] leaves the bin.
+      final above = _markOf(id).trashedAt;
+      for (final t in _purgedIn(id)) {
+        purged.add((t, parent: id, above: above));
+      }
+      final o = r['object_id'] as Uint8List?;
+      if (o != null && skipped.collected.contains(hexOf(o))) continue;
+      if (skipped.nodes[hex]?.every(purges.contains) ?? false) {
+        skipped.nodes.remove(hex);
+      }
+    }
+    skipped.placed.add(hexOf(n.id));
+    _untrash(n.id);
+    if (hidden) _hide(n.id);
+    _setPlace(n, parent, n.name, trashed: false);
+    _sql.exec(
+      '$_subtree UPDATE nodes SET bin_from = ? WHERE node_id IN '
+      '(SELECT id FROM sub) AND purged = 0 AND trashed_at IS NOT NULL',
+      [n.id, c.date],
+    );
+    if (purged.isEmpty) return;
+    _revive(purged, c);
+    // Tombstones there if the purge of [n] was empty.
+    final purge = skipped.count++;
+    for (final (t, parent: _, above: _) in purged) {
+      skipped.nodes[hexOf(t.id)] = {purge};
+      skipped.moved.add(hexOf(t.id));
+    }
+  }
+
+  /// SYNC-12.2-b: [n] is restored or edited; the channel took it out to
+  /// «Потерянные» if a folder above it is in the bin there.
+  void _escape(_Node n, ApplyContext c) {
+    final skipped = c.skipped;
+    if (skipped == null || !_isUnder(n.parent, skipped.placed)) return;
+    final hidden = _isHidden(n);
+    // Out of sight there too, whatever happens to the folder here.
+    if (hidden) _hide(n.id);
+    _maybeIn(hidden ? hiddenFolderId : lostFolderId, n.id, c);
+  }
+
+  /// SYNC-5.3-k: the folder for [n], restored or edited in a folder that is
+  /// in the bin.
+  Uint8List _takeOut(_Node n, ApplyContext c) {
+    // SYNC-12.2-b: if that folder is in the bin only here, it stayed there.
+    if (c.skipped case final skipped? when _isUnder(n.parent, skipped.placed)) {
+      _maybeIn(n.parent, n.id, c);
+    }
+    return _ensureLost(c, hidden: _isHidden(n));
+  }
+
+  /// SYNC-12.2-b: the user deletes the folder [n]: what the channel may have
+  /// taken out of it does not go with it.
+  void _rescue(_Node n, ApplyContext c) {
+    final elsewhere = c.skipped?.elsewhere;
+    if (elsewhere == null || elsewhere.isEmpty) return;
+    final out = {hexOf(lostFolderId), hexOf(hiddenFolderId)};
+    for (final r in _sql.select(
+      '$_subtree SELECT nodes.* FROM nodes JOIN sub ON node_id = sub.id '
+      'WHERE purged = 0',
+      [n.id],
+    )) {
+      final e = _Node(r);
+      if (bytesEqual(e.id, n.id) ||
+          !(elsewhere[hexOf(e.id)]?.any(out.contains) ?? false)) {
+        continue;
+      }
+      _setPlace(e, _ensureLost(c, hidden: _isHidden(e)), e.name);
+      // If the purge was not empty, it stayed there.
+      _maybeIn(e.parent, e.id, c);
+    }
+  }
+
+  /// SYNC-12.2-b: what was hidden or moved may hide a folder a node may be
+  /// in: then it hides the node too.
+  void _hideElsewhere(ApplyContext c) {
+    final elsewhere = c.skipped?.elsewhere;
+    if (elsewhere == null) return;
+    // One of them may lie in another.
+    for (var any = true; any;) {
+      any = false;
+      for (final MapEntry(key: id, value: folders) in elsewhere.entries) {
+        if (!folders.any(_hiddenPlace)) continue;
+        _hide(hexDecode(id));
+        any |= _sql.changes > 0;
+      }
+    }
+  }
+
+  bool _hiddenPlace(String folder) =>
+      folder == hexOf(hiddenFolderId) || _markOf(hexDecode(folder)).hidden;
+
+  void _hide(Uint8List id) => _sql.exec(
+    'UPDATE nodes SET hidden = 1 WHERE node_id = ? AND purged = 0 AND '
+    'hidden = 0',
+    [id],
+  );
+
+  /// The node `?` and all below it as `sub(id)`, a folder before its content.
+  static const _subtree =
+      'WITH RECURSIVE sub(id) AS (SELECT ? UNION ALL SELECT node_id FROM '
+      'nodes JOIN sub ON nodes.parent_id = sub.id)';
 
   /// SYNC-5.3-p: what a tombstone made of [node] records, given the same of
   /// its folder: the place, whether it is hidden and since when in the bin.
@@ -1144,29 +1458,71 @@ final class RulesV1 implements Rules {
   /// (SYNC-12.2-b).
   bool _binExpired(_Node n, ApplyContext c) {
     final at = n.binFrom, days = trashDaysIn(_sql);
-    return at != null &&
-        days != trashNeverPurge &&
-        (c.skipped != null || c.date - at > days * 24 * 3600);
+    if (days == trashNeverPurge) return false;
+    if (c.skipped case final skipped?) {
+      return at != null || skipped.moved.contains(hexOf(n.id));
+    }
+    return at != null && c.date - at > days * 24 * 3600;
   }
 
-  /// SYNC-5.3-k: a folder and all its descendants become tombstones.
+  /// SYNC-12.2-b: what lies outside the folder with the nodes [ids] here but
+  /// maybe in it in the channel, with all below: a purge of the folder may
+  /// have deleted it there.
+  List<Uint8List> _mayLieIn(List<Uint8List> ids, SkippedPurges skipped) {
+    final covered = {...ids.map(hexOf)};
+    final also = <Uint8List>[];
+    // One of them may lie in another.
+    for (var size = 0; size != covered.length;) {
+      size = covered.length;
+      for (final MapEntry(key: id, value: from) in skipped.elsewhere.entries) {
+        if (covered.contains(id) ||
+            !from.any((f) => _isUnder(hexDecode(f), covered))) {
+          continue;
+        }
+        covered.add(id);
+        skipped.moved.add(id);
+        for (final r in _sql.select('$_subtree SELECT id FROM sub', [
+          hexDecode(id),
+        ])) {
+          also.add(r['id']! as Uint8List);
+        }
+      }
+    }
+    return also;
+  }
+
+  /// SYNC-5.3-k: a folder and all its descendants become tombstones: 2 by
+  /// the trash term, 1 by the user, also those the term made (SYNC-5.3-r).
   bool _nodePurge(KnownOp op, ApplyContext c) {
     final n = _node(op.id('node_id'));
-    if (n == null || n.purged || _isService(n.id)) return false;
+    if (n == null || _isService(n.id)) return false;
     final expired = op['expired'] == true;
+    if (n.purged && (expired || !n.purgedByTerm)) return false;
     if (expired && !_binExpired(n, c)) return false;
+    if (!expired) _rescue(n, c);
     final ids = <Uint8List>[
-      // A folder always comes before what lies in it.
-      for (final r in _sql.select(
-        'WITH RECURSIVE sub(id) AS (SELECT ? UNION ALL SELECT node_id FROM '
-        'nodes JOIN sub ON nodes.parent_id = sub.id) SELECT id FROM sub',
-        [n.id],
-      ))
+      for (final r in _sql.select('$_subtree SELECT id FROM sub', [n.id]))
         r['id']! as Uint8List,
     ];
-    if (c.skipped case final skipped? when expired) {
-      skipped.nodes.addAll(ids.map(hexOf));
-      return false;
+    if (!expired) {
+      for (final id in ids) {
+        _sql.exec(
+          'UPDATE nodes SET purged = 1 WHERE node_id = ? AND purged = 2',
+          [id],
+        );
+      }
+      if (n.purged) return true;
+    }
+    if (c.skipped case final skipped?) {
+      final also = _mayLieIn(ids, skipped);
+      final purge = skipped.count++;
+      for (final id in [if (expired) ...ids, ...also]) {
+        (skipped.nodes[hexOf(id)] ??= {}).add(purge);
+        // As the tombstone would record it (SYNC-5.3-p).
+        if (_markOf(id).hidden) _hide(id);
+      }
+      if (expired) return false;
+      skipped.copies.addAll(also.map(hexOf));
     }
     final marks = {if (n.parent case final p?) hexOf(p): _markOf(p)};
     for (final id in ids) {
@@ -1197,9 +1553,9 @@ final class RulesV1 implements Rules {
       }
       // SYNC-5.3-p: a tombstone below keeps what it recorded when purged.
       _sql.exec(
-        'UPDATE nodes SET purged = 1, purged_place = ?, hidden = ?, '
+        'UPDATE nodes SET purged = ?, purged_place = ?, hidden = ?, '
         'trashed_at = ?, bin_from = NULL WHERE node_id = ? AND purged = 0',
-        [mark.place, mark.hidden ? 1 : 0, mark.trashedAt, id],
+        [expired ? 2 : 1, mark.place, mark.hidden ? 1 : 0, mark.trashedAt, id],
       );
       _sql.exec('DELETE FROM conflicts WHERE node_id = ?', [id]);
       _sql.exec('DELETE FROM album_items WHERE node_id = ?', [id]);
@@ -1620,11 +1976,15 @@ final class RulesV1 implements Rules {
     return true;
   }
 
+  /// SYNC-5.3-e: a revocation by the term only while the term is over by the
+  /// date of the message; the dates of an emergency mirror map say nothing.
   bool _shareRevoke(KnownOp op, ApplyContext c) {
+    final expired = op['expired'] == true;
+    if (expired && c.skipped != null) return false;
     _sql.exec(
-      'UPDATE shares SET revoked_at = ? WHERE share_id = ? AND revoked_at IS '
-      'NULL',
-      [c.date, op.id('share_id')],
+      'UPDATE shares SET revoked_at = ?1 WHERE share_id = ?2 AND revoked_at '
+      'IS NULL AND (?3 = 0 OR expires_at < ?1)',
+      [c.date, op.id('share_id'), expired ? 1 : 0],
     );
     return _sql.changes > 0;
   }

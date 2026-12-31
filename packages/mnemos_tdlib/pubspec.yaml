@@ -18,6 +18,8 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  sodium: ^4.1.5 # live_container_test.dart runs the core host
+  sqlite3: ^3.9.3
 
 flutter:
   # FFI plugin without native sources: it only bundles the prebuilt tdjson

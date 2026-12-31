@@ -186,6 +186,8 @@ final class FakeKeys implements KeyChanges {
   @override
   RotationStatus rotationStatus() => !rotated
       ? const RotationStatus.none()
+      : unknownProgress
+      ? RotationStatus.unknown(remaining: remaining, skipped: const [])
       : RotationStatus(
           total: total,
           remaining: remaining,
@@ -193,7 +195,12 @@ final class FakeKeys implements KeyChanges {
           oldAwaitingGc: complete ? 0 : total - remaining,
           compacted: complete,
           lastReencryptDate: lastReencryptDate,
+          held: held,
         );
+
+  /// The rotation came inside a snapshot (CRYPTO-4.5-g).
+  bool unknownProgress = false;
+  Map<HoldReason, int> held = const {};
 
   @override
   Future<bool> checkPassword(Uint8List password) async {
@@ -1589,6 +1596,64 @@ void main() {
     expect(keys.reencryptCalls, calls);
   });
 
+  testWidgets('CRYPTO-4.5-g: a change known only from a snapshot: no '
+      'progress, no end, no date; the button stays and finishes what is '
+      'known', (tester) async {
+    final keys = FakeKeys()
+      ..rotated = true
+      ..unknownProgress = true
+      ..remaining = 25;
+    await open(tester, keys, '/more/settings/rotation');
+    await settle(tester);
+    expect(
+      l.secRotationUnknown,
+      'Главный ключ меняли. Ход перешифровки это устройство не знает: '
+      'смотрите на устройстве, где ключ сменили.',
+    );
+    expect(find.text(l.secRotationUnknown), findsOneWidget);
+    expect(keys.remaining, 0, reason: 'the known ones are done');
+    for (final k in ['sec-none', 'sec-progress', 'sec-complete', 'sec-until']) {
+      expect(find.byKey(ValueKey(k)), findsNothing, reason: k);
+    }
+    keys.remaining = 5;
+    await tap(tester, 'sec-resume');
+    await settle(tester);
+    expect(keys.remaining, 0);
+    expect(find.byKey(const ValueKey('sec-resume')), findsOneWidget);
+  });
+
+  testWidgets('CRYPTO-4.5-g: the change screen says so too and leads to the '
+      'progress screen; a new change may be started', (tester) async {
+    final keys = FakeKeys()
+      ..rotated = true
+      ..unknownProgress = true;
+    await open(tester, keys, '/more/settings/rotate-key');
+    expect(find.text(l.secRotationUnknown), findsOneWidget);
+    expect(find.byKey(const ValueKey('sec-rotation-going')), findsNothing);
+    expect(find.byKey(const ValueKey('sec-rotate')), findsOneWidget);
+    await tap(tester, 'sec-open-progress');
+    await settle(tester);
+    expect(find.byKey(const ValueKey('sec-resume')), findsOneWidget);
+  });
+
+  testWidgets('SYNC-7.2-e: the screen says why old containers are held', (
+    tester,
+  ) async {
+    final keys = FakeKeys()
+      ..rotated = true
+      ..total = 5
+      ..held = {
+        HoldReason.lastCopy: 1,
+        HoldReason.noRow: 2,
+        HoldReason.unread: 3,
+      };
+    await open(tester, keys, '/more/settings/rotation');
+    await settle(tester);
+    expect(find.text(l.secHeldLastCopy(1)), findsOneWidget);
+    expect(find.text(l.secHeldNoRow(2)), findsOneWidget);
+    expect(find.text(l.secHeldUnread(3)), findsOneWidget);
+  });
+
   testWidgets('the gate: a wrong password is refused and counted like a '
       'wrong PIN, with the same pause; the recovery key opens it too', (
     tester,
@@ -1907,6 +1972,13 @@ void main() {
     );
     expect(oldCopiesUntil(st(remaining: 0), now), isNull);
     expect(oldCopiesUntil(const RotationStatus.none(), now), isNull);
+    expect(
+      oldCopiesUntil(
+        const RotationStatus.unknown(remaining: 3, skipped: []),
+        now,
+      ),
+      isNull,
+    );
   });
 
   testWidgets('requirements 8.1 (user check 19.12.2026): banners sit under '

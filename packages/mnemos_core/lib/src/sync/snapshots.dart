@@ -15,6 +15,7 @@ import '../crypto/errors.dart';
 import '../crypto/fk_wrap.dart';
 import '../crypto/primitives.dart' show wipe;
 import '../format/part_header.dart';
+import '../testing/crash_point.dart';
 import 'engine.dart';
 import 'object_io.dart';
 import 'ops.dart';
@@ -118,8 +119,11 @@ final class SnapshotService {
       if (!_keepPinned(id, object)) await channel.setPinned(id, pinned: false);
     }
     await _repinCompactionSnapshot(previous);
-    final wrapVersion = engine.keys.currentVersion;
-    _rememberOwn(up, wrapVersion, upto);
+    // SYNC-4.1-e, item 4: as sealed; the key may have changed meanwhile.
+    final sealed = up.parts
+        .map((p) => p.keyVersion)
+        .reduce((x, y) => x < y ? x : y);
+    _rememberOwn(up, sealed, upto);
     engine.enqueue([
       KnownOp('checkpoint', {
         'upto_msg': upto,
@@ -313,32 +317,42 @@ final class SnapshotService {
   // ============================================== SYNC-4.1-e, point 4
 
   /// Own snapshots that lie after the last winning rotation but were sealed
-  /// with an older key: readers reject them (CRYPTO-4.5-e).
+  /// with an older key: readers reject them (CRYPTO-4.5-e). Never the one
+  /// of the last `history.compact`: the journal before it may be gone.
   List<List<int>> ownSnapshotsToRebuild() {
     final from = engine.afterRotation;
+    final compacted = compactionSnapshot;
     final current = engine.keyVersion;
     return [
       for (final e in _ownSnapshots())
         if ((e[2]! as int) < current &&
+            !(compacted != null && bytesEqual(e[0]! as Uint8List, compacted)) &&
             (e[1]! as List).cast<int>().any((m) => m > from))
           (e[1]! as List).cast<int>(),
     ];
   }
 
-  /// Deletes own rejected snapshots and publishes a new one.
+  /// Deletes own rejected snapshots and publishes a new one. Interrupted
+  /// before the end, it is done again as a whole.
   Future<bool> rebuildAfterRotation() async {
     final stale = ownSnapshotsToRebuild();
-    if (stale.isEmpty || !engine.snapshotAllowed) return false;
+    if (stale.isEmpty || engine.writesBlocked || !engine.snapshotAllowed) {
+      return false;
+    }
+    // The new one would be rejected as well.
+    if (engine.keys.currentVersion != engine.keyVersion) return false;
     for (final msgs in stale) {
       await channel.deleteMessages(msgs);
     }
+    crashPoint('snapshot.rebuild.deleted');
+    await publish();
+    crashPoint('snapshot.rebuild.published');
     final keep = [
       for (final e in _ownSnapshots())
         if (!stale.any((s) => s.first == ((e[1]! as List).cast<int>()).first))
           e,
     ];
     engine.sql.setLocal('own_snapshots', keep);
-    await publish();
     return true;
   }
 
@@ -467,38 +481,23 @@ final class SnapshotService {
     return null;
   }
 
-  /// The last read error [loadBest] by content skipped a snapshot for.
-  (Object, StackTrace)? unread;
-
   /// SYNC-6.4-a: loads the newest usable snapshot that was not rejected
   /// before. Returns its candidate, or null when none can be used (the
   /// device then applies the journal from the start of history,
   /// SYNC-6.5-a). A device behind the last compaction loads S here too
   /// (SYNC-7.4-c). [byContent]: message ids are stand-ins (an emergency
-  /// mirror map), so every snapshot is opened to tell the newest; one that
-  /// cannot be read is skipped, and its error is thrown only if none loads
-  /// (SYNC-12.2-b).
+  /// mirror map), so every snapshot is opened to tell the newest; a read
+  /// error of any of them is thrown, no other one stands in (SYNC-12.2-b).
   Future<SnapshotCandidate?> loadBest({
     bool scanAll = true,
     bool byContent = false,
   }) async {
     var candidates = await findSnapshots(scanAll: scanAll);
-    unread = null;
-    Future<OpenedSnapshot?> openUsable(SnapshotCandidate c) async {
-      try {
-        return await _openUsable(c);
-      } on Exception catch (e, st) {
-        if (!byContent) rethrow;
-        unread = (e, st); // not marked bad: the error may pass
-        return null;
-      }
-    }
-
-    if (byContent) candidates = await _newestByContent(candidates, openUsable);
+    if (byContent) candidates = await _newestByContent(candidates);
     final bad = _bad();
     for (final c in candidates) {
       if (bad.contains(hexOf(c.objectId))) continue;
-      final snap = await openUsable(c);
+      final snap = await _openUsable(c);
       if (snap == null) continue;
       // SYNC-12.6-a: an authentic snapshot tells the epoch of the channel
       // even if it is not the one loaded (newest first: S' of a switch is
@@ -519,7 +518,6 @@ final class SnapshotService {
       }
       return c;
     }
-    if (unread case (final e, final st)) Error.throwWithStackTrace(e, st);
     return null;
   }
 
@@ -543,11 +541,10 @@ final class SnapshotService {
   /// record they hold, the newest first.
   Future<List<SnapshotCandidate>> _newestByContent(
     List<SnapshotCandidate> all,
-    Future<OpenedSnapshot?> Function(SnapshotCandidate) openUsable,
   ) async {
     final found = <(SnapshotCandidate, SnapshotInfo)>[];
     for (final c in all) {
-      final snap = await openUsable(c);
+      final snap = await _openUsable(c);
       if (snap == null) continue;
       found.add((c, snap.info));
       snap.close();

@@ -10,8 +10,9 @@ import 'dart:typed_data';
 import 'package:mnemos_core/mnemos_core.dart';
 
 final class AppDiagStore implements DiagStore {
-  /// [maxFileBytes]: the file is rewritten without its dropped records
-  /// once it is larger than this.
+  /// The folder of [file] is not made here: a log still open must not bring
+  /// back a profile's folder that the wipe deleted. [maxFileBytes]: the
+  /// file is rewritten without its dropped records once it is larger.
   AppDiagStore(this.file, {required this.maxFileBytes});
 
   final File file;
@@ -65,7 +66,6 @@ final class AppDiagStore implements DiagStore {
   void append(Uint8List record) {
     final records = _load();
     final framed = _frame(record);
-    file.parent.createSync(recursive: true);
     file.writeAsBytesSync(framed, mode: FileMode.append, flush: true);
     records.add(record);
     _fileBytes += framed.length;
@@ -88,9 +88,39 @@ final class AppDiagStore implements DiagStore {
     }
     final bytes = b.takeBytes();
     final tmp = File('${file.path}.tmp');
-    file.parent.createSync(recursive: true);
     tmp.writeAsBytesSync(bytes, flush: true);
     tmp.renameSync(file.path);
     _fileBytes = bytes.length;
   }
+}
+
+/// A log over [store] within the setting «Размер журнала ошибок»
+/// ([limitKib]); wipes [key].
+DiagLog openDiagLog(
+  CryptoPrimitives crypto,
+  Uint8List key,
+  AppDiagStore store,
+  int limitKib,
+  int Function() nowMs,
+) {
+  try {
+    final log = DiagLog(
+      crypto: crypto,
+      key: crypto.secureCopy(key),
+      store: store,
+      nowMs: nowMs,
+    );
+    setDiagLimit(log, limitKib);
+    return log;
+  } finally {
+    key.fillRange(0, key.length, 0);
+  }
+}
+
+/// Applies the setting «Размер журнала ошибок» to [log].
+void setDiagLimit(DiagLog log, int kib) {
+  // A quarter of the file is room for records already dropped
+  // (AppDiagStore.compact), so the file stays within the setting.
+  log.limitBytes = kib * 1024 * 3 ~/ 4;
+  if (log.store case final AppDiagStore s) s.maxFileBytes = kib * 1024;
 }

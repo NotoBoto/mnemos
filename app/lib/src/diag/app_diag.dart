@@ -12,6 +12,8 @@ import 'package:mnemos_core/mnemos_core.dart';
 import '../core/key_vault.dart';
 import '../lock/app_lock.dart' show AppLock;
 import 'app_diag_store.dart';
+import 'crash_capture.dart';
+import 'crash_intake.dart';
 
 final class _Waiting {
   const _Waiting(this.timeMs, this.level, this.event, this.fields);
@@ -32,6 +34,15 @@ final class AppDiag {
   /// The file, in the folder given to [open].
   static const fileName = 'app.log';
 
+  /// Everything the app keeps in the folder of the log.
+  static const filesOnDisk = [
+    fileName,
+    '$fileName.tmp',
+    CrashCapture.markerName,
+    CrashIntake.nativeMarkerName,
+    CrashIntake.exitSeenName,
+  ];
+
   /// Entries kept while the log is not open; the oldest go first.
   static const maxWaiting = 200;
 
@@ -41,8 +52,6 @@ final class AppDiag {
   final Queue<_Waiting> _waiting = Queue();
   DiagLog? _log;
   AppDiagStore? _store;
-  KeyVault? _vault;
-  CryptoPrimitives? _crypto;
   int _limitKib = 0;
   int? _stamp;
 
@@ -75,8 +84,6 @@ final class AppDiag {
         for (final MapEntry(:key, :value) in fields.entries)
           key: switch (value) {
             // Scrubbed now: nothing personal waits in memory as text.
-            // (The log scrubs it once more when it is written; only the
-            // length in a `<text N>` label changes by that.)
             SafeText(:final text) => SafeText(scrubText(text)),
             _ => value,
           },
@@ -101,8 +108,6 @@ final class AppDiag {
     required int limitKib,
   }) async {
     if (_log != null) return;
-    _vault = vault;
-    _crypto = crypto;
     // The setting may change while the key store is awaited
     // (setLimitKib): the file and the log both take the value of then.
     _limitKib = limitKib;
@@ -113,6 +118,7 @@ final class AppDiag {
       if (await vault.read(AppLock.wipingName) != null) {
         failure = 'wipe pending';
       } else {
+        Directory(dir).createSync(recursive: true);
         final file = File('$dir${Platform.pathSeparator}$fileName');
         var key = await vault.read(keyName);
         if (key == null || key.length != CryptoSizes.key) {
@@ -124,7 +130,7 @@ final class AppDiag {
         final store = AppDiagStore(file, maxFileBytes: _limitKib * 1024)
           ..read();
         _store = store;
-        _log = _newLog(crypto, key, store);
+        _log = openDiagLog(crypto, key, store, _limitKib, _time);
       }
     } on Object catch (e) {
       failure = '${e.runtimeType}';
@@ -156,44 +162,41 @@ final class AppDiag {
 
   int _time() => _stamp ?? _now();
 
-  DiagLog _newLog(CryptoPrimitives crypto, Uint8List key, DiagStore store) {
-    try {
-      return DiagLog(
-        crypto: crypto,
-        key: crypto.secureCopy(key),
-        store: store,
-        nowMs: _time,
-        // A quarter of the file is room for records already dropped
-        // (AppDiagStore.compact), so the file stays within the setting.
-        limitBytes: _limitKib * 1024 * 3 ~/ 4,
-      );
-    } finally {
-      key.fillRange(0, key.length, 0);
-    }
-  }
-
   /// The setting «Размер журнала ошибок» changed.
-  Future<void> setLimitKib(int kib) async {
-    final store = _store;
-    final vault = _vault;
-    final crypto = _crypto;
+  void setLimitKib(int kib) {
     if (kib == _limitKib || kib <= 0) return;
     _limitKib = kib;
-    if (store == null || vault == null || crypto == null) return;
-    try {
-      // The key is read again rather than kept in plain memory. Gone (the
-      // local data were wiped): the log goes on as it is until restart.
-      final key = await vault.read(keyName);
-      if (key == null || key.length != CryptoSizes.key || kib != _limitKib) {
-        return;
+    final log = _log;
+    if (log == null) return;
+    setDiagLimit(log, kib);
+    event(DiagLevel.info, 'diag log limit', {'kib': kib});
+  }
+
+  /// The wipe of the local data (`LocalDataWiper`): the entries are gone
+  /// and so are the files in [dir] (the log and what a crash leaves). The
+  /// rest of this run is logged in memory only. A file that cannot be
+  /// deleted now is unreadable (its key is gone) and goes at the next
+  /// [open].
+  void erase(String dir) {
+    _waiting.clear();
+    _store = null;
+    final old = _log;
+    if (old != null) {
+      _log = DiagLog(
+        crypto: old.crypto,
+        key: old.crypto.randomKey(),
+        store: MemoryDiagStore(),
+        nowMs: _time,
+      );
+      old.dispose();
+    }
+    for (final name in filesOnDisk) {
+      try {
+        final f = File('$dir${Platform.pathSeparator}$name');
+        if (f.existsSync()) f.deleteSync();
+      } on FileSystemException {
+        // See above.
       }
-      store.maxFileBytes = kib * 1024;
-      final old = _log;
-      _log = _newLog(crypto, key, store);
-      old?.dispose();
-      event(DiagLevel.info, 'diag log limit', {'kib': kib});
-    } on Object {
-      // The old limit stays for this run.
     }
   }
 

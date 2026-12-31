@@ -693,7 +693,7 @@ void main() {
         nowMs: () => nowMs,
       ).run();
       int state(Uint8List id) =>
-          engine.sql.one('SELECT state FROM objects WHERE object_id = ?', [
+          Sql(db).one('SELECT state FROM objects WHERE object_id = ?', [
                 id,
               ])!['state']!
               as int;
@@ -705,6 +705,139 @@ void main() {
       }
       expect(state(a.stat('Фото/есть.jpg')!.objectId!), 0);
       expect(r.outsideMirror, 4, reason: 'the container and its 3 files');
+
+      // The host goes on in the new channel: the container of the mirror is
+      // read, the one outside it never sends a request for message 0.
+      final rp = await open(
+        'R',
+        s,
+        on: fresh,
+        db: db,
+        deviceId: dev,
+        channelRef: 2,
+      );
+      await rp.flush();
+      expect(await fetch(rp, 'Смесь/b.txt'), patternBytes(801, 31));
+      for (var i = 0; i < 3; i++) {
+        rp.download('Мелкие/$i.txt', 'gone$i');
+      }
+      await rp.runTransfers();
+      expect(sinks.keys.where((k) => k.startsWith('gone')), isEmpty);
+      // Uploaded again from the device: a new version in a new container.
+      files['again'] = MemorySource(patternBytes(950, 40));
+      rp.putFile('again', 'Мелкие/0.txt', batch: rp.newUploadBatch());
+      await rp.runTransfers();
+      await rp.flush();
+      expect(await fetch(rp, 'Мелкие/0.txt'), patternBytes(950, 40));
+      // A never comes to the new channel; GC would wait for it.
+      rp.engine.enqueue([
+        KnownOp('device.retire', {'device_id': a.config.deviceId}),
+      ], nowMs: nowMs);
+      await rp.flush();
+      // Half of the kept container and a file of the lost one are deleted:
+      // GC, the repack and «Сжать историю» pass by the lost container.
+      for (final path in ['Мелкие/1.txt', 'Смесь/b.txt']) {
+        rp.trash(path);
+        await rp.flush();
+        rp.purge(path);
+        await rp.flush();
+      }
+      fresh.clock += 31 * day;
+      nowMs = fresh.clock * 1000;
+      fresh.post(null);
+      for (var i = 0; i < 3; i++) {
+        await rp.runMaintenance(unmeteredOrPc: true);
+      }
+      var started = false;
+      for (var k = 0; k < 3 && !started; k++) {
+        started = await rp.compactNow();
+      }
+      expect(started, isTrue);
+      await rp.runMaintenance(unmeteredOrPc: true);
+      expect(state(small), 4);
+      expect(state(rp.stat('Мелкие/2.txt')!.objectId!), 4);
+      expect(
+        rp.engine.sql.one('SELECT container FROM objects WHERE object_id = ?', [
+          rp.stat('Смесь/a.jpg')!.objectId,
+        ])!['container'],
+        isNot(photoBox),
+        reason: 'repacked without b.txt',
+      );
+      expect(await fetch(rp, 'Смесь/a.jpg'), patternBytes(800, 30));
+      expect(await fetch(rp, 'Мелкие/0.txt'), patternBytes(950, 40));
+      expect(fresh.deleted.where((id) => id <= 0), isEmpty);
+      // A device that joins later gets the same state.
+      final late = await open('L', await join(fresh), on: fresh, channelRef: 2);
+      await late.flush();
+      await rp.flush();
+      expect(late.engine.stateHash(), rp.engine.stateHash());
+      expect(await fetch(late, 'Смесь/a.jpg'), patternBytes(800, 30));
+    });
+
+    test('channel switch: an object without one of its parts, and a file '
+        'deleted for good in a container outside the mirror, get state 4 '
+        '(SYNC-12.6-b)', () async {
+      s = await create();
+      final a = await open('A', await join());
+      await upload(
+        a,
+        'p',
+        'Фото/есть.jpg',
+        patternBytes(70000, 1),
+        mime: 'image/jpeg',
+      );
+      final batch = a.newUploadBatch();
+      for (var i = 0; i < 2; i++) {
+        files['s$i'] = MemorySource(patternBytes(900 + i, 10 + i));
+        a.putFile('s$i', 'Мелкие/$i.txt', batch: batch);
+      }
+      await a.runTransfers();
+      await a.flush();
+      final photo = a.stat('Фото/есть.jpg')!.objectId!;
+      final purged = a.stat('Мелкие/0.txt')!.objectId!;
+      a.trash('Мелкие/0.txt');
+      await a.flush();
+      a.purge('Мелкие/0.txt');
+      await a.flush();
+      final mid = await a.setMirror(
+        kind: MirrorKinds.disk,
+        enabled: true,
+        filter: const MirrorFilter(photosOnly: true),
+      );
+      final fs = MemoryMirrorFileSystem();
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      final (engine, _, _, view, keysBin) = await restore(DiskMirrorStore(fs));
+      Map<String, Object?> obj(Uint8List id) => engine.sql.one(
+        'SELECT state, part_msg_ids FROM objects WHERE object_id = ?',
+        [id],
+      )!;
+      List<int> ids(Uint8List id) =>
+          (cborDecode(obj(id)['part_msg_ids']! as Uint8List)! as List).cast();
+      expect(obj(photo)['state'], 0);
+      expect(obj(purged)['state'], 2, reason: 'waits for its GC');
+      // A second part the mirror does not have: a real one starts at 2 GiB.
+      engine.sql.exec(
+        'UPDATE objects SET part_msg_ids = ? WHERE object_id = ?',
+        [
+          cborEncode([...ids(photo), 1 << 40]),
+          photo,
+        ],
+      );
+      final r = await ChannelSwitch(
+        engine: engine,
+        view: view,
+        sqlite: sqlite3,
+        newChannel: InMemoryChannelBackend(random: null, chatId: -1002),
+        newChannelRef: 2,
+        keysBin: keysBin,
+        fromMirrorChannel: false,
+        nowMs: () => nowMs,
+      ).run();
+      expect(ids(photo), [greaterThan(0), 0]);
+      expect(obj(photo)['state'], 4);
+      expect(obj(purged)['state'], 4);
+      expect(r.outsideMirror, 4, reason: 'photo, the container, its 2 files');
     });
 
     test('drill: every local file erased, only the recovery key and the '
@@ -912,7 +1045,7 @@ void main() {
     for (final restored in [true, false]) {
       test('the emergency map deletes nothing by the trash term: a file '
           '${restored ? 'restored later is live' : 'purged is in the bin'} '
-          '(SYNC-12.2-b, SYNC-7.1-p)', () async {
+          '(SYNC-12.2-b, SYNC-7.1-p, SYNC-5.3-e)', () async {
         // In the snapshot, so its date is a real one.
         final fs = await before(trashed: 'Фото/два.jpg');
         final f = a.stat('Фото/два.jpg', includeTrashed: true)!.nodeId;
@@ -940,8 +1073,26 @@ void main() {
           });
         }
         await run(b, 'node.purge', {'node_id': f, 'expired': true});
-        expect(node(a.engine)['purged'], restored ? 0 : 1);
+        expect(node(a.engine)['purged'], restored ? 0 : 2);
         if (restored) await run(a, 'node.untrash', {'node_id': f});
+        // Nor does it revoke a share by its term.
+        final share = crypto.randomBytes(16);
+        await run(a, 'share.create', {
+          'share_id': share,
+          'kind': 'file',
+          'live': false,
+          'mfk': crypto.randomBytes(32),
+          'password': false,
+          'share_msg_ids': <int>[],
+          'node_ids': <Uint8List>[],
+          'expires_at': channel.clock - 10,
+          'title': 'a.txt',
+          'allow_save': false,
+        });
+        await run(b, 'share.revoke', {'share_id': share, 'expired': true});
+        Object? revoked(SyncEngine e) =>
+            e.sql.one('SELECT revoked_at FROM shares')!['revoked_at'];
+        expect(revoked(a.engine), isNotNull);
 
         final mid =
             a.engine.sql.one('SELECT mirror_id FROM mirrors')!['mirror_id']!
@@ -955,8 +1106,57 @@ void main() {
         expect(view.contents.emergency, isTrue);
         expect(node(engine)['purged'], 0);
         expect(node(engine)['trashed_at'], restored ? isNull : isNotNull);
+        expect(revoked(engine), isNull);
       });
     }
+
+    test('the emergency map: a file restored after its purge by the term is '
+        'live there too, and its next edit is no copy (SYNC-12.2-b, '
+        'SYNC-5.3-r)', () async {
+      final fs = await before(trashed: 'Фото/два.jpg');
+      final n = a.stat('Фото/два.jpg', includeTrashed: true)!;
+      Future<void> run(Profile p, String type, Map<String, Object?> v) async {
+        p.engine.enqueue([KnownOp(type, v)], nowMs: nowMs);
+        await p.flush();
+        await a.sync();
+        await b.sync();
+      }
+
+      channel.clock += 31 * day;
+      nowMs = channel.clock * 1000;
+      await run(b, 'node.purge', {'node_id': n.nodeId, 'expired': true});
+      await run(a, 'node.untrash', {'node_id': n.nodeId});
+      // In the bin again: only a file still deleted in the channel gives a
+      // copy for an edit there.
+      await run(a, 'node.trash', {'node_id': n.nodeId});
+      await run(b, 'node.version', {
+        'node_id': n.nodeId,
+        'object_id': n.objectId,
+        'base_object_id': n.objectId,
+        'modified_at': 5,
+      });
+      List<Object?> files(SyncEngine e) => [
+        for (final r in e.sql.select(
+          'SELECT node_id, trashed_at, purged FROM nodes WHERE object_id = ?',
+          [n.objectId],
+        ))
+          [hexOf(r['node_id']! as Uint8List), r['trashed_at'], r['purged']],
+      ];
+      expect(files(a.engine), [
+        [hexOf(n.nodeId), null, 0],
+      ]);
+      final mid =
+          a.engine.sql.one('SELECT mirror_id FROM mirrors')!['mirror_id']!
+              as Uint8List;
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
+      final (engine, _, _, view, _) = await restore(
+        DiskMirrorStore(fs),
+        lastKnownDate: channel.clock,
+      );
+      expect(view.contents.emergency, isTrue);
+      expect(files(engine), files(a.engine));
+    });
 
     test('the emergency map takes the newest snapshot by what it holds, '
         'not by the order of the files (SYNC-12.2-b)', () async {
@@ -987,44 +1187,111 @@ void main() {
       expect(hexOf(engine.sql.local('loaded_snapshot')! as Uint8List), newest);
     });
 
-    test('the emergency map skips a snapshot that cannot be read and does '
-        'not mark it bad; the error is reported only if none can be read '
-        '(SYNC-12.2-b)', () async {
-      final fs = await before();
-      final mid =
-          a.engine.sql.one('SELECT mirror_id FROM mirrors')!['mirror_id']!
-              as Uint8List;
-      a.mkdirs('ещё');
-      await a.flush();
-      await a.snapshotNow();
-      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
-      fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
-      final snapshots = [
-        for (final r in a.engine.sql.select(
-          'SELECT object_id FROM channel_snapshots GROUP BY object_id '
-          'ORDER BY max(msg_id)',
-        ))
-          hexOf(r['object_id']! as Uint8List),
-      ];
-      expect(snapshots, hasLength(2));
-      final disk = _DamagedStore(DiskMirrorStore(fs));
-      for (final broken in snapshots) {
-        disk.unreadable = {broken};
-        final (engine, _, _, view, _) = await restore(disk);
-        expect(view.contents.emergency, isTrue);
-        expect(
-          hexOf(engine.sql.local('loaded_snapshot')! as Uint8List),
-          snapshots.firstWhere((s) => s != broken),
+    for (final account in [false, true]) {
+      test('the emergency map: a snapshot that cannot be read stops the '
+          'restore and is not marked bad, a damaged one is skipped '
+          '(${account ? 'second account' : 'disk'}; SYNC-12.2-b)', () async {
+        final fs = await before();
+        final mid =
+            a.engine.sql.one('SELECT mirror_id FROM mirrors')!['mirror_id']!
+                as Uint8List;
+        a.mkdirs('ещё');
+        await a.flush();
+        await a.snapshotNow();
+        await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+        fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
+        final snapshots = [
+          for (final r in a.engine.sql.select(
+            'SELECT object_id FROM channel_snapshots GROUP BY object_id '
+            'ORDER BY max(msg_id)',
+          ))
+            hexOf(r['object_id']! as Uint8List),
+        ];
+        expect(snapshots, hasLength(2));
+        final disk = _UnreadableFiles(fs);
+        final copies = InMemoryChannelBackend(random: null, chatId: -1003);
+        for (final m in channel.messages) {
+          copies.post(
+            m.text,
+            fileName: m.fileName,
+            caption: m.caption,
+            bytes: channel.documents[m.id],
+          );
+        }
+        bool isOf(int id, String object) =>
+            copies.messages
+                .firstWhere((m) => m.id == id)
+                .fileName
+                ?.contains(object) ??
+            false;
+        copies.onDownload = (id, bytes) =>
+            disk.unreadable.any((o) => isOf(id, o))
+            ? throw const NetworkError()
+            : bytes;
+        final MirrorStore store = account
+            ? ChannelMirrorStore(mirror: copies)
+            : DiskMirrorStore(disk);
+        final (st, _) = await openMirrorStorage(
+          crypto: crypto,
+          store: store,
+          password: password,
+          keysService: fastKeys(),
         );
-        expect(engine.sql.local('bad_snapshots'), isNull);
+        final view = MirrorView(
+          store,
+          await readMirror(
+            crypto: crypto,
+            keys: st.keys,
+            store: store,
+            lastKnownDate: 0,
+          ),
+        );
+        expect(view.contents.emergency, isTrue);
+        final engine = SyncEngine(
+          db: newDb(),
+          crypto: crypto,
+          keys: st.keys,
+          storageId: st.storageId,
+          deviceId: crypto.randomBytes(16),
+          blockLoader: mirrorBlockLoader(crypto, view),
+        );
+        Future<RestoredState> run() =>
+            restoreFromMirror(engine: engine, view: view, sqlite: sqlite3);
+        for (final unread in [
+          {snapshots.first}, // also when only the older one cannot be read
+          {snapshots.last},
+          snapshots.toSet(),
+        ]) {
+          disk.unreadable = unread;
+          await expectLater(
+            run(),
+            throwsA(account ? isA<NetworkError>() : isA<_ReadError>()),
+          );
+          expect(engine.sql.local('bad_snapshots'), isNull);
+          expect(engine.sql.local('loaded_snapshot'), isNull);
+          expect(engine.appliedUpto, 0);
+        }
+        // The error passed: the same device goes on.
+        disk.unreadable = {};
+        expect(hexOf((await run()).snapshot!.objectId), snapshots.last);
+
+        final part = fs.files.keys.singleWhere(
+          (k) => k.contains(snapshots.last) && k.endsWith('.mnm'),
+        );
+        fs.files[part] = Uint8List(fs.files[part]!.length);
+        copies.onDownload = (id, bytes) =>
+            isOf(id, snapshots.last) ? Uint8List(bytes.length) : bytes;
+        final (other, _, _, _, _) = await restore(store);
         expect(
-          engine.sql.select("SELECT 1 FROM nodes WHERE name = 'ещё'"),
+          hexOf(other.sql.local('loaded_snapshot')! as Uint8List),
+          snapshots.first,
+        );
+        expect(
+          other.sql.select("SELECT 1 FROM nodes WHERE name = 'ещё'"),
           hasLength(1),
         );
-      }
-      disk.unreadable = snapshots.toSet();
-      await expectLater(restore(disk), throwsA(isA<_ReadError>()));
-    });
+      });
+    }
 
     test('off the emergency path a read error of a snapshot is thrown '
         '(SYNC-6.4-a, SYNC-12.2-b)', () async {
@@ -1286,7 +1553,7 @@ void main() {
             engine.sql.one('SELECT purged FROM nodes WHERE object_id = ?', [
               d,
             ])!['purged'],
-            onlyOld ? 0 : 1,
+            onlyOld ? 0 : 2,
           );
         }
         final rp = await open(
@@ -1782,18 +2049,14 @@ void main() {
           n['name'],
       ];
 
-      // An unreadable older one does not matter.
-      for (final lost in [
-        <String>{},
-        {older},
-      ]) {
-        store.unreadable = lost;
-        final (r, state) = await restore();
-        expect(names(r), ['z.bin']);
-        expect(state.newerKeyMissing, isFalse);
+      final (whole, told) = await restore();
+      expect(names(whole), ['z.bin']);
+      expect(told.newerKeyMissing, isFalse);
+      // Any unreadable snapshot stops it, an older one too.
+      for (final o in [older, compacted]) {
+        store.unreadable = {o};
+        await expectLater(restore(), throwsA(isA<_ReadError>()));
       }
-      store.unreadable = {compacted};
-      await expectLater(restore(), throwsA(isA<_ReadError>()));
       // Damaged for good; then without any snapshot at all.
       store.unreadable = {};
       for (final lost in [
@@ -1990,6 +2253,27 @@ final class _DamagedStore implements MirrorStore {
   Future<List<MirrorCopy>> enumerate() => store.enumerate();
   @override
   Future<MirrorCopy?> read(Object loc) => store.read(loc);
+
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+/// The mirror folder [fs], where the objects [unreadable] cannot be read.
+final class _UnreadableFiles implements MirrorFileSystem {
+  _UnreadableFiles(this.fs);
+  final MirrorFileSystem fs;
+  Set<String> unreadable = {};
+
+  @override
+  Future<Uint8List> read(String path) async =>
+      path.endsWith('.mnm') && unreadable.any(path.contains)
+      ? throw const _ReadError()
+      : fs.read(path);
+
+  @override
+  Future<List<String>> list(String dir) => fs.list(dir);
+  @override
+  Future<bool> exists(String path) => fs.exists(path);
 
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);

@@ -18,6 +18,7 @@ import corpusSnapshot from '../../../test-corpus/snapshot-v1-schema1.json';
 import corpusSnapshotNegative from '../../../test-corpus/snapshot-v1-schema1-negative.json';
 import corpusChannelSwitch from '../../../test-corpus/journal-v1-rules1-channel-switch.json';
 import corpusContainers from '../../../test-corpus/journal-v1-rules1-containers.json';
+import corpusContainersMoved from '../../../test-corpus/journal-v1-rules1-containers-moved.json';
 import corpusHidden from '../../../test-corpus/journal-v1-rules1-hidden.json';
 import corpusPurgedPlace from '../../../test-corpus/journal-v1-rules1-purged-place.json';
 import corpusHiddenPurged from '../../../test-corpus/journal-v1-rules1-hidden-purged.json';
@@ -42,6 +43,7 @@ export const V = {
   corpusSnapshotNegative,
   corpusChannelSwitch,
   corpusContainers,
+  corpusContainersMoved,
   corpusHidden,
   corpusPurgedPlace,
   corpusHiddenPurged,

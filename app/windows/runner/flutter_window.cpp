@@ -177,6 +177,14 @@ bool FlutterWindow::OnCreate() {
       [](const flutter::MethodCall<flutter::EncodableValue>& call,
          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
              result) {
+#ifdef MNEMOS_TEST_BACKEND
+        // Only a debug build with the test backend has this (CMakeLists.txt):
+        // app/integration_test/crash_1_native_test.dart.
+        if (call.method_name() == "test-backend-crash") {
+          SetErrorMode(SEM_NOGPFAULTERRORBOX);  // no dialog of Windows
+          *reinterpret_cast<volatile int*>(static_cast<ULONG_PTR>(8)) = 1;
+        }
+#endif
         if (call.method_name() != "setCrashFile") {
           result->NotImplemented();
           return;

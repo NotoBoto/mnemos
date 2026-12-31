@@ -1075,6 +1075,9 @@ class MnemosL10nEn extends MnemosL10n {
   String get reportCopied => 'Report copied';
 
   @override
+  String get bannersNext => 'Next notice';
+
+  @override
   String get crashOfferText =>
       'Last time Mnemos ran into an error. Look at the report?';
 
@@ -2447,6 +2450,21 @@ class MnemosL10nEn extends MnemosL10n {
   }
 
   @override
+  String secHeldLastCopy(int count) {
+    return 'File packs holding up the key change: $count. They have the last copies of files, Mnemos moves those under the new key first.';
+  }
+
+  @override
+  String secHeldNoRow(int count) {
+    return 'File packs holding up the key change: $count. Some of their files are not in the storage list yet, the integrity check settles that.';
+  }
+
+  @override
+  String secHeldUnread(int count) {
+    return 'File packs holding up the key change: $count. Their contents could not be read, Mnemos will try again. If that does not help, update the app.';
+  }
+
+  @override
   String get secComplete =>
       'No old copies are left. As far as this device knows, the old key no longer opens anything.';
 
@@ -2492,6 +2510,10 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get secRotationOpen => 'Re-encryption progress';
+
+  @override
+  String get secRotationUnknown =>
+      'The main key was changed. This device does not know the re-encryption progress: look on the device where the key was changed.';
 
   @override
   String get secNoRotation => 'The main key has not been changed.';
@@ -2612,6 +2634,9 @@ class MnemosL10nEn extends MnemosL10n {
   @override
   String get pfOneOpen =>
       'Only the current profile works for now. The others wait; working in parallel comes later.';
+
+  @override
+  String get pfOpening => 'Opening the profile…';
 
   @override
   String get frBackToApp => 'Back to the app';

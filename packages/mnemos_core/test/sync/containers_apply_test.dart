@@ -913,7 +913,8 @@ void main() {
         if (how != 'an empty purge') {
           await a.run([purge(n2)]);
           await a.run([
-            op('node.untrash', {'node_id': n2}), // empty in the channel
+            gc(f2), // so the restore is empty in the channel (SYNC-5.3-r)
+            op('node.untrash', {'node_id': n2}),
           ]);
         } else {
           await a.run([
@@ -1074,12 +1075,13 @@ void main() {
       }
     });
 
-    test('restored here, a tombstone in the channel: edits of the copy are '
+    test('restored here, an erased tombstone in the channel: edits of the copy are '
         'kept', () async {
       final p1 = net.id(), p2 = net.id(), p3 = net.id();
       await a.run([purge()]);
       await a.run([
-        op('node.untrash', {'node_id': dir}), // empty in the channel
+        op('object.gc', {'object_id': o}),
+        op('node.untrash', {'node_id': dir}), // not [f] (SYNC-5.3-r)
         objectAdd(net, p1),
         edit(f, p1, o),
       ]);
@@ -1100,7 +1102,8 @@ void main() {
       final p1 = net.id(), p2 = net.id(), p3 = net.id();
       await a.run([purge()]);
       await a.run([
-        op('node.untrash', {'node_id': dir}), // empty in the channel
+        op('object.gc', {'object_id': o}),
+        op('node.untrash', {'node_id': dir}), // not [f] (SYNC-5.3-r)
         objectAdd(net, p1),
         objectAdd(net, p2),
         objectAdd(net, p3),
@@ -1160,7 +1163,8 @@ void main() {
       ]);
       await a.run([purge()]);
       await a.run([
-        op('node.untrash', {'node_id': dir}), // empty in the channel
+        op('object.gc', {'object_id': o}),
+        op('node.untrash', {'node_id': dir}), // not [f] (SYNC-5.3-r)
         edit(f, p1, o),
       ]);
       final copy =
