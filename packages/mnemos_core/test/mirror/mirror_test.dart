@@ -691,7 +691,7 @@ void main() {
         nowMs: () => nowMs,
       ).run();
       int state(Uint8List id) =>
-          engine.sql.one('SELECT state FROM objects WHERE object_id = ?', [
+          Sql(db).one('SELECT state FROM objects WHERE object_id = ?', [
                 id,
               ])!['state']!
               as int;
@@ -703,6 +703,139 @@ void main() {
       }
       expect(state(a.stat('Фото/есть.jpg')!.objectId!), 0);
       expect(r.outsideMirror, 4, reason: 'the container and its 3 files');
+
+      // The host goes on in the new channel: the container of the mirror is
+      // read, the one outside it never sends a request for message 0.
+      final rp = await open(
+        'R',
+        s,
+        on: fresh,
+        db: db,
+        deviceId: dev,
+        channelRef: 2,
+      );
+      await rp.flush();
+      expect(await fetch(rp, 'Смесь/b.txt'), patternBytes(801, 31));
+      for (var i = 0; i < 3; i++) {
+        rp.download('Мелкие/$i.txt', 'gone$i');
+      }
+      await rp.runTransfers();
+      expect(sinks.keys.where((k) => k.startsWith('gone')), isEmpty);
+      // Uploaded again from the device: a new version in a new container.
+      files['again'] = MemorySource(patternBytes(950, 40));
+      rp.putFile('again', 'Мелкие/0.txt', batch: rp.newUploadBatch());
+      await rp.runTransfers();
+      await rp.flush();
+      expect(await fetch(rp, 'Мелкие/0.txt'), patternBytes(950, 40));
+      // A never comes to the new channel; GC would wait for it.
+      rp.engine.enqueue([
+        KnownOp('device.retire', {'device_id': a.config.deviceId}),
+      ], nowMs: nowMs);
+      await rp.flush();
+      // Half of the kept container and a file of the lost one are deleted:
+      // GC, the repack and «Сжать историю» pass by the lost container.
+      for (final path in ['Мелкие/1.txt', 'Смесь/b.txt']) {
+        rp.trash(path);
+        await rp.flush();
+        rp.purge(path);
+        await rp.flush();
+      }
+      fresh.clock += 31 * day;
+      nowMs = fresh.clock * 1000;
+      fresh.post(null);
+      for (var i = 0; i < 3; i++) {
+        await rp.runMaintenance(unmeteredOrPc: true);
+      }
+      var started = false;
+      for (var k = 0; k < 3 && !started; k++) {
+        started = await rp.compactNow();
+      }
+      expect(started, isTrue);
+      await rp.runMaintenance(unmeteredOrPc: true);
+      expect(state(small), 4);
+      expect(state(rp.stat('Мелкие/2.txt')!.objectId!), 4);
+      expect(
+        rp.engine.sql.one('SELECT container FROM objects WHERE object_id = ?', [
+          rp.stat('Смесь/a.jpg')!.objectId,
+        ])!['container'],
+        isNot(photoBox),
+        reason: 'repacked without b.txt',
+      );
+      expect(await fetch(rp, 'Смесь/a.jpg'), patternBytes(800, 30));
+      expect(await fetch(rp, 'Мелкие/0.txt'), patternBytes(950, 40));
+      expect(fresh.deleted.where((id) => id <= 0), isEmpty);
+      // A device that joins later gets the same state.
+      final late = await open('L', await join(fresh), on: fresh, channelRef: 2);
+      await late.flush();
+      await rp.flush();
+      expect(late.engine.stateHash(), rp.engine.stateHash());
+      expect(await fetch(late, 'Смесь/a.jpg'), patternBytes(800, 30));
+    });
+
+    test('channel switch: an object without one of its parts, and a file '
+        'deleted for good in a container outside the mirror, get state 4 '
+        '(SYNC-12.6-b)', () async {
+      s = await create();
+      final a = await open('A', await join());
+      await upload(
+        a,
+        'p',
+        'Фото/есть.jpg',
+        patternBytes(70000, 1),
+        mime: 'image/jpeg',
+      );
+      final batch = a.newUploadBatch();
+      for (var i = 0; i < 2; i++) {
+        files['s$i'] = MemorySource(patternBytes(900 + i, 10 + i));
+        a.putFile('s$i', 'Мелкие/$i.txt', batch: batch);
+      }
+      await a.runTransfers();
+      await a.flush();
+      final photo = a.stat('Фото/есть.jpg')!.objectId!;
+      final purged = a.stat('Мелкие/0.txt')!.objectId!;
+      a.trash('Мелкие/0.txt');
+      await a.flush();
+      a.purge('Мелкие/0.txt');
+      await a.flush();
+      final mid = await a.setMirror(
+        kind: MirrorKinds.disk,
+        enabled: true,
+        filter: const MirrorFilter(photosOnly: true),
+      );
+      final fs = MemoryMirrorFileSystem();
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      final (engine, _, _, view, keysBin) = await restore(DiskMirrorStore(fs));
+      Map<String, Object?> obj(Uint8List id) => engine.sql.one(
+        'SELECT state, part_msg_ids FROM objects WHERE object_id = ?',
+        [id],
+      )!;
+      List<int> ids(Uint8List id) =>
+          (cborDecode(obj(id)['part_msg_ids']! as Uint8List)! as List).cast();
+      expect(obj(photo)['state'], 0);
+      expect(obj(purged)['state'], 2, reason: 'waits for its GC');
+      // A second part the mirror does not have: a real one starts at 2 GiB.
+      engine.sql.exec(
+        'UPDATE objects SET part_msg_ids = ? WHERE object_id = ?',
+        [
+          cborEncode([...ids(photo), 1 << 40]),
+          photo,
+        ],
+      );
+      final r = await ChannelSwitch(
+        engine: engine,
+        view: view,
+        sqlite: sqlite3,
+        newChannel: InMemoryChannelBackend(random: null, chatId: -1002),
+        newChannelRef: 2,
+        keysBin: keysBin,
+        fromMirrorChannel: false,
+        nowMs: () => nowMs,
+      ).run();
+      expect(ids(photo), [greaterThan(0), 0]);
+      expect(obj(photo)['state'], 4);
+      expect(obj(purged)['state'], 4);
+      expect(r.outsideMirror, 4, reason: 'photo, the container, its 2 files');
     });
 
     test('drill: every local file erased, only the recovery key and the '

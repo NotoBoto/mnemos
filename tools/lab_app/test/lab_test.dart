@@ -1,6 +1,8 @@
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mnemos_lab/lab_android.dart';
 import 'package:mnemos_lab/lab_screen.dart';
 import 'package:mnemos_lab/lab_session.dart';
 import 'package:mnemos_lab/lab_stream.dart';
@@ -20,6 +22,22 @@ void main() {
     expect(a.params, {'count': '500', 'x': 'a=b'});
     expect(a.exit, isTrue);
     expect(LabArgs(['--other']).open, isFalse);
+  });
+
+  test('the Android intent starts only checks without Telegram', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(labChannel, null));
+    Future<List<String>> args(String intent) {
+      messenger.setMockMethodCallHandler(labChannel, (_) async => intent);
+      return androidLabArgs();
+    }
+
+    // As tools/lab/container_memory.sh starts it.
+    const mem = '--lab-run=mem --lab-param=parallel=2 --lab-exit';
+    expect(await args(mem), mem.split(' '));
+    expect(await args('--lab-run=mem,3 --lab-exit'), ['--lab-exit']);
   });
 
   test('FLOOD_WAIT parsing', () {

@@ -15,6 +15,7 @@ dependencies:
     sdk: flutter
   material_ui: ^1.1.0
   sodium: ^4.1.5+1
+  mnemos_core: any # workspace: the container reader (check mem)
   mnemos_tdlib:
     path: ../../packages/mnemos_tdlib
   flutter_secure_storage: ^11.2.0

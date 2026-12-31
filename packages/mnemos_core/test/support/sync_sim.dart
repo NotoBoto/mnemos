@@ -15,9 +15,13 @@ import 'crypto_env.dart';
 /// channel is the stage-2d [InMemoryChannelBackend]; it is also the
 /// [StorageChannel] of the stage-2c maintenance code.
 class SimNet extends InMemoryChannelBackend {
-  SimNet({int seed = 1}) : super(random: Random(seed)) {
-    storageId = bytes(16);
-    masters[1] = bytes(32);
+  /// [movedFrom]: the new channel of that storage (12.6), with its keys and
+  /// a clock that goes on.
+  SimNet({int seed = 1, SimNet? movedFrom})
+    : super(random: Random(seed), chatId: movedFrom == null ? -1001 : -1002) {
+    storageId = movedFrom?.storageId ?? bytes(16);
+    masters.addAll(movedFrom?.masters ?? {1: bytes(32)});
+    if (movedFrom != null) clock = movedFrom.clock;
   }
 
   late final Uint8List storageId;
