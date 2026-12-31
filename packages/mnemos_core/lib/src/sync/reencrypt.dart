@@ -15,6 +15,7 @@ import '../crypto/envelope.dart';
 import '../crypto/errors.dart';
 import '../crypto/object_cipher.dart';
 import '../db/sql.dart';
+import '../format/caption.dart';
 import '../format/cbor.dart';
 import '../format/part_header.dart';
 import 'container_repack.dart';
@@ -551,7 +552,10 @@ final class Reencryptor {
   /// (SYNC-4.1-e, item 4). What the channel fails on is left to the next
   /// window.
   Future<int> resealCaptions() async {
-    if (engine.keys.currentVersion != engine.keyVersion) return 0;
+    if (engine.writesBlocked ||
+        engine.keys.currentVersion != engine.keyVersion) {
+      return 0;
+    }
     final ids = partsToReseal();
     var done = 0;
     for (var i = 0; i < ids.length; i += StorageChannel.batch) {
@@ -577,7 +581,7 @@ final class Reencryptor {
         final text = codec.sealCaption(
           objectId: c.caption.objectId,
           partIndex: c.caption.partIndex,
-          plaintext: c.caption.encode(),
+          plaintext: _resealed(c.caption).encode(),
         );
         await channel.editCaption(e.id, text);
         // The version it was sent with stays: the old caption was in the
@@ -593,12 +597,41 @@ final class Reencryptor {
     return done;
   }
 
+  /// SYNC-4.1-e, item 4: the caption [c] with `hd` and the path decided
+  /// again (SYNC-10-f): the folder of the file may be hidden since. Without
+  /// a node both stay.
+  Caption _resealed(Caption c) {
+    if (c.type != ObjectType.file) return c;
+    final (hidden, path) = engine.optimisticNodes(
+      (sql) =>
+          (objectIsHidden(engine, c.objectId), objectPath(sql, c.objectId)),
+      nowSeconds: 0,
+    );
+    return Caption(
+      objectId: c.objectId,
+      type: c.type,
+      partIndex: c.partIndex,
+      partCount: c.partCount,
+      size: c.size,
+      mtime: c.mtime,
+      mime: c.mime,
+      partHash: c.partHash,
+      fk: c.fk,
+      cid: c.cid,
+      path: path ?? c.path,
+      pathTruncated: path == null && c.pathTruncated,
+      hidden: hidden || path == null && c.hidden,
+    );
+  }
+
   // ========================================================== status
 
   RotationStatus status() {
     final rot = engine.lastRotation();
     if (rot == null &&
         engine.keyVersion == 1 &&
+        // The state may be rebuilt just now (SyncEngine.resetForRebuild).
+        engine.keys.currentVersion == 1 &&
         engine.rotationBound() == null) {
       return const RotationStatus.none();
     }

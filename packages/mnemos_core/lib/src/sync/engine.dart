@@ -6,6 +6,7 @@
 /// and sends the texts this engine hands out (stage 2d wires it to TDLib).
 library;
 
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:sqlite3/common.dart';
@@ -1542,6 +1543,18 @@ final class SyncEngine {
 
   static const _versionSeenKey = 'key_version_seen';
 
+  /// SYNC-7.5-a: the ids this device had before it was reconnected.
+  static const _formerIdsKey = 'former_device_ids';
+
+  /// This device under all its ids, as `hex()` of SQLite gives them.
+  List<String> get _allIds => [
+    for (final id in [
+      _deviceId,
+      ...(_sql.local(_formerIdsKey) as List? ?? const []).cast<Uint8List>(),
+    ])
+      hexOf(id).toUpperCase(),
+  ];
+
   /// CRYPTO-4.5-g, «старый по загрузке»: stand-alone objects and containers
   /// registered after the last winning rotation although a part of them went
   /// to the channel under an older key: it lies before the `keys.rotate`
@@ -1564,10 +1577,11 @@ final class SyncEngine {
         'SELECT object_id, part_msg_ids, object_id IN (SELECT object_id FROM '
         'own_parts WHERE coalesce(sent_version, key_version) < ?1) AS own '
         'FROM objects WHERE type IN (1, 3, 6, 7) AND container IS NULL AND '
-        '(created_at > ?2 OR ?4 IS NOT NULL AND created_by != ?4) AND '
+        '(created_at > ?2 OR ?4 IS NOT NULL AND hex(created_by) NOT IN '
+        '(SELECT value FROM json_each(?4))) AND '
         '(?3 IS NULL OR object_id = ?3)',
         // An orphan of this device may have been adopted before the snapshot.
-        [keyVersion, date, only, rot == null ? _deviceId : null],
+        [keyVersion, date, only, rot == null ? jsonEncode(_allIds) : null],
       ))
         if (rot != null &&
                 (cborDecode(r['part_msg_ids']! as Uint8List)! as List)
@@ -2018,6 +2032,10 @@ final class SyncEngine {
     for (final k in const ['last_seq', 'last_own_msg']) {
       _sql.setLocal(k, null);
     }
+    _sql.setLocal(_formerIdsKey, [
+      ...?(_sql.local(_formerIdsKey) as List?),
+      _deviceId,
+    ]);
     // Records of the old device kept for a mirror are keyed by seq, which
     // starts again at 1 (review M2); re-sent under the retired id they
     // would be ignored anyway.

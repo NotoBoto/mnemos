@@ -1,21 +1,39 @@
 // The last `keys.rotate` came inside a loaded snapshot: this device knows its
 // version, not its position and date, and an earlier rotation it did read is
 // not taken for it (CRYPTO_SPEC.md 4.5, CRYPTO-4.5-g, limitation 2).
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_core/testing.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
 import '../support/crypto_env.dart';
 import '../support/sync_sim.dart';
 
+/// Runs [during] once between sealing a caption and the document arriving.
+class _HookNet extends SimNet {
+  _HookNet({super.seed});
+  Future<void> Function()? during;
+
+  @override
+  Future<int> sendDocument(String n, Uint8List b, {String? caption}) async {
+    final f = during;
+    during = null;
+    await f?.call();
+    return super.sendDocument(n, b, caption: caption);
+  }
+}
+
 void main() {
   setUpAll(initCrypto);
 
-  late SimNet net;
+  late _HookNet net;
   late SimDevice a, b;
 
   setUp(() async {
-    net = SimNet(seed: 31);
+    net = _HookNet(seed: 31);
     a = SimDevice(net, 'A');
     b = SimDevice(net, 'B');
     await a.run([register(a)]);
@@ -368,5 +386,223 @@ void main() {
       );
     }
     expect(await reenc(b).run(), 1);
+  });
+
+  test('CRYPTO-4.5-g: nor does a device that knows the change only from a '
+      'snapshot it has rejected (review of PR #164, 2)', () async {
+    await rotateOnB(2);
+    load(snapshotOfB());
+    expect(reenc(a).status().rotated, isTrue);
+    a.engine.resetForRebuild();
+    expect(a.engine.keyVersion, 1);
+    expect(a.engine.rotationBound(), isNull);
+    final s = reenc(a).status();
+    expect(s.rotated, isTrue);
+    expect(s.complete, isFalse);
+  });
+
+  test('CRYPTO-4.5-g, SYNC-7.5-a: after a reconnect what the device '
+      'registered under its former id is still its own (review of PR #164, '
+      '3)', () async {
+    for (var i = 0; i < 3; i++) {
+      await a.uploadFile('early$i', patternBytes(500, i));
+    }
+    await a.settle();
+    await rotateOnB(2);
+    final snap = snapshotOfB();
+    final (_, late) = await a.uploadFile('late', patternBytes(500, 9));
+    load(snap);
+    await a.settle();
+    expect(a.engine.oldByUpload(hidden: true), [late.objectId]);
+    // Twice: every former id counts.
+    for (final name in ['A2', 'A3']) {
+      final old = a;
+      final id = net.id();
+      old.engine.prepareReconnect(
+        op('device.register', {
+          'device_id': id,
+          'name': name,
+          'platform': 'windows',
+          'app_version': '1',
+          'rules_max': maxRulesVersion,
+        }),
+      );
+      a = SimDevice(net, name, id: id, keyVersion: 2, database: old.db)
+        ..lastId = old.lastId;
+      addTearDown(old.engine.dispose);
+      await a.settle();
+      expect(a.engine.oldByUpload(hidden: true), [late.objectId]);
+    }
+    expect(await reenc(a).runHidden(), 1);
+  });
+
+  for (final fromSnapshot in [false, true]) {
+    test('SYNC-4.1-e, item 4: the key changes while an own snapshot goes up, '
+        'known from ${fromSnapshot ? 'a snapshot' : 'the journal'}: it is '
+        'rebuilt (adversary of PR #164, 1)', () async {
+      net.during = () async {
+        await rotateOnB(2);
+        if (fromSnapshot) return load(snapshotOfB());
+        await a.pull();
+        a.enterPassword();
+        await a.pull();
+      };
+      final up = await a.snapshots.publish();
+      final msgs = [for (final p in up.parts) p.msgId];
+      expect(a.engine.keyVersion, 2);
+      expect(await a.snapshots.findSnapshots(), isEmpty, reason: 'rejected');
+      expect(a.snapshots.ownSnapshotsToRebuild(), [msgs]);
+      expect(await a.snapshots.rebuildAfterRotation(), isTrue);
+      expect(net.byId(msgs.first), isNull);
+      expect(await a.snapshots.findSnapshots(), hasLength(1));
+      expect(a.snapshots.ownSnapshotsToRebuild(), isEmpty);
+    });
+  }
+
+  test('SYNC-4.1-e, item 4: killed at any point, the rebuild of a snapshot is '
+      'done by the next window', () async {
+    late List<int> stale;
+    await checkCrashPoints<void>(
+      operations: ['snapshot.rebuild'],
+      sources: [File('lib/src/sync/snapshots.dart').readAsStringSync()],
+      setUp: () async {
+        a.dispose();
+        b.dispose();
+        net = _HookNet(seed: 31);
+        a = SimDevice(net, 'A');
+        b = SimDevice(net, 'B');
+        await a.run([register(a)]);
+        await b.run([register(b)]);
+        await a.pull();
+        await rotateOnB(2);
+        final up = await a.snapshots.publish();
+        stale = [for (final p in up.parts) p.msgId];
+        load(snapshotOfB());
+        expect(a.snapshots.ownSnapshotsToRebuild(), [stale]);
+      },
+      run: (_) => a.snapshots.rebuildAfterRotation(),
+      capture: () {}, // the database and the channel are left as they are
+      check: (_, point) async {
+        expect(
+          await a.snapshots.rebuildAfterRotation(),
+          point != null,
+          reason: '$point',
+        );
+        expect(net.byId(stale.first), isNull);
+        expect(a.snapshots.ownSnapshotsToRebuild(), isEmpty);
+        expect(await a.snapshots.findSnapshots(), hasLength(1));
+        await a.settle();
+        await b.settle();
+        expect(a.hash, b.hash);
+      },
+    );
+  });
+
+  test('SYNC-4.1-e, item 4: nothing is sealed again or rebuilt while writing '
+      'is blocked or the new key is not the current one (adversary of PR '
+      '#164, 3 and 4)', () async {
+    await rotateOnB(2);
+    final (_, x) = await a.uploadFile('x', patternBytes(500, 1));
+    final up = await a.snapshots.publish();
+    final before = net.byId(x.parts.single.msgId)!.caption;
+    await a.pull();
+    a.ring.addMaster(2, crypto.secureCopy(Uint8List.fromList(net.masters[2]!)));
+    await a.pull();
+    expect(a.engine.needsPassword, isFalse);
+    expect(a.ring.currentVersion, 1);
+    expect(await a.snapshots.rebuildAfterRotation(), isFalse);
+    expect(await reenc(a).resealCaptions(), 0);
+
+    a.enterPassword();
+    a.engine.sql.setLocal('read_only', 'test');
+    expect(reenc(a).partsToReseal(), isNotEmpty);
+    expect(await reenc(a).resealCaptions(), 0);
+    expect(await a.snapshots.rebuildAfterRotation(), isFalse);
+    expect(net.byId(x.parts.single.msgId)!.caption, before);
+    expect(net.byId(up.parts.first.msgId), isNotNull);
+
+    a.engine.resume();
+    expect(await reenc(a).resealCaptions(), 1);
+    expect(await a.snapshots.rebuildAfterRotation(), isTrue);
+  });
+
+  group('SYNC-4.1-e, item 4, SYNC-10-f: `hd` and the path of a caption sealed '
+      'again', () {
+    late Uint8List dir;
+    late UploadedObject x;
+
+    Caption caption() {
+      final m = net.byId(x.parts.single.msgId)!;
+      final c = openPartCaption(
+        crypto: crypto,
+        keys: a.ring,
+        entry: ChannelEntry(
+          id: m.id,
+          date: m.date,
+          fileName: m.fileName,
+          caption: m.caption,
+        ),
+      )!;
+      expect(c.keyVersion, 2);
+      return c.caption;
+    }
+
+    /// A file in `dir/x` sent under the old key past the rotation.
+    Future<void> late() async {
+      await rotateOnB(2);
+      dir = net.id();
+      await b.run([folder(dir, null, 'dir')]);
+      (_, x) = await a.uploadFile(
+        'x',
+        patternBytes(500, 1),
+        parent: dir,
+        path: 'dir/x',
+      );
+      await a.pull();
+      a.enterPassword();
+      await a.settle();
+    }
+
+    test('the folder is hidden and the object could not be re-encrypted '
+        '(adversary of PR #164, 2)', () async {
+      await late();
+      await a.run([
+        op('node.set', {'node_id': dir, 'hidden': true}),
+      ]);
+      net.injectFailure(const NetworkError('off'), op: 'download');
+      expect(await reenc(a).runHidden(), 0);
+      net.clearFailures();
+      expect(await reenc(a).resealCaptions(), 1);
+      expect(caption().hidden, isTrue);
+      // The rest is as it was.
+      expect(caption().objectId, x.objectId);
+      expect(caption().fk, isNotNull);
+      expect(caption().partHash, x.parts.single.partHash);
+    });
+
+    test('the path is the present one; without a node both stay', () async {
+      await late();
+      await a.run([
+        op('node.set', {'node_id': dir, 'hidden': true}),
+      ]);
+      expect(await reenc(a).resealCaptions(), 1);
+      expect(caption().hidden, isTrue);
+      await a.run([
+        op('node.set', {'node_id': dir, 'hidden': false}),
+      ]);
+      void again() => a.engine.sql.exec('UPDATE own_parts SET key_version = 1');
+      again();
+      a.engine.sql.exec("UPDATE nodes SET object_id = NULL WHERE name = 'x'");
+      expect(await reenc(a).resealCaptions(), 1);
+      expect((caption().hidden, caption().path), (true, 'dir/x'));
+      a.engine.sql.exec(
+        "UPDATE nodes SET object_id = ?, name = 'y' "
+        "WHERE name = 'x'",
+        [x.objectId],
+      );
+      again();
+      expect(await reenc(a).resealCaptions(), 1);
+      expect((caption().hidden, caption().path), (false, 'dir/y'));
+    });
   });
 }

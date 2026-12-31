@@ -4436,13 +4436,13 @@ abstract class MnemosL10n {
   /// No description provided for @secHeldLastCopy.
   ///
   /// In ru, this message translates to:
-  /// **'Смену ключа держат пачки файлов: {count}. В них последние копии файлов, Mnemos сначала перенесёт их под новый ключ.'**
+  /// **'Смену ключа держат пачки файлов: {count}. В них последние копии файлов, Mnemos сначала перенесёт их под новый ключ.'**
   String secHeldLastCopy(int count);
 
   /// No description provided for @secHeldNoRow.
   ///
   /// In ru, this message translates to:
-  /// **'Смену ключа держат пачки файлов: {count}. Часть файлов в них ещё не попала в список хранилища, это решит проверка целостности.'**
+  /// **'Смену ключа держат пачки файлов: {count}. Часть файлов в них ещё не попала в список хранилища, это решит проверка целостности.'**
   String secHeldNoRow(int count);
 
   /// No description provided for @secHeldUnread.
