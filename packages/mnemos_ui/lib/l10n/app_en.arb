@@ -777,6 +777,7 @@
   "pfAddHint": "Another Telegram account or another storage",
   "pfCurrent": "Current",
   "pfOneOpen": "Only the current profile works for now. The others wait; working in parallel comes later.",
+  "pfOpening": "Opening the profile…",
   "frBackToApp": "Back to the app",
   "frAlreadyHere": "This account's storage is already on this device. You can create another one or go back to the app.",
   "pfBusyTitle": "Switch the profile?",
