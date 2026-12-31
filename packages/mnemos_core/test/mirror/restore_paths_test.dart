@@ -2715,6 +2715,42 @@ void main() {
       );
     });
 
+    test('what lies in «Потерянные», hidden by the user, gets its own flag '
+        '(SYNC-12.6-j)', () async {
+      final (fs, _, _, f) = await purgedInMirror();
+      final dbB = newDb(), devB = crypto.randomBytes(16);
+      final b = await open(
+        'B',
+        await join(),
+        db: dbB,
+        deviceId: devB,
+        channelRef: 1,
+      );
+      await b.flush();
+      await queueOps(b, [
+        KnownOp('node.untrash', {'node_id': f}),
+      ]);
+      await a.sync();
+      await queueOps(a, [
+        KnownOp('node.set', {'node_id': lostFolderId, 'hidden': true}),
+      ]);
+      await b.sync();
+      // Its own flag of the folder is empty in the new channel.
+      await queueOps(b, [
+        KnownOp('node.untrash', {'node_id': lostFolderId}),
+      ]);
+      expect(hiddenOn(b, f), isTrue);
+      final (fresh, rp) = await switchTo(fs);
+      await moveB(fresh, dbB, devB);
+      await rp.sync();
+      expect(
+        rp.engine.sql.one('SELECT hidden FROM nodes WHERE node_id = ?', [
+          f,
+        ])!['hidden'],
+        1,
+      );
+    });
+
     test('two late reverts make one copy (SYNC-12.6-l)', () async {
       final (fs, _, _, f) = await purgedInMirror();
       final object =

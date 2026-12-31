@@ -17,6 +17,7 @@ import '../crypto/primitives.dart';
 import '../db/sql.dart';
 import '../format/cbor.dart';
 import '../transfer/file_transfers.dart' show queueItemMaxItems;
+import 'apply.dart' show lostFolderId;
 import 'engine.dart';
 import 'ids.dart';
 import 'names.dart';
@@ -910,9 +911,11 @@ const Set<String> _placing = {
       check(uploads, hex, f.parentId);
     }
   }
+  // «Потерянные» covers nothing: its flag is empty if it is made later.
+  final lost = hexOf(lostFolderId);
   Set<String> uncovered(Map<String, List<String>> nodes) => {
     for (final MapEntry(key: node, value: path) in nodes.entries)
-      if (!path.any((p) => p != node && open.containsKey(p))) node,
+      if (!path.any((p) => p != node && p != lost && open.containsKey(p))) node,
   };
   return (nodes: uncovered(open), files: uncovered(uploads));
 }
