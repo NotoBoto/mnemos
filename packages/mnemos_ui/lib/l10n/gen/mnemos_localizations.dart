@@ -4439,6 +4439,24 @@ abstract class MnemosL10n {
   /// **'Старых копий ждут удаления: {count}.'**
   String secOldAwaiting(int count);
 
+  /// No description provided for @secHeldLastCopy.
+  ///
+  /// In ru, this message translates to:
+  /// **'Смену ключа держат пачки файлов: {count}. В них последние копии файлов, Mnemos сначала перенесёт их под новый ключ.'**
+  String secHeldLastCopy(int count);
+
+  /// No description provided for @secHeldNoRow.
+  ///
+  /// In ru, this message translates to:
+  /// **'Смену ключа держат пачки файлов: {count}. Часть файлов в них ещё не попала в список хранилища, это решит проверка целостности.'**
+  String secHeldNoRow(int count);
+
+  /// No description provided for @secHeldUnread.
+  ///
+  /// In ru, this message translates to:
+  /// **'Смену ключа держат пачки файлов: {count}. Их содержимое не удалось прочитать, Mnemos попробует ещё раз. Если не поможет, обновите приложение.'**
+  String secHeldUnread(int count);
+
   /// No description provided for @secComplete.
   ///
   /// In ru, this message translates to:
@@ -4522,6 +4540,12 @@ abstract class MnemosL10n {
   /// In ru, this message translates to:
   /// **'Ход перешифровки'**
   String get secRotationOpen;
+
+  /// No description provided for @secRotationUnknown.
+  ///
+  /// In ru, this message translates to:
+  /// **'Главный ключ меняли. Ход перешифровки это устройство не знает: смотрите на устройстве, где ключ сменили.'**
+  String get secRotationUnknown;
 
   /// No description provided for @secNoRotation.
   ///

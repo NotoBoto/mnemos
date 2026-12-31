@@ -991,11 +991,17 @@ class _RotateKeyScreenState extends ConsumerState<RotateKeyScreen> {
         final pending = keys.rotationPending;
         if (!pending && (!s.rotated || s.complete)) return const [];
         return [
-          SeverityBanner(
-            key: const ValueKey('sec-rotation-going'),
-            severity: Severity.waiting,
-            text: pending ? l.secRotatePending : l.secRotationGoing,
-          ),
+          if (!pending && !s.progressKnown)
+            Text(
+              l.secRotationUnknown,
+              key: const ValueKey('sec-rotation-unknown'),
+            )
+          else
+            SeverityBanner(
+              key: const ValueKey('sec-rotation-going'),
+              severity: Severity.waiting,
+              text: pending ? l.secRotatePending : l.secRotationGoing,
+            ),
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: TextButton(
@@ -1243,13 +1249,20 @@ class _RotationProgressState extends State<RotationProgressScreen> {
         final done = s.total - s.remaining - s.skipped.length;
         final until = oldCopiesUntil(s, clock.now());
         return [
-          Text(
-            l.secProgress(done, s.total),
-            key: const ValueKey('sec-progress'),
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: 8),
-          LinearProgressIndicator(value: s.total == 0 ? 1 : done / s.total),
+          if (!s.progressKnown)
+            Text(
+              l.secRotationUnknown,
+              key: const ValueKey('sec-rotation-unknown'),
+            )
+          else ...[
+            Text(
+              l.secProgress(done, s.total),
+              key: const ValueKey('sec-progress'),
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 8),
+            LinearProgressIndicator(value: s.total == 0 ? 1 : done / s.total),
+          ],
           const SizedBox(height: 16),
           if (s.complete)
             Text(l.secComplete, key: const ValueKey('sec-complete'))
@@ -1264,6 +1277,12 @@ class _RotationProgressState extends State<RotationProgressScreen> {
                 key: const ValueKey('sec-until'),
               ),
             if (s.oldAwaitingGc > 0) Text(l.secOldAwaiting(s.oldAwaitingGc)),
+            for (final MapEntry(key: why, value: n) in s.held.entries)
+              Text(switch (why) {
+                HoldReason.lastCopy => l.secHeldLastCopy(n),
+                HoldReason.noRow => l.secHeldNoRow(n),
+                HoldReason.unread => l.secHeldUnread(n),
+              }, key: ValueKey('sec-held-${why.name}')),
             if (s.skipped.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -1308,7 +1327,7 @@ class _RotationProgressState extends State<RotationProgressScreen> {
 /// 6): 30 days after the last `object.reencrypt`; while objects remain,
 /// not before 30 days from [now] either. Null when it is not known.
 DateTime? oldCopiesUntil(RotationStatus s, DateTime now) {
-  if (!s.rotated || s.complete) return null;
+  if (!s.rotated || !s.progressKnown || s.complete) return null;
   const grace = Duration(days: 30);
   final last = s.lastReencryptDate;
   final fromLast = last == null

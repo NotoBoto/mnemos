@@ -85,6 +85,18 @@ enum RepackResult {
   failed,
 }
 
+/// Why an old container is not collected or not rotated (SYNC-7.2-e).
+enum HoldReason {
+  /// It has the last copy of a file (SYNC-10-e, «Последняя копия»).
+  lastCopy,
+
+  /// An entry of its directory has no row in the index yet.
+  noRow,
+
+  /// Its directory could not be read.
+  unread,
+}
+
 final class ContainerRepacker {
   ContainerRepacker({
     required this.engine,
@@ -531,43 +543,78 @@ final class ContainerRepacker {
   /// SYNC-7.2-e: whether container [id] may be collected: every entry of its
   /// directory has a row and none is the last copy of a needed file. Not
   /// known means no. A container that cannot ever be read may go, unless
-  /// the index itself says that it has such a copy.
+  /// the index itself says that it has such a copy. The answer is kept for
+  /// [holds].
   Future<bool> mayCollect(Uint8List id) async {
+    final why = await _holdReason(id);
+    _saveTry(id, _holdsKey, why == null ? null : {'why': why.name});
+    return why == null;
+  }
+
+  static const _holdsKey = 'container_holds';
+
+  /// SYNC-10-e, «Статус ротации»: why this device does not let a container
+  /// go, by hex of its id: the last answer of [mayCollect], the wait of a
+  /// rotation for an entry without a row, or a held document (SYNC-7.2-c).
+  Map<String, HoldReason> holds() {
+    bool inState(Object? id, int state) => engine.sql.exists(
+      'SELECT 1 FROM objects WHERE object_id = ? AND state = ?',
+      [id, state],
+    );
+    return {
+      for (final t in _tries(_holdsKey))
+        if (inState(t['c'], 2))
+          hexOf(t['c']! as Uint8List): HoldReason.values.byName(
+            t['why']! as String,
+          ),
+      for (final t in _tries(_triesKey))
+        if (t['wait'] != null &&
+            inState(t['c'], 0) &&
+            _notNow(t['c']! as Uint8List, _triesKey))
+          hexOf(t['c']! as Uint8List): HoldReason.noRow,
+      for (final id in engine.heldContainers().values)
+        hexOf(id): HoldReason.lastCopy,
+    };
+  }
+
+  Future<HoldReason?> _holdReason(Uint8List id) async {
     final box = engine.sql.one('SELECT * FROM objects WHERE object_id = ?', [
       id,
     ])!;
     try {
       if (await _message(box) == null) {
         // `object.gc` would delete the copy of a mirror, maybe the only one.
-        return !engine.sql.exists('SELECT 1 FROM mirrors WHERE enabled = 1');
+        return engine.sql.exists('SELECT 1 FROM mirrors WHERE enabled = 1')
+            ? HoldReason.unread
+            : null;
       }
       if (engine.sql.exists(
         'SELECT 1 FROM objects o WHERE o.container = ? AND o.state IN (3, 4) '
         'AND ${_needed('o')}',
         [id],
       )) {
-        return false;
+        return HoldReason.lastCopy;
       }
       final there = <String, bool>{};
       for (final e in await _directory(box)) {
         if (!engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [
-              e.objectId,
-            ]) ||
-            await _lastCopy(id, e.objectId, there)) {
-          return false;
+          e.objectId,
+        ])) {
+          return HoldReason.noRow;
         }
+        if (await _lastCopy(id, e.objectId, there)) return HoldReason.lastCopy;
       }
-      return true;
+      return null;
     } on NeedsNewerVersionException {
-      return false;
+      return HoldReason.unread;
     } on MnemosCryptoException {
-      return true;
+      return null;
     } on AccountProblem {
       rethrow; // SYNC-4.3-g, item 2
     } on ChannelUnfit {
       rethrow;
     } on ChannelException {
-      return false;
+      return HoldReason.unread;
     }
   }
 

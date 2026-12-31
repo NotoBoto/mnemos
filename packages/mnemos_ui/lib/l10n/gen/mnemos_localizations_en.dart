@@ -2450,6 +2450,21 @@ class MnemosL10nEn extends MnemosL10n {
   }
 
   @override
+  String secHeldLastCopy(int count) {
+    return 'File packs holding up the key change: $count. They have the last copies of files, Mnemos moves those under the new key first.';
+  }
+
+  @override
+  String secHeldNoRow(int count) {
+    return 'File packs holding up the key change: $count. Some of their files are not in the storage list yet, the integrity check settles that.';
+  }
+
+  @override
+  String secHeldUnread(int count) {
+    return 'File packs holding up the key change: $count. Their contents could not be read, Mnemos will try again. If that does not help, update the app.';
+  }
+
+  @override
   String get secComplete =>
       'No old copies are left. As far as this device knows, the old key no longer opens anything.';
 
@@ -2495,6 +2510,10 @@ class MnemosL10nEn extends MnemosL10n {
 
   @override
   String get secRotationOpen => 'Re-encryption progress';
+
+  @override
+  String get secRotationUnknown =>
+      'The main key was changed. This device does not know the re-encryption progress: look on the device where the key was changed.';
 
   @override
   String get secNoRotation => 'The main key has not been changed.';

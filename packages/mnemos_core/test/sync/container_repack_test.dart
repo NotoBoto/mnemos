@@ -1551,6 +1551,58 @@ void main() {
       expect(r.leftToRotation, isTrue);
     });
 
+    test('the only rotation came inside a snapshot: an own late container '
+        'moves in the window, also after a second snapshot (CRYPTO-4.5-g, '
+        'SYNC-4.3-g, item 2; part 2ж)', () async {
+      final early = await pack(a, 3);
+      await b.settle();
+      advance(10);
+      await rotateOnB();
+      final snap = openSnapshotFile(
+        sqlite: sqlite3,
+        crypto: a.engine.crypto,
+        gz: b.engine.buildSnapshot(sqlite3, appVersion: 'test'),
+      );
+      addTearDown(snap.close);
+      advance(10);
+      final t = transfers(a);
+      final batch = t.newBatch();
+      for (var i = 0; i < 3; i++) {
+        files['late$i'] = MemorySource(patternBytes(900, 50 + i));
+        t.enqueueUpload(assetKey: 'late$i', name: 'late$i.bin', batch: batch);
+      }
+      await t.runAll();
+      a.engine.loadSnapshot(snap);
+      a.lastId = snap.info.appliedUpto;
+      a.enterPassword();
+      await a.settle();
+      await b.settle();
+      loadFromB();
+      await a.settle();
+      final re = Reencryptor(
+        engine: a.engine,
+        channel: net,
+        containers: repacker(a),
+      );
+      expect(a.engine.rotationBound(), isNull);
+      final old = re.containerCandidates().single;
+      expect(old, isNot(early));
+      expect(a.engine.isOldContainer(old), isTrue);
+      expect(a.engine.isOldContainer(early), isFalse);
+      expect(re.partsToReseal(), isEmpty, reason: 'never of a container');
+      expect(await re.runHidden(), 3);
+      await a.settle();
+      await b.settle();
+      expect(a.stopped ?? b.stopped, isNull);
+      expect(a.hash, b.hash);
+      expect(await re.runHidden(), 0);
+      for (var i = 0; i < 3; i++) {
+        final o = fileObject(b, 'late$i.bin');
+        expect(o['state'], 0);
+        expect(o['container'], isNot(old));
+      }
+    });
+
     test('the last rotation came inside a snapshot: what is old by the '
         'earlier one stays old, and the own container uploaded between the '
         'two moves in the window (CRYPTO-4.5-g, SYNC-7.4-d, SYNC-4.3-g, '
@@ -4255,6 +4307,7 @@ void main() {
         // And `to`: the compaction queued its document as a leftover, and no
         // return has looked yet whether it is still there (SYNC-7.2-c).
         expect(held.oldAwaitingGc, 2);
+        expect(held.held, {HoldReason.lastCopy: 2});
         expect(held.complete, isFalse);
 
         expect(await window(), 1);
@@ -4586,6 +4639,35 @@ void main() {
         expect(await window(), 1);
         expect(await content(b, 'f3.bin'), patternBytes(1000, 4));
       });
+
+      test(
+        'SYNC-10-e, «Статус ротации»: the status names why an old '
+        'container is held: no row, not read; nothing once it may go',
+        () async {
+          final box = await pack(a, 3);
+          await b.settle();
+          unregister(['f2.bin']);
+          await rotateKey();
+          // Not moved: an entry without a row.
+          expect(await reenc(a).run(), 0);
+          expect(reenc(a).status().held, {HoldReason.noRow: 1});
+          await kill(a, 'f0.bin');
+          await kill(a, 'f1.bin');
+          await both();
+          expect(object(a, box)['state'], 2);
+          expect(reenc(a).status().held, isEmpty, reason: 'not checked yet');
+          final r = repacker(a);
+          expect(await r.mayCollect(box), isFalse);
+          expect(reenc(a).status().held, {HoldReason.noRow: 1});
+          expect(reenc(a).status().oldAwaitingGc, 1);
+          net.injectFailure(const NetworkError('off'), op: 'getMessages');
+          expect(await r.mayCollect(box), isFalse);
+          expect(reenc(a).status().held, {HoldReason.unread: 1});
+          net.deleteExternally(partOf(a, box));
+          expect(await r.mayCollect(box), isTrue);
+          expect(reenc(a).status().held, isEmpty);
+        },
+      );
 
       test('a damaged directory: collected, but not while the index has a '
           'needed file in it', () async {
