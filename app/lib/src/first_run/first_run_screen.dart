@@ -940,22 +940,23 @@ class _LoginState extends ConsumerState<LoginForm> {
                   }),
                 );
               } else {
+                final resend = switch (next) {
+                  CodeDelivery.sms => l.frSendSms,
+                  CodeDelivery.call => l.frCallMe,
+                  _ => l.frResend,
+                };
                 children.add(
                   Align(
                     alignment: AlignmentDirectional.centerStart,
                     child: Padding(
                       padding: const EdgeInsets.only(top: 12),
                       // Announced once when it appears (review of D4).
-                      child: Semantics(
-                        liveRegion: true,
+                      child: LiveRegion(
+                        text: resend,
                         child: OutlinedButton(
                           key: const ValueKey('fr-resend'),
                           onPressed: _busy ? null : () => _try(s.resendCode),
-                          child: Text(switch (next) {
-                            CodeDelivery.sms => l.frSendSms,
-                            CodeDelivery.call => l.frCallMe,
-                            _ => l.frResend,
-                          }),
+                          child: Text(resend),
                         ),
                       ),
                     ),
@@ -1874,8 +1875,8 @@ class _SignedIn extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
     final s = Theme.of(context).colorScheme;
-    return Semantics(
-      liveRegion: true,
+    return LiveRegion(
+      text: l.frSignedIn,
       child: Column(
         key: const ValueKey('fr-signed-in'),
         children: [

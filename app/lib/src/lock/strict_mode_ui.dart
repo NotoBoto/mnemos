@@ -132,8 +132,8 @@ class _ProfileUnlockScreenState extends ConsumerState<ProfileUnlockScreen> {
               Text(l.pfLockedText, textAlign: TextAlign.center),
               const SizedBox(height: 16),
               // The recovery key typed in is out of captures (8.5).
-              Semantics(
-                liveRegion: true,
+              LiveRegion(
+                text: _error,
                 child: _usesKey ? SecretScreen(child: field) : field,
               ),
               Align(

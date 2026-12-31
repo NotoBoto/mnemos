@@ -55,6 +55,31 @@ void main() {
     expect(find.byType(NavigationBar), findsOneWidget);
   });
 
+  testWidgets('a section left while its tabs still settle after a swipe: no '
+      'setState during build, the tab keeps settling after the return (the '
+      "user's check of 31.12.2026)", (tester) async {
+    await pumpApp(tester);
+    final view = find.byType(TabBarView);
+    await tester.drag(view, const Offset(-250, 0));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    // Not from [view]: asking would subscribe it to the scope.
+    final controller = DefaultTabController.of(
+      tester.element(find.byType(TabBar)),
+    );
+    expect(controller.offset, isNot(0), reason: 'must still be settling');
+    await tester.tap(find.text('Файлы').last);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Фото').last);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(controller.index, 1);
+    expect(controller.offset, 0);
+    expect(find.text('Этот раздел появится позже'), findsOneWidget);
+  });
+
   testWidgets('PC: side panel with quick access and settings at the bottom', (
     tester,
   ) async {

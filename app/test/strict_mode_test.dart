@@ -1017,6 +1017,15 @@ void main() {
           tester.getSemantics(text),
           isSemantics(label: 'Открываем профиль…', isLiveRegion: true),
         );
+        // Said on Windows too, where the flag alone is not.
+        expect(
+          tester
+              .widget<LiveRegion>(
+                find.ancestor(of: text, matching: find.byType(LiveRegion)),
+              )
+              .text,
+          'Открываем профиль…',
+        );
       }
       hold.complete();
       // Real I/O, the test's clock moving little: a short switch stays short.

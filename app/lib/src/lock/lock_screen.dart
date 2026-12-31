@@ -717,6 +717,7 @@ class _LockScreenState extends ConsumerState<LockScreen> {
       return SeverityBanner(
         key: const ValueKey('lock-notice'),
         severity: left == 1 ? Severity.risk : Severity.waiting,
+        countdown: true,
         text: left == null
             ? l.lkWait(time)
             : left == 1

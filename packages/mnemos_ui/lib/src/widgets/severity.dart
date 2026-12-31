@@ -5,6 +5,8 @@
 import 'package:material_color_utilities/material_color_utilities.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'live_region.dart';
+
 enum Severity {
   /// Something to know.
   info,
@@ -60,6 +62,7 @@ class SeverityBanner extends StatelessWidget {
     required this.text,
     this.title,
     this.actions = const [],
+    this.countdown = false,
   });
 
   final Severity severity;
@@ -67,13 +70,18 @@ class SeverityBanner extends StatelessWidget {
   final String? title;
   final List<Widget> actions;
 
+  /// [text] has a time that runs down ([LiveRegion.countdown]).
+  final bool countdown;
+
   @override
   Widget build(BuildContext context) {
     final st = severityStyle(severity, Theme.of(context).colorScheme);
     final textTheme = Theme.of(context).textTheme;
     // Announced when it appears (screen readers, 8.7).
-    return Semantics(
-      liveRegion: severity != Severity.info,
+    return LiveRegion(
+      live: severity != Severity.info,
+      countdown: countdown,
+      text: title == null ? text : '$title\n$text',
       child: Material(
         color: st.background,
         borderRadius: BorderRadius.circular(12),
@@ -110,7 +118,11 @@ class SeverityBanner extends StatelessWidget {
                               foregroundColor: st.foreground,
                             ),
                           ),
-                          child: Wrap(spacing: 8, children: actions),
+                          child: Wrap(
+                            spacing: 8,
+                            alignment: WrapAlignment.end,
+                            children: actions,
+                          ),
                         ),
                       ),
                   ],
