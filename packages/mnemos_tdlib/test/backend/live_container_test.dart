@@ -9,6 +9,7 @@
 @Tags(['live'])
 library;
 
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
@@ -61,7 +62,7 @@ void main() {
           final s = await createStorage(
             crypto: crypto,
             channel: channel,
-            password: crypto.randomBytes(16),
+            password: utf8.encode(hexOf(crypto.randomBytes(16))),
             keysService: KeysService(
               crypto,
               opsLimit: KeysFormat.minOpsLimit,
