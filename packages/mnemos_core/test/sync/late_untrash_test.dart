@@ -490,7 +490,7 @@ void main() {
   }
 
   test('what the user deleted and then hid offline stays deleted and does not '
-      'hold its content (SYNC-5.2-h, SYNC-5.3-r, SYNC-7.1-c)', () async {
+      'hold its content (SYNC-5.2-h, SYNC-5.3-r, SYNC-7.1-r)', () async {
     final d = await dir(null, 'Личное');
     final (f, o) = await file(d, 'а.txt');
     await b.pull();
