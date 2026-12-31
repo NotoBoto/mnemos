@@ -329,6 +329,7 @@
   "reportSaved": "Report saved",
   "reportNotSaved": "Couldn't save the report",
   "reportCopied": "Report copied",
+  "bannersNext": "Next notice",
   "crashOfferText": "Last time Mnemos ran into an error. Look at the report?",
   "crashOfferView": "View report",
   "crashOfferLater": "Not now",

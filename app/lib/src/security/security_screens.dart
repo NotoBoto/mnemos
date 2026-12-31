@@ -284,23 +284,26 @@ class _CurrentSecretGateState extends ConsumerState<CurrentSecretGate> {
   @override
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
-    final field = TextField(
-      key: const ValueKey('sec-current'),
-      controller: _field,
-      obscureText: !_usesKey,
-      enabled: !_busy,
-      enableSuggestions: false,
-      autocorrect: false,
-      minLines: 1,
-      maxLines: _usesKey ? 4 : 1,
-      autofillHints: _usesKey ? null : const [AutofillHints.password],
-      decoration: InputDecoration(
-        labelText: _usesKey ? l.secGateKey : l.lkStoragePassword,
-        border: const OutlineInputBorder(),
-        errorText: _error,
-        errorMaxLines: 3,
+    final field = LiveRegion.field(
+      text: _error,
+      child: TextField(
+        key: const ValueKey('sec-current'),
+        controller: _field,
+        obscureText: !_usesKey,
+        enabled: !_busy,
+        enableSuggestions: false,
+        autocorrect: false,
+        minLines: 1,
+        maxLines: _usesKey ? 4 : 1,
+        autofillHints: _usesKey ? null : const [AutofillHints.password],
+        decoration: InputDecoration(
+          labelText: _usesKey ? l.secGateKey : l.lkStoragePassword,
+          border: const OutlineInputBorder(),
+          errorText: _error,
+          errorMaxLines: 3,
+        ),
+        onSubmitted: (_) => _check(),
       ),
-      onSubmitted: (_) => _check(),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -405,6 +408,9 @@ class _PasswordPairState extends ConsumerState<PasswordPair> {
       l.frStrength4,
     ];
     final short = check == null ? 0 : minPasswordLength - check.length;
+    final differ = _b.text.isNotEmpty && nfkc(_b.text) != nfkc(text)
+        ? l.frPasswordsDiffer
+        : null;
     // Shown in clear text: out of captures (question 8).
     return SecretWhen(
       active: _show && (text.isNotEmpty || _b.text.isNotEmpty),
@@ -440,18 +446,19 @@ class _PasswordPairState extends ConsumerState<PasswordPair> {
               Text(key: const ValueKey('sec-pw-short'), l.pwMoreChars(short))
             else if (check?.problem == PasswordProblem.weak)
               Text(key: const ValueKey('sec-pw-weak'), l.pwTooSimple),
-            TextField(
-              key: const ValueKey('sec-pw2'),
-              controller: _b,
-              obscureText: !_show,
-              enableSuggestions: false,
-              autocorrect: false,
-              autofillHints: const [AutofillHints.newPassword],
-              decoration: InputDecoration(
-                labelText: l.frPasswordAgain,
-                errorText: _b.text.isNotEmpty && nfkc(_b.text) != nfkc(text)
-                    ? l.frPasswordsDiffer
-                    : null,
+            LiveRegion.field(
+              text: differ,
+              child: TextField(
+                key: const ValueKey('sec-pw2'),
+                controller: _b,
+                obscureText: !_show,
+                enableSuggestions: false,
+                autocorrect: false,
+                autofillHints: const [AutofillHints.newPassword],
+                decoration: InputDecoration(
+                  labelText: l.frPasswordAgain,
+                  errorText: differ,
+                ),
               ),
             ),
           ],
@@ -1647,22 +1654,27 @@ class _ProtectScreenState extends ConsumerState<ProtectScreen> {
           if (needsLock) ...[
             Text(l.protectLockFirst),
             const SizedBox(height: 8),
-            TextField(
-              key: const ValueKey('protect-lock'),
-              controller: _lockField,
-              obscureText: true,
-              enabled: !_busy,
-              enableSuggestions: false,
-              autocorrect: false,
-              keyboardType: lock?.kind == LockKind.pin
-                  ? TextInputType.number
-                  : null,
-              decoration: InputDecoration(
-                labelText: lock?.kind == LockKind.pin ? l.lkPin : l.lkPassword,
-                errorText: _lockError,
-                errorMaxLines: 3,
+            LiveRegion.field(
+              text: _lockError,
+              child: TextField(
+                key: const ValueKey('protect-lock'),
+                controller: _lockField,
+                obscureText: true,
+                enabled: !_busy,
+                enableSuggestions: false,
+                autocorrect: false,
+                keyboardType: lock?.kind == LockKind.pin
+                    ? TextInputType.number
+                    : null,
+                decoration: InputDecoration(
+                  labelText: lock?.kind == LockKind.pin
+                      ? l.lkPin
+                      : l.lkPassword,
+                  errorText: _lockError,
+                  errorMaxLines: 3,
+                ),
+                onSubmitted: (_) => _checkLock(lock!),
               ),
-              onSubmitted: (_) => _checkLock(lock!),
             ),
             const SizedBox(height: 16),
             Align(

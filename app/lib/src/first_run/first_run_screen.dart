@@ -727,6 +727,8 @@ class _LoginState extends ConsumerState<LoginForm> {
     // user go on (stage 3 review, minor 4).
     final pause = problem != null && _isWait(problem);
     final waiting = pause && _waitAt != null;
+    // A pause from Telegram is «waiting», shown above (8.1).
+    final error = problem == null || pause ? null : _loginProblem(l, problem);
     final children = <Widget>[];
 
     Widget field(
@@ -735,48 +737,50 @@ class _LoginState extends ConsumerState<LoginForm> {
       TextInputType? type,
       int? autoLength,
       Widget? help,
-    }) => TextField(
-      key: const ValueKey('fr-field'),
-      controller: _field,
-      focusNode: _focus,
-      autofocus: true,
-      obscureText: obscure && !_show,
-      keyboardType: type,
-      autocorrect: false,
-      enableSuggestions: false,
-      inputFormatters: autoLength == null
-          ? null
-          : [FilteringTextInputFormatter.digitsOnly],
-      autofillHints: obscure
-          ? const [AutofillHints.password]
-          : autoLength != null
-          ? const [AutofillHints.oneTimeCode]
-          : const [AutofillHints.telephoneNumber],
-      style: autoLength == null
-          ? null
-          : const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
-      decoration: InputDecoration(
-        labelText: label,
-        // A pause from Telegram is «waiting», shown above (8.1).
-        errorText: problem == null || pause ? null : _loginProblem(l, problem),
-        errorMaxLines: 3,
-        suffixIcon: obscure
-            ? IconButton(
-                tooltip: _show ? l.frHide : l.frShow,
-                icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
-                onPressed: () => setState(() => _show = !_show),
-              )
-            : null,
+    }) => LiveRegion.field(
+      text: error,
+      child: TextField(
+        key: const ValueKey('fr-field'),
+        controller: _field,
+        focusNode: _focus,
+        autofocus: true,
+        obscureText: obscure && !_show,
+        keyboardType: type,
+        autocorrect: false,
+        enableSuggestions: false,
+        inputFormatters: autoLength == null
+            ? null
+            : [FilteringTextInputFormatter.digitsOnly],
+        autofillHints: obscure
+            ? const [AutofillHints.password]
+            : autoLength != null
+            ? const [AutofillHints.oneTimeCode]
+            : const [AutofillHints.telephoneNumber],
+        style: autoLength == null
+            ? null
+            : const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
+        decoration: InputDecoration(
+          labelText: label,
+          errorText: error,
+          errorMaxLines: 3,
+          suffixIcon: obscure
+              ? IconButton(
+                  tooltip: _show ? l.frHide : l.frShow,
+                  icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
+                  onPressed: () => setState(() => _show = !_show),
+                )
+              : null,
+        ),
+        // The 5-digit code goes by itself on its last digit (package 1
+        // review); «Далее» is for a paste or slow typing.
+        onChanged: (v) {
+          setState(() {});
+          if (autoLength != null && autoLength > 0 && v.length == autoLength) {
+            _submitFor(step);
+          }
+        },
+        onSubmitted: (_) => _submitFor(step),
       ),
-      // The 5-digit code goes by itself on its last digit (package 1
-      // review); «Далее» is for a paste or slow typing.
-      onChanged: (v) {
-        setState(() {});
-        if (autoLength != null && autoLength > 0 && v.length == autoLength) {
-          _submitFor(step);
-        }
-      },
-      onSubmitted: (_) => _submitFor(step),
     );
 
     Widget nextButton(String label) => ValueListenableBuilder(
@@ -940,22 +944,23 @@ class _LoginState extends ConsumerState<LoginForm> {
                   }),
                 );
               } else {
+                final resend = switch (next) {
+                  CodeDelivery.sms => l.frSendSms,
+                  CodeDelivery.call => l.frCallMe,
+                  _ => l.frResend,
+                };
                 children.add(
                   Align(
                     alignment: AlignmentDirectional.centerStart,
                     child: Padding(
                       padding: const EdgeInsets.only(top: 12),
                       // Announced once when it appears (review of D4).
-                      child: Semantics(
-                        liveRegion: true,
+                      child: LiveRegion(
+                        text: resend,
                         child: OutlinedButton(
                           key: const ValueKey('fr-resend'),
                           onPressed: _busy ? null : () => _try(s.resendCode),
-                          child: Text(switch (next) {
-                            CodeDelivery.sms => l.frSendSms,
-                            CodeDelivery.call => l.frCallMe,
-                            _ => l.frResend,
-                          }),
+                          child: Text(resend),
                         ),
                       ),
                     ),
@@ -1874,8 +1879,8 @@ class _SignedIn extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = MnemosL10n.of(context);
     final s = Theme.of(context).colorScheme;
-    return Semantics(
-      liveRegion: true,
+    return LiveRegion(
+      text: l.frSignedIn,
       child: Column(
         key: const ValueKey('fr-signed-in'),
         children: [

@@ -413,6 +413,7 @@
   "reportSaved": "Отчёт сохранён",
   "reportNotSaved": "Не удалось сохранить отчёт",
   "reportCopied": "Отчёт скопирован",
+  "bannersNext": "Следующее сообщение",
   "crashOfferText": "В прошлый раз в Mnemos произошла ошибка. Посмотреть отчёт?",
   "crashOfferView": "Посмотреть отчёт",
   "crashOfferLater": "Не сейчас",

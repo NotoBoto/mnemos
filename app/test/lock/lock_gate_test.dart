@@ -231,6 +231,36 @@ void main() {
     );
   });
 
+  testWidgets('Windows: the pause after wrong PINs is said once, not every '
+      'second (requirements 8.7)', (tester) async {
+    await pump(tester, pin: '246810');
+    Future<void> wrong() async {
+      await tester.enterText(
+        find.byKey(const ValueKey('lock-field')),
+        '111111',
+      );
+      await tester.tap(find.byKey(const ValueKey('lock-unlock')));
+      await settle(tester);
+    }
+
+    for (var i = 0; i < 4; i++) {
+      await wrong();
+    }
+    tester.takeAnnouncements();
+    String notice() => tester
+        .widget<SeverityBanner>(find.byKey(const ValueKey('lock-notice')))
+        .text;
+    await wrong();
+    final first = notice();
+    // The lock counts by the real clock, its screen by the test's.
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 1100)),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    expect(notice(), isNot(first), reason: 'the time runs');
+    expect([for (final a in tester.takeAnnouncements()) a.message], [first]);
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
   testWidgets('wrong PIN: one notice, no error under the field', (
     tester,
   ) async {

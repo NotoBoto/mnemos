@@ -1,6 +1,8 @@
 // Accessibility of the new screens (requirements 8.7; plan, stage 3):
 // tap targets, labels, text contrast, and font at 200% without overflow.
 
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
@@ -40,6 +42,19 @@ final Map<String, _Open> _screens = {
 };
 
 void main() {
+  test('the error of every text field is said (requirements 8.7): each is in '
+      'LiveRegion.field', () {
+    final missed = [
+      for (final f in Directory('lib').listSync(recursive: true))
+        if (f is File && f.path.endsWith('.dart'))
+          if (f.readAsStringSync() case final s
+              when 'errorText:'.allMatches(s).length !=
+                  'LiveRegion.field('.allMatches(s).length)
+            f.path,
+    ];
+    expect(missed, isEmpty);
+  });
+
   for (final dark in [false, true]) {
     for (final e in _screens.entries) {
       testWidgets('guidelines: ${e.key} (${dark ? 'dark' : 'light'})', (

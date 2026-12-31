@@ -308,6 +308,48 @@ void main() {
     await settle(tester);
   }
 
+  // Review A of PR 165: said by Narrator too, each screen wired.
+  const windows = TargetPlatformVariant({TargetPlatform.windows});
+  List<String> said(WidgetTester tester) => [
+    for (final a in tester.takeAnnouncements()) a.message,
+  ];
+
+  testWidgets('Windows: a wrong storage password of a strict profile is said '
+      '(requirements 8.7)', (tester) async {
+    await start(tester, strict: true);
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    said(tester);
+    await enter(tester, 'wrong password!!');
+    expect(said(tester), [l.lkWrong(1)]);
+    await closeAll();
+  }, variant: windows);
+
+  testWidgets('Windows: a wrong storage password in «Забыли PIN?» is said '
+      '(requirements 8.7)', (tester) async {
+    final (:file, :opener, :vault, :c) = await start(
+      tester,
+      strict: true,
+      pin: '123456',
+    );
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    await tester.tap(find.byKey(const ValueKey('lock-forgot')));
+    await tester.pumpAndSettle();
+    said(tester);
+    await tester.enterText(
+      find.byKey(const ValueKey('forgot-field')),
+      'wrong password!!',
+    );
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('forgot-reset')));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    await settle(tester);
+    expect(find.text(l.lkForgotWrong), findsOneWidget);
+    expect(said(tester), [l.lkForgotWrong]);
+    expect(c.read(appLockProvider).value!.failures, 1);
+    await closeAll();
+  }, variant: windows);
+
   testWidgets('a strict profile opens only with its storage password; a '
       'wrong one counts like a wrong PIN; its screen lets the splash go '
       '(review A of PR 112, В1)', (tester) async {
@@ -745,6 +787,17 @@ void main() {
     await closeAll();
   });
 
+  testWidgets('Windows: a wrong PIN of a profile is said (requirements 8.7)', (
+    tester,
+  ) async {
+    await start(tester, strict: false, profilePin: '246813');
+    final l = await MnemosL10n.delegate.load(const Locale('ru'));
+    said(tester);
+    await pin(tester, '111111');
+    expect(said(tester), [l.lkWrong(1)]);
+    await closeAll();
+  }, variant: windows);
+
   testWidgets('forgotten: the storage password removes the profile lock', (
     tester,
   ) async {
@@ -1016,6 +1069,15 @@ void main() {
         expect(
           tester.getSemantics(text),
           isSemantics(label: 'Открываем профиль…', isLiveRegion: true),
+        );
+        // Said on Windows too, where the flag alone is not.
+        expect(
+          tester
+              .widget<LiveRegion>(
+                find.ancestor(of: text, matching: find.byType(LiveRegion)),
+              )
+              .text,
+          'Открываем профиль…',
         );
       }
       hold.complete();
