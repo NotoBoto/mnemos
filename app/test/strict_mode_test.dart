@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show ProviderOrFamily;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos/src/app.dart';
@@ -175,13 +176,17 @@ void main() {
   );
 
   /// Real I/O runs until no spinner is left, then the frames settle.
-  Future<void> settle(WidgetTester tester) async {
-    for (var i = 0; i < 100; i++) {
+  /// [done]: also waited for, where no spinner shows the work (a password
+  /// check takes seconds on a busy machine).
+  Future<void> settle(WidgetTester tester, {bool Function()? done}) async {
+    for (var i = 0; i < (done == null ? 100 : 1000); i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 30)),
       );
       await tester.pump(const Duration(milliseconds: 30));
-      if (i >= 4 && find.byType(CircularProgressIndicator).evaluate().isEmpty) {
+      if (i >= 4 &&
+          find.byType(CircularProgressIndicator).evaluate().isEmpty &&
+          (done == null || done())) {
         break;
       }
     }
@@ -424,6 +429,36 @@ void main() {
     });
   }
 
+  // The wipe reads the list of profiles anew; «Повторить» loads the lock
+  // anew. The listener that closes strict profiles goes on with both.
+  for (final (how, provider) in <(String, ProviderOrFamily)>[
+    ('the list of profiles', profilesProvider),
+    ('the lock', appLockProvider),
+  ]) {
+    testWidgets('$how read anew: the app lock still closes a strict '
+        'profile', (tester) async {
+      final (:file, :opener, :vault, :c) = await start(
+        tester,
+        strict: true,
+        pin: '123456',
+      );
+      await tester.runAsync(
+        () => c.read(appLockProvider).value!.unlock(pw('123456')),
+      );
+      await settle(tester);
+      await enter(tester, 'correct horse battery');
+      final sessions = c.read(sessionsProvider).value!;
+      expect(sessions[record().id], isNotNull);
+      c.invalidate(provider);
+      await settle(tester);
+      // A lock loaded anew is locked at once.
+      c.read(appLockProvider).value!.lock();
+      await settle(tester);
+      expect(sessions[record().id], isNull, reason: 'closed on lock');
+      await closeAll();
+    });
+  }
+
   testWidgets('strict mode on in «Замок приложения»: a warning and the '
       'storage password; the stored MK goes; off stores it again', (
     tester,
@@ -431,6 +466,7 @@ void main() {
     final (:file, :opener, :vault, :c) = await start(tester, strict: false);
     final l = await MnemosL10n.delegate.load(const Locale('ru'));
     final keys = ProfileKeyStore(vault, crypto);
+    bool isStrict() => c.read(profilesProvider).value!.profiles.single.strict;
     c.read(routerProvider).go('/more/settings/app-lock');
     await settle(tester);
     final tile = find.byKey(const ValueKey('pf-strict'));
@@ -447,9 +483,10 @@ void main() {
       'wrong password!!',
     );
     await tester.tap(find.byKey(const ValueKey('pf-strict-ok')));
-    await settle(tester);
+    final wrong = find.text(l.lkWrong(1));
+    await settle(tester, done: () => wrong.evaluate().isNotEmpty);
     expect((await file.read()).profiles.single.strict, isFalse);
-    expect(find.text(l.lkWrong(1)), findsOneWidget);
+    expect(wrong, findsOneWidget);
     await tester.tap(tile);
     await tester.pumpAndSettle();
     await tester.enterText(
@@ -457,7 +494,7 @@ void main() {
       'correct horse battery',
     );
     await tester.tap(find.byKey(const ValueKey('pf-strict-ok')));
-    await settle(tester);
+    await settle(tester, done: isStrict);
     expect((await file.read()).profiles.single.strict, isTrue);
     expect(await tester.runAsync(() => keys.loadMasters(record().id)), isNull);
     // Still open until locked; «Заблокировать профиль» closes it.
@@ -470,7 +507,7 @@ void main() {
       'correct horse battery',
     );
     await tester.tap(find.byKey(const ValueKey('pf-strict-ok')));
-    await settle(tester);
+    await settle(tester, done: () => !isStrict());
     expect((await file.read()).profiles.single.strict, isFalse);
     final ring = await tester.runAsync(() => keys.loadMasters(record().id));
     expect(ring, isNotNull, reason: 'stored again');
@@ -1288,7 +1325,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('sec-current-check')));
       await Future<void>.delayed(const Duration(milliseconds: 300));
     });
-    await settle(tester);
+    await settle(tester, done: () => gate.evaluate().isEmpty);
     expect(gate, findsNothing, reason: 'passed');
     c.read(routerProvider).go('/photos');
     await settle(tester);
@@ -1323,7 +1360,7 @@ void main() {
           () => c.read(profilesProvider.notifier).setDefault(other.id),
         );
         // Real I/O and microtasks, but no pump: no frame.
-        for (var i = 0; i < 50 && c.read(startupProvider).isLoading; i++) {
+        for (var i = 0; i < 500 && c.read(startupProvider).isLoading; i++) {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 20)),
           );
@@ -1489,9 +1526,12 @@ void main() {
       'correct horse battery',
     );
     await tester.tap(find.byKey(const ValueKey('pf-strict-ok')));
-    await settle(tester);
+    LockKind? ownLock() =>
+        c.read(profileLocksProvider).value!.kindOf(record().id);
+    expect(ownLock(), isNotNull);
+    await settle(tester, done: () => ownLock() == null);
     expect((await file.read()).profiles.single.strict, isTrue);
-    expect(c.read(profileLocksProvider).value!.kindOf(record().id), isNull);
+    expect(ownLock(), isNull);
     expect(
       await tester.runAsync(
         () => vault.read(ProfileLocks.kindName(record().id)),
