@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../widgets/banners.dart';
+import '../widgets/live_region.dart';
 
 import '../../l10n/gen/mnemos_localizations.dart';
 
@@ -195,9 +196,12 @@ class AccountBanner extends StatelessWidget {
     final l = MnemosL10n.of(context);
     final s = Theme.of(context).colorScheme;
     final t = AccountNoticeText.of(l, kind);
+    final text = profileName == null
+        ? t.title
+        : l.accBannerOfProfile(profileName!, t.title);
     // Announced when it appears (screen readers, 8.7).
-    return Semantics(
-      liveRegion: true,
+    return LiveRegion(
+      text: text,
       // Rounded and inset like the other banners, under the screen title
       // (requirements 8.1, the user's check of 19.12.2026).
       child: Material(
@@ -210,12 +214,7 @@ class AccountBanner extends StatelessWidget {
               Icon(Icons.report_outlined, color: s.onErrorContainer),
               const SizedBox(width: 12),
               Expanded(
-                child: Text(
-                  profileName == null
-                      ? t.title
-                      : l.accBannerOfProfile(profileName!, t.title),
-                  style: TextStyle(color: s.onErrorContainer),
-                ),
+                child: Text(text, style: TextStyle(color: s.onErrorContainer)),
               ),
               TextButton(
                 key: const ValueKey('account-details'),

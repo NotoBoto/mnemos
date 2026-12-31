@@ -344,24 +344,27 @@ class _StorageUnlockScreenState extends ConsumerState<StorageUnlockScreen> {
   }
 
   Widget _input(MnemosL10n l, KeysUnlock keys) {
-    final field = TextField(
-      key: const ValueKey('keys-unlock-field'),
-      controller: _field,
-      obscureText: !_usesKey,
-      enabled: !_busy,
-      enableSuggestions: false,
-      autocorrect: false,
-      keyboardType: _usesKey ? TextInputType.visiblePassword : null,
-      minLines: 1,
-      maxLines: _usesKey ? 4 : 1,
-      autofillHints: _usesKey ? null : const [AutofillHints.password],
-      decoration: InputDecoration(
-        labelText: _usesKey ? l.secGateKey : l.lkStoragePassword,
-        border: const OutlineInputBorder(),
-        errorText: _error,
-        errorMaxLines: 3,
+    final field = LiveRegion.field(
+      text: _error,
+      child: TextField(
+        key: const ValueKey('keys-unlock-field'),
+        controller: _field,
+        obscureText: !_usesKey,
+        enabled: !_busy,
+        enableSuggestions: false,
+        autocorrect: false,
+        keyboardType: _usesKey ? TextInputType.visiblePassword : null,
+        minLines: 1,
+        maxLines: _usesKey ? 4 : 1,
+        autofillHints: _usesKey ? null : const [AutofillHints.password],
+        decoration: InputDecoration(
+          labelText: _usesKey ? l.secGateKey : l.lkStoragePassword,
+          border: const OutlineInputBorder(),
+          errorText: _error,
+          errorMaxLines: 3,
+        ),
+        onSubmitted: (_) => _enter(keys),
       ),
-      onSubmitted: (_) => _enter(keys),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

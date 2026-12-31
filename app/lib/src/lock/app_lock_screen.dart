@@ -211,25 +211,28 @@ class _BioConfirmDialogState extends State<_BioConfirmDialog> {
     final pin = widget.lock.kind == LockKind.pin;
     return AlertDialog(
       title: Text(l.alBio),
-      content: TextField(
-        key: const ValueKey('bio-secret'),
-        controller: _field,
-        autofocus: true,
-        obscureText: true,
-        enabled: !_busy,
-        enableSuggestions: false,
-        autocorrect: false,
-        keyboardType: pin
-            ? TextInputType.number
-            : TextInputType.visiblePassword,
-        decoration: InputDecoration(
-          labelText: pin ? l.lkPin : l.lkPassword,
-          helperText: l.alBioConfirm,
-          helperMaxLines: 3,
-          errorText: _error,
-          border: const OutlineInputBorder(),
+      content: LiveRegion.field(
+        text: _error,
+        child: TextField(
+          key: const ValueKey('bio-secret'),
+          controller: _field,
+          autofocus: true,
+          obscureText: true,
+          enabled: !_busy,
+          enableSuggestions: false,
+          autocorrect: false,
+          keyboardType: pin
+              ? TextInputType.number
+              : TextInputType.visiblePassword,
+          decoration: InputDecoration(
+            labelText: pin ? l.lkPin : l.lkPassword,
+            helperText: l.alBioConfirm,
+            helperMaxLines: 3,
+            errorText: _error,
+            border: const OutlineInputBorder(),
+          ),
+          onSubmitted: (_) => _confirm(),
         ),
-        onSubmitted: (_) => _confirm(),
       ),
       actions: [
         TextButton(
@@ -299,27 +302,32 @@ class _NewSecretDialogState extends State<NewSecretDialog> {
       errorText: error,
       border: const OutlineInputBorder(),
     );
-    TextField field(
+    Widget field(
       TextEditingController c,
       String label,
       Key key, {
       String? error,
-    }) => TextField(
-      key: key,
-      controller: c,
-      obscureText: true,
-      autofocus: c == _a,
-      enableSuggestions: false,
-      autocorrect: false,
-      keyboardType: pin ? TextInputType.number : TextInputType.visiblePassword,
-      inputFormatters: pin
-          ? [
-              FilteringTextInputFormatter.digitsOnly,
-              LengthLimitingTextInputFormatter(12),
-            ]
-          : null,
-      decoration: deco(label, error: error),
-      onChanged: (_) => setState(() {}),
+    }) => LiveRegion.field(
+      text: error,
+      child: TextField(
+        key: key,
+        controller: c,
+        obscureText: true,
+        autofocus: c == _a,
+        enableSuggestions: false,
+        autocorrect: false,
+        keyboardType: pin
+            ? TextInputType.number
+            : TextInputType.visiblePassword,
+        inputFormatters: pin
+            ? [
+                FilteringTextInputFormatter.digitsOnly,
+                LengthLimitingTextInputFormatter(12),
+              ]
+            : null,
+        decoration: deco(label, error: error),
+        onChanged: (_) => setState(() {}),
+      ),
     );
     return AlertDialog(
       title: Text(pin ? l.alSetPin : l.alSetPassword),
@@ -494,22 +502,25 @@ class _WipeConfirmDialogState extends State<_WipeConfirmDialog> {
             const SizedBox(height: 16),
             Text(l.wpConfirm),
             const SizedBox(height: 8),
-            TextField(
-              key: const ValueKey('wipe-secret'),
-              controller: _field,
-              obscureText: true,
-              enabled: !_busy,
-              enableSuggestions: false,
-              autocorrect: false,
-              keyboardType: pin
-                  ? TextInputType.number
-                  : TextInputType.visiblePassword,
-              decoration: InputDecoration(
-                labelText: pin ? l.lkPin : l.lkPassword,
-                errorText: _error,
-                border: const OutlineInputBorder(),
+            LiveRegion.field(
+              text: _error,
+              child: TextField(
+                key: const ValueKey('wipe-secret'),
+                controller: _field,
+                obscureText: true,
+                enabled: !_busy,
+                enableSuggestions: false,
+                autocorrect: false,
+                keyboardType: pin
+                    ? TextInputType.number
+                    : TextInputType.visiblePassword,
+                decoration: InputDecoration(
+                  labelText: pin ? l.lkPin : l.lkPassword,
+                  errorText: _error,
+                  border: const OutlineInputBorder(),
+                ),
+                onSubmitted: (_) => _confirm(),
               ),
-              onSubmitted: (_) => _confirm(),
             ),
           ],
         ),

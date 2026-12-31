@@ -274,8 +274,8 @@ class _ProfileWaitState extends State<_ProfileWait> {
               children: [
                 const CircularProgressIndicator(),
                 const SizedBox(height: 16),
-                Semantics(
-                  liveRegion: true,
+                LiveRegion(
+                  text: MnemosL10n.of(context).pfOpening,
                   child: Text(
                     MnemosL10n.of(context).pfOpening,
                     textAlign: TextAlign.center,
