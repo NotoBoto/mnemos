@@ -95,6 +95,8 @@ adb shell pm list packages "$real" | tr -d '\r' | grep -qx "package:$real" \
 [ "$(canaries)" = "$expected" ] || fail "the real app's canaries changed"
 echo "OK: the real app and its canaries are untouched"
 
-# Last: it plants more files in the real app.
+# It plants more files in the real app.
 bash "$root/tools/check_android_backup_rules.sh" "$real_apk"
 bash "$root/tools/android_transfer_test.sh"
+# Last: it clears the real app's data.
+bash "$root/tools/android_crash_test.sh"

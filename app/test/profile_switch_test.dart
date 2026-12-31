@@ -1,6 +1,7 @@
 // The profile switcher (requirements 3.6, PR 4d-1): the avatar in the
 // section headers, the «Профили» sheet, switching, «Добавить профиль»;
 // until stage 7 only the current profile is open.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -262,11 +263,25 @@ void main() {
     );
     final c = ProviderScope.containerOf(tester.element(find.byType(MnemosApp)));
     late final ProfileSessions sessions;
+    var opened = false;
     await tester.runAsync(() async {
       sessions = await c.read(sessionsProvider.future);
       final config = await opener.config(a, unattended: true);
-      await sessions.openProfile(a, config, isDefault: false);
+      unawaited(
+        sessions
+            .openProfile(a, config, isDefault: false)
+            .then((_) => opened = true),
+      );
     });
+    // The key store of the log is read partly in the test's fake time:
+    // only its microtasks are run here, no frame is needed.
+    for (var i = 0; i < 100 && !opened; i++) {
+      await tester.idle();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+    }
+    expect(opened, isTrue);
     addTearDown(() {
       for (final d in opener.dbs) {
         d.close();

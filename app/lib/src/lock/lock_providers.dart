@@ -9,6 +9,7 @@ import 'package:mnemos_tdlib/mnemos_tdlib.dart';
 import 'package:mnemos_ui/mnemos_ui.dart' show SettingsStore, UiPlatform;
 
 import '../core/core_providers.dart';
+import '../diag/diag_providers.dart' show appDiagProvider;
 import '../first_run/first_run_providers.dart';
 import '../providers.dart';
 import '../security/recovery_key_state.dart'
@@ -72,6 +73,9 @@ final localDataWiperProvider = FutureProvider<LocalDataWiper>((ref) async {
       // and the data are wiped anyway (review of PR 102, finding 1).
       await s.closeAll(keysWait: Duration.zero);
     },
+    eraseDiag: () => ref
+        .read(appDiagProvider)
+        .erase('$support${Platform.pathSeparator}diag'),
     logOut: (id, dir) => _logOut(ref, keys.tdlibKey, dir, id),
   );
 });

@@ -24,6 +24,7 @@ import 'src/providers.dart';
 import 'src/settings/settings_file.dart';
 import 'src/system_ui.dart';
 import 'src/testing/test_backend.dart';
+import 'src/transfer_settings.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -91,13 +92,12 @@ Future<void> _startDiagnostics(
     windows: Platform.isWindows,
   );
   await intake.arm();
-  int limit() => (store.value('diag_log_kib') as int?) ?? 1024;
   try {
     await diag.open(
       vault: vault,
       crypto: CryptoPrimitives(await SodiumSumoInit.init()),
       dir: diagDir,
-      limitKib: limit(),
+      limitKib: diagLimitKib(store),
     );
   } on Object {
     // libsodium did not load: the entries stay in memory, and the marks
@@ -106,7 +106,7 @@ Future<void> _startDiagnostics(
   if (await intake.runIfLogOpen()) {
     container.read(crashOfferProvider.notifier).found();
   }
-  store.addListener(() => unawaited(diag.setLimitKib(limit())));
+  store.addListener(() => diag.setLimitKib(diagLimitKib(store)));
 }
 
 String get _sep => defaultTargetPlatform == TargetPlatform.windows ? r'\' : '/';

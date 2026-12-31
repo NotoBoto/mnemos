@@ -44,6 +44,8 @@ void main() {
   }
 
   group('file', () {
+    setUp(() => Directory(dir).createSync());
+
     Uint8List rec(int n, int fill) => Uint8List(n)..fillRange(0, n, fill);
 
     test('records come back in order after reopening', () {
@@ -201,7 +203,7 @@ void main() {
     }
     final before = logFile().lengthSync();
     expect(before, greaterThan(8 * 1024));
-    await d.setLimitKib(4);
+    d.setLimitKib(4);
     d.line('after');
     expect(logFile().lengthSync(), lessThanOrEqualTo(4 * 1024));
     expect(d.entries().last.event, 'after');
@@ -218,7 +220,7 @@ void main() {
       dir: dir,
       limitKib: 1024,
     );
-    await d.setLimitKib(16);
+    d.setLimitKib(16);
     gate.complete();
     await opening;
     expect(d.onDisk, isTrue);
@@ -229,12 +231,13 @@ void main() {
     expect(logFile().lengthSync(), lessThanOrEqualTo(16 * 1024));
   });
 
-  group('the wipe of the local data (LocalDataWiper, unchanged)', () {
+  group('the wipe of the local data (LocalDataWiper; its call of `erase`: profile_log_test.dart)', () {
     Future<void> wipe(KeyVault vault) => LocalDataWiper(
       supportDir: tmp.path,
       profiles: MemoryProfilesFile(),
       keys: ProfileKeyStore(vault, crypto),
       closeAll: () async {},
+      eraseDiag: () {},
       logOut: (_, _) async {},
     ).wipe();
 
