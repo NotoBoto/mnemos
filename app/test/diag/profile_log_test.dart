@@ -106,7 +106,7 @@ void main() {
       'task failed',
       FileSystemException(
         'Cannot open file',
-        '${tmp.path}${_sep}Тайник${_sep}Anna\'s secret plan.pdf',
+        '${tmp.path}/Тайник/Anna\'s secret plan.pdf',
       ),
       StackTrace.fromString('#0  f (file:///C:/Mes Docs/holiday.dart:7:3)'),
       {'task': const SafeText('sync')},

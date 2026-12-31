@@ -229,7 +229,7 @@ void main() {
     expect(logFile().lengthSync(), lessThanOrEqualTo(16 * 1024));
   });
 
-  group('the wipe of the local data (LocalDataWiper, unchanged)', () {
+  group('the wipe of the local data (LocalDataWiper; its call of `erase`: profile_log_test.dart)', () {
     Future<void> wipe(KeyVault vault) => LocalDataWiper(
       supportDir: tmp.path,
       profiles: MemoryProfilesFile(),

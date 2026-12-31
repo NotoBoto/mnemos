@@ -81,22 +81,16 @@ const exitReasonNames = {
 final class CrashIntake {
   CrashIntake({
     required this.dir,
-    String? nativeDir,
     required this.diag,
     required this.android,
     required this.windows,
     MethodChannel? channel,
     int Function()? nowMs,
-  }) : nativeDir = nativeDir ?? dir,
-       channel = channel ?? diagChannel,
+  }) : channel = channel ?? diagChannel,
        _now = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   /// `<support>/diag`.
   final String dir;
-
-  /// Where the native handler writes its mark; [dir] but for a test-backend
-  /// build on Android.
-  final String nativeDir;
   final AppDiag diag;
   final bool android;
   final bool windows;
@@ -113,9 +107,7 @@ final class CrashIntake {
 
   static const _maxMarkerBytes = 16 * 1024;
 
-  String _path(String name) =>
-      '${name == nativeMarkerName ? nativeDir : dir}'
-      '${Platform.pathSeparator}$name';
+  String _path(String name) => '$dir${Platform.pathSeparator}$name';
 
   /// Takes the marks and exit reasons into the log. True when the last
   /// run had an error or a crash. Never throws. Called with the log open:

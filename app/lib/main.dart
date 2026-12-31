@@ -70,18 +70,7 @@ Future<void> main() async {
       if (testBackendEnabled) ...testBackendOverrides(),
     ],
   );
-  unawaited(
-    _startDiagnostics(
-      container,
-      diag,
-      store,
-      vault,
-      diagDir,
-      // CrashGuard.kt knows only the app's own folder, not a test
-      // backend's subfolder.
-      nativeDir: Platform.isAndroid ? '${support.path}${_sep}diag' : diagDir,
-    ),
-  );
+  unawaited(_startDiagnostics(container, diag, store, vault, diagDir));
   runApp(
     UncontrolledProviderScope(container: container, child: const MnemosApp()),
   );
@@ -94,12 +83,10 @@ Future<void> _startDiagnostics(
   AppDiag diag,
   SettingsStore store,
   KeyVault vault,
-  String diagDir, {
-  required String nativeDir,
-}) async {
+  String diagDir,
+) async {
   final intake = CrashIntake(
     dir: diagDir,
-    nativeDir: nativeDir,
     diag: diag,
     android: Platform.isAndroid,
     windows: Platform.isWindows,
