@@ -489,6 +489,53 @@ void main() {
     }
   }
 
+  for (final erased in [false, true]) {
+    for (final what in ['file', if (!erased) 'folder']) {
+      for (final to in ['hidden', 'in a hidden one', 'service', 'visible']) {
+        test(
+          'a move offline of a $what ${erased ? 'erased' : 'deleted by the '
+                    'user'} into a folder ($to) leaves it deleted; a later edit '
+          '${to == 'visible' ? 'is on view' : 'stays hidden'} '
+          '(SYNC-5.2-h, SYNC-5.2-t)',
+          () async {
+            final h = await dir(null, 'Личное'),
+                inside = await dir(h, 'Внутри');
+            final d = await dir(null, 'Документы');
+            final (f, o) = await file(d, 'а.txt');
+            if (to != 'visible') await a.run([hide(h)]);
+            final n = what == 'file' ? f : d;
+            if (erased) {
+              await a.run([trash(f)]);
+              await expire([f]);
+              net.clock += 31 * 24 * 3600;
+              await b.run([gc(o)]);
+              await a.pull();
+              expect(state(o), 3);
+            } else {
+              await b.pull();
+              await b.run([purge(n)]);
+            }
+            final target = switch (to) {
+              'in a hidden one' => inside,
+              'service' => hiddenFolderId,
+              _ => h,
+            };
+            final o2 = net.id();
+            await a.run([move(n, target), objectAdd(net, o2), edit(f, o2, o)]);
+            expect(
+              [row(n)['purged'], row(n)['parent_id'], row(n)['hidden']],
+              [erased ? 2 : 1, n == f ? d : null, to == 'visible' ? 0 : 1],
+            );
+            final copy = derivedNodeId(crypto, 'lost', f, o2);
+            expect(row(copy)['purged'], 0);
+            expect(hiddenHere(copy), to != 'visible');
+            await agree();
+          },
+        );
+      }
+    }
+  }
+
   test('what the user deleted and then hid offline stays deleted and does not '
       'hold its content (SYNC-5.2-h, SYNC-5.3-r, SYNC-7.1-r)', () async {
     final d = await dir(null, 'Личное');

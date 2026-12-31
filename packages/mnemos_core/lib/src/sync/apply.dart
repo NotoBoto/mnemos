@@ -394,11 +394,15 @@ final class RulesV1 implements Rules {
     final p = _node(parent);
     if (p != null && p.isFolder && !_gone(p, c)) return parent;
     if (p != null && !p.purged) _maybeIn(parent, node, c);
-    return _ensureLost(
-      c,
-      hidden: p == null ? bytesEqual(parent, hiddenFolderId) : _isHidden(p),
-    );
+    return _ensureLost(c, hidden: _isHiddenTarget(parent));
   }
+
+  /// SYNC-5.2-h: of a folder that is not there only «Восстановленные скрытые»
+  /// is known to be hidden.
+  bool _isHiddenTarget(Uint8List folder) => switch (_node(folder)) {
+    final f? => _isHidden(f),
+    null => bytesEqual(folder, hiddenFolderId),
+  };
 
   /// SYNC-5.2-l: creates «Потерянные» on first need; [hidden]: the folder of
   /// SYNC-5.2-h instead.
@@ -1011,8 +1015,14 @@ final class RulesV1 implements Rules {
   bool _nodeMove(KnownOp op, ApplyContext c) {
     final n = _node(op.id('node_id'));
     if (n == null || _isService(n.id)) return false;
-    if (n.purged && !_mayReturn(n)) return false;
     final target = op.idOrNull('parent_id');
+    if (n.purged && !_mayReturn(n)) {
+      // SYNC-5.2-h: it stays deleted, but a late edit of it stays hidden.
+      if (target == null || !_isHiddenTarget(target)) return false;
+      _sql.exec('UPDATE nodes SET hidden = 1 WHERE node_id = ?', [n.id]);
+      _hideElsewhere(c);
+      return true;
+    }
     if (target != null) {
       final t = _node(target);
       final live = t != null && t.isFolder && !_gone(t, c);

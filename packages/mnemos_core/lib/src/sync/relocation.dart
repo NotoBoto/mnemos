@@ -13,6 +13,7 @@ import 'package:sqlite3/common.dart';
 
 import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
+import '../crypto/primitives.dart';
 import '../db/sql.dart';
 import '../format/cbor.dart';
 import '../transfer/file_transfers.dart' show queueItemMaxItems;
@@ -279,16 +280,7 @@ Future<RelocationReport> relocate({
           ),
         ): v,
     };
-    // SYNC-12.6-k: what may be in the bin of the new channel.
-    final binned = [
-      for (final r in snap.db.select(
-        'SELECT node_id FROM nodes WHERE trashed_at IS NOT NULL AND purged = 0',
-      ))
-        r['node_id']! as Uint8List,
-      for (final o in ops)
-        if (o.type == 'node.trash') o.id('node_id'),
-    ];
-    final (finalStates, hiddenHere, versionCids, outOfBin) = engine.optimistic(
+    final (finalStates, hiddenHere, versionCids, here) = engine.optimistic(
       (q) => (
         {
           for (final hex in {...created.keys, ...versions.keys, ...lost.keys})
@@ -308,11 +300,7 @@ Future<RelocationReport> relocate({
           for (final v in allVersions)
             hexOf(v.id('object_id')): _cidOf(q, v.id('object_id')),
         },
-        {
-          for (final id in binned)
-            if (_binOf(q, id) case final bin? when !bin.own)
-              hexOf(id): bin.above,
-        },
+        _placesHere(q),
       ),
       nowSeconds: 0,
     );
@@ -468,12 +456,24 @@ Future<RelocationReport> relocate({
       }
 
       queue(keep);
-      if (outOfBin.isNotEmpty) {
-        final resent = engine.optimistic(
-          (q) => _withUntrash(q, keep, outOfBin),
-          nowSeconds: now,
-        );
-        if (resent.length > keep.length) {
+      if (keep.isNotEmpty) {
+        // SYNC-12.6-k
+        final tried = <(String, String)>{};
+        for (var again = true; again;) {
+          final (saved, last) = engine.optimistic((q) {
+            final places = _withCopies(q, engine.crypto, keep, here);
+            final saved = _beforePurges(q, keep, places, tried);
+            return (saved, saved.isEmpty ? _atEnd(q, keep, places) : null);
+          }, nowSeconds: now);
+          again = last == null;
+          final resent = [
+            for (final (i, (o, at)) in keep.indexed) ...[
+              for (final x in saved[i] ?? const <KnownOp>[]) (x, at),
+              (o, at),
+            ],
+            for (final x in last ?? const <KnownOp>[]) (x, keep.last.$2),
+          ];
+          if (resent.length == keep.length) continue;
           keep
             ..clear()
             ..addAll(resent);
@@ -613,80 +613,210 @@ Uint8List? _cidOf(Sql q, Uint8List object) =>
   return (hidden: false, path: path);
 }
 
-/// Whether the live node [id] is in the bin itself ([own]) or with a folder
-/// above it; null for a tombstone or no node.
-({bool own, bool above})? _binOf(Sql q, Uint8List id) {
-  Map<String, Object?>? at(Uint8List id) => q.one(
-    'SELECT parent_id, trashed_at, purged FROM nodes WHERE node_id = ?',
-    [id],
-  );
-  final n = at(id);
-  if (n == null || n['purged'] != 0) return null;
-  var above = false;
-  for (var p = n['parent_id'] as Uint8List?; p != null && !above;) {
-    final folder = at(p);
-    above = folder?['trashed_at'] != null;
-    p = folder?['parent_id'] as Uint8List?;
+/// Where the nodes that are not deleted lie: hex -> folder, and whether the
+/// node itself is in the bin.
+typedef _Places = Map<String, ({String? parent, bool trashed})>;
+
+String? _hexOrNull(Object? id) => id == null ? null : hexOf(id as Uint8List);
+
+/// SYNC-12.6-k: the final places on this device.
+_Places _placesHere(Sql q) => {
+  for (final r in q.select(
+    'SELECT node_id, parent_id, trashed_at FROM nodes WHERE purged = 0',
+  ))
+    hexOf(r['node_id']! as Uint8List): (
+      parent: _hexOrNull(r['parent_id']),
+      trashed: r['trashed_at'] != null,
+    ),
+};
+
+/// [here], where a tombstone has the place of the copy that an operation of
+/// [ops] made of it (SYNC-5.2-t), if in [q], the new channel, the operation
+/// acts on the node itself.
+_Places _withCopies(
+  Sql q,
+  CryptoPrimitives crypto,
+  List<(KnownOp, int)> ops,
+  _Places here,
+) {
+  final out = {...here};
+  for (final (o, _) in ops) {
+    final object = switch (o.type) {
+      'node.revert' => o.id('object_id'),
+      'conflict.resolve' when o.has('keep') => o.id('keep'),
+      _ => null,
+    };
+    if (object == null) continue;
+    final copy = derivedNodeId(crypto, 'lost', o.id('node_id'), object);
+    final place = here[hexOf(copy)];
+    if (place == null) continue;
+    if (q.exists('SELECT 1 FROM nodes WHERE node_id = ?', [copy])) continue;
+    out.putIfAbsent(hexOf(o.id('node_id')), () => place);
   }
-  return (own: n['trashed_at'] != null, above: above);
+  return out;
 }
 
-/// SYNC-12.6-k: [ops] with `node.untrash` for the nodes of [outOfBin] (hex ->
-/// whether a folder above is in the bin on this device) that came out of the
-/// bin by a late `node.move` or `node.untrash` after a purge by the term. The
-/// purge is not sent again, so in [q], the new channel with [ops], they are
-/// in the bin still, with the old term.
-List<(KnownOp, int)> _withUntrash(
+/// [node] and the folders above it, itself first.
+Iterable<String> _upFrom(String? node, String? Function(String) parent) sync* {
+  for (var at = node; at != null; at = parent(at)) {
+    yield at;
+  }
+}
+
+KnownOp _moveTo(String node, String? parent) => KnownOp('node.move', {
+  'node_id': hexDecode(node),
+  'parent_id': parent == null ? null : hexDecode(parent),
+});
+
+/// SYNC-12.6-k: the moves that go before an operation of [ops] (its index): a
+/// `node.purge` of the user that in [q], the new channel with [ops], deletes
+/// for good what is not deleted on this device ([here]). [tried]: the pairs of
+/// a node and a purge that have their move already.
+Map<int, List<KnownOp>> _beforePurges(
   Sql q,
   List<(KnownOp, int)> ops,
-  Map<String, bool> outOfBin,
+  _Places here,
+  Set<(String, String)> tried,
 ) {
-  final before = <int, List<String>>{}, after = <int, List<String>>{};
-  // A folder before what lies in it.
-  final nodes = <(int, String)>[];
-  final folders = <String, Set<String>>{};
-  for (final hex in outOfBin.keys) {
-    if (_binOf(q, hexDecode(hex))?.own != true) continue;
-    final up = folders[hex] = {};
-    for (Uint8List? at = hexDecode(hex); at != null;) {
-      at =
-          q.one('SELECT parent_id FROM nodes WHERE node_id = ?', [
-                at,
-              ])?['parent_id']
-              as Uint8List?;
-      if (at != null) up.add(hexOf(at));
+  final purges = <String, int>{};
+  for (final (i, (o, _)) in ops.indexed) {
+    if (o.type == 'node.purge') {
+      purges.putIfAbsent(hexOf(o.id('node_id')), () => i);
     }
-    nodes.add((up.length, hex));
   }
-  nodes.sort((a, b) => a.$1.compareTo(b.$1));
-  for (final (_, hex) in nodes) {
-    final trashed = ops.lastIndexWhere(
-      (e) => e.$1.type == 'node.trash' && hexOf(e.$1.id('node_id')) == hex,
+  if (purges.isEmpty) return const {};
+  final dead = {
+    for (final r in q.select(
+      'SELECT node_id, parent_id FROM nodes WHERE purged = 1',
+    ))
+      hexOf(r['node_id']! as Uint8List): _hexOrNull(r['parent_id']),
+  };
+  final moves = <(int, String)>[];
+  for (final MapEntry(key: node, value: parent) in dead.entries) {
+    final place = here[node];
+    if (place == null) continue;
+    // It goes with its folder.
+    if (parent != null &&
+        place.parent == parent &&
+        dead.containsKey(parent) &&
+        here.containsKey(parent)) {
+      continue;
+    }
+    // Places of tombstones do not change, so the first purge was the one.
+    String? by;
+    for (final up in _upFrom(node, (n) => dead[n])) {
+      if (purges[up] case final i? when by == null || i < purges[by]!) by = up;
+    }
+    if (by != null && tried.add((node, by))) moves.add((purges[by]!, node));
+  }
+  return _byDepth(moves, here);
+}
+
+/// The moves of [nodes] to their places in [here], a folder before what lies
+/// in it.
+Map<int, List<KnownOp>> _byDepth(List<(int, String)> nodes, _Places here) {
+  final out = <int, List<KnownOp>>{};
+  for (final (i, node) in _foldersFirst(nodes, (e) => e.$2, here)) {
+    (out[i] ??= []).add(_moveTo(node, here[node]!.parent));
+  }
+  return out;
+}
+
+List<T> _foldersFirst<T>(
+  Iterable<T> nodes,
+  String Function(T) id,
+  _Places here,
+) {
+  final deep = [
+    for (final n in nodes) (_upFrom(id(n), (x) => here[x]?.parent).length, n),
+  ]..sort((a, b) => a.$1.compareTo(b.$1));
+  return [for (final (_, n) in deep) n];
+}
+
+/// SYNC-12.6-k: what follows all of [ops]: in [q], the new channel with them,
+/// a node they brought back or placed is in the bin, itself or with a folder,
+/// or is a tombstone of the term, and on this device ([here]) it is not.
+List<KnownOp> _atEnd(Sql q, List<(KnownOp, int)> ops, _Places here) {
+  // Node -> its last own operation of the kind.
+  final trashed = <String, int>{}, back = <String, int>{};
+  final placed = <String>{};
+  for (final (i, (o, _)) in ops.indexed) {
+    if (o.type == 'node.trash') trashed[hexOf(o.id('node_id'))] = i;
+    if (o.type == 'node.move' || o.type == 'node.untrash') {
+      back[hexOf(o.id('node_id'))] = i;
+    }
+    if (_placing.contains(o.type)) placed.add(hexOf(o.id('node_id')));
+  }
+  // The new channel, with the added operations.
+  final there = <String, ({String? parent, bool trashed})?>{};
+  ({String? parent, bool trashed})? at(String node) => there.putIfAbsent(
+    node,
+    () => switch (q.one(
+      'SELECT parent_id, trashed_at FROM nodes '
+      'WHERE node_id = ? AND purged != 1',
+      [hexDecode(node)],
+    )) {
+      final r? => (
+        parent: _hexOrNull(r['parent_id']),
+        trashed: r['trashed_at'] != null,
+      ),
+      null => null,
+    },
+  );
+  bool binAbove(
+    String? parent,
+    ({String? parent, bool trashed})? Function(String) at,
+  ) =>
+      _upFrom(parent, (n) => at(n)?.parent).any((n) => at(n)?.trashed ?? false);
+
+  final out = <KnownOp>[];
+  // SYNC-5.3-r: they come back with their folder.
+  final gone = {
+    for (final r in q.select('SELECT node_id FROM nodes WHERE purged = 2'))
+      hexOf(r['node_id']! as Uint8List),
+  };
+  final nodes = {
+    ...placed,
+    for (final r in q.select(
+      'SELECT node_id FROM nodes WHERE trashed_at IS NOT NULL AND purged = 0',
+    ))
+      hexOf(r['node_id']! as Uint8List),
+    ...gone,
+  }.where(here.containsKey);
+  for (final node in _foldersFirst(nodes, (n) => n, here)) {
+    final now = at(node), place = here[node]!;
+    if (now == null) continue;
+    final dead = gone.contains(node);
+    if (dead && now.parent == place.parent && gone.contains(now.parent)) {
+      continue; // it goes with its folder
+    }
+    final untrash =
+        (dead || now.trashed && !place.trashed) &&
+        _upFrom(
+          node,
+          (n) => at(n)?.parent,
+        ).any((n) => (back[n] ?? -1) > (trashed[node] ?? -1));
+    final move =
+        untrash && dead ||
+        binAbove(now.parent, at) &&
+            (untrash ||
+                placed.contains(node) &&
+                    now.parent != place.parent &&
+                    !place.trashed &&
+                    !binAbove(place.parent, (n) => here[n]));
+    if (untrash) {
+      out.add(KnownOp('node.untrash', {'node_id': hexDecode(node)}));
+    }
+    if (move) out.add(_moveTo(node, place.parent));
+    if (untrash && place.trashed) {
+      out.add(KnownOp('node.trash', {'node_id': hexDecode(node)}));
+    }
+    there[node] = (
+      parent: move ? place.parent : now.parent,
+      trashed: untrash ? place.trashed : now.trashed,
     );
-    for (var i = trashed + 1; i < ops.length; i++) {
-      final o = ops[i].$1;
-      if (o.type != 'node.move' && o.type != 'node.untrash') continue;
-      final named = hexOf(o.id('node_id'));
-      if (named == hex) {
-        // After the move it would leave a folder that is in the bin.
-        (before[i] ??= []).add(hex);
-      } else if (folders[hex]!.contains(named) && !outOfBin[hex]!) {
-        (after[i] ??= []).add(hex);
-      } else {
-        continue;
-      }
-      break;
-    }
   }
-  return [
-    for (final (i, (o, at)) in ops.indexed) ...[
-      for (final hex in before[i] ?? const <String>[])
-        (KnownOp('node.untrash', {'node_id': hexDecode(hex)}), at),
-      (o, at),
-      for (final hex in after[i] ?? const <String>[])
-        (KnownOp('node.untrash', {'node_id': hexDecode(hex)}), at),
-    ],
-  ];
+  return out;
 }
 
 /// Operations that may put the node they name into a folder.
