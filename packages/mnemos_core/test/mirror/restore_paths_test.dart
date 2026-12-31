@@ -2392,6 +2392,85 @@ void main() {
       }
     }
 
+    for (final how in ['edited', 'split with an own upload']) {
+      test('the copy of a late decision, $how: one file in the new channel '
+          '(SYNC-12.6-l, SYNC-12.6-h)', () async {
+        final (_, fs) = await before();
+        final f = a.stat('Документы/отчёт.txt')!;
+        final dbB = newDb(), devB = crypto.randomBytes(16);
+        final b = await open(
+          'B',
+          await join(),
+          db: dbB,
+          deviceId: devB,
+          channelRef: 1,
+        );
+        await b.flush();
+        await queueOps(a, [
+          KnownOp('node.purge', {'node_id': f.nodeId}),
+        ]);
+        await b.sync();
+        final copy = derivedNodeId(crypto, 'lost', f.nodeId, f.objectId!);
+        if (how == 'edited') {
+          await queueOps(b, [
+            KnownOp('node.revert', {
+              'node_id': f.nodeId,
+              'object_id': f.objectId,
+            }),
+          ]);
+          await upload(
+            b,
+            'v2',
+            '$lostFolderName/отчёт.txt',
+            patternBytes(4100, 9),
+          );
+          await queueOps(b, [
+            KnownOp('node.rename', {'node_id': copy, 'name': 'итог.txt'}),
+          ]);
+        } else {
+          await upload(b, 'own', 'свой.txt', patternBytes(4100, 9));
+          await queueOps(b, [
+            KnownOp('conflict.resolve', {
+              'node_id': f.nodeId,
+              'split': [
+                for (final o in [f.objectId, b.stat('свой.txt')!.objectId])
+                  {'object_id': o, 'new_node_id': crypto.randomBytes(16)},
+              ],
+            }),
+          ]);
+        }
+        final cid = b.engine.sql.one(
+          'SELECT o.cid FROM nodes n JOIN objects o USING (object_id) '
+          'WHERE n.node_id = ?',
+          [copy],
+        )!['cid'];
+        final (fresh, rp) = await switchTo(fs);
+        final b2 = await moveB(fresh, dbB, devB);
+        while (await b2.runTransfers() > 0) {}
+        await moveA(fresh);
+        await rp.sync();
+        final live = [
+          for (final r in rp.engine.sql.select(
+            'SELECT n.node_id, n.name, o.cid FROM nodes n JOIN objects o '
+            'USING (object_id) WHERE n.purged = 0 AND n.parent_id = ?',
+            [lostFolderId],
+          ))
+            (
+              hexOf(r['node_id']! as Uint8List),
+              r['name'],
+              hexOf(r['cid']! as Uint8List),
+            ),
+        ];
+        expect(live, [
+          (
+            hexOf(copy),
+            how == 'edited' ? 'итог.txt' : 'отчёт.txt',
+            hexOf(cid! as Uint8List),
+          ),
+        ]);
+      });
+    }
+
     // The adversary of PR #158, B1.
     for (final how in ['untrash', 'move']) {
       for (final what in ['file', 'folder', 'folder, its file later']) {
@@ -2594,6 +2673,47 @@ void main() {
       );
       return resent(b);
     }
+
+    test('a late revert is sent as its copy once: what follows is about the '
+        'file that came back '
+        '(SYNC-12.6-l, SYNC-5.3-r)', () async {
+      final (fs, _, _, f) = await purgedInMirror();
+      final object =
+          a.engine.sql.one('SELECT object_id FROM nodes WHERE node_id = ?', [
+                f,
+              ])!['object_id']!
+              as Uint8List;
+      final copy = derivedNodeId(crypto, 'lost', f, object);
+      final revert = KnownOp('node.revert', {
+        'node_id': f,
+        'object_id': object,
+      });
+      KnownOp one(String type, Uint8List node) =>
+          KnownOp(type, {'node_id': node});
+      expect(await movedOps(fs, [revert, one('node.untrash', f), revert]), [
+        ('node.create', hexOf(copy), null),
+        ('node.untrash', hexOf(f), null),
+        ('node.revert', hexOf(f), null),
+      ]);
+    });
+
+    test('a copy deleted for good is not made again by the move '
+        '(SYNC-12.6-l)', () async {
+      final (fs, _, _, f) = await purgedInMirror();
+      final object =
+          a.engine.sql.one('SELECT object_id FROM nodes WHERE node_id = ?', [
+                f,
+              ])!['object_id']!
+              as Uint8List;
+      final copy = derivedNodeId(crypto, 'lost', f, object);
+      expect(
+        await movedOps(fs, [
+          KnownOp('node.revert', {'node_id': f, 'object_id': object}),
+          KnownOp('node.purge', {'node_id': copy}),
+        ]),
+        [('node.purge', hexOf(copy), null)],
+      );
+    });
 
     // plan-review of PR #158: B's own operation puts in the bin what A took
     // out of the folder.

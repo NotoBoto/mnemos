@@ -341,7 +341,12 @@ Future<RelocationReport> relocate({
       }
     }
     final keep = <(KnownOp, int)>[];
-    final copied = <String>{}; // SYNC-12.6-l
+    // SYNC-12.6-l: the copies sent as files: hex -> object.
+    final copied = <String, Uint8List>{};
+    bool inNew(String table, Uint8List id) => snap!.db.select(
+      'SELECT 1 FROM ${table}s WHERE ${table}_id = ?',
+      [id],
+    ).isNotEmpty;
     for (final o in ops) {
       if (_epochBound.contains(o.type)) continue;
       // The new epoch decides again: the file may be restored (SYNC-7.1-p),
@@ -351,14 +356,16 @@ Future<RelocationReport> relocate({
         continue;
       }
       if (o.type == 'object.add' || o.type == 'object.reencrypt') continue;
-      if (refersDropped(o)) continue; // node.create / node.version: below
+      final late = _lostCopies(engine.crypto, o).toList();
+      // Alive again: a later operation may be about the node itself.
+      final alive = late.isNotEmpty && here.containsKey(hexOf(o.id('node_id')));
       final copies = [
-        for (final (copy, object) in _lostCopies(engine.crypto, o))
+        for (final (copy, object) in late)
           if (finalStates[hexOf(copy)] case final st?
               when !st.deleted &&
-                  snap.db.select('SELECT 1 FROM objects WHERE object_id = ?', [
-                    object,
-                  ]).isNotEmpty)
+                  inNew('object', object) &&
+                  !(alive &&
+                      (copied.containsKey(hexOf(copy)) || inNew('node', copy))))
             KnownOp('node.create', {
               'node_id': copy,
               'parent_id': st.parentId,
@@ -368,11 +375,18 @@ Future<RelocationReport> relocate({
               'modified_at': st.modifiedAt,
             }),
       ];
-      if (copies.isNotEmpty) {
-        for (final c in copies) {
-          if (copied.add(hexOf(c.id('node_id')))) keep.add((c, queuedAt[o]!));
-        }
-        continue;
+      for (final c in copies) {
+        final hex = hexOf(c.id('node_id'));
+        if (copied.containsKey(hex)) continue;
+        copied[hex] = c.id('object_id');
+        keep.add((c, queuedAt[o]!));
+      }
+      if (copies.isNotEmpty) continue;
+      if (refersDropped(o)) continue; // node.create / node.version: below
+      if (late.isNotEmpty &&
+          !alive &&
+          late.every((c) => finalStates[hexOf(c.$1)]?.deleted ?? false)) {
+        continue; // the copies are deleted too
       }
       final kept = _withoutNodes(o, created.keys.toSet());
       if (kept != null) keep.add((kept, queuedAt[o]!));
@@ -403,7 +417,8 @@ Future<RelocationReport> relocate({
         'SELECT object_id FROM nodes WHERE node_id = ?',
         [node],
       );
-      if (current.isEmpty) {
+      final made = copied[e.key];
+      if (current.isEmpty && made == null) {
         // SYNC-12.6-h: a node another device created after the mirror; it
         // moves it itself. This version becomes a copy next to it.
         final object = e.value.id('object_id');
@@ -442,7 +457,7 @@ Future<RelocationReport> relocate({
         NotMovedFile(
           nodeId: node,
           objectId: e.value.id('object_id'),
-          baseObjectId: current.first['object_id'] as Uint8List?,
+          baseObjectId: made ?? current.first['object_id'] as Uint8List?,
           modifiedAt: st.modifiedAt,
           after: st.after(node, withMetadata: false),
         ),
