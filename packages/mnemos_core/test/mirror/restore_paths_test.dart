@@ -2715,6 +2715,144 @@ void main() {
       );
     });
 
+    test('a split of the live file is sent as it is, though a later revert '
+        'made a copy (SYNC-12.6-l)', () async {
+      final (mid, fs) = await before();
+      final f = a.stat('Документы/отчёт.txt')!;
+      await upload(a, 'x', 'икс.txt', patternBytes(3100, 7));
+      await upload(a, 'y', 'игрек.txt', patternBytes(3200, 8));
+      final x = a.stat('икс.txt')!.objectId!,
+          y = a.stat('игрек.txt')!.objectId!;
+      await queueOps(a, [
+        for (final o in [x, y])
+          KnownOp('node.version', {
+            'node_id': f.nodeId,
+            'object_id': o,
+            'base_object_id': f.objectId,
+            'modified_at': 0,
+          }),
+      ]);
+      await a.snapshotNow();
+      for (var i = 0; i < 2; i++) {
+        await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      }
+      final conflict =
+          a.engine.sql.one(
+                'SELECT object_id FROM conflicts WHERE node_id = ?',
+                [f.nodeId],
+              )!['object_id']!
+              as Uint8List;
+      expect(
+        await movedOps(
+          fs,
+          [
+            KnownOp('conflict.resolve', {
+              'node_id': f.nodeId,
+              'split': [
+                {'object_id': conflict, 'new_node_id': crypto.randomBytes(16)},
+              ],
+            }),
+          ],
+          byA: [
+            KnownOp('node.purge', {'node_id': f.nodeId}),
+          ],
+          last: [
+            KnownOp('node.revert', {
+              'node_id': f.nodeId,
+              'object_id': conflict,
+            }),
+          ],
+        ),
+        [
+          ('conflict.resolve', hexOf(f.nodeId), null),
+          (
+            'node.create',
+            hexOf(derivedNodeId(crypto, 'lost', f.nodeId, conflict)),
+            null,
+          ),
+        ],
+      );
+    });
+
+    test('a copy the term purged goes to the bin of the new channel '
+        '(SYNC-12.6-l, SYNC-12.6-g)', () async {
+      final (fs, _, _, f) = await purgedInMirror();
+      final object =
+          a.engine.sql.one('SELECT object_id FROM nodes WHERE node_id = ?', [
+                f,
+              ])!['object_id']!
+              as Uint8List;
+      final copy = derivedNodeId(crypto, 'lost', f, object);
+      final b = await open(
+        'B',
+        await join(),
+        db: newDb(),
+        deviceId: crypto.randomBytes(16),
+        channelRef: 1,
+      );
+      await b.flush();
+      await queueOps(b, [
+        KnownOp('node.revert', {'node_id': f, 'object_id': object}),
+      ]);
+      await a.sync();
+      await queueOps(a, [
+        KnownOp('node.trash', {'node_id': copy}),
+      ]);
+      channel.clock += 31 * 24 * 3600;
+      nowMs = channel.clock * 1000;
+      await queueOps(a, [
+        KnownOp('node.purge', {'node_id': copy, 'expired': true}),
+      ]);
+      await b.sync();
+      final (fresh, _) = await switchTo(fs);
+      await relocate(
+        engine: b.engine,
+        channel: fresh,
+        sqlite: sqlite3,
+        channelRef: 2,
+      );
+      expect(resent(b), [
+        ('node.create', hexOf(copy), null),
+        ('node.trash', hexOf(copy), null),
+      ]);
+    });
+
+    test('a new version of a copy the new channel has goes on top of what it '
+        'holds there (SYNC-12.6-l)', () async {
+      final (mid, fs) = await before();
+      final f = a.stat('Документы/отчёт.txt')!;
+      final revert = KnownOp('node.revert', {
+        'node_id': f.nodeId,
+        'object_id': f.objectId,
+      });
+      await queueOps(a, [
+        KnownOp('node.purge', {'node_id': f.nodeId}),
+        revert,
+      ]);
+      const path = '$lostFolderName/отчёт.txt';
+      await upload(a, 'z', path, patternBytes(3100, 7));
+      await a.snapshotNow();
+      for (var i = 0; i < 2; i++) {
+        await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      }
+      final dbB = newDb(), devB = crypto.randomBytes(16);
+      final b = await open(
+        'B',
+        await join(),
+        db: dbB,
+        deviceId: devB,
+        channelRef: 1,
+      );
+      await b.flush();
+      await queueOps(b, [revert]);
+      await upload(b, 'v2', path, patternBytes(4100, 9));
+      final (fresh, rp) = await switchTo(fs);
+      final b2 = await moveB(fresh, dbB, devB);
+      while (await b2.runTransfers() > 0) {}
+      await rp.sync();
+      expect(rp.engine.sql.select('SELECT 1 FROM conflicts'), isEmpty);
+    });
+
     // plan-review of PR #158: B's own operation puts in the bin what A took
     // out of the folder.
     for (final how in [

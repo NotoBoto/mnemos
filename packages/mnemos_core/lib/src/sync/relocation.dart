@@ -288,8 +288,11 @@ Future<RelocationReport> relocate({
             ...versions.keys,
             ...lost.keys,
             for (final o in ops)
-              for (final (copy, _) in _lostCopies(engine.crypto, o))
-                hexOf(copy),
+              for (final id in [
+                for (final (copy, _) in _lostCopies(engine.crypto, o)) copy,
+                ..._splitNodes(o),
+              ])
+                hexOf(id),
           })
             hex: _FinalState.read(q, hexDecode(hex)),
         },
@@ -356,7 +359,11 @@ Future<RelocationReport> relocate({
         continue;
       }
       if (o.type == 'object.add' || o.type == 'object.reencrypt') continue;
-      final late = _lostCopies(engine.crypto, o).toList();
+      final late = [
+        // A split of the live node made these.
+        if (_splitNodes(o).every((id) => finalStates[hexOf(id)] == null))
+          ..._lostCopies(engine.crypto, o),
+      ];
       // Alive again: a later operation may be about the node itself.
       final alive = late.isNotEmpty && here.containsKey(hexOf(o.id('node_id')));
       final copies = [
@@ -380,6 +387,10 @@ Future<RelocationReport> relocate({
         if (copied.containsKey(hex)) continue;
         copied[hex] = c.id('object_id');
         keep.add((c, queuedAt[o]!));
+        if (finalStates[hex]!.purged) {
+          final trash = KnownOp('node.trash', {'node_id': c.id('node_id')});
+          keep.add((trash, queuedAt[o]!));
+        }
       }
       if (copies.isNotEmpty) continue;
       if (refersDropped(o)) continue; // node.create / node.version: below
@@ -457,7 +468,9 @@ Future<RelocationReport> relocate({
         NotMovedFile(
           nodeId: node,
           objectId: e.value.id('object_id'),
-          baseObjectId: made ?? current.first['object_id'] as Uint8List?,
+          baseObjectId: current.isEmpty
+              ? made
+              : current.first['object_id'] as Uint8List?,
           modifiedAt: st.modifiedAt,
           after: st.after(node, withMetadata: false),
         ),
@@ -980,6 +993,12 @@ Iterable<(Uint8List, Uint8List)> _lostCopies(
   }
 }
 
+/// The files a `conflict.resolve{split}` of a live node makes.
+Iterable<Uint8List> _splitNodes(KnownOp o) => [
+  if (o.type == 'conflict.resolve' && o.has('split'))
+    for (final s in o.structs('split')) s['new_node_id']! as Uint8List,
+];
+
 /// The nodes [o] may create or bring back: its own with what is purged under
 /// it in [before] (SYNC-5.3-r), and those apply derives from it (SYNC-5.2-n).
 Iterable<Uint8List> _madeBy(
@@ -1003,11 +1022,7 @@ Iterable<Uint8List> _madeBy(
     yield copy;
     yield derivedNodeId(engine.crypto, 'conflict', node, object);
   }
-  if (o.type == 'conflict.resolve' && o.has('split')) {
-    for (final s in o.structs('split')) {
-      yield s['new_node_id']! as Uint8List;
-    }
-  }
+  yield* _splitNodes(o);
 }
 
 /// Operations whose `node_id` names one node (SYNC-12.6-g).
