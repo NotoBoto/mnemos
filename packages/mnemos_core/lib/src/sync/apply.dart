@@ -19,6 +19,7 @@ import '../format/part_header.dart' show ObjectFormat;
 import 'ids.dart';
 import 'names.dart';
 import 'ops.dart';
+import 'seen_ops.dart';
 
 /// Rules versions this code can apply (section 5.8).
 const Set<int> supportedRulesVersions = {1};
@@ -98,10 +99,20 @@ final class SkippedPurges {
 /// SYNC-12.2-c: what the journal of a mirror told, while it was applied,
 /// about records the mirror no longer has. In memory, like [SkippedPurges].
 final class JournalGap {
-  JournalGap(this.loadedEpoch);
+  JournalGap(this.loadedEpoch, this.loadedOps, {required this.compare});
 
   /// Epoch of the state the journal is applied to.
   final int loadedEpoch;
+
+  /// `seen_ops` of that state.
+  final SeenOps loadedOps;
+
+  /// Whether checkpoints are compared: not when a record is known to be
+  /// missing.
+  final bool compare;
+
+  /// Author and number of the last record read.
+  (Uint8List, int)? last;
 
   /// Snapshots (hex ids) named by `history.compact` and `channel.switch` in
   /// the applied journal: the records before them are gone. Another

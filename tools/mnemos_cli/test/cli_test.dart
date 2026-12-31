@@ -131,7 +131,7 @@ void main() {
       r = await cli(['--data', p('R'), 'restore', p('mirror')], channel: 'new');
       expect(r.$1, 0, reason: r.$3);
       expect(r.$2, contains('new epoch: 1'));
-      expect(r.$2, contains('objects missing from the mirror: 0'));
+      expect(r.$2, contains('objects missing or damaged in the mirror: 0'));
       expect(
         (await cli([
           '--data',
@@ -206,6 +206,22 @@ void main() {
       r = await cli([...restore, '--accept-older'], channel: 'newest');
       expect(r.$1, 0, reason: r.$3);
       expect(r.$2, contains('may not be the last one'));
+      expect(r.$2, contains('dates are approximate'));
+      expect(r.$2, contains('may be back'));
+
+      // The same for a damaged journal record.
+      File(p('mirror/journal/999999.mnj')).writeAsStringSync('');
+      final again = ['--data', p('R4'), 'restore', p('mirror')];
+      r = await cli(again, channel: 'last');
+      expect(r.$1, isNot(0));
+      expect(r.$3, contains('missing or damaged'));
+      expect(
+        await DiskChannelBackend.open(Directory(p('last'))).history(),
+        isEmpty,
+        reason: 'nothing was written',
+      );
+      r = await cli([...again, '--accept-older'], channel: 'last');
+      expect(r.$1, 0, reason: r.$3);
     },
   );
 

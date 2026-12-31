@@ -16,12 +16,13 @@ void main() {
   final password = pw('correct horse battery');
   final files = <String, LocalSource>{};
   late _Channel channel;
-  late InMemoryChannelBackend copies;
+  late _Channel copies;
   late CoreHost host;
   late Profile a;
   late MemoryMirrorFileSystem fs;
   late Uint8List onDisk, inAccount;
   late String older, compacted;
+  var told = false;
 
   /// What a restore gave: file names with the state of their objects, parts
   /// uploaded (z, q and x, not collected yet) and objects missing.
@@ -53,7 +54,7 @@ void main() {
   /// still in the mirror), q.bin. On disk and in a second account.
   setUp(() async {
     channel = _Channel();
-    copies = InMemoryChannelBackend(random: null, chatId: -1003);
+    copies = _Channel(chatId: -1003);
     channel.peers[copies.chatId] = copies;
     final nowMs = channel.clock * 1000;
     host = CoreHost(crypto: crypto, nowMs: () => nowMs, sleep: (_) async {});
@@ -119,12 +120,16 @@ void main() {
   });
 
   /// Restores from [store] and moves to a new channel, as `mnemos_cli`
-  /// does. An error of the first step leaves the new channel empty.
+  /// does. An error of the first step leaves the new channel empty; so does a
+  /// warning ([told]) the user does not confirm. [missing]: whether it is to
+  /// be given.
   Future<({Map<String, int> names, int uploaded, int outside})> restore(
     MirrorStore store, {
     bool? emergency,
+    bool? missing = false,
+    InMemoryChannelBackend? into,
   }) async {
-    final fresh = InMemoryChannelBackend(random: null, chatId: -1002);
+    final fresh = into ?? InMemoryChannelBackend(random: null, chatId: -1002);
     final db = sqlite3.openInMemory();
     SyncEngine? engine;
     var switching = false;
@@ -156,6 +161,10 @@ void main() {
         sqlite: sqlite3,
       );
       expect(restored.newerKeyMissing, isFalse);
+      told = restored.recordsMissing;
+      expect(restored.mayBeOlder, told);
+      if (missing != null) expect(told, missing);
+      if (into == null) expect(fresh.messages, isEmpty);
       switching = true;
       final r = await ChannelSwitch(
         engine: engine,
@@ -178,7 +187,7 @@ void main() {
         outside: r.outsideMirror,
       );
     } finally {
-      if (!switching) expect(fresh.messages, isEmpty);
+      if (!switching && into == null) expect(fresh.messages, isEmpty);
       engine?.dispose();
       db.close();
     }
@@ -188,6 +197,22 @@ void main() {
     expect(r.names, whole.names);
     expect((r.uploaded, r.outside), (whole.uploaded, whole.outside));
   }
+
+  Future<void> loseMapOf(_Channel mirror) => mirror.deleteMessages([
+    for (final m in mirror.messages)
+      if (openPartCaption(
+            crypto: crypto,
+            keys: a.engine.keys,
+            entry: ChannelEntry(
+              id: m.id,
+              date: m.date,
+              fileName: m.fileName,
+              caption: m.caption,
+            ),
+          )?.caption.type ==
+          ObjectType.mirrorMap)
+        m.id,
+  ]);
 
   void loseMap() => fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
 
@@ -323,19 +348,340 @@ void main() {
     expect((await restore(store, emergency: true)).names, names);
   });
 
-  test('a journal record of the map that the mirror lost stops the restore '
-      '(SYNC-12.2-c)', () async {
-    final records = [
-      for (final k in fs.files.keys)
-        if (k.startsWith('journal/')) k,
-    ];
-    expect(records, contains(lastRecord()));
-    // Only what the snapshot does not hold is needed.
-    fs.files.remove(lastRecord());
-    await expectLater(
-      restore(DiskMirrorStore(fs), emergency: false),
-      throwsA(isA<MirrorHistoryMissing>()),
+  List<String> records() =>
+      [
+        for (final k in fs.files.keys)
+          if (k.startsWith('journal/')) k,
+      ]..sort(
+        (x, y) => x.length != y.length
+            ? x.length.compareTo(y.length)
+            : x.compareTo(y),
+      );
+
+  /// Ways to spoil a file; null removes it.
+  final spoiled = <String, Uint8List? Function(Uint8List)>{
+    'removed': (_) => null,
+    'emptied': (_) => Uint8List(0),
+    'cut in half': (b) => Uint8List.sublistView(b, 0, b.length ~/ 2),
+    'changed': (b) => Uint8List.fromList(b)..[b.length ~/ 2] ^= 1,
+  };
+
+  void spoil(String path, Uint8List? Function(Uint8List) how) {
+    final bytes = how(fs.files[path]!);
+    bytes == null ? fs.files.remove(path) : fs.files[path] = bytes;
+  }
+
+  for (final lost in [false, true]) {
+    for (final MapEntry(key: name, value: how) in spoiled.entries) {
+      test(
+        'a journal record $name: the user is told, whichever it is '
+        '(${lost ? 'the map lost' : 'an intact map'}; SYNC-12.2-c)',
+        () async {
+          await upload('r.bin', 5);
+          await upload('s.bin', 6);
+          await a.flush();
+          await mirrorNow();
+          if (lost) loseMap();
+          final all = {...whole.names, 'r.bin': 0, 's.bin': 0};
+          expect(
+            (await restore(DiskMirrorStore(fs), emergency: lost)).names,
+            all,
+          );
+          final upto = a.engine.sql.metaInt('history_start_msg', 0);
+          final later = [
+            for (final r in records())
+              if (int.parse(r.substring(8, r.length - 4)) > upto) r,
+          ];
+          expect(later.length, greaterThan(4));
+          final saved = Map.of(fs.files);
+          var fewer = 0;
+          for (final r in later) {
+            fs.files
+              ..clear()
+              ..addAll(saved);
+            spoil(r, how);
+            // Nothing is left of the last record without the map.
+            final unseen = lost && name == 'removed' && r == later.last;
+            final got = await restore(
+              DiskMirrorStore(fs),
+              emergency: lost,
+              missing: !unseen,
+            );
+            if (got.names.length < all.length) fewer++;
+          }
+          expect(fewer, greaterThanOrEqualTo(3));
+        },
+      );
+    }
+  }
+
+  test('records the snapshot holds are not needed (SYNC-12.2-c)', () async {
+    final first = records().first;
+    expect(
+      int.parse(first.substring(8, first.length - 4)),
+      lessThanOrEqualTo(a.engine.sql.metaInt('history_start_msg', 0)),
     );
+    for (final emergency in [false, true]) {
+      if (emergency) loseMap();
+      fs.files[first] = Uint8List(0);
+      same(await restore(DiskMirrorStore(fs), emergency: emergency));
+    }
+  });
+
+  test('a record lost before a checkpoint, and the snapshot of that '
+      'checkpoint damaged: the rest is restored, the user is told; a later '
+      'snapshot that holds the record is enough (SYNC-12.2-c)', () async {
+    await upload('r.bin', 5);
+    final gone = 'journal/${channel.messages.last.id}.mnj';
+    await a.flush();
+    await a.snapshotNow();
+    await a.flush();
+    final snapshot = a.engine.sql.select(
+      'SELECT object_id FROM channel_snapshots',
+    );
+    await upload('s.bin', 6);
+    await a.flush();
+    await mirrorNow();
+    fs.files.remove(gone);
+    final names = {...whole.names, 'r.bin': 0, 's.bin': 0};
+    expect((await restore(DiskMirrorStore(fs))).names, names);
+    for (final r in snapshot) {
+      final hex = hexOf(r['object_id']! as Uint8List);
+      if (hex == compacted || hex == older) continue;
+      fs.files['objects/$hex/0.mnm'] = Uint8List(100);
+    }
+    final r = await restore(
+      DiskMirrorStore(fs),
+      emergency: false,
+      missing: true,
+    );
+    expect(r.names.keys, containsAll(['z.bin', 'q.bin', 's.bin']));
+  });
+
+  test('one batch of the map is damaged, not the last: the others still tell '
+      'which records there were (SYNC-12.2-c)', () async {
+    final last = (await lastBatch()).first.split('/')[2];
+    final other = fs.files.keys.firstWhere(
+      (k) =>
+          k.startsWith('meta/map/') && k.endsWith('.mnm') && !k.contains(last),
+    );
+    fs.files[other] = Uint8List(0);
+    same(await restore(DiskMirrorStore(fs), emergency: true));
+    fs.files.remove(lastRecord());
+    await restore(DiskMirrorStore(fs), emergency: true, missing: true);
+  });
+
+  test('no journal record at all: the user is told (SYNC-12.2-c)', () async {
+    loseMap();
+    fs.files.removeWhere((k, _) => k.startsWith('journal/'));
+    await restore(DiskMirrorStore(fs), emergency: true, missing: true);
+  });
+
+  test('a second account: a record deleted from the mirror, or a planted '
+      'text: the user is told (SYNC-12.2-c)', () async {
+    await upload('r.bin', 5);
+    await a.flush();
+    await mirrorAccount();
+    final store = ChannelMirrorStore(mirror: copies);
+    final journal = [
+      for (final m in copies.messages)
+        if (m.text?.startsWith(EnvelopeFormat.journalPrefix) ?? false) m,
+    ];
+    final gone = journal[journal.length - 2];
+    await copies.deleteMessages([gone.id]);
+    await restore(store, emergency: false, missing: true);
+    await loseMapOf(copies);
+    await restore(store, emergency: true, missing: true);
+    copies.post(gone.text); // now everything is there again
+    await restore(store, emergency: true);
+    copies.post('${EnvelopeFormat.journalPrefix}junk');
+    await restore(store, emergency: true, missing: true);
+  });
+
+  test('a second account, the switch cut off after its snapshot, then more '
+      'copies of the old epoch and no map: the user is told '
+      '(SYNC-12.2-c)', () async {
+    final store = ChannelMirrorStore(mirror: copies);
+    final (st, keysBin) = await openMirrorStorage(
+      crypto: crypto,
+      store: store,
+      password: password,
+      keysService: fastKeys(),
+    );
+    final view = MirrorView(
+      store,
+      await readMirror(crypto: crypto, keys: st.keys, store: store),
+    );
+    final db = sqlite3.openInMemory();
+    addTearDown(db.close);
+    final engine = SyncEngine(
+      db: db,
+      crypto: crypto,
+      keys: st.keys,
+      storageId: st.storageId,
+      deviceId: crypto.randomBytes(16),
+      blockLoader: mirrorBlockLoader(crypto, view),
+    );
+    await restoreFromMirror(engine: engine, view: view, sqlite: sqlite3);
+    final before = copies.messages.length;
+    copies.afterDocument = () => copies.refuseText =
+        parsePartFileName(copies.messages.last.fileName) != null;
+    await expectLater(
+      ChannelSwitch(
+        engine: engine,
+        view: view,
+        sqlite: sqlite3,
+        newChannel: copies,
+        newChannelRef: 2,
+        keysBin: keysBin,
+        fromMirrorChannel: true,
+        oldAdminRemoved: true,
+      ).run(),
+      throwsStateError,
+    );
+    copies
+      ..afterDocument = null
+      ..refuseText = false;
+    expect(copies.messages.length, greaterThan(before + 2));
+    await loseMapOf(copies);
+    await restore(store, emergency: true); // all of it is in that snapshot
+    copies.post(
+      EnvelopeCodec(crypto, st.keys).sealJournal(
+        storageId: st.storageId,
+        channelEpoch: 0,
+        payload: encodeRecordPayload(
+          JournalRecord(
+            dev: Uint8List(16)..[0] = 9,
+            seq: 1,
+            at: 0,
+            ops: [
+              KnownOp('device.seen', {'upto_msg': 1}),
+            ],
+          ),
+        ),
+      ),
+    );
+    await restore(store, emergency: true, missing: true);
+  });
+
+  for (final lost in [false, true]) {
+    test('a damaged part is not uploaded as a good one: state 4 and counted '
+        '(${lost ? 'the map lost' : 'an intact map'}; SYNC-12.2-c)', () async {
+      if (lost) loseMap();
+      final z = hexOf(a.stat('z.bin')!.objectId!);
+      final path = 'objects/$z/0.mnm';
+      final good = fs.files[path]!;
+      for (final MapEntry(key: name, value: how) in spoiled.entries) {
+        fs.files[path] = good;
+        spoil(path, how);
+        final into = InMemoryChannelBackend(random: null, chatId: -1002);
+        final r = await restore(DiskMirrorStore(fs), into: into);
+        expect(r.names, {'z.bin': 4, 'q.bin': 0}, reason: name);
+        expect((r.uploaded, r.outside), (2, 1), reason: name);
+        expect(
+          into.messages.where((m) => m.fileName == '$z.0.mnm'),
+          isEmpty,
+          reason: name,
+        );
+      }
+    });
+  }
+
+  test('a part an earlier run uploaded is kept only if it is whole '
+      '(SYNC-12.2-c)', () async {
+    final z = hexOf(a.stat('z.bin')!.objectId!);
+    final path = 'objects/$z/0.mnm';
+    final good = fs.files[path]!;
+    final caption = utf8.decode(fs.files['$path.cap']!);
+    Future<_Channel> begun(Uint8List part) async {
+      final c = _Channel(chatId: -1002);
+      final keys = fs.files.keys.lastWhere((k) => k.endsWith(keysFileName));
+      await c.sendDocument(keysFileName, fs.files[keys]!);
+      await c.sendText(storageNotice);
+      await c.sendDocument('$z.0.mnm', part, caption: caption);
+      return c;
+    }
+
+    final cut = Uint8List.sublistView(good, 0, good.length ~/ 2);
+    var into = await begun(cut);
+    same(await restore(DiskMirrorStore(fs), into: into));
+    expect(into.messages.where((m) => m.fileName == '$z.0.mnm').length, 2);
+    // Whole: not uploaded again, also when the copy was damaged since then.
+    into = await begun(good);
+    expect((await restore(DiskMirrorStore(fs), into: into)).uploaded, 2);
+    fs.files[path] = cut;
+    into = await begun(good);
+    var r = await restore(DiskMirrorStore(fs), into: into);
+    expect(r.names, whole.names);
+    expect((r.uploaded, r.outside), (2, 0));
+    into = await begun(cut); // both cut alike
+    r = await restore(DiskMirrorStore(fs), into: into);
+    expect((r.names['z.bin'], r.outside), (4, 1));
+  });
+
+  for (final lost in [false, true]) {
+    test('the drive is away for a short while: an error or the last state '
+        '(${lost ? 'the map lost' : 'an intact map'}; SYNC-12.2-c)', () async {
+      if (lost) loseMap();
+      final counting = _Drive(fs);
+      same(await restore(DiskMirrorStore(counting)));
+      for (final away in [1, 2, 3, 5]) {
+        for (var n = 0; n < counting.used; n++) {
+          final drive = _Drive(fs)
+            ..left = n
+            ..away = away;
+          try {
+            same(await restore(DiskMirrorStore(drive)));
+          } on TestFailure {
+            fail('away for $away after access $n: not the last state');
+          } on Object {
+            // An error is what the user must see.
+          }
+        }
+      }
+    });
+  }
+
+  test('a copy cut off after two key changes: the last whole copy, and the '
+      'user is told; no mirror gets impossible to restore (SYNC-12.2-c, '
+      'CRYPTO-4.5-b)', () async {
+    final had = fs.files.keys.toSet();
+    await a.rotate(password, keysService: fastKeys());
+    await a.flush();
+    await a.rotate(password, keysService: fastKeys());
+    await a.flush();
+    await upload('r.bin', 5);
+    await a.flush();
+    await mirrorNow();
+    final added = [
+      for (final k in fs.files.keys) // in the order they were written
+        if (!had.contains(k)) k,
+    ];
+    final keys = added.indexWhere((k) => k.endsWith(keysFileName));
+    expect(keys, greaterThan(0));
+    final saved = Map.of(fs.files);
+    var warned = 0;
+    for (var n = 1; n <= keys; n++) {
+      fs.files
+        ..clear()
+        ..addAll(saved);
+      added.skip(n).forEach(fs.files.remove);
+      final newer = added.take(n).any((k) => k.startsWith('journal/'));
+      same(await restore(DiskMirrorStore(fs), emergency: newer, missing: null));
+      if (told) warned++; // it got as far as the first keys.rotate
+    }
+    expect(warned, greaterThan(0));
+    fs.files.addAll(saved);
+    expect((await restore(DiskMirrorStore(fs), emergency: false)).names, {
+      ...whole.names,
+      'r.bin': 0,
+    });
+  });
+
+  test('a file named by a number no message has does not break the restore '
+      '(SYNC-12.2-c)', () async {
+    fs.files['journal/9999999999999999999.mnj'] = fs.files[lastRecord()]!;
+    same(await restore(DiskMirrorStore(fs), emergency: false));
   });
 
   test('a mirror begun after the compaction, its map intact: without the '
@@ -352,6 +698,33 @@ void main() {
     );
   });
 
+  test('the same when no checkpoint is compared: the gap itself stops it '
+      '(SYNC-12.2-c)', () async {
+    await upload('p.bin', 4);
+    var seq = 0;
+    channel.afterDocument = () => channel.post(foreign(a, ++seq));
+    var started = false;
+    for (var k = 0; k < 3 && !started; k++) {
+      started = await a.compactNow();
+    }
+    expect(started, isTrue);
+    channel.afterDocument = null;
+    await a.runMaintenance(unmeteredOrPc: true);
+    await a.sync();
+    final s = hexOf(
+      (a.engine.sql.local('compact_snapshot')! as List)[1] as Uint8List,
+    );
+    final late = MemoryMirrorFileSystem();
+    final mid = await a.setMirror(kind: MirrorKinds.disk, enabled: true);
+    await a.runMirror(mid, DiskMirrorStore(late, source: channel));
+    await restore(DiskMirrorStore(late), emergency: false);
+    late.files['objects/$s/0.mnm'] = Uint8List(100);
+    await expectLater(
+      restore(DiskMirrorStore(late), emergency: false),
+      throwsA(isA<MirrorHistoryMissing>()),
+    );
+  });
+
   test('a snapshot of an older position that came after the one of the '
       'compaction is not taken for the last: the next one is tried '
       '(SYNC-12.2-c, SYNC-7.4-b)', () async {
@@ -362,22 +735,7 @@ void main() {
     // Another device writes between a snapshot and its checkpoint, so the
     // checkpoint is not compared (SYNC-6.6-b) and tells nothing.
     var seq = 0;
-    channel.afterDocument = () => channel.post(
-      EnvelopeCodec(crypto, a.engine.keys).sealJournal(
-        storageId: a.engine.storageId,
-        channelEpoch: 0,
-        payload: encodeRecordPayload(
-          JournalRecord(
-            dev: Uint8List(16)..[0] = 9,
-            seq: ++seq,
-            at: 0,
-            ops: [
-              KnownOp('device.seen', {'upto_msg': 1}),
-            ],
-          ),
-        ),
-      ),
-    );
+    channel.afterDocument = () => channel.post(foreign(a, ++seq));
     var started = false;
     for (var k = 0; k < 3 && !started; k++) {
       started = await a.compactNow();
@@ -476,10 +834,32 @@ void main() {
   });
 }
 
+/// A record of another device that changes nothing.
+String foreign(Profile a, int seq) =>
+    EnvelopeCodec(crypto, a.engine.keys).sealJournal(
+      storageId: a.engine.storageId,
+      channelEpoch: 0,
+      payload: encodeRecordPayload(
+        JournalRecord(
+          dev: Uint8List(16)..[0] = 9,
+          seq: seq,
+          at: 0,
+          ops: [
+            KnownOp('device.seen', {'upto_msg': 1}),
+          ],
+        ),
+      ),
+    );
+
 /// The storage channel; [afterDocument] runs after every document sent.
 final class _Channel extends InMemoryChannelBackend {
-  _Channel() : super(random: null);
+  _Channel({super.chatId}) : super(random: null);
   void Function()? afterDocument;
+  bool refuseText = false;
+
+  @override
+  Future<SentMessage> sendText(String text) =>
+      refuseText ? throw StateError('cut off') : super.sendText(text);
 
   @override
   Future<SentMessage> sendDocumentMessage(
@@ -498,17 +878,21 @@ final class _Channel extends InMemoryChannelBackend {
 }
 
 /// The folder [fs] on a drive that answers like `dart:io` on Windows once it
-/// is gone (after [left] accesses): no such file, an empty list; only reads
+/// is gone (after [left] accesses, for [away] of them): no such file, an empty list; only reads
 /// throw. [denied]: `exists` says no though the file is there. [gone]: the
 /// file is listed and then is not there.
 final class _Drive implements MirrorFileSystem {
   _Drive(this.fs);
   final MemoryMirrorFileSystem fs;
   int left = 1 << 30;
+  int away = 1 << 30;
   int used = 0;
   String? denied, gone;
 
-  bool get _here => used++ < left;
+  bool get _here {
+    final n = used++;
+    return n < left || n >= left + away;
+  }
 
   void _open(String path) {
     if (!_here || path == gone) throw StateError('no such file: $path');

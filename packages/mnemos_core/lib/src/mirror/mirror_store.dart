@@ -45,6 +45,12 @@ final class MirrorCopy {
   final int? origMsg;
 
   bool get isDocument => fileName != null;
+
+  /// A journal record, even one that no longer looks like it: on a disk its
+  /// place tells (SYNC-12.2-c).
+  bool get isJournal =>
+      (text?.startsWith(EnvelopeFormat.journalPrefix) ?? false) ||
+      (loc is String && (loc as String).startsWith('journal/'));
 }
 
 abstract interface class MirrorStore {
@@ -242,15 +248,21 @@ final class DiskMirrorStore implements MirrorStore {
 
   String? _anchor;
 
-  /// The files below [dirs], by one listing. A drive that went away may
-  /// answer with an empty list instead of an error, so a file seen before
-  /// must still be there (SYNC-12.2-c); nothing in `meta/` is ever removed.
+  /// The files below [dirs]. A drive that went away may answer with an empty
+  /// list instead of an error, so each is listed twice and a file seen before
+  /// must still be there in between (SYNC-12.2-c); nothing in `meta/` is ever
+  /// removed.
   Future<Set<String>> _list(List<String> dirs) async {
     final out = <String>{};
     for (final d in dirs) {
-      out.addAll(await fs.list(d));
-      _anchor ??= out.where((p) => p.startsWith('meta/')).firstOrNull;
+      final once = (await fs.list(d)).toSet();
+      _anchor ??= once.where((p) => p.startsWith('meta/')).firstOrNull;
       if (_anchor case final a?) await fs.length(a);
+      final again = await fs.list(d);
+      if (again.length != once.length || !once.containsAll(again)) {
+        throw StateError('the mirror folder changed while it was read');
+      }
+      out.addAll(once);
     }
     return out;
   }

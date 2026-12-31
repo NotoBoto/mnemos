@@ -303,4 +303,34 @@ void main() {
     expect(d.engine.historyGap(s, 4), isFalse);
     expect(d.engine.historyGap(older, 2), isTrue);
   });
+
+  test('a repeated channel.switch alone in its record is a gap '
+      '(SYNC-12.2-c)', () async {
+    post([switchTo(1)], epoch: 1);
+    expect(await gap(), isTrue);
+  });
+
+  test('only holes in seq above what the loaded state had count '
+      '(SYNC-12.2-c, SYNC-5.5-g)', () {
+    final one = net.id(), two = net.id();
+    SeenOps ops(List<int> a, [List<int> b = const []]) {
+      final s = SeenOps();
+      for (final n in a) {
+        s.add(one, n);
+      }
+      for (final n in b) {
+        s.add(two, n);
+      }
+      return s;
+    }
+
+    final loaded = ops([1, 2, 4]);
+    expect(ops([1, 2, 4]).hasGapSince(loaded), isFalse);
+    expect(ops([1, 2, 4, 5, 6]).hasGapSince(loaded), isFalse);
+    expect(ops([1, 2, 3, 4, 5]).hasGapSince(loaded), isFalse);
+    expect(ops([1, 2, 4, 6]).hasGapSince(loaded), isTrue);
+    expect(ops([1, 2, 3, 4, 6]).hasGapSince(loaded), isTrue);
+    expect(ops([1, 2, 4], [1, 2]).hasGapSince(loaded), isFalse);
+    expect(ops([1, 2, 4], [2]).hasGapSince(loaded), isTrue);
+  });
 }

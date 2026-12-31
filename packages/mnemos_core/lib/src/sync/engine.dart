@@ -446,6 +446,8 @@ final class SyncEngine {
       return _stopReadOnly('unknown operation ${unknown.type}');
     }
 
+    _gap?.last = (record.dev, record.seq);
+
     // ---- checkpoints (SYNC-6.6-b): compare before this record --------
     final checks = ops.whereType<KnownOp>().where(
       (o) => o.type == 'checkpoint',
@@ -509,7 +511,7 @@ final class SyncEngine {
     // SYNC-12.2-b: a state restored through an emergency mirror map has
     // other message dates; its checkpoints cannot match and are skipped
     // until the channel switch writes a new one.
-    if (_emergency) return null;
+    if (_emergency || _gap?.compare == false) return null;
     final upto = c.integer('upto_msg');
     final last = (_sql.local('last_journal_msg') as int?) ?? 0;
     // SYNC-6.6-b: only when no record was applied after upto_msg, and under
@@ -523,7 +525,10 @@ final class SyncEngine {
       return null;
     }
     _sql.setLocal('mismatch_open', upto);
-    if (_sql.local('mismatch_at') == at && _sql.local('rebuilt_for') == at) {
+    // Reading a mirror back, the caller decides (SYNC-12.2-c).
+    if (_gap == null &&
+        _sql.local('mismatch_at') == at &&
+        _sql.local('rebuilt_for') == at) {
       // Rebuilt and the same checkpoint still differs: read-only (6.6).
       return _stopReadOnly('state_hash mismatch after rebuild');
     }
@@ -3118,8 +3123,47 @@ final class SyncEngine {
   });
 
   /// SYNC-12.2-c: from here on the journal of a mirror is applied to the
-  /// state just loaded; see [historyGap].
-  void watchForGap() => _gap = JournalGap(channelEpoch);
+  /// state just loaded; see [historyGap] and [recordsMissing]. Without
+  /// [compare] its checkpoints are skipped: a record is missing.
+  void watchForGap({bool compare = true}) =>
+      _gap = JournalGap(channelEpoch, seenOps, compare: compare);
+
+  /// SYNC-12.2-c: whether the journal applied since [watchForGap] lacks a
+  /// record: a hole in `seq` the loaded state did not have, or one of
+  /// [copies], the texts of its records in the mirror, that is damaged, or is
+  /// of an older epoch and was never applied.
+  bool recordsMissing(Iterable<String?> copies) {
+    final gap = _gap!;
+    final seen = seenOps;
+    if (gap.last case (final dev, final seq)) seen.add(dev, seq);
+    return seen.hasGapSince(gap.loadedOps) ||
+        copies.any((text) => _damagedOrLeft(text, seen));
+  }
+
+  bool _damagedOrLeft(String? text, SeenOps seen) {
+    try {
+      if (text == null || !_keys.hasVersion(journalKeyVersionOf(text))) {
+        return true;
+      }
+      final opened = EnvelopeCodec(_crypto, _keys).openJournalAnyEpoch(
+        text,
+        storageId: _storageId,
+        maxEpoch: channelEpoch + maxEpochsAhead,
+      );
+      if (opened == null) return true;
+      if (opened.$1 >= channelEpoch) return false;
+      final r = decodeRecordPayload(unpadJournalPayload(opened.$2));
+      return !seen.contains(r.dev, r.seq) &&
+          !_sql.exists(
+            'SELECT 1 FROM devices WHERE device_id = ? AND retired = 1',
+            [r.dev],
+          );
+    } on MnemosCryptoException {
+      return true;
+    } on RecordFormatException {
+      return true;
+    }
+  }
 
   /// SYNC-12.2-c: whether the journal applied since [watchForGap] does not
   /// reach back to the snapshot it was applied to: [loaded] (null:

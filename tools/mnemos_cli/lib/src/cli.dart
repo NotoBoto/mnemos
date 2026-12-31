@@ -466,12 +466,14 @@ final class _Run {
         view: view,
         sqlite: sqlite3,
       );
-      if (restored.newerKeyMissing) {
-        const warning =
-            'the mirror holds records this key does not open; '
+      if (restored.mayBeOlder) {
+        final warning =
+            '${restored.newerKeyMissing ? 'the mirror holds records this key '
+                      'does not open' : 'journal records in the mirror are '
+                      'missing or damaged'}; '
             'the restored state may not be the last one';
         if (!opts.acceptOlder) {
-          throw const CliError('$warning (go on with --accept-older)');
+          throw CliError('$warning (go on with --accept-older)');
         }
         out.writeln('warning: $warning');
       }
@@ -491,11 +493,19 @@ final class _Run {
       out
         ..writeln(
           'restored from the mirror'
-          '${contents.emergency ? ' (emergency map)' : ''}',
+          '${restored.emergency ? ' (emergency map)' : ''}',
         )
         ..writeln('new epoch: ${r.epoch}')
         ..writeln('parts uploaded: ${r.uploadedParts}')
-        ..writeln('objects missing from the mirror: ${r.outsideMirror}');
+        ..writeln(
+          'objects missing or damaged in the mirror: ${r.outsideMirror}',
+        );
+      if (restored.emergency) {
+        out.writeln(
+          'warning: the map of the mirror was not complete: dates are '
+          'approximate, and files purged by the trash term may be back',
+        );
+      }
     } finally {
       engine?.dispose(); // its prepared statements keep the file open
       st.keys.dispose();
