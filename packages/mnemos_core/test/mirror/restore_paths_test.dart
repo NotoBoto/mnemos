@@ -3179,6 +3179,22 @@ void main() {
               ['move y', 'move x'],
             ),
           (
+            'the same, two folders the other way round',
+            ['move o y', 'move f x', 'trash d'],
+            [],
+            ['move o -', 'move y o'],
+            ['move x y'],
+            ['move o', 'move y', 'move x'],
+          ),
+          (
+            'moved into a folder in another place there, not in the file',
+            ['move y o', 'trash o'],
+            [],
+            ['move y -', 'move f y'],
+            ['trash d'],
+            ['move f'],
+          ),
+          (
             'the same, the folder above goes to the bin here',
             ['move f x'],
             [],
