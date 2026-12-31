@@ -289,10 +289,9 @@ final class RulesV1 implements Rules {
 
   /// SYNC-5.2-h: whether [n] or a folder above it is hidden; of a tombstone,
   /// when it was purged.
-  /// SYNC-5.2-h; of a tombstone of the term also the folders above it now: one
-  /// of them may have been hidden offline before the purge arrived.
-  bool _isHidden(_Node n) =>
-      n.purged && !n.purgedByTerm ? n.hidden : _markOf(n.id).hidden;
+  /// SYNC-5.2-h: of a tombstone too, with the folders above it now: one of them
+  /// may have been hidden offline before the purge arrived.
+  bool _isHidden(_Node n) => _markOf(n.id).hidden;
 
   /// A tombstone; on an emergency mirror map also a node of a skipped purge
   /// that is still in the bin, or would be but for a move (SYNC-12.2-b).
@@ -1044,8 +1043,10 @@ final class RulesV1 implements Rules {
   bool _nodeSet(KnownOp op, ApplyContext c) {
     final id = op.id('node_id');
     final n = _node(id);
-    // SYNC-5.3-r: a tombstone of the term may come back.
-    if (n == null || n.purged && !n.purgedByTerm) return false;
+    if (n == null) return false;
+    // SYNC-5.3-r: a tombstone of the term may come back; what the user deleted
+    // can only be hidden, for late edits (SYNC-5.2-h).
+    final deleted = n.purged && !n.purgedByTerm;
     const cols = {
       'starred': 'starred',
       'color': 'color',
@@ -1064,6 +1065,7 @@ final class RulesV1 implements Rules {
       if (key == 'hidden' && v == false && _gone(n, c)) {
         continue;
       }
+      if (deleted && key != 'hidden') continue;
       _sql.exec('UPDATE nodes SET $value = ? WHERE node_id = ?', [
         v is bool ? (v ? 1 : 0) : v,
         id,

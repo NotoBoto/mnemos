@@ -50,6 +50,17 @@ void main() {
   Map<String, Object?> row(Uint8List n) => nodeRow(a.engine.sql, n)!;
   int state(Uint8List o) => objectState(a.engine.sql, o);
 
+  bool hiddenHere(Uint8List node) {
+    for (
+      Uint8List? id = node;
+      id != null;
+      id = row(id)['parent_id'] as Uint8List?
+    ) {
+      if (row(id)['hidden'] == 1) return true;
+    }
+    return false;
+  }
+
   /// A new file in [parent]: node and object.
   Future<(Uint8List, Uint8List)> file(Uint8List? parent, String name) async {
     final n = net.id(), o = net.id();
@@ -414,55 +425,111 @@ void main() {
     });
   }
 
-  for (final how in ['file', 'copy', 'new', 'move', 'untrash']) {
-    for (final deep in [false, true]) {
-      test('a folder hidden offline after the purge by the term hides what '
-          'comes out of it or goes into it ($how, '
-          '${deep ? 'a folder in it' : 'itself'}, SYNC-5.2-h)', () async {
-        final top = await dir(null, 'Личное');
-        final d = deep ? await dir(top, 'Внутри') : top;
-        final (f, o) = await file(d, 'а.txt');
-        final (other, _) = await file(null, 'б.txt');
-        await a.run([trash(top)]);
-        await expire([top]);
-        final o2 = net.id(), added = net.id();
-        await a.run([
-          hide(top),
-          objectAdd(net, o2),
-          ...switch (how) {
-            'file' => [edit(f, o2, o)],
-            'copy' => [
-              op('node.revert', {'node_id': f, 'object_id': o}),
-            ],
-            'new' => [fileNode(added, d, 'в.txt', o2)],
-            'move' => [move(other, d)],
-            _ => [untrash(f)],
-          },
-        ]);
-        final out = switch (how) {
-          'file' => derivedNodeId(crypto, 'lost', f, o2),
-          'copy' => derivedNodeId(crypto, 'lost', f, o),
-          'new' => added,
-          'move' => other,
-          _ => f,
-        };
-        expect(row(out)['purged'], 0);
-        expect(row(out)['parent_id'], hiddenFolderId);
-        await agree();
-      });
+  // What was purged: the folder by the term, the folder by the user, only its
+  // files by the user.
+  for (final by in ['the term', 'the user', 'the user, only the files']) {
+    for (final how in [
+      'edit', 'revert', 'split', 'new file', 'new folder', 'move', 'untrash', //
+    ]) {
+      for (final deep in [false, true]) {
+        test('a folder hidden offline after a purge by $by hides what comes '
+            'out of it or goes into it ($how, '
+            '${deep ? 'a folder in it' : 'itself'}, SYNC-5.2-h)', () async {
+          final top = await dir(null, 'Личное');
+          final d = deep ? await dir(top, 'Внутри') : top;
+          final (f, o) = await file(d, 'а.txt');
+          final (other, _) = await file(null, 'б.txt');
+          if (by == 'the term') {
+            await a.run([trash(top)]);
+            await expire([top]);
+          } else {
+            await b.pull();
+            await b.run([purge(by == 'the user' ? top : f)]);
+            await a.pull();
+          }
+          final o2 = net.id(), added = net.id();
+          await a.run([
+            hide(top),
+            objectAdd(net, o2),
+            ...switch (how) {
+              'edit' => [edit(f, o2, o)],
+              'revert' => [
+                op('node.revert', {'node_id': f, 'object_id': o}),
+              ],
+              'split' => [
+                op('conflict.resolve', {
+                  'node_id': f,
+                  'split': [
+                    {'object_id': o2, 'new_node_id': added},
+                  ],
+                }),
+              ],
+              'new file' => [fileNode(added, d, 'в.txt', o2)],
+              'new folder' => [folder(added, d, 'Новая')],
+              'move' => [move(other, d)],
+              _ => [untrash(f)],
+            },
+          ]);
+          final out = switch (how) {
+            'edit' || 'split' => derivedNodeId(crypto, 'lost', f, o2),
+            'revert' => derivedNodeId(crypto, 'lost', f, o),
+            'new file' || 'new folder' => added,
+            'move' => other,
+            _ => f,
+          };
+          if (how == 'untrash' && by != 'the term') {
+            expect(row(f)['purged'], 1); // does not come back
+          } else {
+            expect(row(out)['purged'], 0);
+            expect(hiddenHere(out), isTrue);
+          }
+          await agree();
+        });
+      }
     }
   }
 
-  test('a rename or a flag of what the user deleted stays empty '
-      '(SYNC-5.2-t)', () async {
+  test('what the user deleted and then hid offline stays deleted and does not '
+      'hold its content (SYNC-5.2-h, SYNC-5.3-r, SYNC-7.1-c)', () async {
+    final d = await dir(null, 'Личное');
+    final (f, o) = await file(d, 'а.txt');
+    await b.pull();
+    await b.run([purge(d)]);
+    final o2 = net.id();
+    await a.run([
+      for (final n in [d, f]) ...[
+        op('node.set', {'node_id': n, 'hidden': true, 'starred': true}),
+        untrash(n),
+        move(n, null),
+        show(n),
+      ],
+      objectAdd(net, o2),
+      edit(f, o2, o),
+    ]);
+    for (final n in [d, f]) {
+      expect(
+        [row(n)['purged'], row(n)['hidden'], row(n)['starred']],
+        [1, 1, 0],
+      );
+    }
+    await b.run([gc(o), gc(o2)]);
+    await a.pull();
+    expect([state(o), state(o2)], [3, isNot(3)]);
+    await agree();
+  });
+
+  test('a rename or a flag of what the user deleted stays empty, but it can '
+      'be hidden (SYNC-5.2-t, SYNC-5.2-h)', () async {
     final (f, _) = await file(null, 'а.txt');
     await a.run([purge(f)]);
     final was = row(f);
     await a.run([
       op('node.rename', {'node_id': f, 'name': 'новое.txt'}),
-      hide(f),
+      op('node.set', {'node_id': f, 'starred': true}),
     ]);
     expect(row(f), was);
+    await a.run([hide(f)]);
+    expect(row(f), {...was, 'hidden': 1});
   });
 
   group('a move that arrives after the purge by the term (SYNC-5.3-r)', () {
