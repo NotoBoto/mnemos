@@ -2715,6 +2715,59 @@ void main() {
       );
     });
 
+    test('two late reverts make one copy (SYNC-12.6-l)', () async {
+      final (fs, _, _, f) = await purgedInMirror();
+      final object =
+          a.engine.sql.one('SELECT object_id FROM nodes WHERE node_id = ?', [
+                f,
+              ])!['object_id']!
+              as Uint8List;
+      final revert = KnownOp('node.revert', {
+        'node_id': f,
+        'object_id': object,
+      });
+      expect(await movedOps(fs, [revert, revert]), [
+        ('node.create', hexOf(derivedNodeId(crypto, 'lost', f, object)), null),
+      ]);
+    });
+
+    for (final how in ['in the mirror', 'deleted']) {
+      test('a revert of a file that came back is sent as it is, though it has '
+          'a copy: $how (SYNC-12.6-l)', () async {
+        final (mid, fs) = await before();
+        final f = a.stat('Документы/отчёт.txt')!;
+        final copy = derivedNodeId(crypto, 'lost', f.nodeId, f.objectId!);
+        KnownOp one(String type, Uint8List node) => KnownOp(type, {
+          'node_id': node,
+          if (type == 'node.revert') 'object_id': f.objectId,
+        });
+        await queueOps(a, [one('node.trash', f.nodeId)]);
+        channel.clock += 31 * 24 * 3600;
+        nowMs = channel.clock * 1000;
+        await queueOps(a, [
+          KnownOp('node.purge', {'node_id': f.nodeId, 'expired': true}),
+        ]);
+        if (how == 'in the mirror') {
+          await queueOps(a, [one('node.revert', f.nodeId)]);
+        }
+        await a.snapshotNow();
+        for (var i = 0; i < 2; i++) {
+          await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+        }
+        final own = [
+          if (how == 'deleted') ...[
+            one('node.revert', f.nodeId),
+            one('node.purge', copy),
+          ],
+          one('node.untrash', f.nodeId),
+          one('node.revert', f.nodeId),
+        ];
+        expect(await movedOps(fs, own), [
+          for (final o in own) (o.type, hexOf(o.id('node_id')), null),
+        ]);
+      });
+    }
+
     test('a split of the live file is sent as it is, though a later revert '
         'made a copy (SYNC-12.6-l)', () async {
       final (mid, fs) = await before();
@@ -2852,6 +2905,236 @@ void main() {
       await rp.sync();
       expect(rp.engine.sql.select('SELECT 1 FROM conflicts'), isEmpty);
     });
+
+    for (final how in [
+      'two purges',
+      'two purges, the inner first',
+      'the same purge twice',
+      'a folder with its file',
+      'a folder, its file elsewhere',
+      'a file from the bin',
+    ]) {
+      test('what another device took out goes before the first purge that '
+          'would delete it: $how (SYNC-12.6-k)', () async {
+        final (mid, fs) = await before();
+        final f = a.stat('Документы/отчёт.txt')!.nodeId;
+        final d = a.stat('Документы')!.nodeId;
+        final sub = crypto.randomBytes(16), other = crypto.randomBytes(16);
+        KnownOp folder(Uint8List node, Uint8List? parent, String name) =>
+            KnownOp('node.create', {
+              'node_id': node,
+              'parent_id': parent,
+              'kind': 1,
+              'name': name,
+              'modified_at': 0,
+            });
+        KnownOp move(Uint8List node, Uint8List? to) =>
+            KnownOp('node.move', {'node_id': node, 'parent_id': to});
+        KnownOp one(String type, Uint8List node) =>
+            KnownOp(type, {'node_id': node});
+        final bin = how == 'a file from the bin';
+        await queueOps(a, [
+          folder(sub, d, 'Внутри'),
+          folder(other, null, 'Другая'),
+          if (!bin) move(f, sub),
+          if (bin) one('node.trash', f),
+        ]);
+        await a.snapshotNow();
+        for (var i = 0; i < 2; i++) {
+          await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+        }
+        final ops = await movedOps(
+          fs,
+          const [],
+          byA: switch (how) {
+            'two purges' => [move(sub, null), move(f, null)],
+            'a folder with its file' => [move(sub, null)],
+            'a folder, its file elsewhere' => [move(sub, null), move(f, other)],
+            'a file from the bin' => [one('node.untrash', f), move(f, null)],
+            _ => [move(f, null)],
+          },
+          last: [
+            if (how == 'two purges, the inner first') one('node.purge', sub),
+            one('node.purge', d),
+            if (how == 'two purges') one('node.purge', sub),
+            if (how == 'the same purge twice') one('node.purge', d),
+          ],
+        );
+        expect(
+          [for (final (type, node, _) in ops) (type, node)],
+          [
+            if (how.startsWith('a folder')) ('node.move', hexOf(sub)),
+            if (how != 'a folder with its file') ('node.move', hexOf(f)),
+            if (how == 'two purges, the inner first')
+              ('node.purge', hexOf(sub)),
+            ('node.purge', hexOf(d)),
+            if (how == 'two purges') ('node.purge', hexOf(sub)),
+            if (how == 'the same purge twice') ('node.purge', hexOf(d)),
+            if (bin) ('node.untrash', hexOf(f)),
+          ],
+        );
+      });
+    }
+
+    // What B did not cause is left to the other device, and nothing is sent
+    // that changes nothing.
+    for (final (how, early, own, byA, last, added)
+        in <
+          (
+            String,
+            List<String>,
+            List<String>,
+            List<String>,
+            List<String>,
+            List<String>,
+          )
+        >[
+          (
+            'the outer folder is the one that is moved into',
+            [],
+            [],
+            ['move y -', 'move x y'],
+            ['purge d'],
+            ['<', 'move y', 'move x'],
+          ),
+          (
+            'moved from the bin into a folder the term purged',
+            ['trash d', 'trash o', 'later'],
+            [],
+            ['expire o'],
+            ['move f o'],
+            ['move f'],
+          ),
+          (
+            'trashed itself, its folder in the bin before the mirror',
+            ['trash d'],
+            ['trash f'],
+            ['untrash f'],
+            [],
+            ['untrash f', 'move f'],
+          ),
+          (
+            'moved into a folder another device took out',
+            ['move f -', 'trash d'],
+            [],
+            ['untrash d'],
+            ['move f d'],
+            [],
+          ),
+          (
+            'taken out and trashed',
+            [],
+            [],
+            ['move f -', 'trash f'],
+            ['trash d'],
+            [],
+          ),
+          (
+            'taken out into another folder in the bin',
+            [],
+            [],
+            ['move f o', 'trash o'],
+            ['trash d'],
+            [],
+          ),
+          (
+            'its folder is taken out of the bin too',
+            [],
+            ['trash d'],
+            ['untrash d', 'move f -'],
+            [],
+            ['untrash d'],
+          ),
+          (
+            'the folder in the folder is taken out too',
+            ['move f x'],
+            [],
+            ['move x -', 'move f o'],
+            ['trash d'],
+            ['move x'],
+          ),
+          (
+            'came back with its folder',
+            ['move f x', 'trash x', 'later', 'expire x'],
+            [],
+            ['untrash x'],
+            ['move d o'],
+            ['untrash x', 'move x'],
+          ),
+          (
+            'came back with its folder and moved on',
+            ['move f x', 'trash x', 'later', 'expire x'],
+            [],
+            ['untrash x', 'move f -'],
+            ['move d o'],
+            ['untrash f', 'move f', 'untrash x', 'move x'],
+          ),
+        ]) {
+      test('what the move adds for a file taken out of the bin: $how '
+          '(SYNC-12.6-k)', () async {
+        final (mid, fs) = await before();
+        final nodes = {
+          'd': a.stat('Документы')!.nodeId,
+          'f': a.stat('Документы/отчёт.txt')!.nodeId,
+          // In the order of their ids `x` goes first.
+          for (final (i, n) in ['x', 'y', 'o'].indexed)
+            n: Uint8List(16)..fillRange(0, 16, i + 1),
+        };
+        KnownOp op(String text) {
+          final [type, node, ...to] = text.split(' ');
+          return KnownOp('node.${type == 'expire' ? 'purge' : type}', {
+            'node_id': nodes[node],
+            if (type == 'move') 'parent_id': nodes[to.single],
+            if (type == 'expire') 'expired': true,
+          });
+        }
+
+        await queueOps(a, [
+          for (final (n, parent) in [('x', 'd'), ('y', 'x'), ('o', null)])
+            KnownOp('node.create', {
+              'node_id': nodes[n],
+              'parent_id': nodes[parent],
+              'kind': 1,
+              'name': 'Папка $n',
+              'modified_at': 0,
+            }),
+        ]);
+        for (final o in early) {
+          if (o == 'later') {
+            channel.clock += 31 * 24 * 3600;
+            nowMs = channel.clock * 1000;
+          } else {
+            await queueOps(a, [op(o)]);
+          }
+        }
+        await a.snapshotNow();
+        for (var i = 0; i < 2; i++) {
+          await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+        }
+        final sent = await movedOps(
+          fs,
+          [for (final o in own) op(o)],
+          byA: [for (final o in byA) op(o)],
+          last: [for (final o in last) op(o)],
+        );
+        (String, String) short(String o) {
+          final [type, node, ...] = o.split(' ');
+          return ('node.$type', hexOf(nodes[node]!));
+        }
+
+        final mine = [
+          for (final o in [...own, ...last]) short(o),
+        ];
+        final extra = [
+          for (final o in added)
+            if (o != '<') short(o),
+        ];
+        expect(
+          [for (final (type, node, _) in sent) (type, node)],
+          added.firstOrNull == '<' ? [...extra, ...mine] : [...mine, ...extra],
+        );
+      });
+    }
 
     // plan-review of PR #158: B's own operation puts in the bin what A took
     // out of the folder.

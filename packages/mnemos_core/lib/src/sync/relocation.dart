@@ -730,12 +730,7 @@ Map<int, List<KnownOp>> _beforePurges(
     final place = here[node];
     if (place == null) continue;
     // It goes with its folder.
-    if (parent != null &&
-        place.parent == parent &&
-        dead.containsKey(parent) &&
-        here.containsKey(parent)) {
-      continue;
-    }
+    if (parent != null && place.parent == parent) continue;
     // Places of tombstones do not change, so the first purge was the one.
     String? by;
     for (final up in _upFrom(node, (n) => dead[n])) {
@@ -777,13 +772,10 @@ List<KnownOp> _atEnd(
   List<(KnownOp, int)> ops,
   _Places here,
 ) {
-  // Node -> its last own operation of the kind.
-  final trashed = <String, int>{}, back = <String, int>{};
-  final placed = <String>{};
-  for (final (i, (o, _)) in ops.indexed) {
-    if (o.type == 'node.trash') trashed[hexOf(o.id('node_id'))] = i;
+  final back = <String>{}, placed = <String>{};
+  for (final (o, _) in ops) {
     if (o.type == 'node.move' || o.type == 'node.untrash') {
-      back[hexOf(o.id('node_id'))] = i;
+      back.add(hexOf(o.id('node_id')));
     }
     if (_placing.contains(o.type)) placed.add(hexOf(o.id('node_id')));
   }
@@ -792,8 +784,7 @@ List<KnownOp> _atEnd(
   ({String? parent, bool trashed})? at(String node) => there.putIfAbsent(
     node,
     () => switch (q.one(
-      'SELECT parent_id, trashed_at FROM nodes '
-      'WHERE node_id = ? AND purged != 1',
+      'SELECT parent_id, trashed_at FROM nodes WHERE node_id = ?',
       [hexDecode(node)],
     )) {
       final r? => (
@@ -818,8 +809,7 @@ List<KnownOp> _atEnd(
   };
   final nodes = {..._inBin(q.select).keys, ...gone}.where(here.containsKey);
   for (final node in _foldersFirst(nodes, (n) => n, here)) {
-    final now = at(node), place = here[node]!;
-    if (now == null) continue;
+    final now = at(node)!, place = here[node]!;
     final dead = gone.contains(node);
     if (dead && now.parent == place.parent && gone.contains(now.parent)) {
       continue; // it goes with its folder
@@ -827,10 +817,7 @@ List<KnownOp> _atEnd(
     final untrash =
         (dead || now.trashed && !place.trashed) &&
         (!dead && !(binned[node] ?? false) ||
-            _upFrom(
-              node,
-              (n) => at(n)?.parent,
-            ).any((n) => (back[n] ?? -1) > (trashed[node] ?? -1)));
+            _upFrom(node, (n) => at(n)?.parent).any(back.contains));
     final move =
         untrash && dead ||
         binAbove(now.parent, at) &&
@@ -1018,8 +1005,7 @@ Iterable<Uint8List> _madeBy(
       yield r['id']! as Uint8List;
     }
   }
-  for (final (copy, object) in _lostCopies(engine.crypto, o)) {
-    yield copy;
+  for (final (_, object) in _lostCopies(engine.crypto, o)) {
     yield derivedNodeId(engine.crypto, 'conflict', node, object);
   }
   yield* _splitNodes(o);
