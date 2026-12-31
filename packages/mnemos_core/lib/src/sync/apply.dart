@@ -289,7 +289,10 @@ final class RulesV1 implements Rules {
 
   /// SYNC-5.2-h: whether [n] or a folder above it is hidden; of a tombstone,
   /// when it was purged.
-  bool _isHidden(_Node n) => n.purged ? n.hidden : _markOf(n.id).hidden;
+  /// SYNC-5.2-h; of a tombstone of the term also the folders above it now: one
+  /// of them may have been hidden offline before the purge arrived.
+  bool _isHidden(_Node n) =>
+      n.purged && !n.purgedByTerm ? n.hidden : _markOf(n.id).hidden;
 
   /// A tombstone; on an emergency mirror map also a node of a skipped purge
   /// that is still in the bin, or would be but for a move (SYNC-12.2-b).
