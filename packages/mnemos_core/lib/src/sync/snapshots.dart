@@ -562,6 +562,11 @@ final class SnapshotService {
   void rejectLoaded() {
     final id = engine.sql.local('loaded_snapshot') as Uint8List?;
     if (id != null) _markBad(id);
+    dropLoaded();
+  }
+
+  /// Drops the synchronised state; the loaded snapshot may be tried again.
+  void dropLoaded() {
     engine.sql.setLocal('loaded_snapshot', null);
     engine.resetForRebuild();
   }

@@ -15,6 +15,8 @@ final class SeenOps {
   /// by their bytes (hex of equal-length ids sorts like the bytes).
   final SplayTreeMap<String, (int, SplayTreeSet<int>)> _byDev = SplayTreeMap();
 
+  bool get isEmpty => _byDev.isEmpty;
+
   bool contains(Uint8List dev, int seq) {
     final e = _byDev[hexOf(dev)];
     if (e == null) return false;
@@ -41,6 +43,18 @@ final class SeenOps {
     if (e == null) return 0;
     return e.$2.isEmpty ? e.$1 : e.$2.last;
   }
+
+  /// Whether a number is missing above the highest one [before] has of the
+  /// same device (SYNC-12.2-c).
+  bool hasGapSince(SeenOps before) => _byDev.entries.any((e) {
+    final (upTo, extra) = e.value;
+    final old = before._byDev[e.key];
+    final top = old == null ? 0 : (old.$2.isEmpty ? old.$1 : old.$2.last);
+    final max = extra.isEmpty ? upTo : extra.last;
+    final held =
+        (upTo > top ? upTo - top : 0) + extra.where((s) => s > top).length;
+    return max > top && held < max - top;
+  });
 
   /// Missing numbers below the highest seen, per device (SYNC-5.5-g), at
   /// most [limit] per device (a jump of 2^60 must not take forever).

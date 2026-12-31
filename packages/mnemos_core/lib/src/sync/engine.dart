@@ -205,6 +205,9 @@ final class SyncEngine {
   /// SYNC-12.2-b: used only while `skip_checkpoints` is set.
   SkippedPurges _skipped = SkippedPurges();
 
+  /// SYNC-12.2-c: set while a mirror is read back.
+  JournalGap? _gap;
+
   Sql get sql => _sql;
   Uint8List get deviceId => _deviceId;
   CommonDatabase get db => _db;
@@ -298,6 +301,7 @@ final class SyncEngine {
     }
     if (kv > min || !_keys.hasVersion(kv)) {
       // No winning rotation to this version: unreadable, skipped (CRYPTO-6).
+      if (_gap != null) await _noteUnapplied(text, kv);
       return _skip(m, 'unknown key_version $kv');
     }
     // CRYPTO-6-d: sealed in the epoch of the state E; E + 1 only for the
@@ -323,6 +327,7 @@ final class SyncEngine {
         );
         nextEpoch = true;
       } on MnemosCryptoException {
+        if (_gap != null) await _noteUnapplied(text, kv);
         return _skip(m, 'not authentic');
       }
     }
@@ -350,6 +355,7 @@ final class SyncEngine {
               o.type == 'channel.switch' &&
               o['epoch'] == epoch + 1,
         )) {
+      if (_gap != null) await _noteUnapplied(text, kv);
       return _skip(m, 'channel epoch ${epoch + 1} without channel.switch');
     }
     _noteMax('hw_record', m.id);
@@ -440,6 +446,8 @@ final class SyncEngine {
       return _stopReadOnly('unknown operation ${unknown.type}');
     }
 
+    _gap?.last = (record.dev, record.seq);
+
     // ---- checkpoints (SYNC-6.6-b): compare before this record --------
     final checks = ops.whereType<KnownOp>().where(
       (o) => o.type == 'checkpoint',
@@ -463,7 +471,8 @@ final class SyncEngine {
           date: m.date,
           dev: record.dev,
           sealedKeyVersion: kv,
-          skipped: _sql.local('skip_checkpoints') == 1 ? _skipped : null,
+          skipped: _emergency ? _skipped : null,
+          gap: _gap,
         );
         for (final op in ops.cast<KnownOp>()) {
           if (r.apply(op, ctx) && op.type == 'object.reencrypt') {
@@ -502,7 +511,7 @@ final class SyncEngine {
     // SYNC-12.2-b: a state restored through an emergency mirror map has
     // other message dates; its checkpoints cannot match and are skipped
     // until the channel switch writes a new one.
-    if (_sql.local('skip_checkpoints') == 1) return null;
+    if (_emergency || _gap?.compare == false) return null;
     final upto = c.integer('upto_msg');
     final last = (_sql.local('last_journal_msg') as int?) ?? 0;
     // SYNC-6.6-b: only when no record was applied after upto_msg, and under
@@ -516,7 +525,10 @@ final class SyncEngine {
       return null;
     }
     _sql.setLocal('mismatch_open', upto);
-    if (_sql.local('mismatch_at') == at && _sql.local('rebuilt_for') == at) {
+    // Reading a mirror back, the caller decides (SYNC-12.2-c).
+    if (_gap == null &&
+        _sql.local('mismatch_at') == at &&
+        _sql.local('rebuilt_for') == at) {
       // Rebuilt and the same checkpoint still differs: read-only (6.6).
       return _stopReadOnly('state_hash mismatch after rebuild');
     }
@@ -587,6 +599,64 @@ final class SyncEngine {
     final id = unavailableBlockMsg;
     if (id != null) _sql.setLocal('skip_block_msg', id);
   }
+
+  /// SYNC-12.2-b: the journal of an emergency mirror map is being applied.
+  bool get _emergency => _sql.local('skip_checkpoints') == 1;
+
+  /// SYNC-12.2-c: remembers a record skipped before apply for [historyGap].
+  Future<void> _noteUnapplied(String text, int kv) async {
+    final gap = _gap!;
+    if (!_keys.hasVersion(kv)) {
+      gap.newerKeyMissing = true; // an older one never gets here
+      return;
+    }
+    final opened = EnvelopeCodec(_crypto, _keys).openJournalAnyEpoch(
+      text,
+      storageId: _storageId,
+      maxEpoch: channelEpoch + maxEpochsAhead,
+    );
+    if (opened == null || opened.$1 < channelEpoch) return;
+    final (epoch, padded) = opened;
+    gap.unapplied.add((kv, epoch));
+    // The state may still reach a later key version by a repeated
+    // keys.rotate, and go past it; under its own version the record may be
+    // of a holder of an old key (CRYPTO-4.5-e).
+    final only = kv > keyVersion ? null : kv;
+    for (final op in await _opsOfSkipped(padded) ?? const <Op?>[null]) {
+      if (op is KnownOp && op.type != 'history.compact') continue;
+      gap.unappliedStarts.add(
+        op is KnownOp
+            ? (
+                only,
+                hexOf(op.id('snapshot_object')),
+                (epoch, op.integer('upto_msg')),
+              )
+            : (only, null, null),
+      );
+    }
+  }
+
+  /// Operations of a skipped authentic record; null if it cannot be read.
+  /// A transient error of the block loader escapes, as in [ingest].
+  Future<List<Op>?> _opsOfSkipped(Uint8List padded) async {
+    try {
+      final record = decodeRecordPayload(unpadJournalPayload(padded));
+      final block = record.block;
+      if (block == null) return record.ops;
+      final plain = await _blockLoader!(block);
+      return plain.length == block.size ? decodeBlockPlaintext(plain) : null;
+    } on MnemosCryptoException {
+      return null;
+    } on RecordFormatException {
+      return null;
+    } on ChannelNotFound {
+      return null;
+    }
+  }
+
+  /// SYNC-12.2-c: every epoch is a restore into another channel, made by
+  /// hand; trying them all takes about 50 ms for a planted message.
+  static const maxEpochsAhead = 1000;
 
   Skipped _skip(ChannelMessage m, String reason) {
     _tx(() {
@@ -1346,7 +1416,14 @@ final class SyncEngine {
   /// caption is ignored: apply never reads documents.
   void _noteDocument(ChannelMessage m) {
     _noteOwnDocument(m);
-    if (m.caption == null) return;
+    final caption = m.caption;
+    if (caption == null) return;
+    if (_gap case final gap?) {
+      final kv = captionKeyVersionOf(caption);
+      if (kv != null && kv > keyVersion && !_keys.hasVersion(kv)) {
+        gap.newerKeyMissing = true;
+      }
+    }
     final found = openPartCaption(
       crypto: _crypto,
       keys: _keys,
@@ -3038,17 +3115,91 @@ final class SyncEngine {
   /// checkpoints, from the start of the copies (duplicates of the loaded
   /// snapshot are skipped by `seen_ops`).
   void rewindForEmergency() => _tx(() {
+    watchForGap();
     _skipped = SkippedPurges();
     _sql.setLocal('skip_checkpoints', 1);
     _sql.setMeta('applied_upto_msg', 0);
     _sql.setLocal('last_journal_msg', 0);
   });
 
+  /// SYNC-12.2-c: from here on the journal of a mirror is applied to the
+  /// state just loaded; see [historyGap] and [recordsMissing]. Without
+  /// [compare] its checkpoints are skipped: a record is missing.
+  void watchForGap({bool compare = true}) =>
+      _gap = JournalGap(channelEpoch, seenOps, compare: compare);
+
+  /// SYNC-12.2-c: whether the journal applied since [watchForGap] lacks a
+  /// record: a hole in `seq` the loaded state did not have, or one of
+  /// [copies], the texts of its records in the mirror, that is damaged, or is
+  /// of an older epoch and was never applied.
+  bool recordsMissing(Iterable<String?> copies) {
+    final gap = _gap!;
+    final seen = seenOps;
+    if (gap.last case (final dev, final seq)) seen.add(dev, seq);
+    return seen.hasGapSince(gap.loadedOps) ||
+        copies.any((text) => _damagedOrLeft(text, seen));
+  }
+
+  bool _damagedOrLeft(String? text, SeenOps seen) {
+    try {
+      if (text == null || !_keys.hasVersion(journalKeyVersionOf(text))) {
+        return true;
+      }
+      final opened = EnvelopeCodec(_crypto, _keys).openJournalAnyEpoch(
+        text,
+        storageId: _storageId,
+        maxEpoch: channelEpoch + maxEpochsAhead,
+      );
+      if (opened == null) return true;
+      if (opened.$1 >= channelEpoch) return false;
+      final r = decodeRecordPayload(unpadJournalPayload(opened.$2));
+      return !seen.contains(r.dev, r.seq) &&
+          !_sql.exists(
+            'SELECT 1 FROM devices WHERE device_id = ? AND retired = 1',
+            [r.dev],
+          );
+    } on MnemosCryptoException {
+      return true;
+    } on RecordFormatException {
+      return true;
+    }
+  }
+
+  /// SYNC-12.2-c: whether the journal applied since [watchForGap] does not
+  /// reach back to the snapshot it was applied to: [loaded] (null:
+  /// none), which holds the records up to [upto]. Also true if an authentic
+  /// record was skipped because it is of a later key version or epoch than
+  /// the state got to in the end.
+  bool historyGap(Uint8List? loaded, int upto) {
+    final gap = _gap;
+    if (gap == null) return false;
+    final held = loaded == null ? '' : hexOf(loaded);
+    bool missing(String? snapshot, (int, int)? from) =>
+        snapshot != held &&
+        (from == null || from.$1 != gap.loadedEpoch || from.$2 > upto);
+    return gap.startsFrom.entries.any((e) => missing(e.key, e.value)) ||
+        gap.unappliedStarts.any(
+          (s) => (s.$1 ?? keyVersion) >= keyVersion && missing(s.$2, s.$3),
+        ) ||
+        gap.unapplied.any(
+          (r) =>
+              r.$1 >= keyVersion &&
+              r.$2 >= channelEpoch &&
+              r != (keyVersion, channelEpoch),
+        );
+  }
+
+  /// SYNC-12.2-c: the messages read since [watchForGap] hold some of a later
+  /// key version whose key is not held: they could not be checked, so the
+  /// state may not be the last one.
+  bool get newerKeyMissing => _gap?.newerKeyMissing ?? false;
+
   void stopSkippingCheckpoints() => _sql.setLocal('skip_checkpoints', null);
 
   /// SYNC-12.6-e: forgets every local fact that holds message ids of the
   /// channel the profile was bound to (a new epoch numbers anew).
   void forgetChannelPositions() => _tx(() {
+    _gap = null;
     for (final t in channelPositionTables) {
       _sql.exec('DELETE FROM $t');
     }

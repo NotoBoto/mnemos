@@ -6,6 +6,7 @@
 /// history.compact]` (SYNC-12.6-d).
 library;
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:sqlite3/common.dart';
@@ -27,6 +28,7 @@ import '../sync/relocation.dart' show resetUploadsForNewChannel;
 import '../sync/snapshots.dart';
 import 'documents_only_channel.dart';
 import 'mirror_map.dart';
+import 'mirror_store.dart';
 import 'mirror_view.dart';
 
 /// The restore could not be done (the user sees why).
@@ -64,12 +66,25 @@ JournalBlockLoader mirrorBlockLoader(
       partHashes: ref.partHashes,
     );
 
+/// The journal of the mirror does not reach back to any usable snapshot in it
+/// (SYNC-12.2-c): the restored state would be older than the mirror or have a
+/// hole.
+final class MirrorHistoryMissing implements Exception {
+  const MirrorHistoryMissing();
+  @override
+  String toString() =>
+      'MirrorHistoryMissing: the mirror lacks a part of the journal, and no '
+      'usable snapshot in it holds that part';
+}
+
 /// Result of step 1.
 final class RestoredState {
   const RestoredState({
     required this.snapshot,
     required this.emergency,
     required this.appliedUpto,
+    required this.newerKeyMissing,
+    required this.recordsMissing,
   });
 
   /// The snapshot the state started from, if any.
@@ -80,14 +95,29 @@ final class RestoredState {
 
   /// Last applied message of the old epoch (`from_upto_msg`).
   final int appliedUpto;
+
+  /// SYNC-12.2-c: the mirror holds messages of a key version not held here.
+  final bool newerKeyMissing;
+
+  /// SYNC-12.2-c: a journal record is missing or damaged, or the copying was
+  /// cut off by a key change.
+  final bool recordsMissing;
+
+  /// The user is warned that the state may not be the last one, and confirms
+  /// before [ChannelSwitch.run].
+  bool get mayBeOlder => newerKeyMissing || recordsMissing;
 }
 
 /// Step 1 of 12.6: connects [engine] (a fresh database whose
 /// `blockLoader` is [mirrorBlockLoader]) to the mirror like a new device
 /// (6.4) — the newest usable snapshot, then the journal after it; a
 /// snapshot that disagrees with a checkpoint is rejected and the next one
-/// tried. On an emergency map the journal is applied from the first copy
-/// without checkpoints; duplicates of the snapshot fall out by `seen_ops`.
+/// tried. If the journal does not reach back to the snapshot or lacks a
+/// record (SYNC-12.2-c), the newest snapshot by content is taken; if records
+/// are missing after that one too, checkpoints are not compared and the
+/// result says so. On an emergency map the journal is applied from the first
+/// copy without checkpoints; duplicates of the snapshot fall out by
+/// `seen_ops`.
 Future<RestoredState> restoreFromMirror({
   required SyncEngine engine,
   required MirrorView view,
@@ -98,24 +128,58 @@ Future<RestoredState> restoreFromMirror({
     channel: view,
     sqlite: sqlite,
   );
-  final emergency = view.contents.emergency;
-  for (var attempt = 0; attempt < 20; attempt++) {
-    final c = await snapshots.loadBest(scanAll: true, byContent: emergency);
-    if (emergency) engine.rewindForEmergency();
+  var byContent = view.contents.emergency;
+  var compare = true;
+  var older = false;
+  while (true) {
+    final emergency = view.contents.emergency;
+    final c = await snapshots.loadBest(scanAll: true, byContent: byContent);
+    final loadedUpto = engine.appliedUpto;
+    emergency
+        ? engine.rewindForEmergency()
+        : engine.watchForGap(compare: compare);
     final stop = await _pullAll(engine, view);
-    if (stop == null) {
-      return RestoredState(
-        snapshot: c,
-        emergency: emergency,
-        appliedUpto: engine.appliedUpto,
-      );
+    if (engine.needsPassword && view.useShorterMap()) {
+      older = true;
+      byContent = false;
+      engine.forgetChannelPositions();
+      snapshots.dropLoaded();
+      continue;
     }
-    if (stop.reason != StopReason.hashMismatch) {
+    if (stop != null && stop.reason != StopReason.hashMismatch) {
       throw MirrorRestoreFailed('${stop.reason.name}: ${stop.detail}');
     }
-    snapshots.rejectLoaded();
+    final missing =
+        view.lostJournal(engine.channelEpoch, loadedUpto) ||
+        engine.recordsMissing(view.journalAfter(loadedUpto));
+    if (stop == null) {
+      final hole =
+          engine.historyGap(c?.objectId, loadedUpto) ||
+          // Every storage has a record: device.register.
+          (c == null && engine.seenOps.isEmpty);
+      if (!hole && (!missing || emergency || !compare)) {
+        return RestoredState(
+          snapshot: c,
+          emergency: emergency,
+          appliedUpto: engine.appliedUpto,
+          newerKeyMissing: engine.newerKeyMissing,
+          recordsMissing: older || missing || !compare,
+        );
+      }
+      if (hole && byContent) throw const MirrorHistoryMissing();
+    } else if (!missing) {
+      if (c == null) throw MirrorRestoreFailed('state_hash mismatch');
+      snapshots.rejectLoaded();
+      continue;
+    }
+    // By message ids an older position may come first (SYNC-7.4-b).
+    if (byContent) {
+      compare = false;
+    } else {
+      byContent = true;
+    }
+    snapshots.dropLoaded();
   }
-  throw const MirrorRestoreFailed('no usable snapshot');
 }
 
 Future<Stopped?> _pullAll(SyncEngine engine, StorageChannel channel) async {
@@ -141,7 +205,8 @@ final class SwitchResult {
   final int epoch;
   final Uint8List snapshotObject;
 
-  /// Objects without all parts in the mirror: `state = 4` (SYNC-12.1-d).
+  /// Objects without all parts in the mirror (SYNC-12.1-d), or with a damaged
+  /// one (SYNC-12.2-c): `state = 4`.
   final int outsideMirror;
 
   /// Parts uploaded into the new channel (a mirror on disk).
@@ -305,39 +370,73 @@ final class ChannelSwitch {
     for (final r in _sql.select(
       // SYNC-12.6-b: containers too (type 7); a file in a container has
       // no parts of its own (empty `part_msg_ids`).
-      'SELECT object_id, part_msg_ids FROM objects WHERE type IN '
+      'SELECT object_id, part_msg_ids, part_hashes FROM objects WHERE type IN '
       '(1, 3, 6, 7) AND state IN (0, 1, 2) ORDER BY object_id',
     )) {
       final hex = hexOf(r['object_id']! as Uint8List);
       final count =
           (cborDecode(r['part_msg_ids']! as Uint8List)! as List).length;
+      final hashes = cborDecode(r['part_hashes']! as Uint8List)! as List;
       for (var i = 0; i < count; i++) {
-        final loc = await view.partLoc(hex, i);
-        if (loc == null) continue;
+        final copy = view.partCopy(hex, i);
+        if (copy == null) continue;
+        final loc = copy.loc;
         if (fromMirrorChannel) {
           if (loc is int) out['$hex.$i'] = loc;
           continue;
         }
-        final copy = await view.store.read(loc);
-        final caption = copy?.caption;
-        if (copy == null || caption == null) continue;
+        final caption = copy.caption;
+        if (caption == null) continue;
+        final hash = hashes[i]! as Uint8List;
+        final length = await view.store.length(loc);
         final done = earlier['${copy.fileName}\n$caption'];
-        if (done != null) {
+        if (done != null && await _isPart(done.id, length, loc, hash)) {
           out['$hex.$i'] = done.id;
           continue;
         }
-        final length = await view.store.length(loc);
-        final sent = await newChannel.sendPart(
-          copy.fileName!,
-          length,
-          view.store.stream(loc),
-          caption: () async => caption,
-        );
+        final SentMessage sent;
+        try {
+          sent = await newChannel.sendPart(
+            copy.fileName!,
+            length,
+            _checked(view.store.stream(loc), hash),
+            caption: () async => caption,
+          );
+        } on _DamagedPart {
+          continue; // nothing was sent
+        }
         out['$hex.$i'] = sent.id;
         uploaded++;
       }
     }
     return (out, uploaded);
+  }
+
+  /// SYNC-12.2-c: whether document [id] an earlier run uploaded is the part
+  /// with [hash]. No upload with another hash ever ends ([_checked]), so the
+  /// size of a good copy at [loc] is enough; else it is read itself.
+  Future<bool> _isPart(int id, int length, Object loc, Uint8List hash) async =>
+      (await newChannel.documentSize(id) == length &&
+          await _hasHash(view.store.stream(loc), hash)) ||
+      await _hasHash(ChannelMirrorStore(mirror: newChannel).stream(id), hash);
+
+  Future<bool> _hasHash(Stream<List<int>> bytes, Uint8List hash) async =>
+      bytesEqual(await engine.crypto.blake2bStream(bytes), hash);
+
+  /// [bytes], ending with [_DamagedPart] if they do not have [hash]
+  /// (CRYPTO-5.3-c): the upload that reads them then fails too.
+  Stream<List<int>> _checked(Stream<List<int>> bytes, Uint8List hash) async* {
+    final copy = StreamController<List<int>>();
+    final digest = engine.crypto.blake2bStream(copy.stream);
+    try {
+      await for (final chunk in bytes) {
+        copy.add(chunk);
+        yield chunk;
+      }
+    } finally {
+      unawaited(copy.close());
+    }
+    if (!bytesEqual(await digest, hash)) throw const _DamagedPart();
   }
 
   int _translate(
@@ -453,6 +552,11 @@ final class ChannelSwitch {
     engine.adoptSeqFromSeen();
     return outside;
   }
+}
+
+/// A copy in the mirror does not have the hash of its part.
+final class _DamagedPart implements Exception {
+  const _DamagedPart();
 }
 
 /// Serves the parts of one object from the mirror by their number.
