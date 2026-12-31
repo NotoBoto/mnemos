@@ -3098,6 +3098,14 @@ void main() {
             ['untrash x', 'move x'],
           ),
           (
+            'came back with its folder into a folder taken out here',
+            ['move f x', 'trash x', 'later', 'expire x'],
+            ['untrash d'],
+            ['move x d'],
+            [],
+            ['untrash x', 'move x'],
+          ),
+          (
             'came back with its folder and moved on',
             ['move f x', 'trash x', 'later', 'expire x'],
             [],
