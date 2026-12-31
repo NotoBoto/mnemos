@@ -82,7 +82,11 @@ void main() {
     expect(a.engine.keyVersion, 3);
     expect(a.engine.lastRotation(), isNull);
     final s = reenc(a).status();
-    expect(s.rotated, isFalse);
+    expect(s.rotated, isTrue);
+    expect(s.progressKnown, isFalse);
+    expect(s.remaining, 0, reason: 'x is not known to be old here');
+    expect(s.reencrypted, isFalse);
+    expect(s.complete, isFalse);
 
     // The next one is read from the journal and is known again.
     await rotateOnB(4);
@@ -92,6 +96,161 @@ void main() {
     expect(a.engine.lastRotation(), b.engine.lastRotation());
     expect(reenc(a).status().remaining, 1);
   });
+
+  test('CRYPTO-4.5-g: an unfinished earlier rotation goes on after the last '
+      'one came inside a snapshot; its end is not the end of the last one '
+      '(adversary of PR #152, M1)', () async {
+    await b.uploadFile('x', patternBytes(1000, 1));
+    await b.settle();
+    await firstRotation();
+    expect(reenc(a).status().remaining, 1);
+    await rotateOnB(3);
+    load(snapshotOfB());
+    expect(reenc(a).status().remaining, 1);
+    expect(await reenc(a).run(), 1);
+    await a.settle();
+    final s = reenc(a).status();
+    expect(s.progressKnown, isFalse);
+    expect(s.remaining, 0);
+    expect(s.reencrypted, isFalse);
+    expect(s.complete, isFalse);
+  });
+
+  test('CRYPTO-4.5-g: while the state is rebuilt from the journal the status '
+      'does not say that there was no rotation', () async {
+    expect(reenc(a).status().rotated, isFalse);
+    await firstRotation();
+    a.engine.resetForRebuild();
+    expect(a.engine.keyVersion, 1);
+    expect(reenc(a).status().rotated, isTrue);
+    expect(reenc(a).status().progressKnown, isFalse);
+  });
+
+  test(
+    'CRYPTO-4.5-g: own objects sent under the old key are known after a '
+    'second snapshot too, also one that lies before the first (part 2ж)',
+    () async {
+      final (_, early) = await a.uploadFile('early', patternBytes(1000, 1));
+      await a.settle();
+      await rotateOnB(2);
+      // Past the rotation, before the position of the first snapshot.
+      final (_, between) = await a.uploadFile('between', patternBytes(1000, 2));
+      await b.run([
+        op('node.create', {
+          'node_id': net.id(),
+          'parent_id': null,
+          'kind': 1,
+          'name': 'folder',
+          'modified_at': 1,
+        }),
+      ]);
+      final first = snapshotOfB();
+      expect(first.info.appliedUpto, greaterThan(between.parts.single.msgId));
+      final (_, late) = await a.uploadFile('late', patternBytes(1000, 3));
+      final stale = await a.snapshots.publish();
+      load(first);
+      await a.settle();
+      await b.settle();
+      load(snapshotOfB());
+      expect(a.engine.loadedSnapshotUpto, greaterThan(first.info.appliedUpto));
+      expect(a.engine.rotationBound(), isNull);
+      expect(a.engine.afterRotation, first.info.appliedUpto);
+      expect(reenc(a).partsToReseal(), [late.parts.single.msgId]);
+      expect(a.snapshots.ownSnapshotsToRebuild(), [
+        [for (final p in stale.parts) p.msgId],
+      ]);
+      String hex(UploadedObject o) => hexOf(o.objectId);
+      expect(a.engine.oldByUpload(hidden: true).map(hexOf).toSet(), {
+        hex(between),
+        hex(late),
+      });
+      expect(reenc(b).status().remaining, 1, reason: 'the early one');
+      expect(await reenc(a).runHidden(), 2);
+      await a.settle();
+      await b.settle();
+      expect(a.hash, b.hash);
+      for (final (o, state) in [(early, 0), (between, 2), (late, 2)]) {
+        expect(
+          b.engine.sql.one('SELECT state FROM objects WHERE object_id = ?', [
+            o.objectId,
+          ])!['state'],
+          state,
+        );
+      }
+      expect(await reenc(a).runHidden(), 0);
+    },
+  );
+
+  test('CRYPTO-4.5-g: an own late object another device registered before the '
+      'first snapshot is known too', () async {
+    await rotateOnB(2);
+    final (_, late) = await a.uploadFile('late', patternBytes(1000, 1));
+    final add = a.engine.pendingOps().firstWhere((o) => o.type == 'object.add');
+    await b.run([add]);
+    net.clock += 10;
+    await b.run([
+      op('node.create', {
+        'node_id': net.id(),
+        'parent_id': null,
+        'kind': 2,
+        'name': 'adopted',
+        'object_id': late.objectId,
+        'modified_at': 1,
+      }),
+    ]);
+    load(snapshotOfB());
+    expect(a.engine.oldByUpload(hidden: true), [late.objectId]);
+    expect(reenc(b).status().remaining, 0);
+    expect(await reenc(a).runHidden(), 1);
+  });
+
+  test(
+    'SYNC-4.1-e, item 4: one caption the channel does not edit is left to '
+    'the next window; those of collected objects are not asked for',
+    () async {
+      await firstRotation();
+      await rotateOnB(3);
+      final (_, x) = await a.uploadFile('x', patternBytes(1000, 1));
+      final (_, y) = await a.uploadFile('y', patternBytes(1000, 2));
+      load(snapshotOfB());
+      await a.settle();
+      net.injectFailure(const NetworkError('off'), op: 'editCaption');
+      expect(await reenc(a).resealCaptions(), 1);
+      expect(reenc(a).partsToReseal(), hasLength(1));
+      a.engine.sql.exec(
+        'UPDATE objects SET state = 3 WHERE object_id IN (?, ?)',
+        [x.objectId, y.objectId],
+      );
+      expect(reenc(a).partsToReseal(), isEmpty);
+    },
+  );
+
+  test(
+    'SYNC-4.1-e, item 4: the rebuild of an own snapshot goes on after a '
+    'failure; the snapshot of the last history.compact is never deleted',
+    () async {
+      await firstRotation();
+      await rotateOnB(3);
+      final stale = await a.snapshots.publish();
+      load(snapshotOfB());
+      final msgs = [for (final p in stale.parts) p.msgId];
+      a.engine.sql
+        ..setMeta('history_compact_msg', 5)
+        ..setLocal('compact_snapshot', [5, stale.objectId]);
+      expect(await a.snapshots.rebuildAfterRotation(), isFalse);
+      expect(net.byId(msgs.first), isNotNull);
+      a.engine.sql.setLocal('compact_snapshot', null);
+      net.injectFailure(const NetworkError('off'), op: 'sendDocument');
+      await expectLater(
+        a.snapshots.rebuildAfterRotation(),
+        throwsA(isA<ChannelException>()),
+      );
+      expect(a.snapshots.ownSnapshotsToRebuild(), [msgs]);
+      expect(await a.snapshots.rebuildAfterRotation(), isTrue);
+      expect(net.byId(msgs.first), isNull);
+      expect(a.snapshots.ownSnapshotsToRebuild(), isEmpty);
+    },
+  );
 
   test('SYNC-4.3-g, item 2: an own object that went up under the old key past '
       'the rotation is still re-encrypted by this device', () async {

@@ -313,32 +313,36 @@ final class SnapshotService {
   // ============================================== SYNC-4.1-e, point 4
 
   /// Own snapshots that lie after the last winning rotation but were sealed
-  /// with an older key: readers reject them (CRYPTO-4.5-e).
+  /// with an older key: readers reject them (CRYPTO-4.5-e). Never the one
+  /// of the last `history.compact`: the journal before it may be gone.
   List<List<int>> ownSnapshotsToRebuild() {
     final from = engine.afterRotation;
+    final compacted = compactionSnapshot;
     final current = engine.keyVersion;
     return [
       for (final e in _ownSnapshots())
         if ((e[2]! as int) < current &&
+            !(compacted != null && bytesEqual(e[0]! as Uint8List, compacted)) &&
             (e[1]! as List).cast<int>().any((m) => m > from))
           (e[1]! as List).cast<int>(),
     ];
   }
 
-  /// Deletes own rejected snapshots and publishes a new one.
+  /// Deletes own rejected snapshots and publishes a new one. Interrupted
+  /// before the end, it is done again as a whole.
   Future<bool> rebuildAfterRotation() async {
     final stale = ownSnapshotsToRebuild();
     if (stale.isEmpty || !engine.snapshotAllowed) return false;
     for (final msgs in stale) {
       await channel.deleteMessages(msgs);
     }
+    await publish();
     final keep = [
       for (final e in _ownSnapshots())
         if (!stale.any((s) => s.first == ((e[1]! as List).cast<int>()).first))
           e,
     ];
     engine.sql.setLocal('own_snapshots', keep);
-    await publish();
     return true;
   }
 

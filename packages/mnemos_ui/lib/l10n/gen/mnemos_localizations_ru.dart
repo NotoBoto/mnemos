@@ -2454,6 +2454,21 @@ class MnemosL10nRu extends MnemosL10n {
   }
 
   @override
+  String secHeldLastCopy(int count) {
+    return 'Смену ключа держат пачки файлов: $count. В них последние копии файлов, Mnemos сначала перенесёт их под новый ключ.';
+  }
+
+  @override
+  String secHeldNoRow(int count) {
+    return 'Смену ключа держат пачки файлов: $count. Часть файлов в них ещё не попала в список хранилища, это решит проверка целостности.';
+  }
+
+  @override
+  String secHeldUnread(int count) {
+    return 'Смену ключа держат пачки файлов: $count. Их содержимое не удалось прочитать, Mnemos попробует ещё раз. Если не поможет, обновите приложение.';
+  }
+
+  @override
   String get secComplete =>
       'Старых копий больше нет. Насколько известно этому устройству, старый ключ больше ничего не открывает.';
 
@@ -2500,6 +2515,10 @@ class MnemosL10nRu extends MnemosL10n {
 
   @override
   String get secRotationOpen => 'Ход перешифровки';
+
+  @override
+  String get secRotationUnknown =>
+      'Главный ключ меняли. Ход перешифровки это устройство не знает: смотрите на устройстве, где ключ сменили.';
 
   @override
   String get secNoRotation => 'Главный ключ не меняли.';

@@ -2170,6 +2170,37 @@ void main() {
       expect(a.rotationStatus().remaining, 0);
     });
 
+    test('SYNC-4.1-e, item 4: the maintenance window seals own captions '
+        'again and rebuilds an own snapshot that readers reject after a '
+        'rotation, the snapshot only without a metered network', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await open('A', s);
+      final r = await a.rotate(pw(newPw), keysService: fastKeys());
+      r.recoveryKey!.dispose();
+      files['late'] = MemorySource(patternBytes(6000, 8));
+      a.putFile('late', 'late.bin');
+      await a.runTransfers();
+      await a.snapshotNow();
+      // As if both had been sealed before the switch of the key.
+      a.engine.sql
+        ..exec('UPDATE own_parts SET key_version = 1')
+        ..setLocal('own_snapshots', [
+          for (final e in a.engine.sql.local('own_snapshots')! as List)
+            [(e as List)[0], e[1], 1, e[3]],
+        ]);
+      final parts = Reencryptor(engine: a.engine, channel: channel);
+      final stale = a.snapshots.ownSnapshotsToRebuild().single;
+      expect(parts.partsToReseal(), isNotEmpty);
+      await a.runMaintenance(unmeteredOrPc: false);
+      expect(parts.partsToReseal(), isEmpty);
+      expect(a.snapshots.ownSnapshotsToRebuild(), hasLength(1));
+      await a.runMaintenance(unmeteredOrPc: true);
+      expect(a.snapshots.ownSnapshotsToRebuild(), isEmpty);
+      expect(await channel.getMessages(stale), everyElement(isNull));
+      expect(await a.snapshots.findSnapshots(), hasLength(1));
+    });
+
     test('CRYPTO-4.5-g: Profile.reencrypt moves the files of a container '
         'into a new one with new keys; the other device reads them from '
         'there and the old container is left without live files', () async {

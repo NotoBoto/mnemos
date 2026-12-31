@@ -64,7 +64,8 @@ final class RotationStatus {
     this.mirrorsWaiting = const [],
     this.rotated = true,
     this.lastReencryptDate,
-  });
+    this.held = const {},
+  }) : progressKnown = true;
 
   /// No rotation yet (nothing to show; never «complete» for the screen).
   const RotationStatus.none()
@@ -75,10 +76,32 @@ final class RotationStatus {
       compacted = true,
       mirrorsWaiting = const [],
       rotated = false,
-      lastReencryptDate = null;
+      lastReencryptDate = null,
+      held = const {},
+      progressKnown = true;
 
-  /// A rotation was decided (`key_rotations`).
+  /// The key was changed, but this device knows that only from a snapshot
+  /// (CRYPTO-4.5-g, limitation 2): [remaining] and [skipped] are what it
+  /// can tell is old itself. Never [reencrypted] or [complete].
+  const RotationStatus.unknown({required this.remaining, required this.skipped})
+    : total = 0,
+      oldAwaitingGc = 0,
+      compacted = false,
+      mirrorsWaiting = const [],
+      rotated = true,
+      lastReencryptDate = null,
+      held = const {},
+      progressKnown = false;
+
+  /// A rotation was decided.
   final bool rotated;
+
+  /// False: [RotationStatus.unknown].
+  final bool progressKnown;
+
+  /// Old containers this device does not let go, by the reason
+  /// (SYNC-7.2-e); they are among [oldAwaitingGc] or [remaining].
+  final Map<HoldReason, int> held;
 
   /// Date (seconds) of the last `object.reencrypt` after the rotation, if
   /// any: old copies go no sooner than 30 days after it (CRYPTO_SPEC.md
@@ -99,14 +122,14 @@ final class RotationStatus {
   /// «Сжать историю» ran after the rotation.
   final bool compacted;
 
-  bool get reencrypted => remaining == 0;
+  bool get reencrypted => progressKnown && remaining == 0;
 
   /// Enabled mirrors that have not copied the last `object.gc` of old
   /// objects and the compaction yet (SYNC-12.1-c): «ждёт зеркало <имя>».
   final List<Uint8List> mirrorsWaiting;
 
   bool get complete =>
-      remaining == 0 &&
+      reencrypted &&
       skipped.isEmpty &&
       oldAwaitingGc == 0 &&
       compacted &&
@@ -510,11 +533,13 @@ final class Reencryptor {
   // ================================================ SYNC-4.1-e point 3
 
   /// Own parts placed after the last winning rotation with captions of an
-  /// older key version: readers reject them (CRYPTO-4.5-e).
+  /// older key version: readers reject them (CRYPTO-4.5-e). Not of a
+  /// container ([resealCaptions]) nor of a collected object.
   List<int> partsToReseal() => [
     for (final r in _sql.select(
       'SELECT msg_id FROM own_parts WHERE msg_id > ? AND key_version < ? '
-      'ORDER BY msg_id',
+      'AND object_id NOT IN (SELECT object_id FROM objects WHERE type = 7 '
+      'OR state = 3) ORDER BY msg_id',
       [engine.afterRotation, engine.keyVersion],
     ))
       r['msg_id']! as int,
@@ -523,24 +548,32 @@ final class Reencryptor {
   /// Re-seals the captions of [partsToReseal] with the current key version
   /// (the caption is edited, the file stays). Returns how many. Never of a
   /// container: its old caption is how other devices know not to repack it
-  /// (SYNC-4.1-e, item 4).
+  /// (SYNC-4.1-e, item 4). What the channel fails on is left to the next
+  /// window.
   Future<int> resealCaptions() async {
     if (engine.keys.currentVersion != engine.keyVersion) return 0;
     final ids = partsToReseal();
-    final codec = EnvelopeCodec(engine.crypto, engine.keys);
     var done = 0;
     for (var i = 0; i < ids.length; i += StorageChannel.batch) {
       final end = i + StorageChannel.batch < ids.length
           ? i + StorageChannel.batch
           : ids.length;
-      final entries = await channel.getMessages(ids.sublist(i, end));
-      for (final e in entries.nonNulls) {
-        final c = openPartCaption(
-          crypto: engine.crypto,
-          keys: engine.keys,
-          entry: e,
-        );
-        if (c == null || c.caption.type == ObjectType.container) continue;
+      done += await _orLeave(() => _reseal(ids.sublist(i, end)));
+    }
+    return done;
+  }
+
+  Future<int> _reseal(List<int> ids) async {
+    final codec = EnvelopeCodec(engine.crypto, engine.keys);
+    var done = 0;
+    for (final e in (await channel.getMessages(ids)).nonNulls) {
+      final c = openPartCaption(
+        crypto: engine.crypto,
+        keys: engine.keys,
+        entry: e,
+      );
+      if (c == null || c.caption.type == ObjectType.container) continue;
+      done += await _orLeave(() async {
         final text = codec.sealCaption(
           objectId: c.caption.objectId,
           partIndex: c.caption.partIndex,
@@ -554,8 +587,8 @@ final class Reencryptor {
           'key_version), key_version = ? WHERE msg_id = ?',
           [engine.keys.currentVersion, e.id],
         );
-        done++;
-      }
+        return 1;
+      });
     }
     return done;
   }
@@ -564,13 +597,20 @@ final class Reencryptor {
 
   RotationStatus status() {
     final rot = engine.lastRotation();
-    if (rot == null) return const RotationStatus.none();
-    final (msg, date) = rot;
+    if (rot == null &&
+        engine.keyVersion == 1 &&
+        engine.rotationBound() == null) {
+      return const RotationStatus.none();
+    }
     final old = _oldArgs();
     // Without the cursor: it orders the walk, it does not say what is left.
     final remaining =
         candidates(fromStart: true).length + _filesInContainers(old);
     final skip = skipped();
+    if (rot == null) {
+      return RotationStatus.unknown(remaining: remaining, skipped: skip);
+    }
+    final (msg, date) = rot;
     final awaiting =
         _sql.one(
               'SELECT count(*) AS n FROM objects o WHERE $_oldObject '
@@ -587,6 +627,16 @@ final class Reencryptor {
         ))
           id,
     ].length;
+    final why = <HoldReason, int>{};
+    for (final MapEntry(key: id, value: r)
+        in (containers?.holds() ?? const <String, HoldReason>{}).entries) {
+      if (_sql.exists(
+        'SELECT 1 FROM objects o WHERE $_oldObject AND hex(o.object_id) = ?',
+        [...old, id.toUpperCase()],
+      )) {
+        why[r] = (why[r] ?? 0) + 1;
+      }
+    }
     final reencrypted =
         _sql.one(
               'SELECT count(*) AS n FROM objects o WHERE $_oldFile '
@@ -603,6 +653,7 @@ final class Reencryptor {
       remaining: remaining,
       skipped: skip,
       oldAwaitingGc: awaiting + held,
+      held: why,
       compacted:
           compactMsg > msg && _sql.local('compaction_done') == compactMsg,
     );

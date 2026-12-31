@@ -174,6 +174,7 @@ class ProfilesSheet extends ConsumerWidget {
 /// not re-encrypted yet.
 bool profileBusy(Profile p) {
   if (!p.isIdle || p.rotationPending) return true;
-  final s = p.rotationStatus();
-  return s.rotated && !s.reencrypted;
+  // Not `reencrypted`: never true when the progress is not known here
+  // (CRYPTO-4.5-g).
+  return p.rotationStatus().remaining > 0;
 }
