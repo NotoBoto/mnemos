@@ -93,6 +93,15 @@ final class SkippedPurges {
 
   /// Objects collected in the channel though held here (hex ids).
   final Set<String> collected = {};
+}
+
+/// SYNC-12.2-c: what the journal of a mirror told, while it was applied,
+/// about records the mirror no longer has. In memory, like [SkippedPurges].
+final class JournalGap {
+  JournalGap(this.loadedEpoch);
+
+  /// Epoch of the state the journal is applied to.
+  final int loadedEpoch;
 
   /// Snapshots (hex ids) named by `history.compact` and `channel.switch` in
   /// the applied journal: the records before them are gone. Another
@@ -100,18 +109,16 @@ final class SkippedPurges {
   /// given here; null: none does (a new epoch).
   final Map<String, (int epoch, int upto)?> startsFrom = {};
 
-  /// Epoch of the loaded snapshot.
-  int loadedEpoch = 0;
-
   /// Key version and epoch of the authentic records skipped before apply.
   final Set<(int, int)> unapplied = {};
 
-  /// `history.compact` of those records: key version of the record, snapshot
-  /// (hex id) and as in [startsFrom]. Null: the record is not readable, no
-  /// snapshot stands in.
-  final List<(int, String?, (int epoch, int upto)?)> unappliedStarts = [];
+  /// `history.compact` of those records: snapshot (hex id) and as in
+  /// [startsFrom]; null: the record is not readable, no snapshot stands in.
+  /// First the key version above which the final state must not be for it to
+  /// count; null: it always counts.
+  final List<(int?, String?, (int epoch, int upto)?)> unappliedStarts = [];
 
-  /// A record of a later key version was skipped that no key held here can
+  /// Something of a later key version was skipped that no key held here can
   /// check.
   bool newerKeyMissing = false;
 }
@@ -126,6 +133,7 @@ final class ApplyContext {
     Set<String>? addedInRecord,
     Set<String>? repeatedInRecord,
     this.skipped,
+    this.gap,
   }) : addedInRecord = addedInRecord ?? {},
        repeatedInRecord = repeatedInRecord ?? {};
 
@@ -156,6 +164,9 @@ final class ApplyContext {
   /// Set only on an emergency mirror map (SYNC-12.2-b): its stand-in dates
   /// cannot tell whether the trash term is over.
   final SkippedPurges? skipped;
+
+  /// Set only while a mirror is read back (SYNC-12.2-c).
+  final JournalGap? gap;
 }
 
 /// Apply must stop here: the operation needs a newer Mnemos (SYNC-4.2-u).
@@ -2065,7 +2076,7 @@ final class RulesV1 implements Rules {
   /// transfers are removed with it.
   bool _historyCompact(KnownOp op, ApplyContext c) {
     final upto = op.integer('upto_msg');
-    c.skipped?.startsFrom.putIfAbsent(
+    c.gap?.startsFrom.putIfAbsent(
       hexOf(op.id('snapshot_object')),
       () => (_sql.metaInt('channel_epoch', 0), upto),
     );
@@ -2081,7 +2092,7 @@ final class RulesV1 implements Rules {
   /// 12.6 (stage 2e): the next epoch is accepted; the rest of the procedure
   /// is outside apply.
   bool _channelSwitch(KnownOp op, ApplyContext c) {
-    c.skipped?.startsFrom[hexOf(op.id('snapshot_object'))] = null;
+    c.gap?.startsFrom[hexOf(op.id('snapshot_object'))] = null;
     final epoch = op.integer('epoch');
     if (epoch != _sql.metaInt('channel_epoch', 0) + 1) return false;
     _sql.setMeta('channel_epoch', epoch);

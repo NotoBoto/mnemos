@@ -6,8 +6,8 @@ import 'package:test/test.dart';
 import '../support/crypto_env.dart';
 import '../support/sync_sim.dart';
 
-/// SYNC-12.2-b: records of an emergency mirror map that are skipped before
-/// apply show a gap in its journal.
+/// SYNC-12.2-c: records of a mirror that are skipped before apply show a gap
+/// in its journal.
 void main() {
   setUpAll(initCrypto);
 
@@ -73,7 +73,7 @@ void main() {
 
   test('a compaction skipped for its key is a gap also when a repeated '
       'keys.rotate brings the state to that key; the same rule as for an '
-      'applied one (SYNC-12.2-b)', () async {
+      'applied one (SYNC-12.2-c)', () async {
     final s = net.id(), other = net.id();
     for (var i = 0; i < 5; i++) {
       post([seen()]);
@@ -85,6 +85,23 @@ void main() {
     expect(d.engine.keyVersion, 2);
     bool at(Uint8List loaded, int upto) => d.engine.historyGap(loaded, upto);
     expect([at(s, 0), at(other, 4), at(other, 3)], [false, false, true]);
+  });
+
+  test('it stays a gap when a genuine keys.rotate then takes the state past '
+      'that key (SYNC-12.2-c)', () async {
+    net.masters[3] = net.bytes(32);
+    final e = SimDevice(net, 'E', keyVersion: 3)..engine.watchForGap();
+    addTearDown(e.dispose);
+    final s = net.id();
+    post([compact(s, 4)], kv: 2);
+    post([rotate()]);
+    post([
+      op('keys.rotate', {'new_version': 3, 'keys_hash': net.bytes(32)}),
+    ], kv: 2);
+    await e.pull();
+    expect((e.stopped, e.engine.keyVersion), (null, 3));
+    expect(e.engine.historyGap(null, 0), isTrue);
+    expect(e.engine.historyGap(s, 0), isFalse);
   });
 
   test('a skipped compaction of the epoch before, or of a key older than '
@@ -139,7 +156,7 @@ void main() {
     expect(await gaps(null, ops: [seen()]), [false, false]);
   });
 
-  test('a record of a later key version is a gap (SYNC-12.2-b)', () async {
+  test('a record of a later key version is a gap (SYNC-12.2-c)', () async {
     post([seen()], kv: 2);
     expect(await gap(), isTrue);
     expect(d.engine.newerKeyMissing, isFalse);
@@ -212,6 +229,32 @@ void main() {
     expect(d.engine.newerKeyMissing, isTrue);
   });
 
+  test('so is a part, a snapshot too, sealed with a key not held; a caption '
+      'of a held key or a foreign one is not', () async {
+    Future<bool> told(String caption) async {
+      d.engine.watchForGap();
+      await d.engine.ingest(
+        ChannelMessage(
+          id: d.engine.appliedUpto + 1,
+          date: 1,
+          fileName: 'x',
+          caption: caption,
+        ),
+      );
+      return d.engine.newerKeyMissing;
+    }
+
+    String caption(int kv) => envelopeToText(
+      EnvelopeFormat.captionPrefix,
+      Uint8List(200)
+        ..[0] = EnvelopeFormat.version
+        ..[4] = kv,
+    );
+    expect(await told(caption(3)), isTrue);
+    expect(await told(caption(2)), isFalse);
+    expect(await told('holiday'), isFalse);
+  });
+
   test('with its keys.rotate in the journal the restore stops: the new key '
       'is needed (CRYPTO-4.5-b)', () async {
     final old = SimDevice(net, 'Old')..engine.rewindForEmergency();
@@ -222,14 +265,16 @@ void main() {
     expect(old.stopped?.reason, StopReason.needsPassword);
   });
 
-  test('off the emergency path nothing is remembered', () async {
-    d.engine.stopSkippingCheckpoints();
+  test('off a mirror nothing is remembered', () async {
+    final e = SimDevice(net, 'E', keyVersion: 2);
+    addTearDown(e.dispose);
     net.masters[3] = net.bytes(32);
     post([seen()], kv: 2);
     post([seen()], kv: 3);
     post([seen()], epoch: 2);
-    expect(await gap(), isFalse);
-    expect(d.engine.newerKeyMissing, isFalse);
+    await e.pull();
+    expect(e.engine.historyGap(null, 0), isFalse);
+    expect(e.engine.newerKeyMissing, isFalse);
   });
 
   test('a snapshot stands in for the one of a compaction only within its '

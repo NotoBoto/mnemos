@@ -36,14 +36,17 @@ final class MirrorViewEntry {
   final int date;
   final MirrorKind kind;
   final Object loc;
-  MirrorCopy? copy;
+
+  /// Null when the mirror does not hold it: removed by the mirror itself,
+  /// or lost (SYNC-12.2-c).
+  final MirrorCopy? copy;
 }
 
 /// What was read from a mirror.
 final class MirrorContents {
   MirrorContents(this.entries, {required this.emergency, this.batches = 0});
 
-  /// Ascending by id, only messages with a copy.
+  /// Ascending by id, only messages that were copied.
   final List<MirrorViewEntry> entries;
 
   /// The map was damaged: rebuilt from the copies (SYNC-12.2-b).
@@ -107,7 +110,8 @@ Future<(OpenedStorage, Uint8List)> openMirrorStorage({
 }
 
 /// Opens the map of [store] (SYNC-12.2-a); falls back to the emergency map
-/// (SYNC-12.2-b) when no batch opens or a batch number is missing.
+/// (SYNC-12.2-b) when no batch opens, a batch number is missing, or the
+/// mirror holds a journal record later than the map (SYNC-12.2-c).
 /// [mirrorId] picks one mirror if the store holds batches of several.
 /// [lastKnownDate] (seconds) is the floor of dates the emergency map gives
 /// copies without one (files on disk): the restore time, as the user's
@@ -136,6 +140,9 @@ Future<MirrorContents> readMirror({
     if (mirrorId != null && !bytesEqual(b.mirrorId, mirrorId)) continue;
     batches.putIfAbsent(b.n, () => []).add(b);
   }
+  // Read once, after the map: from here on a copy is known to be there or
+  // not, and one that cannot be reached is an error (SYNC-12.2-c).
+  final copies = await store.enumerate();
   final complete =
       batches.isNotEmpty &&
       List.generate(batches.length, (i) => i).every(batches.containsKey);
@@ -143,7 +150,7 @@ Future<MirrorContents> readMirror({
   final sameMirror = all.every(
     (b) => bytesEqual(b.mirrorId, all.first.mirrorId),
   );
-  if (!complete || !sameMirror) return _emergency(store, lastKnownDate);
+  if (!complete || !sameMirror) return _emergency(copies, lastKnownDate);
 
   final merged = <int, MirrorEntry>{};
   for (var n = 0; n < batches.length; n++) {
@@ -156,6 +163,21 @@ Future<MirrorContents> readMirror({
     }
   }
   final ids = merged.keys.toList()..sort();
+  var lastLoc = 0;
+  for (final e in merged.values) {
+    if (e.loc case final int loc when loc > lastLoc) lastLoc = loc;
+  }
+  // The last batch is lost, or was never written (SYNC-12.2-c).
+  if (copies.any(
+    (c) =>
+        (c.text?.startsWith(EnvelopeFormat.journalPrefix) ?? false) &&
+        (c.origMsg == null
+            ? (c.loc as int) > lastLoc
+            : ids.isEmpty || c.origMsg! > ids.last),
+  )) {
+    return _emergency(copies, lastKnownDate);
+  }
+  final byLoc = {for (final c in copies) c.loc: c};
   return MirrorContents(
     [
       for (final id in ids)
@@ -165,6 +187,7 @@ Future<MirrorContents> readMirror({
             date: merged[id]!.origDate,
             kind: merged[id]!.kind,
             loc: loc,
+            copy: byLoc[loc],
           ),
     ],
     emergency: false,
@@ -175,8 +198,9 @@ Future<MirrorContents> readMirror({
 /// SYNC-12.2-b: every copy in copy order; original ids where the store
 /// keeps them (disk journal and service files), else the copy's own id;
 /// dates of the copies, never decreasing and not below [lastKnownDate].
-Future<MirrorContents> _emergency(MirrorStore store, int lastKnownDate) async {
-  final copies = await store.enumerate();
+MirrorContents _emergency(List<MirrorCopy> copies, int lastKnownDate) {
+  // Its keys.bin was read a moment ago: the disk went away.
+  if (copies.isEmpty) throw StateError('nothing in the mirror');
   final out = <MirrorViewEntry>[];
   final used = <int>{};
   var maxId = 0;
@@ -225,15 +249,26 @@ final class MirrorView implements StorageChannel {
   final MirrorStore store;
   final MirrorContents contents;
   final Map<int, int> _index = {};
-  Map<String, Object>? _parts;
+
+  /// The copies of parts by object and number.
+  late final Map<String, MirrorCopy> _parts = {
+    for (final e in entries)
+      if (e.kind == MirrorKind.part)
+        if (e.copy case final c?)
+          if (parsePartFileName(c.fileName) case final name?)
+            '${name.$1}.${name.$2}': c,
+  };
 
   List<MirrorViewEntry> get entries => contents.entries;
 
-  Future<MirrorCopy?> _copyOf(MirrorViewEntry e) async =>
-      e.copy ??= await store.read(e.loc);
+  /// Journal records after [afterId] that the map lists and the mirror no
+  /// longer holds (SYNC-12.2-c).
+  bool lostJournal(int afterId) => entries.any(
+    (e) => e.kind == MirrorKind.journal && e.copy == null && e.id > afterId,
+  );
 
-  Future<ChannelEntry?> _entry(MirrorViewEntry e) async {
-    final c = await _copyOf(e);
+  ChannelEntry? _entry(MirrorViewEntry e) {
+    final c = e.copy;
     if (c == null) return null;
     return ChannelEntry(
       id: e.id,
@@ -244,23 +279,10 @@ final class MirrorView implements StorageChannel {
     );
   }
 
-  /// Where the copy of part [index] of object [objectHex] lies (the pair
-  /// is what the restore translates, SYNC-12.6-b).
-  Future<Object?> partLoc(String objectHex, int index) async {
-    var parts = _parts;
-    if (parts == null) {
-      parts = <String, Object>{};
-      for (final e in entries) {
-        if (e.kind != MirrorKind.part) continue;
-        final c = await _copyOf(e);
-        final name = parsePartFileName(c?.fileName);
-        if (name == null) continue;
-        parts['${name.$1}.${name.$2}'] = e.loc;
-      }
-      _parts = parts;
-    }
-    return parts['$objectHex.$index'];
-  }
+  /// The copy of part [index] of object [objectHex] (the pair is what the
+  /// restore translates, SYNC-12.6-b).
+  MirrorCopy? partCopy(String objectHex, int index) =>
+      _parts['$objectHex.$index'];
 
   @override
   Future<List<ChannelEntry>> history({
@@ -270,7 +292,7 @@ final class MirrorView implements StorageChannel {
     final out = <ChannelEntry>[];
     for (final e in entries) {
       if (e.id <= afterId) continue;
-      final c = await _entry(e);
+      final c = _entry(e);
       if (c != null) out.add(c);
       if (out.length >= limit) break;
     }
@@ -280,7 +302,7 @@ final class MirrorView implements StorageChannel {
   @override
   Future<List<ChannelEntry?>> getMessages(List<int> ids) async => [
     for (final id in ids)
-      if (_index[id] case final int i) await _entry(entries[i]) else null,
+      if (_index[id] case final int i) _entry(entries[i]) else null,
   ];
 
   @override
@@ -299,7 +321,7 @@ final class MirrorView implements StorageChannel {
   /// Bytes of part [index] of object [objectHex], wherever its copy lies
   /// (journal blocks on the emergency path, where ids are stand-ins).
   Future<Uint8List> partBytes(String objectHex, int index) async {
-    final loc = await partLoc(objectHex, index);
+    final loc = partCopy(objectHex, index)?.loc;
     // Like a part gone from the channel: the journal stops on it
     // (SYNC-4.4-b) instead of failing the restore.
     if (loc == null) throw const ChannelNotFound('part not in the mirror');

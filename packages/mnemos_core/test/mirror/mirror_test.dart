@@ -1370,7 +1370,8 @@ void main() {
 
     test('a history compaction in the new epoch took the record of the '
         'switch: a restore without its snapshot stops, with a snapshot of '
-        'the old epoch left or without any (SYNC-12.2-b)', () async {
+        'the old epoch left or without any, and also when the record of the '
+        'switch is repeated after it (SYNC-12.2-c)', () async {
       final (engine, db, dev, view, keysBin) = await restore(
         DiskMirrorStore(await before()),
       );
@@ -1385,6 +1386,7 @@ void main() {
         fromMirrorChannel: false,
         nowMs: () => nowMs,
       ).run();
+      final switchRecord = fresh.messages.lastWhere((m) => m.text != null).text;
       // The copies of the old epoch lie in the same channel.
       final old = <String>{};
       for (final r in a.engine.sql.select(
@@ -1429,8 +1431,17 @@ void main() {
       );
 
       final store = _DamagedStore(DiskMirrorStore(dir));
-      for (final withOld in [false, true]) {
+      for (final (withOld, repeated) in [
+        (false, false),
+        (true, false),
+        (true, true),
+      ]) {
         if (withOld) dir.files.addAll(left);
+        if (repeated) {
+          fresh.post(switchRecord); // needs no key
+          await p.sync();
+          await p.runMirror(mid, copies);
+        }
         store
           ..damaged = {}
           ..unreadable = {};
@@ -1917,20 +1928,21 @@ void main() {
     );
   });
 
-  for (final (kind, rotated, repeated) in [
-    (MirrorKinds.disk, false, false),
-    (MirrorKinds.account, false, false),
-    (MirrorKinds.disk, true, false),
-    (MirrorKinds.account, true, false),
-    (MirrorKinds.disk, true, true),
-    (MirrorKinds.account, true, true),
+  for (final (kind, rotated, repeated, again) in [
+    for (final kind in [MirrorKinds.disk, MirrorKinds.account]) ...[
+      (kind, false, false, false),
+      (kind, true, false, false),
+      (kind, true, true, false),
+      (kind, true, true, true),
+    ],
   ]) {
-    test('the emergency map after a history compaction: when its snapshot '
+    test('a restore after a history compaction: when its snapshot '
         'cannot be read, an older one left in the mirror is not enough '
         '(${kind == MirrorKinds.disk ? 'disk' : 'second account'}'
         '${rotated ? ', the master key was changed before it' : ''}'
-        '${repeated ? ', its keys.rotate repeated after it' : ''}; '
-        'SYNC-12.2-b, SYNC-7.4-c)', () async {
+        '${repeated ? ', its keys.rotate repeated after it' : ''}'
+        '${again ? ', then the key changed once more' : ''}; '
+        'SYNC-12.2-c, SYNC-7.4-c)', () async {
       // The copies in a mirror channel have smaller ids than the originals.
       channel.lastId += 1000;
       final created = await create();
@@ -1998,6 +2010,12 @@ void main() {
         channel.post(rotation); // needs no key
         await a.sync();
       }
+      if (again) {
+        await a.rotate(password, keysService: fastKeys());
+        await a.flush();
+        expect(a.engine.keyVersion, 3);
+        await upload(a, 'w', 'w.bin', patternBytes(6000, 4));
+      }
       expect((await a.runMirror(mid, copies)).removed, greaterThan(0));
       // The removal of the older snapshot did not get through.
       fs.files.addAll(files);
@@ -2025,7 +2043,7 @@ void main() {
             lastKnownDate: channel.clock,
           ),
         );
-        expect(view.contents.emergency, isTrue);
+        expect(view.contents.emergency, !store.map);
         final r = SyncEngine(
           db: newDb(),
           crypto: crypto,
@@ -2049,32 +2067,54 @@ void main() {
           n['name'],
       ];
 
-      final (whole, told) = await restore();
-      expect(names(whole), ['z.bin']);
-      expect(told.newerKeyMissing, isFalse);
-      // Any unreadable snapshot stops it, an older one too.
-      for (final o in [older, compacted]) {
-        store.unreadable = {o};
+      for (final map in [true, false]) {
+        store.map = map;
+        final (r, state) = await restore();
+        expect(names(r), unorderedEquals(['z.bin', if (again) 'w.bin']));
+        expect(state.newerKeyMissing, isFalse);
+        // Damaged for good; then without any snapshot at all.
+        for (final lost in [
+          {compacted},
+          {compacted, older},
+        ]) {
+          store.damaged = lost;
+          await expectLater(
+            restore(),
+            throwsA(
+              anyOf(
+                isA<MirrorHistoryMissing>(),
+                // With the map the checkpoints may tell first.
+                map ? isA<MirrorRestoreFailed>() : isA<MirrorHistoryMissing>(),
+              ),
+            ),
+          );
+        }
+        store
+          ..damaged = {}
+          ..unreadable = {compacted};
         await expectLater(restore(), throwsA(isA<_ReadError>()));
+        store.unreadable = {};
       }
-      // Damaged for good; then without any snapshot at all.
+      // On the emergency map any unreadable snapshot stops it.
+      store.unreadable = {older};
+      await expectLater(restore(), throwsA(isA<_ReadError>()));
       store.unreadable = {};
-      for (final lost in [
-        {compacted},
-        {compacted, older},
-      ]) {
-        store.damaged = lost;
-        await expectLater(restore(), throwsA(isA<MirrorHistoryMissing>()));
-      }
       if (!rotated || !disk || repeated) return;
       // The new keys.bin is lost: the records after the older snapshot cannot
       // be checked. They do not stop the restore, but it tells.
-      store.damaged = {};
       final keys = fs.files.keys.where((k) => k.endsWith('keys.bin')).toList();
       expect(keys, hasLength(2));
       fs.files.remove((keys..sort()).last);
-      final (r, state) = await restore();
+      var (r, state) = await restore();
       expect(names(r), ['x.bin']);
+      expect(state.newerKeyMissing, isTrue);
+      // Then only the snapshots tell.
+      fs.files.removeWhere(
+        (k, v) =>
+            k.startsWith('journal/') &&
+            journalKeyVersionOf(utf8.decode(v)) == 2,
+      );
+      (r, state) = await restore();
       expect(state.newerKeyMissing, isTrue);
     });
   }
@@ -2230,29 +2270,35 @@ class _FailingParts extends InMemoryChannelBackend {
   }
 }
 
-/// [store] with its map lost; the objects [unreadable] cannot be read, the
+/// [store], with its map lost unless [map]; the objects [unreadable] cannot be read, the
 /// bytes of the [damaged] ones are wrong.
 final class _DamagedStore implements MirrorStore {
   _DamagedStore(this.store);
   final MirrorStore store;
   Set<String> unreadable = {}, damaged = {};
+  var map = false;
 
   @override
   Future<List<(String, String, Future<Uint8List> Function())>>
-  mapParts() async => const [];
+  mapParts() async => map ? store.mapParts() : const [];
 
   @override
   Future<Uint8List> bytes(Object loc) async {
-    final name = parsePartFileName((await store.read(loc))?.fileName);
-    if (unreadable.contains(name?.$1)) throw const _ReadError();
+    if (unreadable.contains(_objects[loc])) throw const _ReadError();
     final b = await store.bytes(loc);
-    return damaged.contains(name?.$1) ? Uint8List(b.length) : b;
+    return damaged.contains(_objects[loc]) ? Uint8List(b.length) : b;
   }
 
+  final _objects = <Object, String?>{};
+
   @override
-  Future<List<MirrorCopy>> enumerate() => store.enumerate();
-  @override
-  Future<MirrorCopy?> read(Object loc) => store.read(loc);
+  Future<List<MirrorCopy>> enumerate() async {
+    final copies = await store.enumerate();
+    for (final c in copies) {
+      _objects[c.loc] = parsePartFileName(c.fileName)?.$1;
+    }
+    return copies;
+  }
 
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
@@ -2273,7 +2319,7 @@ final class _UnreadableFiles implements MirrorFileSystem {
   @override
   Future<List<String>> list(String dir) => fs.list(dir);
   @override
-  Future<bool> exists(String path) => fs.exists(path);
+  Future<int> length(String path) => fs.length(path);
 
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);

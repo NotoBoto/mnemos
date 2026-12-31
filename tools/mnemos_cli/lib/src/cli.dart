@@ -95,7 +95,7 @@ final class CliOptions {
   final String? account;
   final int? chatId;
 
-  /// `restore`: go on though the state may not be the last (SYNC-12.2-b).
+  /// `restore`: go on though the state may not be the last (SYNC-12.2-c).
   final bool acceptOlder;
 }
 

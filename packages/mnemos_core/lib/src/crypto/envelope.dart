@@ -316,7 +316,7 @@ final class EnvelopeCodec {
     );
   }
 
-  /// SYNC-12.2-b: the epoch, from 0 to [maxEpoch], that journal record
+  /// SYNC-12.2-c: the epoch, from 0 to [maxEpoch], that journal record
   /// [text] was sealed in, with its padded payload; null if it opens in
   /// none. The key of its version must be held.
   (int, Uint8List)? openJournalAnyEpoch(
@@ -351,6 +351,18 @@ final class EnvelopeCodec {
 int journalKeyVersionOf(String text) =>
     EnvelopeHeader.parse(envelopeFromText(EnvelopeFormat.journalPrefix, text))
         .keyVersion;
+
+/// `key_version` a caption (`μ1:`) names, not authenticated; null for any
+/// other text.
+int? captionKeyVersionOf(String text) {
+  try {
+    return EnvelopeHeader.parse(
+      envelopeFromText(EnvelopeFormat.captionPrefix, text),
+    ).keyVersion;
+  } on MnemosCryptoException {
+    return null;
+  }
+}
 
 /// CRYPTO-4.5-e: data positioned after a winning `keys.rotate{v}` must use
 /// key version ≥ v; an older version there is a forgery by a holder of an

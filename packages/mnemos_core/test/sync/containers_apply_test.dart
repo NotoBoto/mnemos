@@ -838,7 +838,7 @@ void main() {
     });
 
     test('a compaction leaves a gap unless its snapshot is loaded or another '
-        'one reaches as far', () async {
+        'one reaches as far (SYNC-12.2-c)', () async {
       final s = net.id(), other = net.id(), upto = lastMsg();
       await a.run([
         op('history.compact', {

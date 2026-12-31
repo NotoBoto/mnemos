@@ -63,15 +63,14 @@ abstract interface class MirrorStore {
   /// Part files of map batches: (file name, caption, loader).
   Future<List<(String, String, Future<Uint8List> Function())>> mapParts();
 
-  /// What a copy is, or null if it is gone.
-  Future<MirrorCopy?> read(Object loc);
-
-  /// Bytes of a copied document.
+  /// Bytes of a copied document. Like the two below, throws when the copy
+  /// cannot be reached: one [enumerate] gave is never taken for a missing one.
   Future<Uint8List> bytes(Object loc);
   Future<int> length(Object loc);
   Stream<List<int>> stream(Object loc);
 
-  /// Every copy except map parts, in copy order (SYNC-12.2-b).
+  /// Every copy except map parts, in copy order (SYNC-12.2-b). What is not
+  /// here is not in the mirror (SYNC-12.2-c).
   Future<List<MirrorCopy>> enumerate();
 }
 
@@ -227,10 +226,11 @@ final class DiskMirrorStore implements MirrorStore {
   Future<List<(String, String, Future<Uint8List> Function())>>
   mapParts() async {
     final out = <(String, String, Future<Uint8List> Function())>[];
-    for (final p in await fs.list('meta/map')) {
+    final listed = await _list(const ['meta']);
+    for (final p in listed) {
       final m = RegExp(r'^meta/map/([0-9a-f]{32})/(\d{1,6})\.mnm$')
           .firstMatch(p);
-      if (m == null || !await fs.exists('$p.cap')) continue;
+      if (m == null || !listed.contains('$p.cap')) continue;
       final caption = utf8.decode(
         await fs.read('$p.cap'),
         allowMalformed: true,
@@ -240,10 +240,23 @@ final class DiskMirrorStore implements MirrorStore {
     return out;
   }
 
-  @override
-  Future<MirrorCopy?> read(Object loc) async {
-    final path = loc as String;
-    if (!isSafeMirrorPath(path) || !await fs.exists(path)) return null;
+  String? _anchor;
+
+  /// The files below [dirs], by one listing. A drive that went away may
+  /// answer with an empty list instead of an error, so a file seen before
+  /// must still be there (SYNC-12.2-c); nothing in `meta/` is ever removed.
+  Future<Set<String>> _list(List<String> dirs) async {
+    final out = <String>{};
+    for (final d in dirs) {
+      out.addAll(await fs.list(d));
+      _anchor ??= out.where((p) => p.startsWith('meta/')).firstOrNull;
+      if (_anchor case final a?) await fs.length(a);
+    }
+    return out;
+  }
+
+  /// The copy at [path], one of the [listed] files; null if it is no copy.
+  Future<MirrorCopy?> _read(String path, Set<String> listed) async {
     final j = RegExp(r'^journal/(\d{1,19})\.mnj$').firstMatch(path);
     if (j != null) {
       return MirrorCopy(
@@ -263,7 +276,7 @@ final class DiskMirrorStore implements MirrorStore {
     final o = RegExp(r'^objects/([0-9a-f]{32})/(\d{1,6})\.mnm$')
         .firstMatch(path);
     if (o != null) {
-      final cap = await fs.exists('$path.cap')
+      final cap = listed.contains('$path.cap')
           ? utf8.decode(await fs.read('$path.cap'), allowMalformed: true)
           : null;
       return MirrorCopy(
@@ -295,13 +308,18 @@ final class DiskMirrorStore implements MirrorStore {
 
   @override
   Future<List<MirrorCopy>> enumerate() async {
+    final listed = await _list(const ['meta', 'journal', 'objects']);
     final out = <MirrorCopy>[];
-    for (final dir in const ['meta', 'journal', 'objects']) {
-      final paths = (await fs.list(dir))
-        ..removeWhere((p) => p.startsWith('meta/map/') || p.endsWith('.cap'))
-        ..sort();
+    for (final dir in const ['meta/', 'journal/', 'objects/']) {
+      final paths = [
+        for (final p in listed)
+          if (p.startsWith(dir) &&
+              !p.startsWith('meta/map/') &&
+              !p.endsWith('.cap'))
+            p,
+      ]..sort();
       for (final p in paths) {
-        final c = await read(p);
+        final c = await _read(p, listed);
         if (c != null) out.add(c);
       }
     }
@@ -370,19 +388,6 @@ final class ChannelMirrorStore implements MirrorStore {
       if (e.caption != null && parsePartFileName(e.fileName) != null)
         (e.fileName!, e.caption!, () => mirror.downloadDocument(e.id)),
   ];
-
-  @override
-  Future<MirrorCopy?> read(Object loc) async {
-    final e = (await mirror.getMessages([loc as int])).first;
-    if (e == null) return null;
-    return MirrorCopy(
-      loc: loc,
-      text: e.text,
-      fileName: e.fileName,
-      caption: e.caption,
-      date: e.date,
-    );
-  }
 
   @override
   Future<Uint8List> bytes(Object loc) => mirror.downloadDocument(loc as int);

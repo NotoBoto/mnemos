@@ -64,13 +64,15 @@ JournalBlockLoader mirrorBlockLoader(
       partHashes: ref.partHashes,
     );
 
-/// The journal of an emergency mirror map starts after a snapshot that the
-/// mirror no longer has in a usable form (SYNC-12.2-b): a restore from an
-/// older one would lose changes.
+/// The mirror lacks a part of the journal, and has no usable snapshot that
+/// holds it (SYNC-12.2-c): the restored state would be older than the mirror
+/// or have a hole.
 final class MirrorHistoryMissing implements Exception {
   const MirrorHistoryMissing();
   @override
-  String toString() => 'MirrorHistoryMissing';
+  String toString() =>
+      'MirrorHistoryMissing: the mirror lacks a part of the journal, and no '
+      'usable snapshot in it holds that part';
 }
 
 /// Result of step 1.
@@ -91,16 +93,17 @@ final class RestoredState {
   /// Last applied message of the old epoch (`from_upto_msg`).
   final int appliedUpto;
 
-  /// SYNC-12.2-b: the emergency map holds records of a key version not held
-  /// here; the user is warned that the state may not be the last one, and
-  /// confirms before [ChannelSwitch.run].
+  /// SYNC-12.2-c: the mirror holds messages of a key version not held here;
+  /// the user is warned that the state may not be the last one, and confirms
+  /// before [ChannelSwitch.run].
   final bool newerKeyMissing;
 }
 
 /// Step 1 of 12.6: connects [engine] (a fresh database whose
 /// `blockLoader` is [mirrorBlockLoader]) to the mirror like a new device
 /// (6.4) — the newest usable snapshot, then the journal after it; a
-/// snapshot that disagrees with a checkpoint is rejected and the next one
+/// snapshot that disagrees with a checkpoint, or that the journal of the
+/// mirror does not reach back to (SYNC-12.2-c), is rejected and the next one
 /// tried. On an emergency map the journal is applied from the first copy
 /// without checkpoints; duplicates of the snapshot fall out by `seen_ops`.
 Future<RestoredState> restoreFromMirror({
@@ -117,11 +120,17 @@ Future<RestoredState> restoreFromMirror({
   for (var attempt = 0; attempt < 20; attempt++) {
     final c = await snapshots.loadBest(scanAll: true, byContent: emergency);
     final loadedUpto = engine.appliedUpto;
-    if (emergency) engine.rewindForEmergency();
+    emergency ? engine.rewindForEmergency() : engine.watchForGap();
     final stop = await _pullAll(engine, view);
     if (stop == null) {
-      if (emergency && engine.historyGap(c?.objectId, loadedUpto)) {
-        throw const MirrorHistoryMissing();
+      if (engine.historyGap(c?.objectId, loadedUpto) ||
+          view.lostJournal(loadedUpto) ||
+          // Every storage has a record: device.register.
+          (c == null && engine.seenOps.isEmpty)) {
+        // By message ids an older position may come first (SYNC-7.4-b).
+        if (emergency || c == null) throw const MirrorHistoryMissing();
+        snapshots.rejectLoaded();
+        continue;
       }
       return RestoredState(
         snapshot: c,
@@ -332,15 +341,15 @@ final class ChannelSwitch {
       final count =
           (cborDecode(r['part_msg_ids']! as Uint8List)! as List).length;
       for (var i = 0; i < count; i++) {
-        final loc = await view.partLoc(hex, i);
-        if (loc == null) continue;
+        final copy = view.partCopy(hex, i);
+        if (copy == null) continue;
+        final loc = copy.loc;
         if (fromMirrorChannel) {
           if (loc is int) out['$hex.$i'] = loc;
           continue;
         }
-        final copy = await view.store.read(loc);
-        final caption = copy?.caption;
-        if (copy == null || caption == null) continue;
+        final caption = copy.caption;
+        if (caption == null) continue;
         final done = earlier['${copy.fileName}\n$caption'];
         if (done != null) {
           out['$hex.$i'] = done.id;

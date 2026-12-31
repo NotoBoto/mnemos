@@ -15,6 +15,8 @@ final class SeenOps {
   /// by their bytes (hex of equal-length ids sorts like the bytes).
   final SplayTreeMap<String, (int, SplayTreeSet<int>)> _byDev = SplayTreeMap();
 
+  bool get isEmpty => _byDev.isEmpty;
+
   bool contains(Uint8List dev, int seq) {
     final e = _byDev[hexOf(dev)];
     if (e == null) return false;

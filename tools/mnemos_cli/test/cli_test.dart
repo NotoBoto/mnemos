@@ -186,7 +186,7 @@ void main() {
       expect(r.$1, 0, reason: r.$3);
 
       // The map is lost and there is a record of an unknown newer key: the
-      // restore goes on only when told to (SYNC-12.2-b).
+      // restore goes on only when told to (SYNC-12.2-c).
       Directory(p('mirror/meta/map')).deleteSync(recursive: true);
       final envelope = Uint8List(200)
         ..[0] = EnvelopeFormat.version
