@@ -502,8 +502,10 @@ final class _Run {
         );
       if (restored.emergency) {
         out.writeln(
-          'warning: the map of the mirror was not complete: dates are '
-          'approximate, and files purged by the trash term may be back',
+          'warning: the map of the mirror was not complete'
+          '${restored.approximate ? ': dates are approximate, and files '
+                    'purged by the trash term may be back' : ', the copies '
+                    'were used; check your important files'}',
         );
       }
     } finally {

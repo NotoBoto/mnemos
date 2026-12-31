@@ -188,6 +188,12 @@ void main() {
       // The map is lost and there is a record of an unknown newer key: the
       // restore goes on only when told to (SYNC-12.2-c).
       Directory(p('mirror/meta/map')).deleteSync(recursive: true);
+      r = await cli(['--data', p('R5'), 'restore', p('mirror')], channel: 'e');
+      expect(r.$1, 0, reason: r.$3);
+      expect(r.$2, contains('check your important files'));
+      expect(r.$2, isNot(contains('approximate')));
+      // The dates are lost too (SYNC-12.2-d).
+      Directory(p('mirror/meta/dates')).deleteSync(recursive: true);
       final envelope = Uint8List(200)
         ..[0] = EnvelopeFormat.version
         ..[4] = 9; // key_version 9

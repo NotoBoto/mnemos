@@ -15,6 +15,7 @@ import '../backend/channel_backend.dart';
 import '../backend/channel_errors.dart';
 import '../backend/storage_channel.dart';
 import '../crypto/envelope.dart' show EnvelopeFormat;
+import 'mirror_dates.dart' show mirrorDatesPrefix;
 import 'mirror_map.dart';
 
 /// A copy as read back from a mirror.
@@ -44,6 +45,11 @@ final class MirrorCopy {
   /// journal and service files), for the emergency map (SYNC-12.2-b).
   final int? origMsg;
 
+  /// A record of dates (SYNC-12.2-d), readable or not.
+  bool get isDates =>
+      (text?.startsWith(mirrorDatesPrefix) ?? false) ||
+      (loc is String && (loc as String).startsWith('meta/dates/'));
+
   bool get isDocument => fileName != null;
 
   /// A journal record, even one that no longer looks like it: on a disk its
@@ -57,6 +63,9 @@ abstract interface class MirrorStore {
   /// Copies [entries] of the source channel (ascending). Returns, for each
   /// of them, where the copy lies.
   Future<List<Object>> copy(List<ChannelEntry> entries);
+
+  /// Stores a record of dates (SYNC-12.2-d); [name] is its hash (hex).
+  Future<void> putDates(String name, String text);
 
   /// Stores the part files of one map batch.
   Future<void> putMap(List<PartFile> parts);
@@ -75,7 +84,7 @@ abstract interface class MirrorStore {
   Future<int> length(Object loc);
   Stream<List<int>> stream(Object loc);
 
-  /// Every copy except map parts, in copy order (SYNC-12.2-b). What is not
+  /// Every copy and record of dates, in copy order (SYNC-12.2-b). What is not
   /// here is not in the mirror (SYNC-12.2-c).
   Future<List<MirrorCopy>> enumerate();
 }
@@ -202,6 +211,10 @@ final class DiskMirrorStore implements MirrorStore {
   }
 
   @override
+  Future<void> putDates(String name, String text) =>
+      fs.write('meta/dates/$name.txt', Stream.value(utf8.encode(text)));
+
+  @override
   Future<void> putMap(List<PartFile> parts) async {
     for (final p in parts) {
       final name = parsePartFileName(p.fileName)!;
@@ -275,6 +288,12 @@ final class DiskMirrorStore implements MirrorStore {
         loc: path,
         text: utf8.decode(await fs.read(path), allowMalformed: true),
         origMsg: int.tryParse(j[1]!),
+      );
+    }
+    if (RegExp(r'^meta/dates/[0-9a-f]{32}\.txt$').hasMatch(path)) {
+      return MirrorCopy(
+        loc: path,
+        text: utf8.decode(await fs.read(path), allowMalformed: true),
       );
     }
     final t = RegExp(r'^meta/(\d{1,19})\.txt$').firstMatch(path);
@@ -366,6 +385,9 @@ final class ChannelMirrorStore implements MirrorStore {
     }
     return ids;
   }
+
+  @override
+  Future<void> putDates(String name, String text) => mirror.sendText(text);
 
   @override
   Future<void> putMap(List<PartFile> parts) async {

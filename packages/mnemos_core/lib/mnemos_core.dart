@@ -42,6 +42,7 @@ export 'src/host/core_host.dart';
 export 'src/host/storage_setup.dart';
 export 'src/mirror/channel_switch.dart';
 export 'src/mirror/mirror_copier.dart';
+export 'src/mirror/mirror_dates.dart';
 export 'src/mirror/mirror_map.dart';
 export 'src/mirror/mirror_store.dart';
 export 'src/mirror/mirror_view.dart';

@@ -8,6 +8,7 @@
 /// on a user action (INVARIANTS.md #32, #33).
 library;
 
+import 'dart:convert';
 import 'dart:typed_data';
 
 import '../backend/storage_channel.dart';
@@ -19,6 +20,7 @@ import '../format/part_header.dart' show ObjectType;
 import '../sync/engine.dart';
 import '../sync/object_io.dart' show openPartCaption;
 import '../sync/ops.dart';
+import 'mirror_dates.dart';
 import 'mirror_map.dart';
 import 'mirror_store.dart';
 
@@ -233,6 +235,27 @@ final class MirrorCopier {
       for (var i = 0; i < page.length; i++)
         if (take[i]) page[i],
     ];
+    // SYNC-12.2-d: before the copies, so none is ever without its date.
+    if (toCopy.isNotEmpty) {
+      final dates = sealMirrorDates(
+        crypto: engine.crypto,
+        keys: engine.keys,
+        mirrorId: mirrorId,
+        epoch: engine.channelEpoch,
+        rows: [
+          for (var i = 0; i < page.length; i++)
+            if (take[i])
+              (
+                id: page[i].id,
+                date: page[i].date,
+                kind: kinds[i],
+                mark: mirrorMark(engine.crypto, page[i].text, page[i].fileName),
+              ),
+        ],
+      );
+      final hash = engine.crypto.blake2b(utf8.encode(dates));
+      await store.putDates(hexOf(hash.sublist(0, 16)), dates);
+    }
     final locs = toCopy.isEmpty ? <Object>[] : await store.copy(toCopy);
     final entries = <MirrorEntry>[];
     var j = 0;

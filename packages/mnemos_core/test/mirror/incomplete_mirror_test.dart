@@ -403,12 +403,11 @@ void main() {
               ..clear()
               ..addAll(saved);
             spoil(r, how);
-            // Nothing is left of the last record without the map.
-            final unseen = lost && name == 'removed' && r == later.last;
+            // Without the map its date is left (SYNC-12.2-d).
             final got = await restore(
               DiskMirrorStore(fs),
               emergency: lost,
-              missing: !unseen,
+              missing: true,
             );
             if (got.names.length < all.length) fewer++;
           }

@@ -82,6 +82,7 @@ final class RestoredState {
   const RestoredState({
     required this.snapshot,
     required this.emergency,
+    required this.approximate,
     required this.appliedUpto,
     required this.newerKeyMissing,
     required this.recordsMissing,
@@ -90,8 +91,12 @@ final class RestoredState {
   /// The snapshot the state started from, if any.
   final SnapshotCandidate? snapshot;
 
-  /// Accepted with a warning, without checkpoints (SYNC-12.2-b).
+  /// The map was damaged: accepted with a warning (SYNC-12.2-b).
   final bool emergency;
+
+  /// The dates were lost too (SYNC-12.2-d): they are stand-ins, checkpoints
+  /// were not compared, and what was purged by the term may be back.
+  final bool approximate;
 
   /// Last applied message of the old epoch (`from_upto_msg`).
   final int appliedUpto;
@@ -115,9 +120,9 @@ final class RestoredState {
 /// tried. If the journal does not reach back to the snapshot or lacks a
 /// record (SYNC-12.2-c), the newest snapshot by content is taken; if records
 /// are missing after that one too, checkpoints are not compared and the
-/// result says so. On an emergency map the journal is applied from the first
-/// copy without checkpoints; duplicates of the snapshot fall out by
-/// `seen_ops`.
+/// result says so. On an emergency map without dates (SYNC-12.2-d) the
+/// journal is applied from the first copy without checkpoints; duplicates of
+/// the snapshot fall out by `seen_ops`.
 Future<RestoredState> restoreFromMirror({
   required SyncEngine engine,
   required MirrorView view,
@@ -134,8 +139,14 @@ Future<RestoredState> restoreFromMirror({
   while (true) {
     final emergency = view.contents.emergency;
     final c = await snapshots.loadBest(scanAll: true, byContent: byContent);
+    if (view.contents.undated?.any(engine.mayApply) ?? false) {
+      view.useStandInDates();
+      engine.forgetChannelPositions();
+      snapshots.dropLoaded();
+      continue;
+    }
     final loadedUpto = engine.appliedUpto;
-    emergency
+    view.contents.approximate
         ? engine.rewindForEmergency()
         : engine.watchForGap(compare: compare);
     final stop = await _pullAll(engine, view);
@@ -161,13 +172,14 @@ Future<RestoredState> restoreFromMirror({
         return RestoredState(
           snapshot: c,
           emergency: emergency,
+          approximate: view.contents.approximate,
           appliedUpto: engine.appliedUpto,
           newerKeyMissing: engine.newerKeyMissing,
           recordsMissing: older || missing || !compare,
         );
       }
       if (hole && byContent) throw const MirrorHistoryMissing();
-    } else if (!missing) {
+    } else if (!missing && !emergency) {
       if (c == null) throw MirrorRestoreFailed('state_hash mismatch');
       snapshots.rejectLoaded();
       continue;

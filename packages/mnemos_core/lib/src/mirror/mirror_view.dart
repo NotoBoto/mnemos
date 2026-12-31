@@ -5,11 +5,13 @@
 /// checkpoints — works on it unchanged.
 library;
 
+import 'dart:math';
 import 'dart:typed_data';
 
 import '../backend/channel_errors.dart' show ChannelNotFound;
 import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
+import '../crypto/envelope.dart' show journalKeyVersionOf;
 import '../crypto/key_hierarchy.dart';
 import '../crypto/keys_selection.dart';
 import '../crypto/primitives.dart';
@@ -17,6 +19,7 @@ import '../crypto/errors.dart';
 import '../crypto/keys_file.dart';
 import '../crypto/recovery_key.dart';
 import '../host/storage_setup.dart' show OpenedStorage, keysFileName;
+import 'mirror_dates.dart';
 import 'mirror_map.dart';
 import 'mirror_store.dart';
 
@@ -49,6 +52,8 @@ final class MirrorContents {
     this.batches = 0,
     this.lost = const [],
     this.shorter,
+    this.undated,
+    this.withoutDates,
   });
 
   /// Ascending by id, only messages that were copied.
@@ -65,6 +70,18 @@ final class MirrorContents {
   /// The intact map, when the emergency one was built only because that map
   /// is shorter than the mirror (SYNC-12.2-c).
   final MirrorContents? shorter;
+
+  /// SYNC-12.2-d: the texts of the journal copies whose original id and date
+  /// are not known; all the others have the real ones. Null if [emergency]
+  /// and no date is known.
+  final List<String?>? undated;
+
+  /// The emergency map with stand-in dates only, for when one of [undated]
+  /// turns out to matter.
+  final MirrorContents? withoutDates;
+
+  /// The ids and dates are stand-ins (SYNC-12.2-b).
+  bool get approximate => emergency && undated == null;
 }
 
 /// Copies of `keys.bin` in the mirror (to open it before any map).
@@ -182,9 +199,15 @@ Future<MirrorContents> readMirror({
     for (final MapEntry(:key, :value) in journal.entries)
       if (!byLoc.containsKey(value)) key,
   ];
-  if (!complete || !sameMirror) {
-    return _emergency(copies, lastKnownDate, lost: lost);
-  }
+  MirrorContents emergency([MirrorContents? shorter]) => _emergency(
+    crypto,
+    copies,
+    keys,
+    lastKnownDate,
+    lost: lost,
+    shorter: shorter,
+  );
+  if (!complete || !sameMirror) return emergency();
   final ids = merged.keys.toList()..sort();
   var lastLoc = 0;
   for (final e in merged.values) {
@@ -216,57 +239,142 @@ Future<MirrorContents> readMirror({
           _ => false, // a number no message has
         },
   );
-  return longer
-      ? _emergency(copies, lastKnownDate, lost: lost, shorter: intact)
-      : intact;
+  return longer ? emergency(intact) : intact;
 }
 
-/// SYNC-12.2-b: every copy in copy order; original ids where the store
-/// keeps them (disk journal and service files), else the copy's own id;
-/// dates of the copies, never decreasing and not below [lastKnownDate].
+MirrorKind _kindOf(MirrorCopy c) => c.isJournal
+    ? MirrorKind.journal
+    : c.text == null && parsePartFileName(c.fileName) != null
+    ? MirrorKind.part
+    : MirrorKind.service;
+
+/// SYNC-12.2-b, SYNC-12.2-d: every copy, with the original id and date that
+/// [dates] tell; the same with stand-ins only beside it.
 MirrorContents _emergency(
-  List<MirrorCopy> copies,
+  CryptoPrimitives crypto,
+  List<MirrorCopy> all,
+  KeyRing keys,
   int lastKnownDate, {
   required List<(int, int)> lost,
   MirrorContents? shorter,
 }) {
+  final copies = [
+    for (final c in all)
+      if (!c.isDates) c,
+  ];
   // Its keys.bin was read a moment ago: the disk went away.
   if (copies.isEmpty) throw StateError('nothing in the mirror');
-  final out = <MirrorViewEntry>[];
-  final used = <int>{};
-  var maxId = 0;
-  for (final c in copies) {
-    final id = c.origMsg ?? (c.loc is int ? c.loc as int : null);
-    if (id != null && id > maxId) maxId = id;
+  final dates = MirrorDates.read(crypto, keys, [
+    for (final c in all)
+      if (c.isDates) c.text!,
+  ]);
+  if (dates == null) {
+    final out = _standIns(copies, const {}, lastKnownDate);
+    return MirrorContents(out, emergency: true, lost: lost, shorter: shorter);
   }
-  var nextFree = maxId;
+  final out = <MirrorViewEntry>[];
+  final marks = <(MirrorKind, String), int>{};
+  final rest = <MirrorCopy>[];
+  for (final c in copies) {
+    final kind = _kindOf(c);
+    final mark = mirrorMark(crypto, c.text, c.fileName);
+    final rows = dates.of(
+      kind,
+      mark,
+      minKeyVersion: kind == MirrorKind.journal ? _keyVersionOf(c.text!) : 1,
+    );
+    final n = marks.update((kind, mark), (n) => n + 1, ifAbsent: () => 0);
+    if (n < rows.length) {
+      out.add(
+        MirrorViewEntry(
+          id: rows[n].id,
+          date: rows[n].date,
+          kind: kind,
+          loc: c.loc,
+          copy: c,
+        ),
+      );
+    } else if (rows.isEmpty) {
+      rest.add(c);
+    }
+  }
+  final lostToo = {
+    ...lost,
+    for (final id in dates.journalWithout({
+      for (final (kind, mark) in marks.keys)
+        if (kind == MirrorKind.journal) mark,
+    }))
+      (dates.epoch, id),
+  }.toList();
+  out.addAll(
+    _standIns(rest, {for (final e in out) e.id: e.date}, lastKnownDate),
+  );
+  out.sort((a, b) => a.id.compareTo(b.id));
+  return MirrorContents(
+    out,
+    emergency: true,
+    lost: lostToo,
+    shorter: shorter,
+    undated: [
+      for (final c in rest)
+        if (c.isJournal) c.text,
+    ],
+    withoutDates: MirrorContents(
+      _standIns(copies, const {}, lastKnownDate),
+      emergency: true,
+      lost: lostToo,
+      shorter: shorter,
+    ),
+  );
+}
+
+/// The version a journal text names; 1 if it names none.
+int _keyVersionOf(String text) {
+  try {
+    return journalKeyVersionOf(text);
+  } on MnemosCryptoException {
+    return 1;
+  }
+}
+
+/// [copies] in copy order; original ids where the store keeps them (disk
+/// journal and service files), else the copy's own id, else, or if [taken]
+/// (id: date), one after all; dates of the copies, never decreasing and not
+/// below [lastKnownDate].
+List<MirrorViewEntry> _standIns(
+  List<MirrorCopy> copies,
+  Map<int, int> taken,
+  int lastKnownDate,
+) {
+  final out = <MirrorViewEntry>[];
+  final used = {...taken.keys};
+  int? own(MirrorCopy c) => switch ((c.origMsg, c.loc)) {
+    (final int id, _) => id,
+    // Beside original ids that of a copy means nothing.
+    (_, final int loc) when taken.isEmpty => loc,
+    _ => null,
+  };
+  var nextFree = used.fold(0, max);
+  for (final c in copies) {
+    nextFree = max(nextFree, own(c) ?? 0);
+  }
   var lastDate = lastKnownDate;
   for (final c in copies) {
-    var id = c.origMsg ?? (c.loc is int ? c.loc as int : null);
-    if (id == null || used.contains(id)) id = ++nextFree;
-    used.add(id);
-    final d = c.date ?? lastDate;
-    final date = d < lastDate ? lastDate : d;
-    lastDate = date;
-    final text = c.text;
+    var id = own(c);
+    if (id == null || !used.add(id)) used.add(id = ++nextFree);
+    lastDate = max(lastDate, c.date ?? 0);
     out.add(
       MirrorViewEntry(
         id: id,
-        date: date,
-        kind: c.isJournal
-            ? MirrorKind.journal
-            : text != null
-            ? MirrorKind.service
-            : (parsePartFileName(c.fileName) != null
-                  ? MirrorKind.part
-                  : MirrorKind.service),
+        date: lastDate,
+        kind: _kindOf(c),
         loc: c.loc,
         copy: c,
       ),
     );
   }
   out.sort((a, b) => a.id.compareTo(b.id));
-  return MirrorContents(out, emergency: true, lost: lost, shorter: shorter);
+  return out;
 }
 
 /// The mirror as a read-only channel with original ids and dates.
@@ -284,10 +392,14 @@ final class MirrorView implements StorageChannel {
 
   /// SYNC-12.2-c: shows the intact map instead of the emergency one built
   /// because the mirror goes on after it; false if there is none.
-  bool useShorterMap() {
-    final shorter = contents.shorter;
-    if (shorter == null) return false;
-    _contents = shorter;
+  bool useShorterMap() => _use(contents.shorter);
+
+  /// SYNC-12.2-d: a date that matters is not known, so all are stand-ins.
+  void useStandInDates() => _use(contents.withoutDates!);
+
+  bool _use(MirrorContents? other) {
+    if (other == null) return false;
+    _contents = other;
     _index = _indexOf(entries);
     _parts = _partsOf(entries);
     return true;

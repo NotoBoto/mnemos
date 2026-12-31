@@ -3165,6 +3165,32 @@ final class SyncEngine {
     }
   }
 
+  /// SYNC-12.2-d: whether journal record [text], whose date is not known,
+  /// could still change the state just loaded.
+  bool mayApply(String? text) {
+    try {
+      if (text == null) return false;
+      final kv = journalKeyVersionOf(text);
+      if (kv < keyVersion || !_keys.hasVersion(kv)) return false;
+      final opened = EnvelopeCodec(_crypto, _keys).openJournalAnyEpoch(
+        text,
+        storageId: _storageId,
+        maxEpoch: channelEpoch + maxEpochsAhead,
+      );
+      if (opened == null || opened.$1 < channelEpoch) return false;
+      final r = decodeRecordPayload(unpadJournalPayload(opened.$2));
+      return !seenOps.contains(r.dev, r.seq) &&
+          !_sql.exists(
+            'SELECT 1 FROM devices WHERE device_id = ? AND retired = 1',
+            [r.dev],
+          );
+    } on MnemosCryptoException {
+      return false;
+    } on RecordFormatException {
+      return true;
+    }
+  }
+
   /// SYNC-12.2-c: whether the journal applied since [watchForGap] does not
   /// reach back to the snapshot it was applied to: [loaded] (null:
   /// none), which holds the records up to [upto]. Also true if an authentic
