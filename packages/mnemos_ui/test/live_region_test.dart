@@ -72,6 +72,94 @@ void main() {
     expect(said(tester), ['tries left', '5:00']);
   }, variant: windows);
 
+  testWidgets('elsewhere: a countdown is a live region only with its first '
+      'text', (tester) async {
+    Future<void> shows(String text, {required bool live}) async {
+      await tester.pumpWidget(
+        app([
+          SeverityBanner(
+            severity: Severity.waiting,
+            text: text,
+            countdown: text != 'tries left',
+          ),
+        ]),
+      );
+      expect(
+        tester.getSemantics(find.text(text)),
+        isSemantics(label: text, isLiveRegion: live),
+        reason: text,
+      );
+    }
+
+    await shows('1:01', live: true);
+    await shows('1:00', live: false);
+    await shows('59 s', live: false);
+    await shows('tries left', live: true);
+    await shows('5:00', live: true);
+  }, variant: TargetPlatformVariant.all(excluding: windows.values));
+
+  Widget field(String? error) => app([
+    const Text('beside'),
+    LiveRegion.field(
+      text: error,
+      child: TextField(decoration: InputDecoration(errorText: error)),
+    ),
+  ]);
+
+  testWidgets('the error of a field is said, but on Android', (tester) async {
+    await tester.pumpWidget(field(null));
+    expect(said(tester), isEmpty);
+    await tester.pumpWidget(field('wrong'));
+    await tester.pumpAndSettle();
+    expect(said(tester), ['wrong']);
+  }, variant: TargetPlatformVariant.all(excluding: {TargetPlatform.android}));
+
+  testWidgets('Android: the error of a field is one live region, its own', (
+    tester,
+  ) async {
+    // As the Android engine reports it.
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures();
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpWidget(field('wrong'));
+    await tester.pumpAndSettle();
+    expect(said(tester), isEmpty);
+    expect(
+      find.semantics.byPredicate((n) => n.flagsCollection.isLiveRegion),
+      findsOne,
+    );
+    expect(
+      tester.getSemantics(find.text('wrong')),
+      isSemantics(label: 'wrong', isLiveRegion: true),
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Windows: a toast is said, its action stays', (tester) async {
+    await tester.pumpWidget(app([const Text('body')]));
+    var undone = false;
+    tester
+        .state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger))
+        .replaceSnackBar(
+          SnackBar(
+            key: const ValueKey('toast'),
+            content: const Text('not saved'),
+            action: SnackBarAction(
+              label: 'Undo',
+              onPressed: () => undone = true,
+            ),
+            duration: const Duration(seconds: 9),
+          ),
+        );
+    await tester.pumpAndSettle();
+    expect(said(tester), ['not saved']);
+    expect(
+      tester.widget<SnackBar>(find.byKey(const ValueKey('toast'))).duration,
+      const Duration(seconds: 9),
+    );
+    await tester.tap(find.text('Undo'));
+    expect(undone, isTrue);
+  }, variant: windows);
+
   testWidgets('elsewhere: a live region, no announcement on top', (
     tester,
   ) async {

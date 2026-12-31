@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';
 
+enum _Kind { region, field, toast }
+
 /// [child], said by a screen reader when it appears and when [text]
 /// changes (requirements 8.7).
 ///
@@ -18,7 +20,22 @@ class LiveRegion extends StatefulWidget {
     this.live = true,
     this.countdown = false,
     required this.child,
-  });
+  }) : _kind = _Kind.region;
+
+  /// The error [text] of the text field [child]. Flutter marks it as a live
+  /// region only where the system takes no announcements (Android) and leaves
+  /// the rest to the app. No mark here: it would fall on what is around the
+  /// field, its whole dialog.
+  const LiveRegion.field({super.key, required this.text, required this.child})
+    : live = true,
+      countdown = false,
+      _kind = _Kind.field;
+
+  /// The content of a toast: Flutter marks the toast itself.
+  const LiveRegion.toast({super.key, required this.text, required this.child})
+    : live = true,
+      countdown = false,
+      _kind = _Kind.toast;
 
   /// What to announce; null or empty: nothing now.
   final String? text;
@@ -28,6 +45,8 @@ class LiveRegion extends StatefulWidget {
 
   /// [text] counts the time down: announced once, not every second.
   final bool countdown;
+
+  final _Kind _kind;
   final Widget child;
 
   @override
@@ -36,7 +55,10 @@ class LiveRegion extends StatefulWidget {
 
 class _LiveRegionState extends State<LiveRegion> {
   String? _said;
-  bool _counting = false;
+
+  /// The first text of the countdown now shown; the later ones are silent.
+  String? _counted;
+  bool get _silent => widget.countdown && widget.text != _counted;
 
   /// Texts of this frame, by window. Sent as one: the Windows engine keeps
   /// only the last announcement, the second would replace the first.
@@ -55,13 +77,16 @@ class _LiveRegionState extends State<LiveRegion> {
   }
 
   void _announce() {
-    if (defaultTargetPlatform != TargetPlatform.windows) return;
     // Not from a hidden section, nor from behind the app lock.
     if (!TickerMode.valuesOf(context).enabled) return;
+    _counted = widget.countdown ? _counted ?? widget.text : null;
+    final announced = widget._kind == _Kind.field
+        ? MediaQuery.supportsAnnounceOf(context)
+        : defaultTargetPlatform == TargetPlatform.windows;
+    if (!announced) return;
     final text = widget.live ? widget.text : null;
-    if (text == _said || (widget.countdown && _counting)) return;
+    if (text == _said || _silent) return;
     _said = text;
-    _counting = widget.countdown;
     if (text == null || text.isEmpty) return;
     final direction = Directionality.of(context);
     if (_pending.isEmpty) {
@@ -77,6 +102,7 @@ class _LiveRegionState extends State<LiveRegion> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      Semantics(liveRegion: widget.live, child: widget.child);
+  Widget build(BuildContext context) => widget._kind == _Kind.region
+      ? Semantics(liveRegion: widget.live && !_silent, child: widget.child)
+      : widget.child;
 }

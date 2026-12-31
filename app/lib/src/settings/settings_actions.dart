@@ -220,15 +220,18 @@ class _ImportSettingsDialogState extends State<ImportSettingsDialog> {
       title: Text(l.settingsImportTitle),
       content: SizedBox(
         width: 480,
-        child: TextField(
-          key: const ValueKey('import-text'),
-          controller: _text,
-          maxLines: 10,
-          minLines: 4,
-          decoration: InputDecoration(
-            hintText: l.settingsImportPaste,
-            errorText: _error,
-            border: const OutlineInputBorder(),
+        child: LiveRegion.field(
+          text: _error,
+          child: TextField(
+            key: const ValueKey('import-text'),
+            controller: _text,
+            maxLines: 10,
+            minLines: 4,
+            decoration: InputDecoration(
+              hintText: l.settingsImportPaste,
+              errorText: _error,
+              border: const OutlineInputBorder(),
+            ),
           ),
         ),
       ),

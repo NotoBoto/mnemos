@@ -174,7 +174,7 @@ class _ProfilePinScreenState extends ConsumerState<ProfilePinScreen> {
                   ),
                 ],
                 const SizedBox(height: 16),
-                LiveRegion(text: _error, child: field),
+                LiveRegion.field(text: _error, child: field),
                 Align(
                   alignment: AlignmentDirectional.centerStart,
                   child: TextButton(
