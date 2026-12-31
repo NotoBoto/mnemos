@@ -3105,6 +3105,23 @@ void main() {
             [],
             ['untrash x', 'move x'],
           ),
+          for (final to in ['-', 'o'])
+            (
+              'moved into a folder that lies in it there, taken out to $to',
+              ['move f x', 'trash d'],
+              [],
+              ['move y $to'],
+              ['move x y'],
+              ['move y', 'move x'],
+            ),
+          (
+            'the same, the folder above goes to the bin here',
+            ['move f x'],
+            [],
+            ['move y -'],
+            ['move x y', 'trash d'],
+            ['move y', 'move x'],
+          ),
           (
             'came back with its folder and moved on',
             ['move f x', 'trash x', 'later', 'expire x'],

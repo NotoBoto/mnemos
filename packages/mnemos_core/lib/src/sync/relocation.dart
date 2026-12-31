@@ -803,6 +803,12 @@ List<KnownOp> _atEnd(
 
   final binned = _inBin(before.select);
   final out = <KnownOp>[];
+  void put(String node) {
+    final to = here[node]!.parent;
+    out.add(_moveTo(node, to));
+    there[node] = (parent: to, trashed: at(node)!.trashed);
+  }
+
   // SYNC-5.3-r: they come back with their folder.
   final gone = {
     for (final r in q.select('SELECT node_id FROM nodes WHERE purged = 2'))
@@ -830,12 +836,22 @@ List<KnownOp> _atEnd(
     if (untrash) {
       out.add(KnownOp('node.untrash', {'node_id': hexDecode(node)}));
     }
-    if (move) out.add(_moveTo(node, place.parent));
+    if (move) {
+      // A cycle there would make the move empty: first the folders it goes
+      // into, from the top.
+      if (_upFrom(place.parent, (n) => at(n)?.parent).contains(node)) {
+        final folders = _upFrom(place.parent, (n) => here[n]?.parent).toList();
+        for (final up in folders.reversed) {
+          if (at(up) case final f? when f.parent != here[up]!.parent) put(up);
+        }
+      }
+      put(node);
+    }
     if (untrash && place.trashed) {
       out.add(KnownOp('node.trash', {'node_id': hexDecode(node)}));
     }
     there[node] = (
-      parent: move ? place.parent : now.parent,
+      parent: at(node)!.parent,
       trashed: untrash ? place.trashed : now.trashed,
     );
   }

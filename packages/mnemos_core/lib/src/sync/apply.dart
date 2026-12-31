@@ -287,10 +287,9 @@ final class RulesV1 implements Rules {
   bool _isService(Uint8List id) =>
       bytesEqual(id, lostFolderId) || bytesEqual(id, hiddenFolderId);
 
-  /// SYNC-5.2-h: whether [n] or a folder above it is hidden; of a tombstone,
-  /// when it was purged.
-  /// SYNC-5.2-h: of a tombstone too, with the folders above it now: one of them
-  /// may have been hidden offline before the purge arrived.
+  /// SYNC-5.2-h: whether [n] or a folder above it is hidden; of a tombstone too,
+  /// with the folders above it now: one of them may have been hidden offline
+  /// before the purge arrived.
   bool _isHidden(_Node n) => _markOf(n.id).hidden;
 
   /// A tombstone; on an emergency mirror map also a node of a skipped purge
