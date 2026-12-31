@@ -297,16 +297,7 @@ Future<RelocationReport> relocate({
           })
             hex: _FinalState.read(q, hexDecode(hex)),
         },
-        {
-          // SYNC-12.6-j: all that is hidden on this device.
-          for (final r in q.select(
-            'WITH RECURSIVE sub(id) AS (SELECT node_id FROM nodes WHERE '
-            'hidden = 1 OR node_id = ? UNION SELECT node_id FROM nodes JOIN '
-            'sub ON parent_id = sub.id) SELECT id FROM sub',
-            [hiddenFolderId],
-          ))
-            hexOf(r['id']! as Uint8List),
-        },
+        _hiddenIn(q.select),
         {
           for (final v in allVersions)
             hexOf(v.id('object_id')): _cidOf(q, v.id('object_id')),
@@ -653,6 +644,17 @@ Uint8List? _cidOf(Sql q, Uint8List object) =>
     q.one('SELECT cid FROM objects WHERE object_id = ?', [object])?['cid']
         as Uint8List?;
 
+/// SYNC-12.6-j: all that is hidden, itself or with a folder (hex).
+Set<String> _hiddenIn(ResultSet Function(String, [List<Object?>]) select) => {
+  for (final r in select(
+    'WITH RECURSIVE sub(id) AS (SELECT node_id FROM nodes WHERE '
+    'hidden = 1 OR node_id = ? UNION SELECT node_id FROM nodes JOIN '
+    'sub ON parent_id = sub.id) SELECT id FROM sub',
+    [hiddenFolderId],
+  ))
+    hexOf(r['id']! as Uint8List),
+};
+
 /// SYNC-5.2-h: whether [id] or a folder above it is hidden (of a tombstone,
 /// when it was purged), and the nodes passed up to the answer (hex).
 ({bool hidden, List<String> path}) _hiddenAt(Sql q, Uint8List? id) {
@@ -895,27 +897,28 @@ const Set<String> _placing = {
 ) {
   // Node hex -> folders above it.
   final open = <String, List<String>>{}, uploads = <String, List<String>>{};
-  void check(Map<String, List<String>> to, String node, Uint8List? from) {
-    final there = _hiddenAt(q, from);
-    if (!there.hidden) to[node] = there.path;
-  }
-
   final named = <String>{
     for (final (o, _) in keep)
       if (_placing.contains(o.type)) hexOf(o.id('node_id')),
   };
+  final hiddenBefore = _hiddenIn(before.select);
   for (final hex in hiddenHere) {
     final id = hexDecode(hex);
     final n = q.one('SELECT parent_id, purged FROM nodes WHERE node_id = ?', [
       id,
     ]);
     if (n == null || n['purged'] != 0) continue;
+    final there = _hiddenAt(q, id);
+    if (there.hidden) continue;
     // By what the operations did, whatever their type.
     final was = before.select(
       'SELECT 1 FROM nodes WHERE node_id = ? AND parent_id IS ? AND purged = 0',
       [id, n['parent_id']],
     );
-    if (was.isEmpty || named.contains(hex)) check(open, hex, id);
+    // Or the operations took what hid it off or away.
+    if (was.isEmpty || named.contains(hex) || hiddenBefore.contains(hex)) {
+      open[hex] = there.path;
+    }
   }
   for (final f in files) {
     final hex = hexOf(f.nodeId);
@@ -924,7 +927,8 @@ const Set<String> _placing = {
       // It may leave its folder for «Потерянные», so no folder covers it.
       if (!_hiddenAt(q, f.nodeId).hidden) uploads[hex] = const [];
     } else {
-      check(uploads, hex, f.parentId);
+      final there = _hiddenAt(q, f.parentId);
+      if (!there.hidden) uploads[hex] = there.path;
     }
   }
   // «Потерянные» covers nothing: its flag is empty if it is made later.

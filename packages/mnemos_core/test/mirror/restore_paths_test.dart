@@ -2715,6 +2715,71 @@ void main() {
       );
     });
 
+    // The adversary of PR #158: the flag of A comes later, or never.
+    for (final how in ['A moves it out', 'B moves it out', 'B shows it']) {
+      for (final order in ['B', 'BA', 'AB']) {
+        test('a file A hid itself stays hidden when its folder leaves a hidden '
+            'one: $how, order $order (SYNC-12.6-j)', () async {
+          final (mid, fs) = await before();
+          final d = a.stat('Документы')!.nodeId;
+          final f = a.stat('Документы/отчёт.txt')!.nodeId;
+          final x = crypto.randomBytes(16), y = crypto.randomBytes(16);
+          KnownOp folder(Uint8List node, Uint8List parent) =>
+              KnownOp('node.create', {
+                'node_id': node,
+                'parent_id': parent,
+                'kind': 1,
+                'name': 'Папка',
+                'modified_at': 0,
+              });
+          KnownOp move(Uint8List node, Uint8List? to) =>
+              KnownOp('node.move', {'node_id': node, 'parent_id': to});
+          KnownOp hide(Uint8List node, bool hidden) =>
+              KnownOp('node.set', {'node_id': node, 'hidden': hidden});
+          await queueOps(a, [
+            folder(x, d),
+            folder(y, x),
+            move(f, y),
+            hide(d, true),
+            if (how == 'A moves it out') KnownOp('node.trash', {'node_id': d}),
+          ]);
+          await a.snapshotNow();
+          for (var i = 0; i < 2; i++) {
+            await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+          }
+          final dbB = newDb(), devB = crypto.randomBytes(16);
+          final b = await open(
+            'B',
+            await join(),
+            db: dbB,
+            deviceId: devB,
+            channelRef: 1,
+          );
+          await b.flush();
+          await queueOps(a, [
+            hide(f, true),
+            if (how == 'A moves it out') move(y, null),
+          ]);
+          await b.sync();
+          await queueOps(b, [
+            switch (how) {
+              'A moves it out' => move(x, y),
+              'B moves it out' => move(y, null),
+              _ => hide(d, false),
+            },
+          ]);
+          await a.sync();
+          final (fresh, rp) = await switchTo(fs);
+          if (order == 'AB') await moveA(fresh);
+          await moveB(fresh, dbB, devB);
+          if (order == 'BA') await moveA(fresh);
+          await rp.sync();
+          expect(hiddenOn(rp, y), isFalse);
+          expect(hiddenOn(rp, f), isTrue);
+        });
+      }
+    }
+
     test('what lies in «Потерянные», hidden by the user, gets its own flag '
         '(SYNC-12.6-j)', () async {
       final (fs, _, _, f) = await purgedInMirror();
