@@ -12,6 +12,7 @@ import 'lab_checks.dart';
 import 'lab_env.dart';
 import 'lab_log.dart';
 import 'lab_long.dart';
+import 'lab_memory.dart';
 import 'lab_session.dart';
 import 'lab_video.dart';
 
@@ -31,6 +32,7 @@ const List<LabCheck> labChecks = [
   SpeedCheck(),
   OriginalPhotoCheck(),
   KeepAliveCheck(),
+  ContainerMemoryCheck(),
 ];
 
 /// Command line of the Lab (Windows: process arguments; Android: the
@@ -357,4 +359,4 @@ class _LabScreenState extends State<LabScreen> {
 
 /// Checks 6 (crypto speed), 17 (MediaStore) and 19s (foreground service) do
 /// not touch Telegram.
-bool _isLocal(String id) => id == '6' || id == '17' || id == '19s';
+bool _isLocal(String id) => const {'6', '17', '19s', 'mem'}.contains(id);
