@@ -3,6 +3,7 @@
 // goes: its own providers, a profile over the channel in memory.
 
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,6 +19,7 @@ import 'package:mnemos/src/diag/report.dart';
 import 'package:mnemos/src/first_run/first_run_providers.dart';
 import 'package:mnemos/src/lock/app_lock.dart';
 import 'package:mnemos/src/lock/lock_providers.dart';
+import 'package:mnemos/src/lock/profile_lock.dart';
 import 'package:mnemos/src/providers.dart';
 import 'package:mnemos/src/testing/test_backend.dart';
 import 'package:mnemos_core/mnemos_core.dart';
@@ -178,6 +180,59 @@ void main() {
     ))!;
     expect(again.entries().map((e) => e.event), contains('before the restart'));
     again.dispose();
+  });
+
+  test('a profile behind its own lock, or whose lock is not known, is not in '
+      'the report', () async {
+    final o = await opened();
+    o.profile.log!.info('profile event');
+    final locks = await container.read(profileLocksProvider.future);
+    await locks.set(
+      o.record.id,
+      LockKind.pin,
+      Uint8List.fromList('246810'.codeUnits),
+    );
+    expect(report(), contains('profile event'), reason: 'open behind its lock');
+    locks.lockAll();
+    expect(report(), isNot(contains('[profile')));
+    container.invalidate(profileLocksProvider);
+    await container.read(profileLocksProvider.future);
+    expect(report(), isNot(contains('[profile')), reason: 'not read yet');
+  });
+
+  test('a log still open after its folder was deleted does not bring the '
+      'folder back', () async {
+    final dir = Directory('${tmp.path}${_sep}profiles${_sep}p-0000000f')
+      ..createSync(recursive: true);
+    final log = (await openProfileLog(
+      keys: await container.read(profileKeysProvider.future),
+      dir: dir.path,
+      id: 'p-0000000f',
+      limitKib: 256,
+    ))!..info('before');
+    addTearDown(log.dispose);
+    dir.deleteSync(recursive: true);
+    log.info('after the wipe');
+    expect(dir.existsSync(), isFalse);
+  });
+
+  test('a log that fails to open leaves the opening alone', () async {
+    final sessions = ProfileSessions(
+      host: await container.read(coreHostProvider.future),
+      settings: settings,
+      onAccountState: (_) {},
+      openLog: (_) async => throw StateError('no key store'),
+    );
+    addTearDown(sessions.dispose);
+    final o = await opened();
+    await (await container.read(sessionsProvider.future))
+        .closeProfile(o.record.id);
+    final config = await (await container.read(profileOpenerProvider.future))!
+        .config(o.record, unattended: false);
+    addTearDown(config.db.close);
+    final p = await sessions.openProfile(o.record, config, isDefault: false);
+    expect(p.log, isNull);
+    await sessions.closeAll();
   });
 
   test('«Размер журнала ошибок» reaches an open profile\'s log', () async {

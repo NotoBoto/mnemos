@@ -44,6 +44,8 @@ void main() {
   }
 
   group('file', () {
+    setUp(() => Directory(dir).createSync());
+
     Uint8List rec(int n, int fill) => Uint8List(n)..fillRange(0, n, fill);
 
     test('records come back in order after reopening', () {

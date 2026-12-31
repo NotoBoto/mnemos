@@ -13,8 +13,8 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/core_providers.dart';
-import '../core/sessions.dart' show OpenProfile;
 import '../lock/outside_app.dart';
+import '../lock/profile_lock.dart' show profileLocksProvider;
 import '../providers.dart';
 import '../version.dart';
 import 'app_diag.dart';
@@ -29,17 +29,21 @@ final appDiagProvider = Provider<AppDiag>((ref) {
   return d;
 });
 
-/// The logs of the profiles open now (a closed or locked one is not read).
-/// Nothing is opened for it.
+/// The logs of the profiles open now; one behind its own lock, or whose lock
+/// is not known, is not read. Nothing is opened for it.
 final profileLogsProvider = Provider<List<DiagLog> Function()>(
-  (ref) =>
-      () => [
-        if (ref.read(sessionsProvider.exists))
-          for (final o
-              in ref.read(sessionsProvider).value?.open ??
-                  const <OpenProfile>[])
-            ?o.profile.log,
-      ],
+  (ref) => () {
+    if (!ref.read(sessionsProvider.exists)) return const [];
+    final open = ref.read(sessionsProvider).value?.open;
+    if (open == null || open.isEmpty) return const [];
+    final locks = ref.read(profileLocksProvider).value;
+    if (locks == null) return const [];
+    return [
+      for (final o in open)
+        if (locks.known(o.record.id) && !locks.locked(o.record.id))
+          ?o.profile.log,
+    ];
+  },
 );
 
 /// The last run ended with an error and the report was not looked at yet.

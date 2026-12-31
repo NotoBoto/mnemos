@@ -10,7 +10,8 @@ import 'dart:typed_data';
 import 'package:mnemos_core/mnemos_core.dart';
 
 final class AppDiagStore implements DiagStore {
-  /// [maxFileBytes]: the file is rewritten without its dropped records
+  /// The folder of [file] is not made here: a log still open must not bring
+  /// back a profile's folder that the wipe deleted. [maxFileBytes]: the file is rewritten without its dropped records
   /// once it is larger than this.
   AppDiagStore(this.file, {required this.maxFileBytes});
 
@@ -65,7 +66,6 @@ final class AppDiagStore implements DiagStore {
   void append(Uint8List record) {
     final records = _load();
     final framed = _frame(record);
-    file.parent.createSync(recursive: true);
     file.writeAsBytesSync(framed, mode: FileMode.append, flush: true);
     records.add(record);
     _fileBytes += framed.length;
@@ -88,7 +88,6 @@ final class AppDiagStore implements DiagStore {
     }
     final bytes = b.takeBytes();
     final tmp = File('${file.path}.tmp');
-    file.parent.createSync(recursive: true);
     tmp.writeAsBytesSync(bytes, flush: true);
     tmp.renameSync(file.path);
     _fileBytes = bytes.length;

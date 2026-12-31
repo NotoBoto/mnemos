@@ -118,6 +118,7 @@ final class AppDiag {
       if (await vault.read(AppLock.wipingName) != null) {
         failure = 'wipe pending';
       } else {
+        Directory(dir).createSync(recursive: true);
         final file = File('$dir${Platform.pathSeparator}$fileName');
         var key = await vault.read(keyName);
         if (key == null || key.length != CryptoSizes.key) {

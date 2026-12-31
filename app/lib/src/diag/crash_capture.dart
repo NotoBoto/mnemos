@@ -79,7 +79,7 @@ final class CrashCapture {
       diag.event(DiagLevel.error, 'dart error', {
         'source': source,
         'type': SafeText(type),
-        'error': SafeText(_firstLine(error)),
+        'error': SafeText(scrubError(error)),
         if (library != null) 'library': SafeText(library),
         if (trace.isNotEmpty) 'stack': SafeText(trace),
       });
@@ -88,23 +88,6 @@ final class CrashCapture {
       // Nothing more to do.
     } finally {
       _busy = false;
-    }
-  }
-
-  /// A file error is written without its path: its message and the OS
-  /// error code.
-  static String _firstLine(Object error) {
-    try {
-      return scrubErrorText(
-        error is FileSystemException
-            ? [
-                error.message,
-                if (error.osError case final os?) '(OS error ${os.errorCode})',
-              ].join(' ')
-            : '$error',
-      );
-    } on Object {
-      return ''; // its toString threw
     }
   }
 

@@ -144,16 +144,35 @@ String scrubText(String text) {
 const _maxErrorLength = 300;
 const _stackLines = 12;
 
+/// How `dart:io` (which the core does not import) writes the path of a file
+/// error, and what comes after it.
+final _filePath = RegExp(r", path = '.*$");
+final _osError = RegExp(r'\(OS Error: .*, errno = (\d+)\)$');
+
 /// The text of a foreign error for the log: its first line only (a
 /// framework error goes on with a dump of widgets, a database error with
-/// the values of the statement), scrubbed, then cut ([_cut]).
-String scrubErrorText(String text) {
+/// the values of the statement), scrubbed, then cut ([_cut]). A file error
+/// is written without its path: its message and the OS error code. Empty
+/// when the error's `toString` throws.
+String scrubError(Object error) {
+  String text;
+  try {
+    text = '$error'.split('\n').first.trim();
+  } on Object {
+    return '';
+  }
+  var os = '';
+  if (_filePath.hasMatch(text)) {
+    if (_osError.firstMatch(text) case final m?) os = ' (OS error ${m[1]})';
+    text = text.replaceFirst(_filePath, '');
+  }
   // Scrubbed whole, then cut: a cut first could leave half a key or a
   // number too short for the patterns.
-  final line = _cut(scrubText(text.split('\n').first.trim()));
-  return line.length > _maxErrorLength
-      ? line.substring(0, _maxErrorLength)
-      : line;
+  final line = _cut(scrubText(text));
+  return (line.length > _maxErrorLength
+          ? line.substring(0, _maxErrorLength)
+          : line) +
+      os;
 }
 
 /// The top of a stack for the log, each line scrubbed and cut.
@@ -264,7 +283,7 @@ final class DiagLog {
   void warning(String event, [Map<String, Object?> fields = const {}]) =>
       log(DiagLevel.warning, event, fields);
 
-  /// An error with its exception text ([scrubErrorText]) and stack
+  /// An error with its exception text ([scrubError]) and stack
   /// ([scrubStack]).
   void error(
     String event,
@@ -273,7 +292,7 @@ final class DiagLog {
     Map<String, Object?> fields = const {},
   ]) => log(DiagLevel.error, event, {
     ...fields,
-    'error': SafeText(scrubErrorText('${error.runtimeType}: $error')),
+    'error': SafeText('${error.runtimeType}: ${scrubError(error)}'),
     if (stack != null) 'stack': SafeText(scrubStack(stack)),
   });
 

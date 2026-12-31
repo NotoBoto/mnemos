@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show FileSystemException, OSError;
 import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
@@ -16,6 +17,12 @@ DiagLog newLog(DiagStore store, {int limit = defaultDiagLimitBytes}) {
     nowMs: () => t++,
     limitBytes: limit,
   );
+}
+
+/// Its text cannot be had.
+final class _Mute implements Exception {
+  @override
+  String toString() => throw StateError('no text');
 }
 
 void main() {
@@ -94,6 +101,33 @@ void main() {
     for (final b in ['photo', 'Docs', 'INSERT', 'tax']) {
       expect(r, isNot(contains(b)));
     }
+    log.dispose();
+  });
+
+  test('a file error keeps its message and the OS code, not even the length '
+      'of its path', () {
+    final log = newLog(MemoryDiagStore())
+      ..error(
+        'task failed',
+        const FileSystemException(
+          'Cannot open file',
+          "/home/Anna's Docs/tax (OS Error: x, errno = 1).pdf",
+          OSError('No space left on device', 28),
+        ),
+      )
+      ..error('no code', const FileSystemException('Closed', '/home/Anna/tax'));
+    final r = log.report();
+    expect(r, contains('FileSystemException: Cannot open file (OS error 28)'));
+    expect(r, contains('FileSystemException: Closed'));
+    for (final b in ['Anna', 'tax', 'path', '<text']) {
+      expect(r, isNot(contains(b)));
+    }
+    log.dispose();
+  });
+
+  test('an error whose toString throws is logged by its type', () {
+    final log = newLog(MemoryDiagStore())..error('task failed', _Mute());
+    expect(log.report(), contains('_Mute'));
     log.dispose();
   });
 
