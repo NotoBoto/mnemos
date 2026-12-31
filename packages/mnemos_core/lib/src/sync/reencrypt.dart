@@ -535,12 +535,17 @@ final class Reencryptor {
 
   /// Own parts placed after the last winning rotation with captions of an
   /// older key version: readers reject them (CRYPTO-4.5-e). Not of a
-  /// container ([resealCaptions]) nor of a collected object.
+  /// container ([resealCaptions]) nor of a collected object, nor of one that
+  /// waits for it without a node or a version: its content has moved, whether
+  /// it is hidden now is not seen here (SYNC-10-f).
   List<int> partsToReseal() => [
     for (final r in _sql.select(
       'SELECT msg_id FROM own_parts WHERE msg_id > ? AND key_version < ? '
       'AND object_id NOT IN (SELECT object_id FROM objects WHERE type = 7 '
-      'OR state = 3) ORDER BY msg_id',
+      'OR state = 3 OR (state = 2 AND object_id NOT IN (SELECT object_id '
+      'FROM nodes WHERE object_id IS NOT NULL) AND object_id NOT IN (SELECT '
+      'object_id FROM versions WHERE object_id IS NOT NULL))) '
+      'ORDER BY msg_id',
       [engine.afterRotation, engine.keyVersion],
     ))
       r['msg_id']! as int,

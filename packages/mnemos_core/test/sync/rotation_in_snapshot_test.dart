@@ -580,6 +580,27 @@ void main() {
       expect(caption().partHash, x.parts.single.partHash);
     });
 
+    test('a re-encrypted object gets no new caption: its content is hidden '
+        'elsewhere; a deleted one still does (adversary, re-check)', () async {
+      await late();
+      await a.run([
+        op('node.set', {'node_id': dir, 'hidden': true}),
+      ]);
+      expect(await reenc(a).runHidden(), 1);
+      await a.settle();
+      String? sent() => net.byId(x.parts.single.msgId)!.caption;
+      final before = sent();
+      expect(reenc(a).partsToReseal(), isEmpty);
+      expect(await reenc(a).resealCaptions(), 0);
+      expect(sent(), before);
+      a.engine.sql.exec(
+        "UPDATE nodes SET object_id = ?, purged = 1 WHERE name = 'x'",
+        [x.objectId],
+      );
+      expect(await reenc(a).resealCaptions(), 1);
+      expect(caption().hidden, isTrue);
+    });
+
     test('the path is the present one; without a node both stay', () async {
       await late();
       await a.run([
