@@ -27,7 +27,8 @@ final class ContainerMemoryCheck extends LabCheck {
     final crypto = CryptoPrimitives(c.sodium);
     final file = File(c.workPath('container.mnm'));
     final about = File(c.workPath('container.json'));
-    final parallel = c.intParam('parallel', 1);
+    // Any app on the phone may start this check: 4 is the most download slots.
+    final parallel = c.intParam('parallel', 1).clamp(0, 4);
     // The writer closes a container at 32 MiB (SYNC-4.5-f); the limit of the
     // format, ObjectFormat.maxContainerSize, is four times that.
     const size = 32 << 20;

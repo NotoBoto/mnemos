@@ -357,6 +357,4 @@ class _LabScreenState extends State<LabScreen> {
   }
 }
 
-/// Checks 6 (crypto speed), 17 (MediaStore) and 19s (foreground service) do
-/// not touch Telegram.
-bool _isLocal(String id) => const {'6', '17', '19s', 'mem'}.contains(id);
+bool _isLocal(String id) => intentRunAllowed.contains(id);

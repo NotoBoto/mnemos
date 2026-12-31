@@ -18,6 +18,7 @@ if [ "${1:-}" = windows ]; then
   results="$(cygpath "$LOCALAPPDATA")/mnemos-dev/lab/results"
 else
   "$adb" get-state >/dev/null || { echo "no phone connected" >&2; exit 2; }
+  bash "$root/tools/fetch_tdlib.sh" android # the build needs it; the check does not
   bash "$run" android-install profile
 fi
 
