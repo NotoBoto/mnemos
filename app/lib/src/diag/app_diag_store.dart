@@ -11,8 +11,8 @@ import 'package:mnemos_core/mnemos_core.dart';
 
 final class AppDiagStore implements DiagStore {
   /// The folder of [file] is not made here: a log still open must not bring
-  /// back a profile's folder that the wipe deleted. [maxFileBytes]: the file is rewritten without its dropped records
-  /// once it is larger than this.
+  /// back a profile's folder that the wipe deleted. [maxFileBytes]: the
+  /// file is rewritten without its dropped records once it is larger.
   AppDiagStore(this.file, {required this.maxFileBytes});
 
   final File file;

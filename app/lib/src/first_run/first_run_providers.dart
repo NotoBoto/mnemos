@@ -215,6 +215,9 @@ final Provider<void> _strictLockProvider = Provider((ref) {
   ref.listen(appLockProvider, (_, next) {
     if (next case AsyncData(:final value)) follow(value);
   }, fireImmediately: true);
+  // A profile that became strict under the lock (the password check of the
+  // switch takes seconds) closes too.
+  ref.listen(profilesProvider, (_, _) => onLock());
 });
 
 /// Opens the default profile at start; null: nothing to open. Not retried

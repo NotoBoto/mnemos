@@ -515,6 +515,47 @@ void main() {
     await closeAll();
   });
 
+  testWidgets('the app locked while strict mode is being turned on: the '
+      'profile closes once it is strict', (tester) async {
+    final (:file, :opener, :vault, :c) = await start(
+      tester,
+      strict: false,
+      pin: '123456',
+    );
+    final lock = c.read(appLockProvider).value!;
+    await tester.runAsync(() => lock.unlock(pw('123456')));
+    await settle(tester);
+    c.read(routerProvider).go('/more/settings/app-lock');
+    await settle(tester);
+    final tile = find.byKey(const ValueKey('pf-strict'));
+    await tester.scrollUntilVisible(
+      tile,
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    // Under the bottom bar on a phone: the tile's own action.
+    tester.widget<SwitchListTile>(tile).onChanged!(true);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('pf-strict-password')),
+      'correct horse battery',
+    );
+    await tester.tap(find.byKey(const ValueKey('pf-strict-ok')));
+    await tester.pump();
+    // The password is being checked: not strict yet.
+    bool isStrict() => c.read(profilesProvider).value!.profiles.single.strict;
+    expect(isStrict(), isFalse);
+    lock.lock();
+    await settle(tester, done: isStrict);
+    expect(isStrict(), isTrue);
+    expect(lock.locked, isTrue);
+    expect(c.read(sessionsProvider).value![record().id], isNull);
+    await tester.runAsync(() => lock.unlock(pw('123456')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('profile-locked')), findsOneWidget);
+    await closeAll();
+  });
+
   testWidgets('«Заблокировать профиль» closes a strict profile at once', (
     tester,
   ) async {
