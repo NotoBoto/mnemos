@@ -544,6 +544,17 @@ void main() {
   });
 
   // A map without the snapshots and dates of the channel.
+  test('the very second of the term is still in time (SYNC-7.1-p)', () async {
+    final (f, _) = await file(null, 'а.txt');
+    await a.run([trash(f)]);
+    final last = (row(f)['bin_from']! as int) + 30 * day;
+    net.clock = last - 1;
+    await a.run([purgeByTerm(f)]);
+    expect([net.clock, row(f)['purged']], [last, 0]);
+    await a.run([purgeByTerm(f)]);
+    expect(row(f)['purged'], 2);
+  });
+
   group('the emergency map (SYNC-12.2-b)', () {
     /// [snapshot]: on top of the last one published.
     Future<SimDevice> emergency({bool snapshot = false}) async {
@@ -851,5 +862,401 @@ void main() {
         },
       );
     }
+
+    /// [live]: node → whether it is hidden, the same on both devices.
+    void both(SimDevice e, Map<Uint8List, bool> live) {
+      for (final x in [a, e]) {
+        for (final MapEntry(key: n, value: hidden) in live.entries) {
+          expect(nodeRow(x.engine.sql, n)!['purged'], 0);
+          expect(hiddenOn(x, n), hidden);
+        }
+      }
+    }
+
+    for (final deep in [false, true]) {
+      test('what goes into a folder made in a folder purged too early and then '
+          'purged with it for real outlives it (${deep ? 'deep' : 'direct'}, '
+          'SYNC-5.2-t)', () async {
+        final top = await dir(null, 'Папка');
+        await a.run([trash(top)]);
+        await b.run([purgeByTerm(top)]);
+        final sub = await dir(top, 'Внутри');
+        final into = deep ? await dir(sub, 'Глубже') : sub;
+        await expire([top]);
+        final late = await dir(into, 'Новая');
+        await b.run([purge(into)]);
+        both(await emergency(), {late: false});
+      });
+    }
+
+    test('the same, when the folder was moved into the one made in it '
+        '(SYNC-5.2-t)', () async {
+      final d = await dir(null, 'Папка');
+      await a.run([trash(d)]);
+      await expire([d]);
+      final top = await dir(d, 'Верх');
+      await a.run([move(d, top)]);
+      net.clock += 62 * day;
+      await b.run([purgeByTerm(d)]);
+      final sub = await dir(d, 'Внутри');
+      await a.run([trash(top)]);
+      await expire([top]);
+      final (f, _) = await file(sub, 'а.txt');
+      await b.run([purge(sub)]);
+      both(await emergency(), {f: false});
+    });
+
+    test('the same, when the later purge covers a chain of such folders '
+        '(SYNC-5.2-t)', () async {
+      final top = await dir(null, 'Папка');
+      await a.run([trash(top)]);
+      await b.run([purgeByTerm(top)]);
+      final sub = await dir(top, 'Внутри');
+      await a.run([trash(sub)]);
+      await b.run([purgeByTerm(sub)]);
+      final into = await dir(sub, 'Глубже');
+      await expire([top]);
+      final (f, _) = await file(into, 'а.txt');
+      await b.run([purge(into)]);
+      both(await emergency(), {f: false});
+    });
+
+    test('an erased file of a folder purged too early and then for real does '
+        'not stop a repack (SYNC-7.3-d)', () async {
+      final d = await dir(null, 'Папка');
+      await a.run([trash(d)]);
+      await b.run([purgeByTerm(d)]);
+      final f = net.id(), o = net.id(), live = net.id(), lo = net.id();
+      final box = net.id(), to = net.id();
+      await a.run([
+        containerAdd(net, box),
+        fileIn(net, lo, box, off: 0),
+        fileNode(live, null, 'живой.txt', lo),
+        fileIn(net, o, box, off: 200),
+        fileNode(f, d, 'а.txt', o),
+      ]);
+      await expire([d]);
+      await b.run([gc(o)]);
+      await b.run([
+        containerAdd(net, to),
+        containerRepack(box, to, [(lo, 0, 200)]),
+      ]);
+      final e = await emergency();
+      for (final x in [a, e]) {
+        expect(objectRow(x.engine.sql, lo)['container'], to);
+      }
+    });
+
+    test('what was restored in the bin of the channel only outlives its '
+        'folder, though that one was restored before (SYNC-5.3-k)', () async {
+      final top = await dir(null, 'Верх');
+      await a.run([trash(top)]);
+      await expire([top]);
+      await a.run([untrash(top)]);
+      final mid = await dir(top, 'Папка'), d = await dir(mid, 'Внутри');
+      await a.run([untrash(d)]); // nothing to restore
+      final sub = await dir(d, 'Глубже');
+      await a.run([trash(top)]);
+      final (f, _) = await file(sub, 'а.txt');
+      await a.run([untrash(f)]);
+      expect(row(f)['parent_id'], lostFolderId);
+      await b.run([purge(d)]);
+      both(await emergency(), {f: false});
+    });
+
+    for (final how in ['restored', 'edited']) {
+      test('a file $how in what is in the bin only on the map is hidden with '
+          'its folder (SYNC-5.2-h)', () async {
+        final top = await dir(null, 'Личное');
+        await a.run([trash(top)]);
+        final d = await dir(top, 'Папка');
+        await expire([top]);
+        await a.run([trash(d), untrash(top)]);
+        expect(row(d)['trashed_at'], isNull);
+        final (f, o) = await file(d, 'а.txt');
+        final o2 = net.id();
+        await a.run([
+          if (how == 'edited') objectAdd(net, o2),
+          how == 'edited' ? edit(f, o2, o) : untrash(f),
+        ]);
+        expect(row(f)['parent_id'], d);
+        await b.run([hide(top)]);
+        both(await emergency(), {f: true});
+      });
+    }
+
+    test('the same, when what is in the bin only on the map was moved '
+        '(SYNC-5.2-h)', () async {
+      final top = await dir(null, 'Верх');
+      await a.run([trash(top)]);
+      final d = await dir(top, 'Личное');
+      await expire([top]);
+      await a.run([trash(d), untrash(top), move(d, null)]);
+      expect(row(d)['trashed_at'], isNull);
+      final (f, _) = await file(d, 'а.txt');
+      await a.run([untrash(f), hide(d)]);
+      expect(row(f)['parent_id'], d);
+      both(await emergency(), {f: true});
+    });
+
+    test('a second restore does not end the fate of the first folder '
+        '(SYNC-5.2-h)', () async {
+      final top = await dir(null, 'Личное');
+      await a.run([trash(top)]);
+      await b.run([purgeByTerm(top)]);
+      final (f, _) = await file(top, 'а.txt');
+      await a.run([untrash(top), trash(f)]);
+      await b.run([purgeByTerm(f)]);
+      await a.run([untrash(f)]);
+      expect(row(f)['parent_id'], top);
+      await a.run([hide(top)]);
+      both(await emergency(), {f: true});
+    });
+
+    test('a file the user deleted with its folder, kept on the map, does not '
+        'stop a repack (SYNC-7.3-d)', () async {
+      final top = await dir(null, 'Верх');
+      await a.run([trash(top)]);
+      await expire([top]);
+      await a.run([untrash(top)]);
+      final d = await dir(top, 'Папка');
+      final f = net.id(), o = net.id(), live = net.id(), lo = net.id();
+      final box = net.id(), to = net.id();
+      await a.run([
+        containerAdd(net, box),
+        fileIn(net, lo, box, off: 0),
+        fileNode(live, null, 'живой.txt', lo),
+        fileIn(net, o, box, off: 200),
+        fileNode(f, d, 'а.txt', o),
+        untrash(f), // nothing to restore
+      ]);
+      await b.run([purge(d)]);
+      await b.run([gc(o)]);
+      await a.pull();
+      expect(state(o), 3);
+      await b.run([
+        containerAdd(net, to),
+        containerRepack(box, to, [(lo, 0, 200)]),
+      ]);
+      final e = await emergency();
+      expect(nodeRow(e.engine.sql, f)!['purged'], 0);
+      for (final x in [a, e]) {
+        expect(objectRow(x.engine.sql, lo)['container'], to);
+      }
+    });
+
+    for (final erased in [false, true]) {
+      test('an edit of what came back only on the map '
+          '(${erased ? 'erased' : 'purged before the snapshot'}) outlives the '
+          'folder (SYNC-5.2-t, SYNC-5.3-r)', () async {
+        final d = await dir(null, 'Папка');
+        final (f, o) = await file(d, 'а.txt');
+        await a.run([trash(erased ? d : f)]);
+        await expire([erased ? d : f]);
+        if (erased) {
+          await b.run([gc(o)]);
+        } else {
+          await a.snapshots.publish();
+          await a.run([trash(d)]);
+          await b.run([purgeByTerm(d)]); // too early
+        }
+        final o2 = net.id();
+        await a.run([untrash(d), objectAdd(net, o2), edit(f, o2, o)]);
+        expect(row(f)['purged'], 2);
+        await b.run([purge(d)]);
+        final e = await emergency(snapshot: !erased);
+        for (final x in [a, e]) {
+          expect(
+            x.engine.sql
+                .select(
+                  'SELECT parent_id FROM nodes WHERE object_id = ? AND purged = 0',
+                  [o2],
+                )
+                .map((r) => r['parent_id']),
+            [lostFolderId],
+          );
+        }
+      });
+    }
+
+    test('what goes into a folder the user deleted, kept on the map, outlives '
+        'it (SYNC-5.2-t)', () async {
+      final top = await dir(null, 'Верх');
+      await a.run([trash(top)]);
+      await expire([top]);
+      await a.run([untrash(top)]);
+      final d = await dir(top, 'Папка'), sub = await dir(d, 'Внутри');
+      await a.run([untrash(sub)]); // nothing to restore
+      await b.run([purge(d)]);
+      final (f, _) = await file(sub, 'а.txt');
+      expect(row(f)['parent_id'], lostFolderId);
+      await b.run([purge(sub)]);
+      both(await emergency(), {f: false});
+    });
+
+    test('what goes into a folder that came back only on the map outlives it '
+        '(SYNC-5.2-t, SYNC-5.3-r)', () async {
+      final d = await dir(null, 'Папка'), sub = await dir(d, 'Внутри');
+      await a.run([trash(d), trash(sub)]);
+      net.clock += 31 * day;
+      await file(d, 'б.txt'); // the term of the folder starts again
+      await b.run([purgeByTerm(sub)]);
+      await a.pull();
+      await a.snapshots.publish();
+      await b.run([purgeByTerm(d)]); // too early
+      await a.run([untrash(d)]);
+      expect(row(sub)['purged'], 2);
+      final (f, _) = await file(sub, 'а.txt');
+      await b.run([purge(d)]);
+      both(await emergency(snapshot: true), {f: false});
+    });
+
+    test('an edited file in the bin outlives its folder, as its copy does '
+        '(SYNC-5.3-k)', () async {
+      final d = await dir(null, 'Папка');
+      final (f, o) = await file(d, 'а.txt');
+      final o2 = net.id();
+      await a.run([trash(d)]);
+      await b.run([purgeByTerm(d)]);
+      await a.run([objectAdd(net, o2), edit(f, o2, o)]);
+      expect(row(f)['parent_id'], lostFolderId);
+      await b.run([purge(d)]);
+      both(await emergency(), {f: false});
+    });
+
+    test('a folder moved into a hidden one hides what it may hold '
+        '(SYNC-5.2-h)', () async {
+      final d = await dir(null, 'Папка'), into = await dir(null, 'Личное');
+      final (f, _) = await file(d, 'а.txt');
+      await a.run([hide(into), trash(f)]);
+      await b.run([purgeByTerm(f)]);
+      await a.run([untrash(f), move(d, into)]);
+      expect(row(f)['parent_id'], d);
+      both(await emergency(), {f: true});
+    });
+
+    test('a file taken out in the channel only does not go to the bin with '
+        'its folder; then it hides with it all the same (SYNC-5.3-k, '
+        'SYNC-5.2-h)', () async {
+      Future<Uint8List> restoredIn(Uint8List top) async {
+        final (f, _) = await file(top, 'а.txt');
+        await a.run([untrash(f), trash(top)]);
+        return f;
+      }
+
+      // In the bin of the channel, on view here.
+      final early = await dir(null, 'Рано');
+      await a.run([trash(early)]);
+      await b.run([purgeByTerm(early)]);
+      await a.run([move(early, null)]);
+      final out = await restoredIn(early);
+      // On view in both.
+      final real = await dir(null, 'Верх');
+      await a.run([trash(real)]);
+      await expire([real]);
+      await a.run([untrash(real)]);
+      final inside = await restoredIn(real);
+      await a.run([untrash(real), hide(real)]);
+      final e = await emergency();
+      both(e, {out: false, inside: true});
+      for (final x in [a, e]) {
+        expect(nodeRow(x.engine.sql, out)!['parent_id'], lostFolderId);
+      }
+    });
+
+    for (final purged in [false, true]) {
+      test('a restore ends the doubt a move left '
+          '(${purged ? 'purged for real between' : 'not purged between'}, '
+          'SYNC-5.3-r)', () async {
+        final d = await dir(null, 'Папка');
+        await a.run([trash(d)]);
+        await b.run([purgeByTerm(d)]);
+        await a.run([move(d, null)]);
+        if (purged) await expire([d]);
+        await a.run([untrash(d)]);
+        await b.run([purgeByTerm(d)]); // nothing is in the bin
+        await a.run([hide(d), show(d)]);
+        both(await emergency(), {d: false});
+      });
+    }
+
+    test('a file restored after its folder was hidden keeps an own flag '
+        '(SYNC-5.3-r)', () async {
+      final d = await dir(null, 'Личное');
+      final (f, _) = await file(d, 'а.txt');
+      await a.run([trash(f)]);
+      await expire([f]);
+      await a.run([hide(d), untrash(f), move(f, null)]);
+      both(await emergency(), {f: true});
+    });
+
+    test('what the channel took out of a hidden folder keeps an own flag '
+        '(SYNC-5.2-h)', () async {
+      final top = await dir(null, 'Личное');
+      await a.run([hide(top), trash(top)]);
+      await b.run([purgeByTerm(top)]);
+      await a.run([move(top, null)]);
+      final (f, _) = await file(top, 'а.txt');
+      await a.run([untrash(f)]);
+      expect(row(f)['parent_id'], hiddenFolderId);
+      final e = await emergency();
+      // The new epoch does not know where else the file was.
+      expect(nodeRow(e.engine.sql, f)!['hidden'], 1);
+    });
+
+    test('the copy an edit makes only on the map is hidden with the folder of '
+        'the file (SYNC-5.2-h)', () async {
+      final top = await dir(null, 'Личное');
+      final (f, o) = await file(top, 'а.txt');
+      final o2 = net.id();
+      await a.run([trash(f)]);
+      await b.run([purgeByTerm(f)]);
+      await a.run([objectAdd(net, o2), edit(f, o2, o), hide(top)]);
+      expect([row(f)['parent_id'], row(f)['object_id']], [top, o2]);
+      final e = await emergency();
+      final copy = e.engine.sql.one(
+        'SELECT node_id FROM nodes WHERE object_id = ?',
+        [o2],
+      )!;
+      expect(hiddenOn(e, copy['node_id']! as Uint8List), isTrue);
+    });
+
+    test('a file split off a conflict shares the places of the file '
+        '(SYNC-5.4-c)', () async {
+      final top = await dir(null, 'Верх');
+      await a.run([trash(top)]);
+      await b.run([purgeByTerm(top)]);
+      await a.run([move(top, null)]);
+      final d = await dir(null, 'Папка');
+      final (f, _) = await file(d, 'а.txt');
+      await a.run([move(d, top)]);
+      final o2 = net.id(), split = net.id();
+      await a.run([objectAdd(net, o2), edit(f, o2, net.id())]);
+      await a.run([
+        op('conflict.resolve', {
+          'node_id': f,
+          'split': [
+            {'object_id': o2, 'new_node_id': split},
+          ],
+        }),
+      ]);
+      expect(row(split)['parent_id'], lostFolderId);
+      await b.run([purge(d)]);
+      both(await emergency(), {f: false, split: false});
+    });
+
+    test('what the channel took out to «Восстановленные скрытые» is not shown '
+        'on its own (SYNC-5.2-h)', () async {
+      final top = await dir(null, 'Верх');
+      await a.run([trash(top)]);
+      await b.run([purgeByTerm(top)]);
+      await a.run([move(top, null)]);
+      final d = await dir(null, 'Личное');
+      final (f, _) = await file(d, 'а.txt');
+      await a.run([hide(d), move(d, top), untrash(f)]);
+      expect(row(f)['parent_id'], hiddenFolderId);
+      await b.run([show(d), show(f)]);
+      both(await emergency(), {f: true});
+    });
   });
 }

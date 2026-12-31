@@ -2264,6 +2264,195 @@ void main() {
       });
     }
 
+    /// The operations on nodes [p] sends to the new channel.
+    List<(String, String, Object?)> resent(Profile p) => [
+      for (final r in p.engine.sql.select(
+        'SELECT op FROM pending_ops ORDER BY local_id',
+      ))
+        if (Op.fromCbor(cborDecode(r['op']! as Uint8List))
+            case KnownOp(:final type, :final fields)
+            when type.startsWith('node.') || type == 'conflict.resolve')
+          (type, hexOf(fields['node_id']! as Uint8List), fields['hidden']),
+    ];
+
+    /// B, moved to the new channel right after [own], what A did on top of
+    /// it ([byA]) and [last]; its operations wait.
+    Future<List<(String, String, Object?)>> movedOps(
+      MemoryMirrorFileSystem fs,
+      List<KnownOp> own, {
+      List<KnownOp> byA = const [],
+      List<KnownOp> last = const [],
+      Uint8List? hidden,
+    }) async {
+      final b = await open(
+        'B',
+        await join(),
+        db: newDb(),
+        deviceId: crypto.randomBytes(16),
+        channelRef: 1,
+      );
+      await b.flush();
+      if (own.isNotEmpty) await queueOps(b, own);
+      await a.sync();
+      if (byA.isNotEmpty) await queueOps(a, byA);
+      await b.sync();
+      if (last.isNotEmpty) await queueOps(b, last);
+      if (hidden != null) expect(hiddenOn(b, hidden), isTrue);
+      final (fresh, _) = await switchTo(fs);
+      await relocate(
+        engine: b.engine,
+        channel: fresh,
+        sqlite: sqlite3,
+        channelRef: 2,
+      );
+      return resent(b);
+    }
+
+    test('a node that stays a tombstone of the new channel gets no flag '
+        '(SYNC-12.6-j)', () async {
+      final (fs, work, _, f) = await purgedInMirror();
+      final sent = await movedOps(
+        fs,
+        [
+          KnownOp('node.rename', {'node_id': work, 'name': 'Другая'}),
+        ],
+        byA: [
+          KnownOp('node.untrash', {'node_id': f}),
+          KnownOp('node.set', {'node_id': f, 'hidden': true}),
+        ],
+        hidden: f,
+      );
+      expect(sent, [('node.rename', hexOf(work), null)]);
+    });
+
+    for (final how in ['lost', 'conflict', 'split']) {
+      test('the own flag goes right after the operation apply makes a node '
+          'for ($how, SYNC-12.6-j)', () async {
+        // Everything B names is in the mirror, so its operations go as is.
+        final (_, work, _, f) = await purgedInMirror();
+        final (x, y) = (crypto.randomBytes(16), crypto.randomBytes(16));
+        await upload(a, 'x', 'Работа/икс.txt', patternBytes(3100, 7));
+        await upload(a, 'y', 'Работа/игрек.txt', patternBytes(3200, 8));
+        final one = a.stat('Работа/икс.txt')!,
+            two = a.stat('Работа/игрек.txt')!;
+        KnownOp version(Uint8List node, Uint8List base) =>
+            KnownOp('node.version', {
+              'node_id': node,
+              'object_id': two.objectId,
+              'base_object_id': base,
+              'modified_at': 0,
+            });
+        if (how == 'conflict') {
+          await queueOps(a, [
+            KnownOp('setting.set', {
+              'scope': 'profile',
+              'key': 'conflicts',
+              'value': 'copy',
+            }),
+          ]);
+        }
+        if (how == 'split') await queueOps(a, [version(one.nodeId, x)]);
+        await a.snapshotNow();
+        final mid = await a.setMirror(kind: MirrorKinds.disk, enabled: true);
+        final fs = MemoryMirrorFileSystem();
+        await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+        await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+        final (op, made) = switch (how) {
+          'lost' => (
+            version(f, x),
+            derivedNodeId(crypto, 'lost', f, two.objectId!),
+          ),
+          'conflict' => (
+            version(one.nodeId, x),
+            derivedNodeId(crypto, 'conflict', one.nodeId, two.objectId!),
+          ),
+          _ => (
+            KnownOp('conflict.resolve', {
+              'node_id': one.nodeId,
+              'split': [
+                {'object_id': two.objectId, 'new_node_id': y},
+              ],
+            }),
+            y,
+          ),
+        };
+        final sent = await movedOps(
+          fs,
+          [
+            op,
+            KnownOp('node.rename', {'node_id': work, 'name': 'Другая'}),
+          ],
+          byA: [
+            KnownOp('node.set', {'node_id': made, 'hidden': true}),
+          ],
+          hidden: made,
+        );
+        expect(sent, [
+          (op.type, hexOf(op.id('node_id')), null),
+          ('node.set', hexOf(made), true),
+          ('node.rename', hexOf(work), null),
+        ]);
+      });
+    }
+
+    test('a new file for a folder that is a tombstone of the new channel is '
+        'hidden on its own, though the folder above is hidden there '
+        '(SYNC-12.6-j, SYNC-5.2-h)', () async {
+      final (fs, work, dir, _) = await purgedInMirror();
+      final dbB = newDb();
+      final devB = crypto.randomBytes(16);
+      final b = await open(
+        'B',
+        await join(),
+        db: dbB,
+        deviceId: devB,
+        channelRef: 1,
+      );
+      await b.flush();
+      await queueOps(a, [
+        KnownOp('node.untrash', {'node_id': dir}),
+        KnownOp('node.set', {'node_id': dir, 'hidden': true}),
+      ]);
+      await b.sync();
+      expect(b.stat('$lostFolderName/Проект')!.nodeId, dir);
+      await upload(
+        b,
+        'new',
+        '$lostFolderName/Проект/новый.txt',
+        patternBytes(3300, 9),
+      );
+      final f = b.stat('$lostFolderName/Проект/новый.txt')!.nodeId;
+      await queueOps(b, [
+        KnownOp('node.set', {'node_id': work, 'hidden': true}),
+      ]);
+      expect(hiddenOn(b, f), isTrue);
+      final (fresh, rp) = await switchTo(fs);
+      final b2 = await moveB(fresh, dbB, devB);
+      expect(await b2.runTransfers(), 1);
+      await rp.sync();
+      expect(hiddenOn(rp, f), isTrue);
+    });
+
+    test('the copy of a version whose file the term purged goes to the bin '
+        '(SYNC-12.6-h, SYNC-12.6-g)', () async {
+      final (_, fs) = await before();
+      final (dbB, devB, b, v, copyName) = await versionByB();
+      final late = a.stat('Документы/поздний.jpg')!.nodeId;
+      a.trash('Документы/поздний.jpg');
+      await a.flush();
+      channel.clock += 31 * 24 * 3600;
+      nowMs = channel.clock * 1000;
+      await queueOps(a, [
+        KnownOp('node.purge', {'node_id': late, 'expired': true}),
+      ]);
+      await b.sync();
+      final (fresh, rp) = await switchTo(fs);
+      final b2 = await moveB(fresh, dbB, devB);
+      expect(await b2.runTransfers(), 1);
+      await rp.sync();
+      expect(await fetchTrashed(rp, 'Документы/$copyName'), v);
+    });
+
     for (final erased in [false, true]) {
       test(
         'a file made after the mirror and purged by the term '
