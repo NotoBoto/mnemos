@@ -290,6 +290,7 @@ final class ProfileConfig {
     TransferPolicy? policy,
     MaintenanceSchedule? schedule,
     Duration? restrictionRecheck,
+    DiagLog? log,
   }) => ProfileConfig(
     id: id,
     db: db,
@@ -304,7 +305,7 @@ final class ProfileConfig {
     platform: platform,
     appVersion: appVersion,
     policy: policy ?? this.policy,
-    log: log,
+    log: log ?? this.log,
     batchDelay: batchDelay,
     schedule: schedule ?? this.schedule,
     channelRef: channelRef,

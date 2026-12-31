@@ -2,6 +2,7 @@
 // entry of the app's log. Its labels are English: it is written for an
 // issue. The user's steps are added by the screen and go nowhere else.
 
+import 'package:flutter/foundation.dart' show mergeSort;
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
@@ -78,11 +79,26 @@ String describeOs(String name, String version, {AndroidVersion? android}) {
   }
 }
 
-/// The report of [diag] as the screen shows and saves it.
-BugReportContent buildReport(ReportInfo info, AppDiag diag) => BugReportContent(
-  header: reportHeader(info),
-  entries: [for (final e in diag.entries()) formatEntry(e)],
-);
+/// The report as the screen shows and saves it: the entries of the app's
+/// log [diag] and of the open [profiles]' logs, by time. A profile is only
+/// a number here (`[profile 1]`), in the order given.
+BugReportContent buildReport(
+  ReportInfo info,
+  AppDiag diag, [
+  List<DiagLog> profiles = const [],
+]) {
+  final all = [
+    for (final e in diag.entries()) (e, ''),
+    for (final (i, log) in profiles.indexed)
+      for (final e in log.entries()) (e, '[profile ${i + 1}] '),
+  ];
+  // Stable: entries of one time stay in the order they were written.
+  mergeSort(all, compare: (a, b) => a.$1.timeMs.compareTo(b.$1.timeMs));
+  return BugReportContent(
+    header: reportHeader(info),
+    entries: [for (final (e, source) in all) formatEntry(e, source)],
+  );
+}
 
 /// The first lines of the report.
 String reportHeader(ReportInfo info) => [
@@ -93,10 +109,13 @@ String reportHeader(ReportInfo info) => [
   'Platform: ${info.platform}',
 ].join('\n');
 
-/// One log entry: the time, level and event on a line, then each field.
-String formatEntry(DiagEntry e) {
+/// One log entry: the time, level, [source] and event on a line, then each
+/// field.
+String formatEntry(DiagEntry e, [String source = '']) {
   final t = DateTime.fromMillisecondsSinceEpoch(e.timeMs, isUtc: true);
-  final b = StringBuffer('${t.toIso8601String()} ${e.level.name} ${e.event}');
+  final b = StringBuffer(
+    '${t.toIso8601String()} ${e.level.name} $source${e.event}',
+  );
   e.fields.forEach((k, v) {
     final lines = '$v'.split('\n');
     b.write('\n  $k: ${lines.first}');

@@ -5,8 +5,8 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 import 'diag_providers.dart';
 import 'report.dart';
 
-/// «Сообщить об ошибке» (requirements 8.6) over the app's log as it is
-/// when the screen opens.
+/// «Сообщить об ошибке» (requirements 8.6) over the app's log and the
+/// open profiles' logs as they are when the screen opens.
 class ReportScreen extends ConsumerStatefulWidget {
   const ReportScreen({super.key});
 
@@ -18,6 +18,7 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
   late final List<String> _entries = buildReport(
     ref.read(reportInfoProvider),
     ref.read(appDiagProvider),
+    ref.read(profileLogsProvider)(),
   ).entries;
 
   // The header is watched: Android's version comes from the native side

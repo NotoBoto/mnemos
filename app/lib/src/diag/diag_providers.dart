@@ -8,9 +8,12 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mnemos_core/mnemos_core.dart' show DiagLog;
 import 'package:mnemos_ui/mnemos_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../core/core_providers.dart';
+import '../core/sessions.dart' show OpenProfile;
 import '../lock/outside_app.dart';
 import '../providers.dart';
 import '../version.dart';
@@ -25,6 +28,19 @@ final appDiagProvider = Provider<AppDiag>((ref) {
   ref.onDispose(d.dispose);
   return d;
 });
+
+/// The logs of the profiles open now (a closed or locked one is not read).
+/// Nothing is opened for it.
+final profileLogsProvider = Provider<List<DiagLog> Function()>(
+  (ref) =>
+      () => [
+        if (ref.read(sessionsProvider.exists))
+          for (final o
+              in ref.read(sessionsProvider).value?.open ??
+                  const <OpenProfile>[])
+            ?o.profile.log,
+      ],
+);
 
 /// The last run ended with an error and the report was not looked at yet.
 /// Shown only while «Предлагать отчёт после сбоя» is on.

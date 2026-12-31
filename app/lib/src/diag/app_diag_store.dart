@@ -94,3 +94,34 @@ final class AppDiagStore implements DiagStore {
     _fileBytes = bytes.length;
   }
 }
+
+/// A log over [store] within the setting «Размер журнала ошибок»
+/// ([limitKib]); wipes [key].
+DiagLog openDiagLog(
+  CryptoPrimitives crypto,
+  Uint8List key,
+  AppDiagStore store,
+  int limitKib,
+  int Function() nowMs,
+) {
+  try {
+    final log = DiagLog(
+      crypto: crypto,
+      key: crypto.secureCopy(key),
+      store: store,
+      nowMs: nowMs,
+    );
+    setDiagLimit(log, limitKib);
+    return log;
+  } finally {
+    key.fillRange(0, key.length, 0);
+  }
+}
+
+/// Applies the setting «Размер журнала ошибок» to [log].
+void setDiagLimit(DiagLog log, int kib) {
+  // A quarter of the file is room for records already dropped
+  // (AppDiagStore.compact), so the file stays within the setting.
+  log.limitBytes = kib * 1024 * 3 ~/ 4;
+  if (log.store case final AppDiagStore s) s.maxFileBytes = kib * 1024;
+}

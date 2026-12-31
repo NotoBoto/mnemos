@@ -32,6 +32,85 @@ void main() {
     expect(scrubText(frame), frame);
   });
 
+  test('scrubText leaves real stack frames whole', () {
+    for (final frame in [
+      '#4      Sqlite3Db.run '
+          '(package:sqlite3/src/ffi/sqlite3_implementation.dart:241:7)',
+      '#12     _f (package:very_long_package_name2/src/a/profile.g.dart:9:13)',
+      r'at io.github.notoboto.mnemos.MainActivity$$ExternalSyntheticLambda0:0',
+      r'at a.b$$ExternalSyntheticApiModelOutline12.run:3',
+    ]) {
+      expect(scrubText(frame), frame);
+      expect(scrubText('first\n$frame\nlast'), 'first\n$frame\nlast');
+    }
+  });
+
+  test('what only looks like a frame is scrubbed as before', () {
+    final token = baits.last;
+    final hex = baits[baits.length - 2];
+    for (final (text, bait) in [
+      ('(package:$token/a.dart:1:1)', token),
+      ('(package:a/$token.dart:1:1)', token),
+      ('(package:a/$hex.dart:1:1)', hex),
+      ('(package:a/b_$hex.dart:1:1)', hex),
+      ('package:a/img_2034_secret_holiday.dart:1:1', 'secret'),
+      ('(package:a/img_2034_secret_holiday.jpg)', 'secret'),
+      (r'$$ExternalSynthetic' + token, token),
+      (r'ExternalSyntheticLambda0' + token, token),
+    ]) {
+      expect(scrubText(text), isNot(contains(bait)), reason: text);
+    }
+  });
+
+  test('scrubbing twice changes nothing', () {
+    for (final text in [
+      for (final b in baits) ...["open '$b' failed", 'open "$b" at $b'],
+      "path = 'a.jpg' and 'b c.jpg', it's 'd'",
+      "'${'x' * 12345}' then 'y'",
+      "'' x 'b'",
+    ]) {
+      final once = scrubText(text);
+      expect(scrubText(once), once, reason: text);
+    }
+    // A label next to a name does not shield the name.
+    expect(scrubText("'<text 5>' 'Olga.txt'"), "'<text 5>' '<text 8>'");
+    expect(scrubText("'<text 5> Olga'"), "'<text 13>'");
+  });
+
+  test('a foreign error: its first line, cut after a path or a quote', () {
+    final log = newLog(MemoryDiagStore());
+    log
+      ..error(
+        'task failed',
+        Exception("Cannot open '/sdcard/John's photo.jpg' (errno 2)"),
+        StackTrace.fromString('#0  f (file:///C:/Mes Docs/save.dart:7:3)'),
+      )
+      ..error(
+        'task failed',
+        StateError('constraint failed\n  INSERT INTO nodes, parameters: tax'),
+      );
+    final r = log.report();
+    expect(r, contains('constraint failed'));
+    for (final b in ['photo', 'Docs', 'INSERT', 'tax']) {
+      expect(r, isNot(contains(b)));
+    }
+    log.dispose();
+  });
+
+  test('a store that fails and a disposed log never break the caller', () {
+    newLog(_FullDisk())
+      ..info('lost')
+      ..dispose();
+    final store = MemoryDiagStore();
+    final log = newLog(store)
+      ..info('kept')
+      ..dispose()
+      ..dispose()
+      ..info('late');
+    expect(store.records, hasLength(1));
+    expect(log.entries(), isEmpty);
+  });
+
   test('wrappers write labels, never values; plain strings are refused', () {
     final store = MemoryDiagStore();
     final log = newLog(store);
@@ -106,4 +185,13 @@ void main() {
     expect(es.first.fields['i'], greaterThan(0));
     log.dispose();
   });
+}
+
+final class _FullDisk implements DiagStore {
+  @override
+  List<Uint8List> read() => const [];
+  @override
+  void append(Uint8List record) => throw const FormatException('disk full');
+  @override
+  void dropOldest(int count) {}
 }

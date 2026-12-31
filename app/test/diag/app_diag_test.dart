@@ -201,7 +201,7 @@ void main() {
     }
     final before = logFile().lengthSync();
     expect(before, greaterThan(8 * 1024));
-    await d.setLimitKib(4);
+    d.setLimitKib(4);
     d.line('after');
     expect(logFile().lengthSync(), lessThanOrEqualTo(4 * 1024));
     expect(d.entries().last.event, 'after');
@@ -218,7 +218,7 @@ void main() {
       dir: dir,
       limitKib: 1024,
     );
-    await d.setLimitKib(16);
+    d.setLimitKib(16);
     gate.complete();
     await opening;
     expect(d.onDisk, isTrue);
@@ -235,6 +235,7 @@ void main() {
       profiles: MemoryProfilesFile(),
       keys: ProfileKeyStore(vault, crypto),
       closeAll: () async {},
+      eraseDiag: () {},
       logOut: (_, _) async {},
     ).wipe();
 

@@ -67,6 +67,7 @@ void main() {
         profiles: listOf(support),
         keys: ProfileKeyStore(vault, crypto),
         closeAll: () async {},
+        eraseDiag: () {},
         logOut: (_, _) async {},
       ).wipe(),
     );

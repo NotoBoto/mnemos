@@ -26,9 +26,6 @@ final class CrashCapture {
   /// is written once.
   static const maxPerRun = 50;
 
-  static const _maxTextLength = 300;
-  static const _stackLines = 12;
-
   /// The folder of the mark (`<support>/diag`); null until it is known.
   String? dir;
 
@@ -75,7 +72,7 @@ final class CrashCapture {
     _busy = true;
     try {
       final type = '${error.runtimeType}';
-      final trace = _top(stack);
+      final trace = stack == null ? '' : scrubStack(stack);
       if (_seen.length >= maxPerRun || !_seen.add(Object.hash(type, trace))) {
         return;
       }
@@ -94,55 +91,21 @@ final class CrashCapture {
     }
   }
 
-  /// The first line only: a framework error goes on with a dump of
-  /// widgets, and those hold the texts on the screen. A file error is
-  /// written without its path: its message and the OS error code.
+  /// A file error is written without its path: its message and the OS
+  /// error code.
   static String _firstLine(Object error) {
-    String text;
     try {
-      text = error is FileSystemException
-          ? [
-              error.message,
-              if (error.osError case final os?) '(OS error ${os.errorCode})',
-            ].join(' ')
-          : '$error';
+      return scrubErrorText(
+        error is FileSystemException
+            ? [
+                error.message,
+                if (error.osError case final os?) '(OS error ${os.errorCode})',
+              ].join(' ')
+            : '$error',
+      );
     } on Object {
-      return '';
+      return ''; // its toString threw
     }
-    // Scrubbed whole, then cut: a cut first could leave half a key or a
-    // number too short for the patterns.
-    final line = _cut(scrubText(text.split('\n').first.trim()));
-    return line.length > _maxTextLength
-        ? line.substring(0, _maxTextLength)
-        : line;
-  }
-
-  static String _top(StackTrace? stack) => stack == null
-      ? ''
-      : stack
-            .toString()
-            .split('\n')
-            .take(_stackLines)
-            .map((l) => _cut(scrubText(l)))
-            .join('\n');
-
-  /// What `scrubText` leaves in place of a path, a URI, a link or quoted
-  /// text.
-  static final _marker = RegExp(r'''<path>|<uri>|<link>|(['"])<text \d+>\1''');
-  static final _quote = RegExp('[\'"`\u2018\u2019\u201C\u201D\u00AB\u00BB]');
-
-  /// Cuts a scrubbed line of foreign text right after the first marker of
-  /// a path, a URI or quoted text, and at any quote left before it. The
-  /// patterns end a path at its first space and quoted text at its first
-  /// inner quote, so what follows a marker may be the rest of a name
-  /// (`'<text 29>'s photo.jpg'`, `<path> Photos/tax return.jpg`), and a
-  /// quote left over is quoted text the patterns did not close.
-  static String _cut(String line) {
-    final marker = _marker.firstMatch(line);
-    var end = marker?.end ?? line.length;
-    final quote = line.indexOf(_quote);
-    if (quote >= 0 && quote < (marker?.start ?? line.length)) end = quote;
-    return end < line.length ? '${line.substring(0, end).trimRight()}…' : line;
   }
 
   void _mark() {

@@ -3,6 +3,7 @@
 // sessions. Overridden in tests with memory files and an in-memory vault.
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mnemos_core/mnemos_core.dart';
@@ -10,9 +11,12 @@ import 'package:sodium/sodium_sumo.dart';
 
 import '../account/account_state.dart';
 import '../account/channel_notice.dart';
+import '../diag/profile_log.dart';
+import '../first_run/first_run_providers.dart' show supportDirProvider;
 import '../providers.dart';
 import '../security/storage_unlock_screen.dart'
     show keysCopyStuckProvider, keysNoticesProvider;
+import '../transfer_settings.dart';
 import 'key_vault.dart';
 import 'profile_keys.dart';
 import 'profiles.dart';
@@ -120,6 +124,16 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
     host: host,
     settings: ref.read(settingsStoreProvider),
     onAccountState: notices.onEvent,
+    openLog: (id) async => openProfileLog(
+      keys: await ref.read(profileKeysProvider.future),
+      dir: [
+        ref.read(supportDirProvider),
+        'profiles',
+        id,
+      ].join(Platform.pathSeparator),
+      id: id,
+      limitKib: diagLimitKib(ref.read(settingsStoreProvider)),
+    ),
     onClosed: (id) {
       notices.clear(id);
       keysNotices.clear(id);

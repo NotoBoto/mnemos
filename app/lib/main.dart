@@ -24,6 +24,7 @@ import 'src/providers.dart';
 import 'src/settings/settings_file.dart';
 import 'src/system_ui.dart';
 import 'src/testing/test_backend.dart';
+import 'src/transfer_settings.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -69,7 +70,18 @@ Future<void> main() async {
       if (testBackendEnabled) ...testBackendOverrides(),
     ],
   );
-  unawaited(_startDiagnostics(container, diag, store, vault, diagDir));
+  unawaited(
+    _startDiagnostics(
+      container,
+      diag,
+      store,
+      vault,
+      diagDir,
+      // CrashGuard.kt knows only the app's own folder, not a test
+      // backend's subfolder.
+      nativeDir: Platform.isAndroid ? '${support.path}${_sep}diag' : diagDir,
+    ),
+  );
   runApp(
     UncontrolledProviderScope(container: container, child: const MnemosApp()),
   );
@@ -82,22 +94,23 @@ Future<void> _startDiagnostics(
   AppDiag diag,
   SettingsStore store,
   KeyVault vault,
-  String diagDir,
-) async {
+  String diagDir, {
+  required String nativeDir,
+}) async {
   final intake = CrashIntake(
     dir: diagDir,
+    nativeDir: nativeDir,
     diag: diag,
     android: Platform.isAndroid,
     windows: Platform.isWindows,
   );
   await intake.arm();
-  int limit() => (store.value('diag_log_kib') as int?) ?? 1024;
   try {
     await diag.open(
       vault: vault,
       crypto: CryptoPrimitives(await SodiumSumoInit.init()),
       dir: diagDir,
-      limitKib: limit(),
+      limitKib: diagLimitKib(store),
     );
   } on Object {
     // libsodium did not load: the entries stay in memory, and the marks
@@ -106,7 +119,7 @@ Future<void> _startDiagnostics(
   if (await intake.runIfLogOpen()) {
     container.read(crashOfferProvider.notifier).found();
   }
-  store.addListener(() => unawaited(diag.setLimitKib(limit())));
+  store.addListener(() => diag.setLimitKib(diagLimitKib(store)));
 }
 
 String get _sep => defaultTargetPlatform == TargetPlatform.windows ? r'\' : '/';

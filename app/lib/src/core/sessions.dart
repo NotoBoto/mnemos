@@ -18,6 +18,7 @@ import 'package:flutter/foundation.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
+import '../diag/app_diag_store.dart';
 import '../settings/profile_settings.dart';
 import '../transfer_settings.dart';
 import 'profile_keys.dart';
@@ -65,6 +66,7 @@ final class ProfileSessions extends ChangeNotifier {
     required this.host,
     required this.settings,
     required this.onAccountState,
+    this.openLog,
     this.onClosed,
     this.onKeysChanged,
     this.onKeysNotice,
@@ -79,6 +81,10 @@ final class ProfileSessions extends ChangeNotifier {
 
   /// To the account notices of the interface.
   final void Function(AccountStateChanged e) onAccountState;
+
+  /// The diagnostic log a profile opens with (requirements 8.6), or null.
+  /// Must not throw. The sessions dispose it when the profile closes.
+  final Future<DiagLog?> Function(String id)? openLog;
 
   /// A profile closed: its notices go away with it.
   final void Function(String id)? onClosed;
@@ -176,11 +182,12 @@ final class ProfileSessions extends ChangeNotifier {
 
   /// The config a profile opens with: the base from the opener plus
   /// everything the settings decide.
-  ProfileConfig configure(ProfileConfig base) => base.copyWith(
+  ProfileConfig configure(ProfileConfig base, {DiagLog? log}) => base.copyWith(
     loginKeys: base.loginKeys,
     policy: transferPolicyOf(settings),
     restrictionRecheck: restrictionRecheckOf(settings),
     schedule: maintenanceScheduleOf(settings),
+    log: log,
   );
 
   /// Opens [record] with [base] (made by the opener) and connects it. The
@@ -196,9 +203,11 @@ final class ProfileSessions extends ChangeNotifier {
     _start();
     _opening.add(record.id);
     final Profile p;
+    final log = await openLog?.call(record.id);
     try {
-      p = await host.openProfile(configure(base));
+      p = await host.openProfile(configure(base, log: log));
     } on Object {
+      log?.dispose();
       _keysChanged.remove(record.id);
       // Stage 3 review, В9: nothing owns the config now. Its TDLib client,
       // database and keys are let go here, or «Повторить» would start a
@@ -269,6 +278,9 @@ final class ProfileSessions extends ChangeNotifier {
       await _keysStores[id];
     } finally {
       _closing.remove(id);
+      // What the core still says of a closed profile is not written: its
+      // folder may be deleted next.
+      was.profile.log?.dispose();
     }
     onClosed?.call(id);
     notifyListeners();
@@ -415,6 +427,11 @@ final class ProfileSessions extends ChangeNotifier {
   }
 
   void _onSettings() {
+    for (final o in _open.values) {
+      if (o.profile.log case final log?) {
+        setDiagLimit(log, diagLimitKib(settings));
+      }
+    }
     final policy = transferPolicyOf(settings);
     if (!_samePolicy(policy, _policy)) {
       _policy = policy;
