@@ -772,6 +772,72 @@ void main() {
       expect(await fetch(late, 'Смесь/a.jpg'), patternBytes(800, 30));
     });
 
+    test('channel switch: an object without one of its parts, and a file '
+        'deleted for good in a container outside the mirror, get state 4 '
+        '(SYNC-12.6-b)', () async {
+      s = await create();
+      final a = await open('A', await join());
+      await upload(
+        a,
+        'p',
+        'Фото/есть.jpg',
+        patternBytes(70000, 1),
+        mime: 'image/jpeg',
+      );
+      final batch = a.newUploadBatch();
+      for (var i = 0; i < 2; i++) {
+        files['s$i'] = MemorySource(patternBytes(900 + i, 10 + i));
+        a.putFile('s$i', 'Мелкие/$i.txt', batch: batch);
+      }
+      await a.runTransfers();
+      await a.flush();
+      final photo = a.stat('Фото/есть.jpg')!.objectId!;
+      final purged = a.stat('Мелкие/0.txt')!.objectId!;
+      a.trash('Мелкие/0.txt');
+      await a.flush();
+      a.purge('Мелкие/0.txt');
+      await a.flush();
+      final mid = await a.setMirror(
+        kind: MirrorKinds.disk,
+        enabled: true,
+        filter: const MirrorFilter(photosOnly: true),
+      );
+      final fs = MemoryMirrorFileSystem();
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      final (engine, _, _, view, keysBin) = await restore(DiskMirrorStore(fs));
+      Map<String, Object?> obj(Uint8List id) => engine.sql.one(
+        'SELECT state, part_msg_ids FROM objects WHERE object_id = ?',
+        [id],
+      )!;
+      List<int> ids(Uint8List id) =>
+          (cborDecode(obj(id)['part_msg_ids']! as Uint8List)! as List).cast();
+      expect(obj(photo)['state'], 0);
+      expect(obj(purged)['state'], 2, reason: 'waits for its GC');
+      // A second part the mirror does not have: a real one starts at 2 GiB.
+      engine.sql.exec(
+        'UPDATE objects SET part_msg_ids = ? WHERE object_id = ?',
+        [
+          cborEncode([...ids(photo), 1 << 40]),
+          photo,
+        ],
+      );
+      final r = await ChannelSwitch(
+        engine: engine,
+        view: view,
+        sqlite: sqlite3,
+        newChannel: InMemoryChannelBackend(random: null, chatId: -1002),
+        newChannelRef: 2,
+        keysBin: keysBin,
+        fromMirrorChannel: false,
+        nowMs: () => nowMs,
+      ).run();
+      expect(ids(photo), [greaterThan(0), 0]);
+      expect(obj(photo)['state'], 4);
+      expect(obj(purged)['state'], 4);
+      expect(r.outsideMirror, 4, reason: 'photo, the container, its 2 files');
+    });
+
     test('drill: every local file erased, only the recovery key and the '
         'channel; the hashes of all files match', () async {
       await before();

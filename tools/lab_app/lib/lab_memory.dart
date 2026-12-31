@@ -20,7 +20,7 @@ final class ContainerMemoryCheck extends LabCheck {
   @override
   String get id => 'mem';
   @override
-  String get title => 'Память: контейнер 32 МиБ целиком (parallel=1)';
+  String get title => 'Память: контейнер 32 МиБ целиком (container_memory.sh)';
 
   @override
   Future<Map<String, Object?>> run(LabContext c) async {

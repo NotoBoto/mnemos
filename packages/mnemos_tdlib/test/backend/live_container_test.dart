@@ -47,101 +47,108 @@ void main() {
       try {
         final crypto = CryptoPrimitives(await SodiumSumoInit.init());
         chatId = await createStorageChannel(client, 'Mnemos live container');
-        backend = await TdlibChannelBackend.open(
-          client,
-          chatId: chatId,
-          tempDir: Directory(
-            '${config.dataDir}${Platform.pathSeparator}upload-tmp',
-          ),
-        );
-        final s = await createStorage(
-          crypto: crypto,
-          channel: backend,
-          password: crypto.randomBytes(16),
-          keysService: KeysService(
-            crypto,
-            opsLimit: KeysFormat.minOpsLimit,
-            memLimitKiB: KeysFormat.minMemLimitKiB,
-          ),
-        );
-        s.recoveryKey?.dispose();
-        // 41 files of 800 000 bytes: the most that fit one container.
-        const count = 41, size = 800000;
-        final rnd = Random(1);
-        final files = [
-          for (var i = 0; i < count; i++)
-            Uint8List.fromList(List.generate(size, (_) => rnd.nextInt(256))),
-        ];
-        final sinks = <String, _Sink>{};
-        host = CoreHost(crypto: crypto);
-        final p = await host.openProfile(
-          ProfileConfig(
-            id: 'live',
-            db: db,
-            sqlite: sqlite3,
-            backend: backend,
-            keys: s.keys,
-            storageId: s.storageId,
-            deviceId: crypto.randomBytes(16),
-            deviceName: 'live',
-            sources: (k) => MemorySource(files[int.parse(k)]),
-            sinks: (k, {required resumeAt}) async => sinks[k] = _Sink(),
-          ),
-        );
-        final batch = p.newUploadBatch();
-        for (var i = 0; i < count; i++) {
-          p.putFile('$i', 'f$i.bin', batch: batch);
-        }
-        final clock = Stopwatch()..start();
-        await p.runTransfers();
-        await p.flush();
-        _say('uploaded in ${clock.elapsedMilliseconds} ms');
-        final boxes = p.engine.sql.select(
-          'SELECT object_id, size, part_msg_ids FROM objects WHERE type = 7',
-        );
-        expect(boxes, hasLength(1), reason: 'SYNC-4.5-f: one container');
-        final part =
-            (cborDecode(boxes.single['part_msg_ids']! as Uint8List)! as List)
-                    .single
-                as int;
-        final length = await backend.documentSize(part);
-        _say('container: $length bytes');
-        expect(length, greaterThan(31 << 20));
+        final chat = chatId;
+        // Shorter than the timeout of the test: after that one `finally` does
+        // not run and the channel stays (INVARIANTS.md rule 22).
+        await (() async {
+          final channel = backend = await TdlibChannelBackend.open(
+            client,
+            chatId: chat,
+            tempDir: Directory(
+              '${config.dataDir}${Platform.pathSeparator}upload-tmp',
+            ),
+          );
+          final s = await createStorage(
+            crypto: crypto,
+            channel: channel,
+            password: crypto.randomBytes(16),
+            keysService: KeysService(
+              crypto,
+              opsLimit: KeysFormat.minOpsLimit,
+              memLimitKiB: KeysFormat.minMemLimitKiB,
+            ),
+          );
+          s.recoveryKey?.dispose();
+          // 41 files of 800 000 bytes: the most that fit one container.
+          const count = 41, size = 800000;
+          final rnd = Random(1);
+          final files = [
+            for (var i = 0; i < count; i++)
+              Uint8List.fromList(List.generate(size, (_) => rnd.nextInt(256))),
+          ];
+          final sinks = <String, _Sink>{};
+          final core = host = CoreHost(crypto: crypto);
+          final p = await core.openProfile(
+            ProfileConfig(
+              id: 'live',
+              db: db,
+              sqlite: sqlite3,
+              backend: channel,
+              keys: s.keys,
+              storageId: s.storageId,
+              deviceId: crypto.randomBytes(16),
+              deviceName: 'live',
+              sources: (k) => MemorySource(files[int.parse(k)]),
+              sinks: (k, {required resumeAt}) async => sinks[k] = _Sink(),
+            ),
+          );
+          final batch = p.newUploadBatch();
+          for (var i = 0; i < count; i++) {
+            p.putFile('$i', 'f$i.bin', batch: batch);
+          }
+          final clock = Stopwatch()..start();
+          await p.runTransfers();
+          await p.flush();
+          _say('uploaded in ${clock.elapsedMilliseconds} ms');
+          final boxes = p.engine.sql.select(
+            'SELECT object_id, size, part_msg_ids FROM objects WHERE type = 7',
+          );
+          expect(boxes, hasLength(1), reason: 'SYNC-4.5-f: one container');
+          final part =
+              (cborDecode(boxes.single['part_msg_ids']! as Uint8List)! as List)
+                      .single
+                  as int;
+          final length = await channel.documentSize(part);
+          _say('container: $length bytes');
+          expect(length, greaterThan(31 << 20));
 
-        // One file from the middle: a range of segments.
-        await backend.forgetLocalCopy(part);
-        clock.reset();
-        p.download('f20.bin', '20');
-        await p.runTransfers();
-        final range = await _downloaded(client, chatId, part);
-        _say('one file: ${clock.elapsedMilliseconds} ms, TDLib took $range');
-        expect(sinks['20']!.data, files[20]);
-        expect(range, inInclusiveRange(size, 4 << 20));
+          // One file from the middle: a range of segments.
+          await channel.forgetLocalCopy(part);
+          clock.reset();
+          p.download('f20.bin', '20');
+          await p.runTransfers();
+          final range = await _downloaded(client, chat, part);
+          _say('one file: ${clock.elapsedMilliseconds} ms, TDLib took $range');
+          expect(sinks['20']!.data, files[20]);
+          expect(range, inInclusiveRange(size, 4 << 20));
 
-        // All of them: the whole container, from the server again.
-        await backend.forgetLocalCopy(part);
-        sinks.clear();
-        for (var i = 0; i < count; i++) {
-          p.download('f$i.bin', '$i');
-        }
-        final before = _traffic(p);
-        clock.reset();
-        final peak = await peakRssDuring(p.runTransfers);
-        _say(
-          'all files: ${clock.elapsedMilliseconds} ms, memory '
-          '+${peak >> 20} MiB at the peak (the $count files kept by the test '
-          'are ${count * size >> 20} MiB of it)',
-        );
-        for (var i = 0; i < count; i++) {
-          expect(sinks['$i']!.data, files[i], reason: 'file $i');
-        }
-        expect(_traffic(p) - before, length, reason: 'one download');
-        expect(await _downloaded(client, chatId, part), length);
+          // All of them: the whole container, from the server again.
+          await channel.forgetLocalCopy(part);
+          sinks.clear();
+          for (var i = 0; i < count; i++) {
+            p.download('f$i.bin', '$i');
+          }
+          final before = _traffic(p);
+          clock.reset();
+          final peak = await peakRssDuring(p.runTransfers);
+          _say(
+            'all files: ${clock.elapsedMilliseconds} ms, memory '
+            '+${peak >> 20} MiB at the peak (the $count files kept by the test '
+            'are ${count * size >> 20} MiB of it)',
+          );
+          for (var i = 0; i < count; i++) {
+            expect(sinks['$i']!.data, files[i], reason: 'file $i');
+          }
+          expect(_traffic(p) - before, length, reason: 'one download');
+          expect(await _downloaded(client, chat, part), length);
+        })().timeout(const Duration(minutes: 8));
       } finally {
         // As in live_test.dart: the run's channel is always deleted.
         if (chatId != null) {
           try {
-            await client.send({'@type': 'deleteChat', 'chat_id': chatId});
+            await client
+                .send({'@type': 'deleteChat', 'chat_id': chatId})
+                .timeout(const Duration(seconds: 30));
           } catch (e) {
             _say('!!! live channel NOT deleted ($e): delete it by hand !!!');
           }
