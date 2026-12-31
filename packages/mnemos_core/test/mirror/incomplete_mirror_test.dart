@@ -49,6 +49,24 @@ void main() {
     );
   }
 
+  /// Opens a new device of [s] in the storage channel.
+  Future<Profile> openDevice(String id, OpenedStorage s) => host.openProfile(
+    ProfileConfig(
+      id: id,
+      db: sqlite3.openInMemory(),
+      sqlite: sqlite3,
+      backend: channel,
+      keys: s.keys,
+      storageId: s.storageId,
+      deviceId: crypto.randomBytes(16),
+      deviceName: id,
+      sources: (k) => files[k],
+      sinks: (k, {required resumeAt}) async => MemorySink(),
+      batchDelay: Duration.zero,
+      loginKeys: AcceptedKeys(hash: s.keysHash, keyVersion: 1),
+    ),
+  );
+
   /// The mirror of the finding: x.bin, a snapshot, the key changed, x.bin
   /// deleted for good, z.bin, the history compacted (the older snapshot is
   /// still in the mirror), q.bin. On disk and in a second account.
@@ -64,22 +82,7 @@ void main() {
       password: password,
       keysService: fastKeys(),
     );
-    a = await host.openProfile(
-      ProfileConfig(
-        id: 'A',
-        db: sqlite3.openInMemory(),
-        sqlite: sqlite3,
-        backend: channel,
-        keys: s.keys,
-        storageId: s.storageId,
-        deviceId: crypto.randomBytes(16),
-        deviceName: 'A',
-        sources: (k) => files[k],
-        sinks: (k, {required resumeAt}) async => MemorySink(),
-        batchDelay: Duration.zero,
-        loginKeys: AcceptedKeys(hash: s.keysHash, keyVersion: 1),
-      ),
-    );
+    a = await openDevice('A', s);
     addTearDown(host.dispose);
     await upload('x.bin', 1);
     await a.snapshotNow();
@@ -721,6 +724,46 @@ void main() {
     late.files['objects/$s/0.mnm'] = Uint8List(100);
     await expectLater(
       restore(DiskMirrorStore(late), emergency: false),
+      throwsA(isA<MirrorHistoryMissing>()),
+    );
+  });
+
+  test('a device joined after the compaction, so records apply without the '
+      'snapshot: the gap still stops it (SYNC-12.2-c)', () async {
+    // No key change here: without the snapshot, records of a later key would
+    // not apply, and the empty state alone would stop the restore.
+    channel = _Channel();
+    final s = await createStorage(
+      crypto: crypto,
+      channel: channel,
+      password: password,
+      keysService: fastKeys(),
+    );
+    a = await openDevice('A2', s);
+    await upload('x.bin', 1);
+    var seq = 0;
+    channel.afterDocument = () => channel.post(foreign(a, ++seq));
+    var started = false;
+    for (var k = 0; k < 3 && !started; k++) {
+      started = await a.compactNow();
+    }
+    expect(started, isTrue);
+    channel.afterDocument = null;
+    await a.runMaintenance(unmeteredOrPc: true);
+    final b = await openDevice('B2', s);
+    await b.sync();
+    await b.flush();
+    await a.sync();
+    final object = hexOf(
+      (a.engine.sql.local('compact_snapshot')! as List)[1] as Uint8List,
+    );
+    final late = MemoryMirrorFileSystem();
+    final mid = await a.setMirror(kind: MirrorKinds.disk, enabled: true);
+    await a.runMirror(mid, DiskMirrorStore(late, source: channel));
+    await restore(DiskMirrorStore(late), emergency: false);
+    late.files['objects/$object/0.mnm'] = Uint8List(100);
+    await expectLater(
+      restore(DiskMirrorStore(late), emergency: false, missing: null),
       throwsA(isA<MirrorHistoryMissing>()),
     );
   });
