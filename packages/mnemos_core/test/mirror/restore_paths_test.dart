@@ -2180,6 +2180,81 @@ void main() {
       return (fs, work, dir, f);
     }
 
+    // The adversary of PR #158, B1.
+    for (final how in ['untrash', 'move']) {
+      for (final what in ['file', 'folder', 'folder, its file later']) {
+        for (final ownTrash in [false, true]) {
+          test('a $what brought back by a late $how is not in the bin of the '
+              'new channel${ownTrash ? ', trashed after the mirror' : ''} '
+              '(SYNC-12.6-k, SYNC-5.3-r)', () async {
+            final (mid, fs) = await before();
+            final f = a.stat('Документы/отчёт.txt')!.nodeId;
+            final d = a.stat('Документы')!.nodeId;
+            final n = what == 'file' ? f : d;
+            final trash = [
+              KnownOp('node.trash', {'node_id': n}),
+              // It counts as trashed with the folder and returns with it.
+              if (what.contains('later')) KnownOp('node.trash', {'node_id': f}),
+            ];
+            if (!ownTrash) await queueOps(a, trash);
+            await a.flush();
+            await a.snapshotNow();
+            for (var i = 0; i < 2; i++) {
+              await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+            }
+            final dbB = newDb(), devB = crypto.randomBytes(16);
+            final b = await open(
+              'B',
+              await join(),
+              db: dbB,
+              deviceId: devB,
+              channelRef: 1,
+            );
+            await b.flush();
+            if (ownTrash) await queueOps(b, trash);
+            await a.sync();
+            channel.clock += 31 * 24 * 3600;
+            nowMs = channel.clock * 1000;
+            await queueOps(a, [
+              KnownOp('node.purge', {'node_id': n, 'expired': true}),
+            ]);
+            await queueOps(b, [
+              if (how == 'untrash')
+                KnownOp('node.untrash', {'node_id': n})
+              else
+                KnownOp('node.move', {'node_id': n, 'parent_id': null}),
+            ]);
+            await b.sync();
+            List<Object?> state(Profile p, Uint8List id) => p.engine.sql
+                .one(
+                  'SELECT purged, trashed_at, bin_from FROM nodes '
+                  'WHERE node_id = ?',
+                  [id],
+                )!
+                .values
+                .toList();
+            for (final id in [n, f]) {
+              expect(state(b, id), [0, null, null]);
+            }
+            final (fresh, rp) = await switchTo(fs);
+            fresh.clock = channel.clock;
+            await moveB(fresh, dbB, devB);
+            await rp.sync();
+            for (final id in [n, f]) {
+              expect(state(rp, id), [0, null, null]);
+            }
+            fresh.clock += 60;
+            nowMs = fresh.clock * 1000;
+            await queueOps(rp, [
+              for (final id in {n, f})
+                KnownOp('node.purge', {'node_id': id, 'expired': true}),
+            ]);
+            expect(state(rp, f), [0, null, null]);
+          });
+        }
+      }
+    }
+
     test(
       'a file restored after a purge by the term stays hidden, though its '
       'folder was hidden after the mirror (SYNC-12.6-j, SYNC-5.3-r)',
@@ -2307,6 +2382,46 @@ void main() {
       );
       return resent(b);
     }
+
+    test('a late move into a folder that is in the bin: the node itself is '
+        'taken out before it, what lies in it stays (SYNC-12.6-k)', () async {
+      final (mid, fs) = await before();
+      final f = a.stat('Документы/отчёт.txt')!.nodeId;
+      final d = a.stat('Документы')!.nodeId, bin = crypto.randomBytes(16);
+      await queueOps(a, [
+        KnownOp('node.create', {
+          'node_id': bin,
+          'parent_id': null,
+          'kind': 1,
+          'name': 'В корзине',
+          'modified_at': 1,
+        }),
+        for (final id in [d, f, bin]) KnownOp('node.trash', {'node_id': id}),
+      ]);
+      await a.snapshotNow();
+      for (var i = 0; i < 2; i++) {
+        await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      }
+      channel.clock += 31 * 24 * 3600;
+      nowMs = channel.clock * 1000;
+      final sent = await movedOps(
+        fs,
+        [
+          KnownOp('node.rename', {'node_id': d, 'name': 'Другая'}),
+        ],
+        byA: [
+          KnownOp('node.purge', {'node_id': d, 'expired': true}),
+        ],
+        last: [
+          KnownOp('node.move', {'node_id': d, 'parent_id': bin}),
+        ],
+      );
+      expect(sent, [
+        ('node.rename', hexOf(d), null),
+        ('node.untrash', hexOf(d), null),
+        ('node.move', hexOf(d), null),
+      ]);
+    });
 
     test('a node that stays a tombstone of the new channel gets no flag '
         '(SYNC-12.6-j)', () async {

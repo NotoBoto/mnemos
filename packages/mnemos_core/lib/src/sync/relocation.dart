@@ -279,7 +279,16 @@ Future<RelocationReport> relocate({
           ),
         ): v,
     };
-    final (finalStates, hiddenHere, versionCids) = engine.optimistic(
+    // SYNC-12.6-k: what may be in the bin of the new channel.
+    final binned = [
+      for (final r in snap.db.select(
+        'SELECT node_id FROM nodes WHERE trashed_at IS NOT NULL AND purged = 0',
+      ))
+        r['node_id']! as Uint8List,
+      for (final o in ops)
+        if (o.type == 'node.trash') o.id('node_id'),
+    ];
+    final (finalStates, hiddenHere, versionCids, outOfBin) = engine.optimistic(
       (q) => (
         {
           for (final hex in {...created.keys, ...versions.keys, ...lost.keys})
@@ -298,6 +307,11 @@ Future<RelocationReport> relocate({
         {
           for (final v in allVersions)
             hexOf(v.id('object_id')): _cidOf(q, v.id('object_id')),
+        },
+        {
+          for (final id in binned)
+            if (_binOf(q, id) case final bin? when !bin.own)
+              hexOf(id): bin.above,
         },
       ),
       nowSeconds: 0,
@@ -454,6 +468,24 @@ Future<RelocationReport> relocate({
       }
 
       queue(keep);
+      if (outOfBin.isNotEmpty) {
+        final resent = engine.optimistic(
+          (q) => _withUntrash(q, keep, outOfBin),
+          nowSeconds: now,
+        );
+        if (resent.length > keep.length) {
+          keep
+            ..clear()
+            ..addAll(resent);
+          sql.exec('DELETE FROM pending_ops');
+          queue(keep);
+          done = RelocationReport(
+            epoch: epoch,
+            resentOps: keep.length,
+            files: report.files,
+          );
+        }
+      }
       if (hiddenHere.isNotEmpty) {
         final marked = engine.optimistic(
           (q) => _toHide(q, opened.db, keep, report.files, hiddenHere, copyOf),
@@ -579,6 +611,82 @@ Uint8List? _cidOf(Sql q, Uint8List object) =>
     at = n['parent_id'] as Uint8List?;
   }
   return (hidden: false, path: path);
+}
+
+/// Whether the live node [id] is in the bin itself ([own]) or with a folder
+/// above it; null for a tombstone or no node.
+({bool own, bool above})? _binOf(Sql q, Uint8List id) {
+  Map<String, Object?>? at(Uint8List id) => q.one(
+    'SELECT parent_id, trashed_at, purged FROM nodes WHERE node_id = ?',
+    [id],
+  );
+  final n = at(id);
+  if (n == null || n['purged'] != 0) return null;
+  var above = false;
+  for (var p = n['parent_id'] as Uint8List?; p != null && !above;) {
+    final folder = at(p);
+    above = folder?['trashed_at'] != null;
+    p = folder?['parent_id'] as Uint8List?;
+  }
+  return (own: n['trashed_at'] != null, above: above);
+}
+
+/// SYNC-12.6-k: [ops] with `node.untrash` for the nodes of [outOfBin] (hex ->
+/// whether a folder above is in the bin on this device) that came out of the
+/// bin by a late `node.move` or `node.untrash` after a purge by the term. The
+/// purge is not sent again, so in [q], the new channel with [ops], they are
+/// in the bin still, with the old term.
+List<(KnownOp, int)> _withUntrash(
+  Sql q,
+  List<(KnownOp, int)> ops,
+  Map<String, bool> outOfBin,
+) {
+  final before = <int, List<String>>{}, after = <int, List<String>>{};
+  // A folder before what lies in it.
+  final nodes = <(int, String)>[];
+  final folders = <String, Set<String>>{};
+  for (final hex in outOfBin.keys) {
+    if (_binOf(q, hexDecode(hex))?.own != true) continue;
+    final up = folders[hex] = {};
+    for (Uint8List? at = hexDecode(hex); at != null;) {
+      at =
+          q.one('SELECT parent_id FROM nodes WHERE node_id = ?', [
+                at,
+              ])?['parent_id']
+              as Uint8List?;
+      if (at != null) up.add(hexOf(at));
+    }
+    nodes.add((up.length, hex));
+  }
+  nodes.sort((a, b) => a.$1.compareTo(b.$1));
+  for (final (_, hex) in nodes) {
+    final trashed = ops.lastIndexWhere(
+      (e) => e.$1.type == 'node.trash' && hexOf(e.$1.id('node_id')) == hex,
+    );
+    for (var i = trashed + 1; i < ops.length; i++) {
+      final o = ops[i].$1;
+      if (o.type != 'node.move' && o.type != 'node.untrash') continue;
+      final named = hexOf(o.id('node_id'));
+      if (named == hex) {
+        // After the move it would leave a folder that is in the bin.
+        (before[i] ??= []).add(hex);
+      } else if (folders[hex]!.contains(named) && !outOfBin[hex]!) {
+        (after[i] ??= []).add(hex);
+      } else {
+        continue;
+      }
+      break;
+    }
+  }
+  return [
+    for (final (i, (o, at)) in ops.indexed) ...[
+      for (final hex in before[i] ?? const <String>[])
+        (KnownOp('node.untrash', {'node_id': hexDecode(hex)}), at),
+      (o, at),
+      for (final hex in after[i] ?? const <String>[])
+        (KnownOp('node.untrash', {'node_id': hexDecode(hex)}), at),
+    ],
+  ];
 }
 
 /// Operations that may put the node they name into a folder.
