@@ -520,5 +520,11 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
     expect(profileBusy(p), isFalse);
+    // CRYPTO-4.5-g: the rotation known only from a snapshot: its end is
+    // never known here, the profile is not busy for ever.
+    p.engine.sql.exec('DELETE FROM key_rotations');
+    expect(p.rotationStatus().progressKnown, isFalse);
+    expect(p.rotationStatus().reencrypted, isFalse);
+    expect(profileBusy(p), isFalse);
   });
 }

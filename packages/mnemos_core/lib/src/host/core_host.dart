@@ -2191,8 +2191,7 @@ final class Profile {
   );
 
   /// What the rotation looks like now (CRYPTO-4.5-c item 6).
-  RotationStatus rotationStatus() =>
-      Reencryptor(engine: engine, channel: _Paced(backend, scheduler)).status();
+  RotationStatus rotationStatus() => _reencryptor().status();
 
   static const _rotWon = 'rot_won';
 
@@ -2774,6 +2773,9 @@ final class Profile {
       // SYNC-4.3-g: what this device uploaded under the old key past a
       // rotation; no other device knows that it is old.
       if (await _reencryptor().runHidden() > 0) await flush();
+      // SYNC-4.1-e, item 4: captions and, below, snapshots of this device
+      // that readers reject after a rotation.
+      await _reencryptor().resealCaptions();
       // SYNC-7.3-d: containers are repacked only here, in the maintenance
       // window, and before «Сжать историю» (SYNC-7.4-d).
       if (await repacker.run(_nowSeconds) > 0) await flush();
@@ -2795,6 +2797,9 @@ final class Profile {
         if (await _withoutLive(compaction.start)) {
           engine.sql.setLocal('compact_from_s', _nowSeconds);
         }
+        await flush();
+      }
+      if (unmeteredOrPc && await snapshots.rebuildAfterRotation()) {
         await flush();
       }
       if (snapshots.shouldCreate(

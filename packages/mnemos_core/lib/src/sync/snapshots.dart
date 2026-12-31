@@ -15,6 +15,7 @@ import '../crypto/errors.dart';
 import '../crypto/fk_wrap.dart';
 import '../crypto/primitives.dart' show wipe;
 import '../format/part_header.dart';
+import '../testing/crash_point.dart';
 import 'engine.dart';
 import 'object_io.dart';
 import 'ops.dart';
@@ -118,8 +119,11 @@ final class SnapshotService {
       if (!_keepPinned(id, object)) await channel.setPinned(id, pinned: false);
     }
     await _repinCompactionSnapshot(previous);
-    final wrapVersion = engine.keys.currentVersion;
-    _rememberOwn(up, wrapVersion, upto);
+    // SYNC-4.1-e, item 4: as sealed; the key may have changed meanwhile.
+    final sealed = up.parts
+        .map((p) => p.keyVersion)
+        .reduce((x, y) => x < y ? x : y);
+    _rememberOwn(up, sealed, upto);
     engine.enqueue([
       KnownOp('checkpoint', {
         'upto_msg': upto,
@@ -313,32 +317,42 @@ final class SnapshotService {
   // ============================================== SYNC-4.1-e, point 4
 
   /// Own snapshots that lie after the last winning rotation but were sealed
-  /// with an older key: readers reject them (CRYPTO-4.5-e).
+  /// with an older key: readers reject them (CRYPTO-4.5-e). Never the one
+  /// of the last `history.compact`: the journal before it may be gone.
   List<List<int>> ownSnapshotsToRebuild() {
     final from = engine.afterRotation;
+    final compacted = compactionSnapshot;
     final current = engine.keyVersion;
     return [
       for (final e in _ownSnapshots())
         if ((e[2]! as int) < current &&
+            !(compacted != null && bytesEqual(e[0]! as Uint8List, compacted)) &&
             (e[1]! as List).cast<int>().any((m) => m > from))
           (e[1]! as List).cast<int>(),
     ];
   }
 
-  /// Deletes own rejected snapshots and publishes a new one.
+  /// Deletes own rejected snapshots and publishes a new one. Interrupted
+  /// before the end, it is done again as a whole.
   Future<bool> rebuildAfterRotation() async {
     final stale = ownSnapshotsToRebuild();
-    if (stale.isEmpty || !engine.snapshotAllowed) return false;
+    if (stale.isEmpty || engine.writesBlocked || !engine.snapshotAllowed) {
+      return false;
+    }
+    // The new one would be rejected as well.
+    if (engine.keys.currentVersion != engine.keyVersion) return false;
     for (final msgs in stale) {
       await channel.deleteMessages(msgs);
     }
+    crashPoint('snapshot.rebuild.deleted');
+    await publish();
+    crashPoint('snapshot.rebuild.published');
     final keep = [
       for (final e in _ownSnapshots())
         if (!stale.any((s) => s.first == ((e[1]! as List).cast<int>()).first))
           e,
     ];
     engine.sql.setLocal('own_snapshots', keep);
-    await publish();
     return true;
   }
 
