@@ -2295,6 +2295,103 @@ void main() {
       });
     }
 
+    // plan-review of PR #158.
+    for (final how in ['revert', 'version', 'keep', 'split']) {
+      for (final byTerm in [false, true]) {
+        test('the copy a late $how made of a file another device deleted '
+            '${byTerm ? 'by the term' : 'for good'} outlives the move '
+            '(SYNC-12.6-l, SYNC-5.2-t)', () async {
+          final (mid, fs) = await before();
+          final f = a.stat('Документы/отчёт.txt')!;
+          await upload(a, 'other', 'другой.txt', patternBytes(3100, 7));
+          final object = how == 'revert'
+              ? f.objectId!
+              : a.stat('другой.txt')!.objectId!;
+          if (byTerm) {
+            await queueOps(a, [
+              KnownOp('node.trash', {'node_id': f.nodeId}),
+            ]);
+          }
+          await a.snapshotNow();
+          for (var i = 0; i < 2; i++) {
+            await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+          }
+          final dbB = newDb(), devB = crypto.randomBytes(16);
+          final b = await open(
+            'B',
+            await join(),
+            db: dbB,
+            deviceId: devB,
+            channelRef: 1,
+          );
+          await b.flush();
+          if (byTerm) {
+            channel.clock += 31 * 24 * 3600;
+            nowMs = channel.clock * 1000;
+          }
+          await queueOps(a, [
+            KnownOp('node.purge', {
+              'node_id': f.nodeId,
+              if (byTerm) 'expired': true,
+            }),
+          ]);
+          await queueOps(b, [
+            switch (how) {
+              'revert' => KnownOp('node.revert', {
+                'node_id': f.nodeId,
+                'object_id': object,
+              }),
+              'version' => KnownOp('node.version', {
+                'node_id': f.nodeId,
+                'object_id': object,
+                'base_object_id': f.objectId,
+                'modified_at': 5,
+              }),
+              _ => KnownOp('conflict.resolve', {
+                'node_id': f.nodeId,
+                if (how == 'keep')
+                  'keep': object
+                else
+                  'split': [
+                    {
+                      'object_id': object,
+                      'new_node_id': crypto.randomBytes(16),
+                    },
+                  ],
+              }),
+            },
+          ]);
+          await b.sync();
+          final copy = derivedNodeId(crypto, 'lost', f.nodeId, object);
+          List<Object?>? state(Profile p) => p.engine.sql
+              .one(
+                'SELECT hex(parent_id) AS p, name, hex(object_id) AS o, '
+                'modified_at, purged, trashed_at FROM nodes WHERE node_id = ?',
+                [copy],
+              )
+              ?.values
+              .toList();
+          final old = state(b)!;
+          expect(old[0], hexOf(lostFolderId).toUpperCase());
+          expect(old.sublist(4), [0, null]);
+          final (fresh, rp) = await switchTo(fs);
+          fresh.clock = channel.clock;
+          await moveB(fresh, dbB, devB);
+          await moveA(fresh);
+          await rp.sync();
+          expect(state(rp), old);
+          if (!byTerm) {
+            expect(
+              rp.engine.sql.one('SELECT purged FROM nodes WHERE node_id = ?', [
+                f.nodeId,
+              ])!['purged'],
+              1,
+            );
+          }
+        });
+      }
+    }
+
     // The adversary of PR #158, B1.
     for (final how in ['untrash', 'move']) {
       for (final what in ['file', 'folder', 'folder, its file later']) {
@@ -2698,7 +2795,10 @@ void main() {
           hidden: made,
         );
         expect(sent, [
-          (op.type, hexOf(op.id('node_id')), null),
+          if (how == 'lost')
+            ('node.create', hexOf(made), null) // SYNC-12.6-l
+          else
+            (op.type, hexOf(op.id('node_id')), null),
           ('node.set', hexOf(made), true),
           ('node.rename', hexOf(work), null),
         ]);

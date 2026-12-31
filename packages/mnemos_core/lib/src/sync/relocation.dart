@@ -283,7 +283,14 @@ Future<RelocationReport> relocate({
     final (finalStates, hiddenHere, versionCids, here) = engine.optimistic(
       (q) => (
         {
-          for (final hex in {...created.keys, ...versions.keys, ...lost.keys})
+          for (final hex in {
+            ...created.keys,
+            ...versions.keys,
+            ...lost.keys,
+            for (final o in ops)
+              for (final (copy, _) in _lostCopies(engine.crypto, o))
+                hexOf(copy),
+          })
             hex: _FinalState.read(q, hexDecode(hex)),
         },
         {
@@ -334,6 +341,7 @@ Future<RelocationReport> relocate({
       }
     }
     final keep = <(KnownOp, int)>[];
+    final copied = <String>{}; // SYNC-12.6-l
     for (final o in ops) {
       if (_epochBound.contains(o.type)) continue;
       // The new epoch decides again: the file may be restored (SYNC-7.1-p),
@@ -344,6 +352,28 @@ Future<RelocationReport> relocate({
       }
       if (o.type == 'object.add' || o.type == 'object.reencrypt') continue;
       if (refersDropped(o)) continue; // node.create / node.version: below
+      final copies = [
+        for (final (copy, object) in _lostCopies(engine.crypto, o))
+          if (finalStates[hexOf(copy)] case final st?
+              when !st.deleted &&
+                  snap.db.select('SELECT 1 FROM objects WHERE object_id = ?', [
+                    object,
+                  ]).isNotEmpty)
+            KnownOp('node.create', {
+              'node_id': copy,
+              'parent_id': st.parentId,
+              'kind': 2,
+              'name': st.name,
+              'object_id': object,
+              'modified_at': st.modifiedAt,
+            }),
+      ];
+      if (copies.isNotEmpty) {
+        for (final c in copies) {
+          if (copied.add(hexOf(c.id('node_id')))) keep.add((c, queuedAt[o]!));
+        }
+        continue;
+      }
       final kept = _withoutNodes(o, created.keys.toSet());
       if (kept != null) keep.add((kept, queuedAt[o]!));
     }
@@ -461,11 +491,10 @@ Future<RelocationReport> relocate({
         final tried = <(String, String)>{};
         for (var again = true; again;) {
           final (saved, last) = engine.optimistic((q) {
-            final places = _withCopies(q, engine.crypto, keep, here);
-            final saved = _beforePurges(q, keep, places, tried);
+            final saved = _beforePurges(q, keep, here, tried);
             return (
               saved,
-              saved.isEmpty ? _atEnd(q, opened.db, keep, places) : null,
+              saved.isEmpty ? _atEnd(q, opened.db, keep, here) : null,
             );
           }, nowSeconds: now);
           again = last == null;
@@ -632,32 +661,6 @@ _Places _placesHere(Sql q) => {
       trashed: r['trashed_at'] != null,
     ),
 };
-
-/// [here], where a tombstone has the place of the copy that an operation of
-/// [ops] made of it (SYNC-5.2-t), if in [q], the new channel, the operation
-/// acts on the node itself.
-_Places _withCopies(
-  Sql q,
-  CryptoPrimitives crypto,
-  List<(KnownOp, int)> ops,
-  _Places here,
-) {
-  final out = {...here};
-  for (final (o, _) in ops) {
-    final object = switch (o.type) {
-      'node.revert' => o.id('object_id'),
-      'conflict.resolve' when o.has('keep') => o.id('keep'),
-      _ => null,
-    };
-    if (object == null) continue;
-    final copy = derivedNodeId(crypto, 'lost', o.id('node_id'), object);
-    final place = here[hexOf(copy)];
-    if (place == null) continue;
-    if (q.exists('SELECT 1 FROM nodes WHERE node_id = ?', [copy])) continue;
-    out.putIfAbsent(hexOf(o.id('node_id')), () => place);
-  }
-  return out;
-}
 
 /// [node] and the folders above it, itself first.
 Iterable<String> _upFrom(String? node, String? Function(String) parent) sync* {
@@ -943,6 +946,25 @@ List<(KnownOp, int)> _withHidden(
   return out;
 }
 
+/// The copies [o] makes if its node is a tombstone (SYNC-5.2-t), each with its
+/// object.
+Iterable<(Uint8List, Uint8List)> _lostCopies(
+  CryptoPrimitives crypto,
+  KnownOp o,
+) sync* {
+  final objects = [
+    if (o.type == 'node.version' || o.type == 'node.revert') o.id('object_id'),
+    if (o.type == 'conflict.resolve') ...[
+      if (o.has('keep')) o.id('keep'),
+      if (o.has('split'))
+        for (final s in o.structs('split')) s['object_id']! as Uint8List,
+    ],
+  ];
+  for (final object in objects) {
+    yield (derivedNodeId(crypto, 'lost', o.id('node_id'), object), object);
+  }
+}
+
 /// The nodes [o] may create or bring back: its own with what is purged under
 /// it in [before] (SYNC-5.3-r), and those apply derives from it (SYNC-5.2-n).
 Iterable<Uint8List> _madeBy(
@@ -962,16 +984,8 @@ Iterable<Uint8List> _madeBy(
       yield r['id']! as Uint8List;
     }
   }
-  final objects = [
-    if (o.type == 'node.version' || o.type == 'node.revert') o.id('object_id'),
-    if (o.type == 'conflict.resolve') ...[
-      if (o.has('keep')) o.id('keep'),
-      if (o.has('split'))
-        for (final s in o.structs('split')) s['object_id']! as Uint8List,
-    ],
-  ];
-  for (final object in objects) {
-    yield derivedNodeId(engine.crypto, 'lost', node, object);
+  for (final (copy, object) in _lostCopies(engine.crypto, o)) {
+    yield copy;
     yield derivedNodeId(engine.crypto, 'conflict', node, object);
   }
   if (o.type == 'conflict.resolve' && o.has('split')) {
