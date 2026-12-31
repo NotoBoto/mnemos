@@ -2069,6 +2069,12 @@ abstract class MnemosL10n {
   /// **'Отчёт скопирован'**
   String get reportCopied;
 
+  /// No description provided for @bannersNext.
+  ///
+  /// In ru, this message translates to:
+  /// **'Следующее сообщение'**
+  String get bannersNext;
+
   /// No description provided for @crashOfferText.
   ///
   /// In ru, this message translates to:

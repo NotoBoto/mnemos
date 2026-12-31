@@ -1075,6 +1075,9 @@ class MnemosL10nEn extends MnemosL10n {
   String get reportCopied => 'Report copied';
 
   @override
+  String get bannersNext => 'Next notice';
+
+  @override
   String get crashOfferText =>
       'Last time Mnemos ran into an error. Look at the report?';
 

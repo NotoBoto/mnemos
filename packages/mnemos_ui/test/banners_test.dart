@@ -8,6 +8,9 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 void main() {
   Widget app(Widget home, {List<BannerEntry> banners = const []}) =>
       MaterialApp(
+        localizationsDelegates: MnemosL10n.localizationsDelegates,
+        supportedLocales: MnemosL10n.supportedLocales,
+        locale: const Locale('ru'),
         home: BannerHost(banners: banners, child: home),
       );
 
@@ -77,6 +80,53 @@ void main() {
       tester.getTopLeft(find.text('body')).dy,
       lessThanOrEqualTo(600 * BannerSlot.maxShare + 1),
     );
+  });
+
+  testWidgets('BannerSlot: what does not fit is shown by a button, which '
+      "leads to each next banner and goes at the end (the user's check of "
+      '31.12.2026)', (tester) async {
+    final next = find.byKey(const ValueKey('banners-next'));
+    Widget slot(List<double> heights) => app(
+      const Scaffold(body: BannerSlot(child: Text('body'))),
+      banners: [
+        for (final (i, h) in heights.indexed)
+          BannerEntry(
+            BannerTopic.channel,
+            SizedBox(key: ValueKey('b$i'), height: h, child: Text('b$i')),
+          ),
+      ],
+    );
+    final handle = tester.ensureSemantics();
+    // All fit: no button.
+    await tester.pumpWidget(slot([100, 100]));
+    await tester.pumpAndSettle();
+    expect(next, findsNothing);
+    // The area is 300 high; the first is higher than it.
+    await tester.pumpWidget(slot([400, 200, 250]));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Следующее сообщение'), findsOneWidget);
+    expect(tester.getSize(next).height, greaterThanOrEqualTo(48));
+    double top(int i) => tester.getTopLeft(find.byKey(ValueKey('b$i'))).dy;
+    // In a step first, so that its lower part is seen.
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    expect(top(0), 8 - 240);
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    expect(top(1), 8);
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    expect(tester.getBottomLeft(find.byKey(const ValueKey('b2'))).dy, 300);
+    expect(next, findsNothing);
+    // Scrolled back by hand: the button is there again.
+    await tester.drag(find.byKey(const ValueKey('b2')), const Offset(0, 200));
+    await tester.pumpAndSettle();
+    expect(next, findsOneWidget);
+    // Fewer banners: it goes by itself.
+    await tester.pumpWidget(slot([100]));
+    await tester.pumpAndSettle();
+    expect(next, findsNothing);
+    handle.dispose();
   });
 
   testWidgets('replaceSnackBar: a new toast replaces the shown one, none '

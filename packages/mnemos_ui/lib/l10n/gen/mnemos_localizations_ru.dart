@@ -1081,6 +1081,9 @@ class MnemosL10nRu extends MnemosL10n {
   String get reportCopied => 'Отчёт скопирован';
 
   @override
+  String get bannersNext => 'Следующее сообщение';
+
+  @override
   String get crashOfferText =>
       'В прошлый раз в Mnemos произошла ошибка. Посмотреть отчёт?';
 
