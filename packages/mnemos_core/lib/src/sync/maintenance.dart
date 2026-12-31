@@ -268,7 +268,7 @@ final class Maintenance {
         if (at != null) boxes.add(o);
       }
       for (final s in expiredShares(nowSeconds)) {
-        ops.add(KnownOp('share.revoke', {'share_id': s}));
+        ops.add(KnownOp('share.revoke', {'share_id': s, 'expired': true}));
       }
     }
     if (ops.isNotEmpty) {

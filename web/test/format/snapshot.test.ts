@@ -23,7 +23,7 @@ describe('snapshot-v1-schema1', () => {
   it('SYNC-5.3-p: every tombstone has its place of 16 bytes, other nodes have none', () => {
     const cols = SYNCED_TABLES.find((t) => t.name === 'nodes')!.columns;
     const nodes = readSnapshot(gz).tables.get('nodes')!;
-    const purged = nodes.filter((r) => r[cols.indexOf('purged')] === 1);
+    const purged = nodes.filter((r) => r[cols.indexOf('purged')] !== 0);
     expect(purged.length).toBeGreaterThan(0);
     for (const r of nodes) {
       const place = r[cols.indexOf('purged_place')];

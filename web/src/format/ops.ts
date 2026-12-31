@@ -191,7 +191,7 @@ export const OP_SHAPES: Record<string, Shape> = {
     },
     opt: { link_key: text, manifest_object: id, manifest_msg_id: uint(), invite_hash: text, expires_at: seconds, note: text, owner: text },
   },
-  'share.revoke': { req: { share_id: id } },
+  'share.revoke': { req: { share_id: id }, opt: { expired: bool } },
   'share.update': { req: { share_id: id, revision: uint(1) } },
   'share.set': {
     req: { share_id: id, revision: uint(1), manifest_object: id },

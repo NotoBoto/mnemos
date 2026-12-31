@@ -977,7 +977,9 @@ Future<SimNet> _hiddenScenario() async {
 /// term was changed, of a node in the bin only with its folder. The reserved
 /// id of that folder before it exists; conflict copies of a hidden file
 /// (SYNC-5.4-h); nodes put into a folder of the bin before and after its
-/// purge (SYNC-5.3-b).
+/// purge (SYNC-5.3-b); restores and moves after a purge by the term
+/// (SYNC-5.3-r);
+/// a share revoked by its term (SYNC-5.3-e).
 Future<SimNet> _hiddenPurgedScenario() async {
   const day = 24 * 3600;
   final net = SimNet(seed: 2034);
@@ -1131,8 +1133,8 @@ Future<SimNet> _hiddenPurgedScenario() async {
     await due(4);
     await a.run([purge(t[2], expired: false)]); // the user
     expect(nodeRow(a.engine.sql, t[2])!['purged'], 1);
-    expect(nodeRow(a.engine.sql, inner)!['purged'], 1);
-    expect(purged, [0, 1, 0, 0, 0, 0, 1]);
+    expect(nodeRow(a.engine.sql, inner)!['purged'], 2);
+    expect(purged, [0, 2, 0, 0, 0, 0, 2]);
 
     // SYNC-5.3-b: top / {deep, side, full}, all in the bin.
     final top = net.id(), deep = net.id(), side = net.id(), full = net.id();
@@ -1158,7 +1160,11 @@ Future<SimNet> _hiddenPurgedScenario() async {
         }),
       for (final (i, id) in put.indexed)
         if (i.isOdd) folder(id, null, 'Перенос $i'),
-      for (final id in [deep, side, full, top]) trash(id),
+      trash(side),
+    ]);
+    net.clock += 10; // [side] lay in the bin before its folder (SYNC-5.3-r)
+    await a.run([
+      for (final id in [deep, full, top]) trash(id),
     ]);
     net.clock += 31 * day;
     await a.run([
@@ -1173,21 +1179,125 @@ Future<SimNet> _hiddenPurgedScenario() async {
     await a.run([
       for (final id in [deep, side, full, top]) purge(id, expired: true),
     ]);
-    expect([deep, side, full, top].map(isPurged), [0, 1, 0, 0]);
+    expect([deep, side, full, top].map(isPurged), [0, 2, 0, 0]);
     net.clock += 29 * day;
     await a.run([into(1, deep)]);
     net.clock += 2 * day;
     await a.run([
       for (final id in [deep, full, top]) purge(id, expired: true),
     ]);
-    expect([deep, full, top].map(isPurged), [0, 1, 0]);
+    expect([deep, full, top].map(isPurged), [0, 2, 0]);
     net.clock += 31 * day;
     await a.run([purge(top, expired: true)]);
     await a.run([folder(put[2], deep, 'Поздняя'), into(3, top)]);
-    expect([top, deep, ...put].map(isPurged), [1, 1, 1, 1, 0, 0]);
+    expect([top, deep, ...put].map(isPurged), [2, 2, 2, 2, 0, 0]);
     for (final id in [put[2], put[3]]) {
       expect(nodeRow(a.engine.sql, id)!['parent_id'], lostFolderId);
     }
+
+    // SYNC-5.3-r: a restore after the purge by the term, of a folder with
+    // something the user deleted, something erased and something that lay in
+    // the bin itself; of a folder the user then deleted for good.
+    await a.run([
+      purge(put[1]),
+      purge(t[0]),
+      op('object.gc', {'object_id': w[0]}),
+    ]);
+    await a.run([untrash(top), untrash(t[0]), untrash(put[1])]);
+    expect([top, deep, side, full, third, put[0], put[1], t[0]].map(isPurged), [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+    ]);
+    expect(nodeRow(a.engine.sql, top)!['parent_id'], lostFolderId);
+    expect(nodeRow(a.engine.sql, side)!['bin_from'], net.clock);
+
+    // SYNC-5.3-e: a revocation by the term, too early and in time.
+    final share = net.id();
+    final revoke = op('share.revoke', {'share_id': share, 'expired': true});
+    final term = net.clock + day;
+    Object? revoked() =>
+        a.engine.sql.one('SELECT revoked_at FROM shares')!['revoked_at'];
+    await a.run([
+      op('share.create', {
+        'share_id': share,
+        'kind': 'file',
+        'live': false,
+        'mfk': net.bytes(32),
+        'password': false,
+        'share_msg_ids': <int>[],
+        'node_ids': <Uint8List>[],
+        'expires_at': term,
+        'title': 'a.txt',
+        'allow_save': false,
+      }),
+      revoke,
+    ]);
+    expect(revoked(), isNull);
+    // The very second of the term, then the next one.
+    net.clock = term - 1;
+    await a.run([revoke]);
+    expect(net.clock, term);
+    expect(revoked(), isNull);
+    await a.run([revoke]);
+    expect(revoked(), term + 1);
+
+    // SYNC-5.3-r: a move after the purge by the term. m: a folder with a
+    // file, moved to [open]; a file that lay in the bin itself, to the root;
+    // a folder moved into itself; a hidden file, to a deleted hidden folder; a
+    // file the user deleted; a file erased from the channel.
+    final m = [for (var i = 0; i < 6; i++) net.id()];
+    final inM = net.id();
+    final mo = [for (var i = 0; i < 6; i++) net.id()];
+    KnownOp move(int i, Uint8List? to) =>
+        op('node.move', {'node_id': m[i], 'parent_id': to});
+    await a.run([
+      for (final x in mo) objectAdd(net, x),
+      folder(m[0], null, 'Переезд'),
+      fileNode(inM, m[0], 'Внутри.TXT', mo[0]),
+      fileNode(m[1], m[0], 'Отдельно.TXT', mo[1]),
+      folder(m[2], null, 'В себя'),
+      for (final i in [3, 4, 5]) fileNode(m[i], null, 'Файл $i.TXT', mo[i]),
+      op('node.set', {'node_id': m[3], 'hidden': true}),
+      trash(m[1]),
+    ]);
+    net.clock += 10;
+    await a.run([
+      for (final i in [0, 2, 3, 4, 5]) trash(m[i]),
+    ]);
+    net.clock += 31 * day;
+    await a.run([
+      for (final i in [0, 2, 3, 4, 5]) purge(m[i], expired: true),
+    ]);
+    expect([inM, ...m].map(isPurged), [2, 2, 2, 2, 2, 2, 2]);
+    net.clock += 31 * day;
+    await a.run([
+      purge(m[4]),
+      op('object.gc', {'object_id': mo[5]}),
+    ]);
+    await a.run([
+      move(1, null),
+      move(0, open),
+      move(2, m[2]),
+      move(3, secret),
+      move(4, open),
+      move(5, open),
+    ]);
+    expect([inM, ...m].map(isPurged), [0, 0, 0, 0, 0, 1, 2]);
+    expect(
+      [
+        for (final id in [inM, m[0], m[1], m[2], m[3]])
+          nodeRow(a.engine.sql, id)!['parent_id'],
+      ],
+      [m[0], open, null, lostFolderId, hiddenFolderId],
+    );
+    expect(nodeRow(a.engine.sql, m[1])!['trashed_at'], isNull);
+    expect(nodeRow(a.engine.sql, m[3])!['hidden'], 1);
     await a.run([a.engine.makeCheckpoint()]);
     return net;
   } finally {

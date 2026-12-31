@@ -326,7 +326,7 @@ final Map<String, List<Field>> opSchemas = {
     _text('owner', opt: true),
     _bool('allow_save'),
   ],
-  'share.revoke': [_id('share_id')],
+  'share.revoke': [_id('share_id'), _bool('expired', opt: true)],
   'share.update': [_id('share_id'), _uint('revision', min: 1)],
   // Share changes reach every owner device (SYNC-5.3-s, SHARE-6-g).
   'share.set': [

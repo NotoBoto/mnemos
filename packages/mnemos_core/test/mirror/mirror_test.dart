@@ -910,7 +910,7 @@ void main() {
     for (final restored in [true, false]) {
       test('the emergency map deletes nothing by the trash term: a file '
           '${restored ? 'restored later is live' : 'purged is in the bin'} '
-          '(SYNC-12.2-b, SYNC-7.1-p)', () async {
+          '(SYNC-12.2-b, SYNC-7.1-p, SYNC-5.3-e)', () async {
         // In the snapshot, so its date is a real one.
         final fs = await before(trashed: 'Фото/два.jpg');
         final f = a.stat('Фото/два.jpg', includeTrashed: true)!.nodeId;
@@ -938,8 +938,26 @@ void main() {
           });
         }
         await run(b, 'node.purge', {'node_id': f, 'expired': true});
-        expect(node(a.engine)['purged'], restored ? 0 : 1);
+        expect(node(a.engine)['purged'], restored ? 0 : 2);
         if (restored) await run(a, 'node.untrash', {'node_id': f});
+        // Nor does it revoke a share by its term.
+        final share = crypto.randomBytes(16);
+        await run(a, 'share.create', {
+          'share_id': share,
+          'kind': 'file',
+          'live': false,
+          'mfk': crypto.randomBytes(32),
+          'password': false,
+          'share_msg_ids': <int>[],
+          'node_ids': <Uint8List>[],
+          'expires_at': channel.clock - 10,
+          'title': 'a.txt',
+          'allow_save': false,
+        });
+        await run(b, 'share.revoke', {'share_id': share, 'expired': true});
+        Object? revoked(SyncEngine e) =>
+            e.sql.one('SELECT revoked_at FROM shares')!['revoked_at'];
+        expect(revoked(a.engine), isNotNull);
 
         final mid =
             a.engine.sql.one('SELECT mirror_id FROM mirrors')!['mirror_id']!
@@ -953,8 +971,57 @@ void main() {
         expect(view.contents.emergency, isTrue);
         expect(node(engine)['purged'], 0);
         expect(node(engine)['trashed_at'], restored ? isNull : isNotNull);
+        expect(revoked(engine), isNull);
       });
     }
+
+    test('the emergency map: a file restored after its purge by the term is '
+        'live there too, and its next edit is no copy (SYNC-12.2-b, '
+        'SYNC-5.3-r)', () async {
+      final fs = await before(trashed: 'Фото/два.jpg');
+      final n = a.stat('Фото/два.jpg', includeTrashed: true)!;
+      Future<void> run(Profile p, String type, Map<String, Object?> v) async {
+        p.engine.enqueue([KnownOp(type, v)], nowMs: nowMs);
+        await p.flush();
+        await a.sync();
+        await b.sync();
+      }
+
+      channel.clock += 31 * day;
+      nowMs = channel.clock * 1000;
+      await run(b, 'node.purge', {'node_id': n.nodeId, 'expired': true});
+      await run(a, 'node.untrash', {'node_id': n.nodeId});
+      // In the bin again: only a file still deleted in the channel gives a
+      // copy for an edit there.
+      await run(a, 'node.trash', {'node_id': n.nodeId});
+      await run(b, 'node.version', {
+        'node_id': n.nodeId,
+        'object_id': n.objectId,
+        'base_object_id': n.objectId,
+        'modified_at': 5,
+      });
+      List<Object?> files(SyncEngine e) => [
+        for (final r in e.sql.select(
+          'SELECT node_id, trashed_at, purged FROM nodes WHERE object_id = ?',
+          [n.objectId],
+        ))
+          [hexOf(r['node_id']! as Uint8List), r['trashed_at'], r['purged']],
+      ];
+      expect(files(a.engine), [
+        [hexOf(n.nodeId), null, 0],
+      ]);
+      final mid =
+          a.engine.sql.one('SELECT mirror_id FROM mirrors')!['mirror_id']!
+              as Uint8List;
+      await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+      fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
+      final (engine, _, _, view, _) = await restore(
+        DiskMirrorStore(fs),
+        lastKnownDate: channel.clock,
+      );
+      expect(view.contents.emergency, isTrue);
+      expect(files(engine), files(a.engine));
+    });
 
     test('the emergency map takes the newest snapshot by what it holds, '
         'not by the order of the files (SYNC-12.2-b)', () async {
@@ -1228,7 +1295,7 @@ void main() {
             engine.sql.one('SELECT purged FROM nodes WHERE object_id = ?', [
               d,
             ])!['purged'],
-            onlyOld ? 0 : 1,
+            onlyOld ? 0 : 2,
           );
         }
         final rp = await open(
