@@ -348,43 +348,81 @@ void main() {
     await closeAll();
   });
 
-  testWidgets('the app locked right after the list of profiles changed (a '
-      'rename): the strict profile closes, without waiting for a frame', (
-    tester,
-  ) async {
-    final (:file, :opener, :vault, :c) = await start(
-      tester,
-      strict: true,
-      pin: '123456',
-    );
-    final lock = c.read(appLockProvider).value!;
-    await tester.runAsync(() => lock.unlock(pw('123456')));
-    await settle(tester);
-    await enter(tester, 'correct horse battery');
-    final sessions = c.read(sessionsProvider).value!;
-    expect(sessions[record().id], isNotNull);
-    // The start-up path is built anew after the change, at the next frame;
-    // a screen that went off draws none: only microtasks run here.
-    await tester.runAsync(
-      () => c
-          .read(profilesProvider.notifier)
-          .updateRecord(record().id, (r) => r.copyWith(name: 'Дом')),
-    );
-    lock.lock();
-    for (var i = 0; i < 100 && sessions[record().id] != null; i++) {
-      await tester.idle();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+  // The start-up path is built anew after a change of the list, at the next
+  // frame; a screen that went off draws none: only microtasks run here.
+  for (final how in [
+    'right after the list of profiles changed',
+    'while the list of profiles is written',
+    'right after a switch to another profile',
+    'while the strict profile is opening',
+  ]) {
+    testWidgets('the app locked $how: the strict profile closes, without '
+        'waiting for a frame', (tester) async {
+      final other = record(id: 'p-0000000b', name: 'Дом');
+      void Function() onWrite = () {};
+      final (:file, :opener, :vault, :c) = await start(
+        tester,
+        strict: true,
+        pin: '123456',
+        other: other,
+        onWrite: (_) => onWrite(),
       );
-    }
-    expect(sessions[record().id], isNull, reason: 'closed on lock');
-    await settle(tester);
-    expect(sessions[record().id], isNull);
-    await tester.runAsync(() => lock.unlock(pw('123456')));
-    await settle(tester);
-    expect(find.byKey(const ValueKey('profile-locked')), findsOneWidget);
-    await closeAll();
-  });
+      final lock = c.read(appLockProvider).value!;
+      await tester.runAsync(() => lock.unlock(pw('123456')));
+      await settle(tester);
+      final sessions = c.read(sessionsProvider).value!;
+      final list = c.read(profilesProvider.notifier);
+      Future<void> idleUntil(bool Function() done) async {
+        for (var i = 0; i < 100 && !done(); i++) {
+          await tester.idle();
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
+        }
+      }
+
+      final opening = how.endsWith('opening');
+      if (opening) {
+        final hold = opener.hold = Completer<void>();
+        await tester.enterText(
+          find.byKey(const ValueKey('profile-unlock-field')),
+          'correct horse battery',
+        );
+        await tester.tap(find.byKey(const ValueKey('profile-unlock')));
+        await tester.pump();
+        await idleUntil(() => opener.given.isNotEmpty);
+        await idleUntil(() => false);
+        lock.lock();
+        hold.complete();
+        await idleUntil(() => opener.opened.isNotEmpty);
+        expect(opener.opened, [record().id], reason: 'opened under the lock');
+        await idleUntil(() => sessions[record().id] != null);
+      } else {
+        await enter(tester, 'correct horse battery');
+        expect(sessions[record().id], isNotNull);
+        if (how.startsWith('while')) onWrite = lock.lock;
+        await tester.runAsync(
+          () => how.contains('switch')
+              ? list.setDefault(other.id)
+              : list.updateRecord(record().id, (r) => r.copyWith(name: 'Дача')),
+        );
+        lock.lock();
+      }
+      expect(lock.locked, isTrue);
+      await idleUntil(() => sessions[record().id] == null);
+      expect(sessions[record().id], isNull, reason: 'closed on lock');
+      await settle(tester);
+      expect(sessions[record().id], isNull);
+      await tester.runAsync(() => lock.unlock(pw('123456')));
+      await settle(tester);
+      expect(sessions[record().id], isNull);
+      expect(
+        find.byKey(const ValueKey('profile-locked')),
+        how.contains('switch') ? findsNothing : findsOneWidget,
+      );
+      await closeAll();
+    });
+  }
 
   testWidgets('strict mode on in «Замок приложения»: a warning and the '
       'storage password; the stored MK goes; off stores it again', (
