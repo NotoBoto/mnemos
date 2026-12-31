@@ -2498,6 +2498,80 @@ void main() {
       return resent(b);
     }
 
+    // plan-review of PR #158: B's own operation puts in the bin what A took
+    // out of the folder.
+    for (final how in [
+      'its folder trashed',
+      'its folder moved into the bin',
+      'trashed itself',
+      'in the bin before the mirror',
+    ]) {
+      test('a file that another device took out is not in the bin of the new '
+          'channel: $how (SYNC-12.6-k)', () async {
+        final (mid, fs) = await before();
+        final f = a.stat('Документы/отчёт.txt')!.nodeId;
+        final d = a.stat('Документы')!.nodeId;
+        final bin = crypto.randomBytes(16);
+        KnownOp move(Uint8List node, Uint8List? to) =>
+            KnownOp('node.move', {'node_id': node, 'parent_id': to});
+        KnownOp one(String type, Uint8List node) =>
+            KnownOp(type, {'node_id': node});
+        final create = KnownOp('node.create', {
+          'node_id': bin,
+          'parent_id': null,
+          'kind': 1,
+          'name': 'Старая',
+          'modified_at': 0,
+        });
+        final early = how == 'in the bin before the mirror';
+        if (early) await queueOps(a, [one('node.trash', d)]);
+        await a.snapshotNow();
+        for (var i = 0; i < 2; i++) {
+          await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
+        }
+        final ops = await movedOps(
+          fs,
+          [if (how == 'trashed itself') one('node.trash', f) else create],
+          byA: [
+            if (how == 'trashed itself')
+              one('node.untrash', f)
+            else
+              move(f, null),
+          ],
+          last: switch (how) {
+            'its folder trashed' => [one('node.trash', d)],
+            'its folder moved into the bin' => [
+              one('node.trash', bin),
+              move(d, bin),
+            ],
+            _ => const [],
+          },
+        );
+        expect(
+          [for (final (type, node, _) in ops) (type, node)],
+          switch (how) {
+            'its folder trashed' => [
+              ('node.create', hexOf(bin)),
+              ('node.trash', hexOf(d)),
+              ('node.move', hexOf(f)),
+            ],
+            'its folder moved into the bin' => [
+              ('node.create', hexOf(bin)),
+              ('node.trash', hexOf(bin)),
+              ('node.move', hexOf(d)),
+              ('node.move', hexOf(f)),
+            ],
+            'trashed itself' => [
+              ('node.trash', hexOf(f)),
+              ('node.untrash', hexOf(f)),
+            ],
+            // A sends its move itself.
+            _ => [('node.create', hexOf(bin))],
+          },
+        );
+      });
+    }
+
     test(
       'a late move into a folder that is in the bin: the node itself is '
       'taken out and put back, and so is what lies in it (SYNC-12.6-k)',

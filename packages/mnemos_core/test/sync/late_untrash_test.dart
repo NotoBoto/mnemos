@@ -1302,6 +1302,24 @@ void main() {
       both(await emergency(), {f: true});
     });
 
+    test(
+      'the same, when the user has deleted the folder (SYNC-5.2-h)',
+      () async {
+        final d = await dir(null, 'Папка'), into = await dir(null, 'Личное');
+        final (f, o) = await file(d, 'а.txt');
+        await a.run([hide(into), trash(f)]);
+        await b.run([purgeByTerm(f)]);
+        await a.run([untrash(f)]);
+        await b.run([purge(d)]);
+        final o2 = net.id();
+        await a.run([move(d, into), objectAdd(net, o2), edit(f, o2, o)]);
+        final e = await emergency();
+        for (final x in [a, e]) {
+          expect(hiddenOn(x, nodeWith(x, o2)), isTrue);
+        }
+      },
+    );
+
     test('a file taken out in the channel only does not go to the bin with '
         'its folder; then it hides with it all the same (SYNC-5.3-k, '
         'SYNC-5.2-h)', () async {

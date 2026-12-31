@@ -463,7 +463,10 @@ Future<RelocationReport> relocate({
           final (saved, last) = engine.optimistic((q) {
             final places = _withCopies(q, engine.crypto, keep, here);
             final saved = _beforePurges(q, keep, places, tried);
-            return (saved, saved.isEmpty ? _atEnd(q, keep, places) : null);
+            return (
+              saved,
+              saved.isEmpty ? _atEnd(q, opened.db, keep, places) : null,
+            );
           }, nowSeconds: now);
           again = last == null;
           final resent = [
@@ -733,10 +736,16 @@ List<T> _foldersFirst<T>(
   return [for (final (_, n) in deep) n];
 }
 
-/// SYNC-12.6-k: what follows all of [ops]: in [q], the new channel with them,
-/// a node they brought back or placed is in the bin, itself or with a folder,
-/// or is a tombstone of the term, and on this device ([here]) it is not.
-List<KnownOp> _atEnd(Sql q, List<(KnownOp, int)> ops, _Places here) {
+/// SYNC-12.6-k: what follows all of [ops]: in [q], the new channel with them
+/// on top of its snapshot [before], a node they brought back, placed or put in
+/// the bin is there, itself or with a folder, or is a tombstone of the term,
+/// and on this device ([here]) it is not.
+List<KnownOp> _atEnd(
+  Sql q,
+  CommonDatabase before,
+  List<(KnownOp, int)> ops,
+  _Places here,
+) {
   // Node -> its last own operation of the kind.
   final trashed = <String, int>{}, back = <String, int>{};
   final placed = <String>{};
@@ -769,20 +778,14 @@ List<KnownOp> _atEnd(Sql q, List<(KnownOp, int)> ops, _Places here) {
   ) =>
       _upFrom(parent, (n) => at(n)?.parent).any((n) => at(n)?.trashed ?? false);
 
+  final binned = _inBin(before.select);
   final out = <KnownOp>[];
   // SYNC-5.3-r: they come back with their folder.
   final gone = {
     for (final r in q.select('SELECT node_id FROM nodes WHERE purged = 2'))
       hexOf(r['node_id']! as Uint8List),
   };
-  final nodes = {
-    ...placed,
-    for (final r in q.select(
-      'SELECT node_id FROM nodes WHERE trashed_at IS NOT NULL AND purged = 0',
-    ))
-      hexOf(r['node_id']! as Uint8List),
-    ...gone,
-  }.where(here.containsKey);
+  final nodes = {..._inBin(q.select).keys, ...gone}.where(here.containsKey);
   for (final node in _foldersFirst(nodes, (n) => n, here)) {
     final now = at(node), place = here[node]!;
     if (now == null) continue;
@@ -792,15 +795,16 @@ List<KnownOp> _atEnd(Sql q, List<(KnownOp, int)> ops, _Places here) {
     }
     final untrash =
         (dead || now.trashed && !place.trashed) &&
-        _upFrom(
-          node,
-          (n) => at(n)?.parent,
-        ).any((n) => (back[n] ?? -1) > (trashed[node] ?? -1));
+        (!dead && !(binned[node] ?? false) ||
+            _upFrom(
+              node,
+              (n) => at(n)?.parent,
+            ).any((n) => (back[n] ?? -1) > (trashed[node] ?? -1)));
     final move =
         untrash && dead ||
         binAbove(now.parent, at) &&
             (untrash ||
-                placed.contains(node) &&
+                (placed.contains(node) || !dead && !binned.containsKey(node)) &&
                     now.parent != place.parent &&
                     !place.trashed &&
                     !binAbove(place.parent, (n) => here[n]));
@@ -818,6 +822,18 @@ List<KnownOp> _atEnd(Sql q, List<(KnownOp, int)> ops, _Places here) {
   }
   return out;
 }
+
+/// What is in the bin, itself (true) or only with a folder (false).
+Map<String, bool> _inBin(ResultSet Function(String) select) => {
+  for (final r in select(
+    'WITH RECURSIVE sub(id) AS (SELECT node_id FROM nodes '
+    'WHERE trashed_at IS NOT NULL AND purged = 0 '
+    'UNION SELECT node_id FROM nodes JOIN sub ON parent_id = sub.id '
+    'WHERE purged = 0) '
+    'SELECT node_id, trashed_at FROM nodes JOIN sub ON node_id = sub.id',
+  ))
+    hexOf(r['node_id']! as Uint8List): r['trashed_at'] != null,
+};
 
 /// Operations that may put the node they name into a folder.
 const Set<String> _placing = {
