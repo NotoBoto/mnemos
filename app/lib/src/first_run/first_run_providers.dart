@@ -180,6 +180,43 @@ bool _interruptedChecked = false;
 /// from the local values, ProfileSessions.openProfile).
 final newStorageIdsProvider = Provider<Set<String>>((ref) => {});
 
+/// The app lock closes strict profiles: their keys are wiped and their
+/// work stops until the password (requirements 8.5). Followed once it is
+/// loaded; the opening does not wait for it. One listener on one lock.
+/// Not a part of [startupProvider]: that one is built anew after every
+/// change of the list, at the next frame, and would miss a lock meanwhile.
+final Provider<void> _strictLockProvider = Provider((ref) {
+  final profiles = ref.read(profilesProvider.notifier);
+  final container = ref.container;
+  AppLock? followed;
+  void onLock() {
+    final l = followed;
+    if (l == null || !l.locked) return;
+    unawaited(() async {
+      final sessions = await ref.read(sessionsProvider.future);
+      await sessions.exclusive(() async {
+        final list = await profiles.latest();
+        if (await closeStrictProfiles(sessions, list) && ref.mounted) {
+          container.invalidate(startupProvider);
+        }
+      });
+    }());
+  }
+
+  void follow(AppLock l) {
+    if (identical(l, followed)) return;
+    followed?.removeListener(onLock);
+    followed = l;
+    l.addListener(onLock);
+    onLock();
+  }
+
+  ref.onDispose(() => followed?.removeListener(onLock));
+  ref.listen(appLockProvider, (_, next) {
+    if (next case AsyncData(:final value)) follow(value);
+  }, fireImmediately: true);
+});
+
 /// Opens the default profile at start; null: nothing to open. Not retried
 /// by itself (a lost session or key does not come back): «Повторить».
 final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
@@ -219,36 +256,8 @@ final startupProvider = FutureProvider<String?>(retry: (_, _) => null, (
   }
   final fresh = ref.read(newStorageIdsProvider);
   final strictSecrets = ref.read(strictSecretsProvider);
-  // The app lock closes strict profiles: their keys are wiped and their
-  // work stops until the password (requirements 8.5). Followed once it is
-  // loaded; the opening does not wait for it. One listener on one lock.
-  AppLock? followed;
-  void onLock() {
-    final l = followed;
-    if (l == null || !l.locked) return;
-    unawaited(
-      sessions.exclusive(() async {
-        if (!ref.mounted) return;
-        final list = await profiles.latest();
-        if (await closeStrictProfiles(sessions, list) && ref.mounted) {
-          ref.invalidateSelf();
-        }
-      }),
-    );
-  }
-
-  void follow(AppLock l) {
-    if (identical(l, followed)) return;
-    followed?.removeListener(onLock);
-    followed = l;
-    l.addListener(onLock);
-  }
-
-  ref.onDispose(() => followed?.removeListener(onLock));
   if (!ref.mounted) return null;
-  ref.listen(appLockProvider, (_, next) {
-    if (next case AsyncData(:final value)) follow(value);
-  }, fireImmediately: true);
+  ref.read(_strictLockProvider);
   // Read before the profile opens, so that the shell knows at once whether
   // to ask for its lock: no empty frame between (requirements 8.5).
   final locksRead = ref.read(profileLocksProvider.future)..ignore();

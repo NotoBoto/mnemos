@@ -83,7 +83,8 @@ final class ProfileSessions extends ChangeNotifier {
   final void Function(AccountStateChanged e) onAccountState;
 
   /// The diagnostic log a profile opens with (requirements 8.6), or null.
-  /// Must not throw. The sessions dispose it when the profile closes.
+  /// When it fails, the profile opens without one. The sessions dispose it
+  /// when the profile closes.
   final Future<DiagLog?> Function(String id)? openLog;
 
   /// A profile closed: its notices go away with it.
@@ -203,8 +204,13 @@ final class ProfileSessions extends ChangeNotifier {
     _start();
     _opening.add(record.id);
     final Profile p;
-    final log = await openLog?.call(record.id);
+    DiagLog? log;
     try {
+      try {
+        log = await openLog?.call(record.id);
+      } on Object catch (e) {
+        debugPrint('log of ${record.id} not opened: ${e.runtimeType}');
+      }
       p = await host.openProfile(configure(base, log: log));
     } on Object {
       log?.dispose();

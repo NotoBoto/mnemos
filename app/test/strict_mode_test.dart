@@ -348,6 +348,44 @@ void main() {
     await closeAll();
   });
 
+  testWidgets('the app locked right after the list of profiles changed (a '
+      'rename): the strict profile closes, without waiting for a frame', (
+    tester,
+  ) async {
+    final (:file, :opener, :vault, :c) = await start(
+      tester,
+      strict: true,
+      pin: '123456',
+    );
+    final lock = c.read(appLockProvider).value!;
+    await tester.runAsync(() => lock.unlock(pw('123456')));
+    await settle(tester);
+    await enter(tester, 'correct horse battery');
+    final sessions = c.read(sessionsProvider).value!;
+    expect(sessions[record().id], isNotNull);
+    // The start-up path is built anew after the change, at the next frame;
+    // a screen that went off draws none: only microtasks run here.
+    await tester.runAsync(
+      () => c
+          .read(profilesProvider.notifier)
+          .updateRecord(record().id, (r) => r.copyWith(name: 'Дом')),
+    );
+    lock.lock();
+    for (var i = 0; i < 100 && sessions[record().id] != null; i++) {
+      await tester.idle();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+    }
+    expect(sessions[record().id], isNull, reason: 'closed on lock');
+    await settle(tester);
+    expect(sessions[record().id], isNull);
+    await tester.runAsync(() => lock.unlock(pw('123456')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('profile-locked')), findsOneWidget);
+    await closeAll();
+  });
+
   testWidgets('strict mode on in «Замок приложения»: a warning and the '
       'storage password; the stored MK goes; off stores it again', (
     tester,
