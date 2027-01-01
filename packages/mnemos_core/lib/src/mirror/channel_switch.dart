@@ -119,10 +119,11 @@ final class RestoredState {
 /// snapshot that disagrees with a checkpoint is rejected and the next one
 /// tried. If the journal does not reach back to the snapshot or lacks a
 /// record (SYNC-12.2-c), the newest snapshot by content is taken; if records
-/// are missing after that one too, checkpoints are not compared, purges by
-/// the trash term delete nothing and the result says so. On an emergency map without dates (SYNC-12.2-d) the
-/// journal is applied from the first copy without checkpoints; duplicates of
-/// the snapshot fall out by `seen_ops`.
+/// are missing after that one too, checkpoints are not compared, what the
+/// trash term deleted in the journal goes back to the bin and the result says
+/// so. On an emergency map without dates (SYNC-12.2-d) the journal is applied
+/// from the first copy without checkpoints; duplicates of the snapshot fall
+/// out by `seen_ops`.
 Future<RestoredState> restoreFromMirror({
   required SyncEngine engine,
   required MirrorView view,
@@ -168,19 +169,16 @@ Future<RestoredState> restoreFromMirror({
           engine.historyGap(c?.objectId, loadedUpto) ||
           // Every storage has a record: device.register.
           (c == null && engine.seenOps.isEmpty);
-      // Not before the journal was applied once more with nothing purged by
-      // the term (SYNC-12.2-c).
-      final settled =
-          !(missing || older) || view.contents.approximate || !compare;
-      if (!hole && settled) {
-        if (older || missing || !compare) engine.restartBinTermOnSwitch();
+      if (!hole && (!missing || emergency || !compare)) {
+        final incomplete = older || missing || !compare;
+        if (incomplete) engine.keepInBin();
         return RestoredState(
           snapshot: c,
           emergency: emergency,
           approximate: view.contents.approximate,
           appliedUpto: engine.appliedUpto,
           newerKeyMissing: engine.newerKeyMissing,
-          recordsMissing: older || missing || !compare,
+          recordsMissing: incomplete,
         );
       }
       if (hole && byContent) throw const MirrorHistoryMissing();

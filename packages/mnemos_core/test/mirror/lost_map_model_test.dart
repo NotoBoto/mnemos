@@ -248,6 +248,75 @@ void repeat(Random r, SimNet net) {
 
 void main() {
   setUpAll(initCrypto);
+
+  // SYNC-12.2-c: the live is as the purges by the term left it, whatever
+  // record is missing; what they deleted is in the bin, and nowhere else.
+  test('a record is missing: what the trash term deleted is in the bin again, '
+      'the rest is as without that (SYNC-12.2-c)', () async {
+    final from = int.parse(Platform.environment['FROM'] ?? '1');
+    final runs = int.parse(Platform.environment['RUNS'] ?? '60');
+    var back = 0, erased = 0;
+    for (var seed = from; seed < from + runs; seed++) {
+      final r = Random(seed * 7919 + 13);
+      final net = SimNet(seed: seed);
+      final devices = [for (final n in 'ABCKP'.split('')) SimDevice(net, n)];
+      final [a, b, c, kept, plain] = devices;
+      final made = <Uint8List>[];
+      for (final d in [a, b, c]) {
+        await d.run([register(d)]);
+      }
+      for (var i = 0; i < 6; i++) {
+        made.add(net.id());
+        final o = net.id();
+        await a.run(
+          i < 3
+              ? [folder(made[i], i == 0 ? null : made[i - 1], 'd$i')]
+              : [objectAdd(net, o), fileNode(made[i], made[i - 3], 'f', o)],
+        );
+      }
+      final start = net.messages.length;
+      for (var i = 0; i < 50; i++) {
+        net.clock += r.nextInt(10) == 0 ? 31 * day : r.nextInt(100);
+        await a.pull();
+        final ops = step(r, net, a.engine.sql, made);
+        if (ops.isNotEmpty) await [a, b, c][r.nextInt(3)].run(ops);
+      }
+      final lost = start + r.nextInt(net.messages.length - start);
+      kept.engine.watchForGap(compare: false);
+      for (final (i, m) in net.messages.toList().indexed) {
+        if (i == lost) continue;
+        expect(await kept.engine.ingest(m), isNot(isA<Stopped>()));
+        expect(await plain.engine.ingest(m), isNot(isA<Stopped>()));
+      }
+      kept.engine.keepInBin();
+      final k = rowsOf(kept.engine.sql), p = rowsOf(plain.engine.sql);
+      expect(k.keys, p.keys);
+      int? state(SimDevice d, Map<String, Object?> row) =>
+          d.engine.sql.one('SELECT state FROM objects WHERE object_id = ?', [
+                row['object_id'],
+              ])?['state']
+              as int?;
+      for (final MapEntry(key: id, value: row) in p.entries) {
+        final now = k[id]!;
+        if (row['purged'] != 2) {
+          expect(now, row, reason: '$seed $id');
+        } else {
+          back++;
+          expect(now['purged'], 0, reason: '$seed $id');
+          expect(inBin(k, id), isTrue, reason: '$seed $id');
+          expect(hidden(k, id) || row['hidden'] == 0, isTrue);
+          expect(state(kept, now), isNot(anyOf(2, 3)), reason: '$seed $id');
+          if (state(plain, row) == 3) erased++;
+        }
+      }
+      for (final d in devices) {
+        d.dispose();
+      }
+    }
+    expect(back, greaterThan(runs < 60 ? -1 : 0));
+    expect(erased, greaterThan(runs < 60 ? -1 : 0));
+  }, timeout: Timeout.none);
+
   final from = int.parse(Platform.environment['FROM'] ?? '121');
   final runs = int.parse(Platform.environment['RUNS'] ?? '60');
 

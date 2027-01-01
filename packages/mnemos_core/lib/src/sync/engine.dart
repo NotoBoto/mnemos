@@ -202,7 +202,7 @@ final class SyncEngine {
   final Uint8List _deviceId;
   final JournalBlockLoader? _blockLoader;
 
-  /// SYNC-12.2-b: used only while [_keepsBin].
+  /// SYNC-12.2-b: used only while `skip_checkpoints` is set.
   SkippedPurges _skipped = SkippedPurges();
 
   /// SYNC-12.2-c: set while a mirror is read back.
@@ -471,7 +471,7 @@ final class SyncEngine {
           date: m.date,
           dev: record.dev,
           sealedKeyVersion: kv,
-          skipped: _keepsBin ? _skipped : null,
+          skipped: _emergency ? _skipped : null,
           gap: _gap,
         );
         for (final op in ops.cast<KnownOp>()) {
@@ -511,7 +511,7 @@ final class SyncEngine {
     // SYNC-12.2-b: a state restored through an emergency mirror map has
     // other message dates; its checkpoints cannot match and are skipped
     // until the channel switch writes a new one.
-    if (_keepsBin) return null;
+    if (_emergency || _gap?.compare == false) return null;
     final upto = c.integer('upto_msg');
     final last = (_sql.local('last_journal_msg') as int?) ?? 0;
     // SYNC-6.6-b: only when no record was applied after upto_msg, and under
@@ -602,10 +602,6 @@ final class SyncEngine {
 
   /// SYNC-12.2-b: the journal of an emergency mirror map is being applied.
   bool get _emergency => _sql.local('skip_checkpoints') == 1;
-
-  /// The dates of a mirror are stand-ins, or records are missing in it: no
-  /// checkpoint can match and no purge by the term is sure (SYNC-12.2-b, -c).
-  bool get _keepsBin => _emergency || _gap?.compare == false;
 
   /// SYNC-12.2-c: remembers a record skipped before apply for [historyGap].
   Future<void> _noteUnapplied(String text, int kv) async {
@@ -3128,19 +3124,39 @@ final class SyncEngine {
 
   /// SYNC-12.2-c: from here on the journal of a mirror is applied to the
   /// state just loaded; see [historyGap] and [recordsMissing]. Without
-  /// [compare] a record is missing: checkpoints are skipped, and purges by
-  /// the trash term delete nothing.
-  void watchForGap({bool compare = true}) {
-    _gap = JournalGap(channelEpoch, seenOps, compare: compare);
-    _skipped = SkippedPurges(dated: true);
-  }
+  /// [compare] its checkpoints are skipped: a record is missing.
+  void watchForGap({bool compare = true}) => _gap = JournalGap(
+    channelEpoch,
+    seenOps,
+    compare: compare,
+    gone: {
+      for (final r in _sql.select(
+        'SELECT node_id AS id FROM nodes WHERE purged = 2 UNION ALL '
+        'SELECT object_id FROM objects WHERE state = 3',
+      ))
+        hexOf(r['id']! as Uint8List),
+    },
+  );
 
-  /// SYNC-12.2-c: records are missing, so what is in the bin gets a full term
-  /// again when the channel is switched.
-  void restartBinTermOnSwitch() => _sql.setLocal('restart_bin', 1);
+  /// SYNC-12.2-c: records are missing, maybe a restore from the bin: what the
+  /// trash term deleted since [watchForGap] is in the bin again, and all that
+  /// is there gets a full term from the switch of the channel.
+  void keepInBin() => _tx(() {
+    RulesV1(_sql, _crypto).keepInBin(
+      _gap!.gone,
+      // [restartBinTerm] gives the real date.
+      ApplyContext(
+        msgId: appliedUpto,
+        date: 0,
+        dev: deviceId,
+        sealedKeyVersion: keyVersion,
+      ),
+    );
+    _sql.setLocal('restart_bin', 1);
+  });
 
-  /// The term of everything in the bin starts at [date], if
-  /// [restartBinTermOnSwitch] was called.
+  /// The term of everything in the bin starts at [date], if [keepInBin] was
+  /// called.
   void restartBinTerm(int date) {
     if (_sql.local('restart_bin') != 1) return;
     _sql.exec(

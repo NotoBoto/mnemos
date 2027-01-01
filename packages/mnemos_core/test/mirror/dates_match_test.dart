@@ -382,6 +382,9 @@ void main() {
         await run(a, [
           node('purge', f, {'expired': true}), // empty in the channel
         ]);
+        await run(a, [
+          op('object.gc', {'object_id': o1}), // and so is this
+        ]);
         expect(nodeRow(a.engine.sql, f)!['trashed_at'], isNull);
         // A share is revoked by its date as ever.
         final share = net.id();
@@ -413,6 +416,13 @@ void main() {
         final row = nodeRow(e.engine.sql, f)!;
         expect(row['purged'], 0);
         expect(row['trashed_at'], isNotNull);
+        expect(row['object_id'], o1);
+        expect(
+          e.engine.sql.one('SELECT state FROM objects WHERE object_id = ?', [
+            o1,
+          ])!['state'],
+          0,
+        );
         expect(
           e.engine.sql.one('SELECT revoked_at FROM shares WHERE share_id = ?', [
             share,
@@ -422,7 +432,7 @@ void main() {
 
         // The term starts again with the new channel, not with the old date.
         final moved = SimNet(seed: 12, movedFrom: net)..clock += 400 * day;
-        await ChannelSwitch(
+        Future<void> move(SimDevice e, MirrorView view) => ChannelSwitch(
           engine: e.engine,
           view: view,
           sqlite: sqlite3,
@@ -431,9 +441,41 @@ void main() {
           keysBin: Uint8List(50),
           fromMirrorChannel: false,
         ).run();
-        final after = nodeRow(e.engine.sql, f)!;
-        expect(after['bin_from'], moved.messages.first.date);
+        // Cut off at its last message, a week later begun again, as
+        // `mnemos_cli` does it: from the mirror.
+        moved.cutOffJournal = true;
+        await expectLater(move(e, view), throwsStateError);
+        moved
+          ..cutOffJournal = false
+          ..clock += 7 * day;
+        final (e2, _, view2) = await m.restoreView();
+        addTearDown(e2.dispose);
+        await move(e2, view2);
+        final start = moved.messages.first.date;
+        final after = nodeRow(e2.engine.sql, f)!;
+        expect(after['bin_from'], start);
         expect(after['trashed_at'], row['trashed_at']);
+
+        // Another device sees the same, and so it stays for the full term.
+        final there = SimDevice(moved, 'E', id: e2.deviceId, database: e2.db);
+        there.lastId = there.engine.appliedUpto;
+        final c = SimDevice(moved, 'C');
+        addTearDown(c.dispose);
+        expect(await c.join(), isNotNull);
+        expect(c.hash, there.hash);
+        expect(nodeRow(c.engine.sql, f), after);
+        await c.run([register(c)]);
+        for (final (at, purged) in [(30 * day, 0), (30 * day + 10, 2)]) {
+          moved.clock = start + at - 1; // the date of the message: start + at
+          await c.run([
+            node('purge', f, {'expired': true}),
+          ]);
+          await there.pull();
+          expect(nodeRow(c.engine.sql, f)!['purged'], purged);
+          expect(there.hash, c.hash);
+        }
+        there.engine.dispose();
+        there.ring.dispose();
       });
 
       test('records are missing: a container repacked after a purge by the '
@@ -441,6 +483,19 @@ void main() {
           'empty, map $map ($where; SYNC-12.2-c)', () async {
         final box = net.id(), box2 = net.id(), p = net.id(), q = net.id();
         final op1 = net.id(), oq = net.id();
+        // Deleted for good before the snapshot: stays so.
+        final z = net.id(), oz = net.id();
+        await run(a, [objectAdd(net, oz), fileNode(z, null, 'z', oz)]);
+        await run(a, [node('trash', z)]);
+        net.clock += 31 * day;
+        await run(a, [
+          node('purge', z, {'expired': true}),
+        ]);
+        await run(a, [
+          op('object.gc', {'object_id': oz}),
+        ]);
+        await a.snapshots.publish();
+        await settle();
         await run(a, [
           containerAdd(net, box),
           fileIn(net, op1, box, off: 0),
@@ -482,6 +537,12 @@ void main() {
           box2,
         );
         expect(nodeRow(sql, p)!['purged'], 0);
+        expect(nodeRow(sql, z)!['purged'], 2);
+        Object? state(Uint8List id) => sql.one(
+          'SELECT state FROM objects WHERE object_id = ?',
+          [id],
+        )!['state'];
+        expect((state(op1), state(oz)), (0, 3));
         expect(
           nodeRow(sql, d)!['parent_id'],
           nodeRow(a.engine.sql, d)!['parent_id'],

@@ -61,16 +61,10 @@ int trashDaysIn(Sql sql) {
       : defaultTrashDays;
 }
 
-/// SYNC-12.2-b, SYNC-12.2-c: what the purges by the trash term, skipped
-/// while a mirror is read back, had deleted in the channel. In memory: such a restore always
+/// SYNC-12.2-b: what the purges by the trash term, skipped on an emergency
+/// mirror map, had deleted in the channel. In memory: such a restore always
 /// starts from a fresh database.
 final class SkippedPurges {
-  SkippedPurges({this.dated = false});
-
-  /// The dates are the real ones and only records are missing
-  /// (SYNC-12.2-c): a purge that is empty by them stays empty.
-  final bool dated;
-
   /// Nodes of the skipped purges, with all that lay in them (hex ids), and
   /// the numbers of the purges that covered each.
   final Map<String, Set<int>> nodes = {};
@@ -105,7 +99,12 @@ final class SkippedPurges {
 /// SYNC-12.2-c: what the journal of a mirror told, while it was applied,
 /// about records the mirror no longer has. In memory, like [SkippedPurges].
 final class JournalGap {
-  JournalGap(this.loadedEpoch, this.loadedOps, {required this.compare});
+  JournalGap(
+    this.loadedEpoch,
+    this.loadedOps, {
+    required this.compare,
+    this.gone = const {},
+  });
 
   /// Epoch of the state the journal is applied to.
   final int loadedEpoch;
@@ -116,6 +115,10 @@ final class JournalGap {
   /// Whether checkpoints are compared: not when a record is known to be
   /// missing.
   final bool compare;
+
+  /// Tombstones of purges by the trash term and collected objects of that
+  /// state (hex ids).
+  final Set<String> gone;
 
   /// Author and number of the last record read.
   (Uint8List, int)? last;
@@ -178,9 +181,8 @@ final class ApplyContext {
   /// container, so its files get one node).
   final Set<String> repeatedInRecord;
 
-  /// Set only while a mirror is read back with stand-in dates (SYNC-12.2-b)
-  /// or with records missing (SYNC-12.2-c): a purge by the term deletes
-  /// nothing.
+  /// Set only on an emergency mirror map (SYNC-12.2-b): its stand-in dates
+  /// cannot tell whether the trash term is over.
   final SkippedPurges? skipped;
 
   /// Set only while a mirror is read back (SYNC-12.2-c).
@@ -274,6 +276,48 @@ final class RulesV1 implements Rules {
     final applied = _dispatch(op, ctx);
     _recount(ctx);
     return applied;
+  }
+
+  /// SYNC-12.2-c: what purges by the trash term deleted goes back to the bin,
+  /// but for what was [gone] before the journal. Its `object.gc` may have been
+  /// empty in the channel: whether the bytes are there the switch of the
+  /// channel finds out (SYNC-12.6-b).
+  void keepInBin(Set<String> gone, ApplyContext c) {
+    _touched.clear();
+    _purgedFiles.clear();
+    _collectedIn.clear();
+    bool back(_Node n) => !gone.contains(hexOf(n.id));
+    void uncollect(Uint8List? id) {
+      if (id == null || gone.contains(hexOf(id))) return;
+      _sql.exec(
+        'UPDATE objects SET state = 2 WHERE object_id = ? AND state = 3',
+        [id],
+      );
+      _touch(id);
+    }
+
+    for (final r in _sql.select(
+      'SELECT n.node_id, o.object_id, o.container FROM nodes n JOIN objects o '
+      'ON o.object_id = n.object_id OR o.object_id IN (SELECT object_id FROM '
+      'versions WHERE node_id = n.node_id) WHERE n.purged = 2',
+    )) {
+      if (gone.contains(hexOf(r['node_id']! as Uint8List))) continue;
+      uncollect(r['object_id'] as Uint8List?);
+      uncollect(r['container'] as Uint8List?);
+    }
+    final tops = [
+      for (final r in _sql.select(
+        'SELECT n.* FROM nodes n LEFT JOIN nodes p ON p.node_id = n.parent_id '
+        'WHERE n.purged = 2 AND coalesce(p.purged, 0) = 0 ORDER BY n.node_id',
+      ))
+        if (_Node(r) case final n when back(n) && !_erased(n.objectId)) n,
+    ];
+    _revive(
+      [for (final n in tops) (n, parent: n.parent, above: null)],
+      c,
+      only: back,
+    );
+    _recount(c);
   }
 
   bool _dispatch(KnownOp op, ApplyContext c) => switch (op.type) {
@@ -1290,8 +1334,9 @@ final class RulesV1 implements Rules {
   /// when the tombstone of the folder is in the bin.
   void _revive(
     List<(_Node, {Uint8List? parent, int? above})> queue,
-    ApplyContext c,
-  ) {
+    ApplyContext c, {
+    bool Function(_Node)? only,
+  }) {
     for (var i = 0; i < queue.length; i++) {
       final (t, :parent, :above) = queue[i];
       final trashedAt = t.trashedAt == above ? null : t.trashedAt;
@@ -1316,6 +1361,7 @@ final class RulesV1 implements Rules {
         _touch(v['object_id']! as Uint8List);
       }
       for (final child in _purgedIn(t.id)) {
+        if (only != null && !only(child)) continue;
         queue.add((child, parent: t.id, above: t.trashedAt));
       }
     }
@@ -1488,13 +1534,10 @@ final class RulesV1 implements Rules {
   bool _binExpired(_Node n, ApplyContext c) {
     final at = n.binFrom, days = trashDaysIn(_sql);
     if (days == trashNeverPurge) return false;
-    final over = at != null && c.date - at > days * 24 * 3600;
     if (c.skipped case final skipped?) {
-      return over ||
-          at != null && !skipped.dated ||
-          skipped.moved.contains(hexOf(n.id));
+      return at != null || skipped.moved.contains(hexOf(n.id));
     }
-    return over;
+    return at != null && c.date - at > days * 24 * 3600;
   }
 
   /// SYNC-12.2-b: what lies outside the folder with the nodes [ids] here but
@@ -2012,7 +2055,7 @@ final class RulesV1 implements Rules {
   /// date of the message; the dates of an emergency mirror map say nothing.
   bool _shareRevoke(KnownOp op, ApplyContext c) {
     final expired = op['expired'] == true;
-    if (expired && c.skipped?.dated == false) return false;
+    if (expired && c.skipped != null) return false;
     _sql.exec(
       'UPDATE shares SET revoked_at = ?1 WHERE share_id = ?2 AND revoked_at '
       'IS NULL AND (?3 = 0 OR expires_at < ?1)',

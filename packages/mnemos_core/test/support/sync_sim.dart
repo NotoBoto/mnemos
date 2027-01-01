@@ -42,6 +42,16 @@ class SimNet extends InMemoryChannelBackend {
   /// new container and its check, SYNC-7.3-e).
   Future<void> Function()? onForget;
 
+  /// Fails every record of the journal, as a switch of the channel cut off at
+  /// its end.
+  bool cutOffJournal = false;
+
+  @override
+  Future<SentMessage> sendText(String text) =>
+      cutOffJournal && text.startsWith('μj1:')
+      ? throw StateError('cut off')
+      : super.sendText(text);
+
   @override
   Future<void> forgetLocalCopy(int msgId) async {
     final f = onForget;
