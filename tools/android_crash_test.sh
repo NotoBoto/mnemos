@@ -71,5 +71,21 @@ until_ok 'the entry of the exit reason' says 'mnemos.diag error last run: proces
 ! says 'last run: native crash' || fail 'a mark of the Java handler after a native crash'
 until_ok 'the offer of the report' offered
 
+echo "3. an uncaught exception in a process without an activity"
+# As a service or WorkManager starts it: here the receiver of
+# androidx.profileinstaller, which the shell may call.
+adb shell am force-stop "$app"
+until_ok 'the app is gone' gone
+adb shell am broadcast --include-stopped-packages \
+  -a androidx.profileinstaller.action.SKIP_FILE \
+  -n "$app/androidx.profileinstaller.ProfileInstallReceiver" > /dev/null
+until_ok 'the process without an activity' running
+! adb shell dumpsys activity activities | grep -q "ActivityRecord{.*$app/" \
+  || fail 'an activity runs'
+[ -z "$(mark)" ] || fail 'a mark before the crash'
+adb shell am crash "$app"
+until_ok 'the app is gone' gone
+[ "$(mark | head -1)" = 'mnemos-crash 1 java' ] || fail "no mark without an activity: $(mark)"
+
 adb shell rm -f /sdcard/mnemos-ui.xml
-echo "OK: both crashes are in the log of the next start, and the report is offered"
+echo "OK: the crashes are in the log of the next start, and the report is offered; one without an activity leaves its mark"
