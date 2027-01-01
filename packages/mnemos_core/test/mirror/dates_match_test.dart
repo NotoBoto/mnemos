@@ -374,6 +374,36 @@ void main() {
 
     for (final lostMap in [false, true]) {
       final map = lostMap ? 'lost' : 'intact';
+      // The user's decision of 01.01.2027: nothing tells that it was hidden.
+      for (final hideLost in [false, true]) {
+        test('records are missing: a hidden file purged by the term is '
+            '${hideLost ? 'on view, its «hide» is the lost one' : 'hidden'} '
+            'in the bin, map $map ($where; SYNC-12.2-c)', () async {
+          final hide = await run(b, [
+            node('set', f, {'hidden': true}),
+          ]);
+          final other = await run(b, [folder(net.id(), null, 'other')]);
+          await run(a, [node('trash', f)]);
+          net.clock += 31 * day;
+          await run(a, [
+            node('purge', f, {'expired': true}),
+          ]);
+          final there = nodeRow(a.engine.sql, f)!;
+          expect((there['purged'], there['hidden']), (2, 1));
+          final m = mirror();
+          await m.copy();
+          if (lostMap) await m.loseMap();
+          await drop(m, hideLost ? hide : other);
+          final (e, r, _) = await m.restoreView();
+          addTearDown(e.dispose);
+          expect((r.emergency, r.recordsMissing), (lostMap, true));
+          final row = nodeRow(e.engine.sql, f)!;
+          expect(row['purged'], 0);
+          expect(row['trashed_at'], isNotNull);
+          expect(row['hidden'], hideLost ? 0 : 1);
+        });
+      }
+
       test('records are missing: a purge by the term deletes nothing, map '
           '$map ($where; SYNC-12.2-c)', () async {
         await run(a, [node('trash', f)]);
