@@ -197,7 +197,7 @@ Future<void> _settle(WidgetTester tester) async {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 20)),
     );
-    await tester.pumpAndSettle();
+    await settleWork(tester);
   }
 }
 
@@ -214,15 +214,9 @@ Future<void> _tap(WidgetTester tester, String key) async {
   await _settle(tester);
 }
 
-/// Polls (real time and fake time) until [f] finds something.
+/// Real time and fake time until [f] finds something.
 Future<void> _waitFor(WidgetTester tester, Finder f) async {
-  for (var i = 0; i < 100 && f.evaluate().isEmpty; i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 50)),
-    );
-    await tester.pump(const Duration(milliseconds: 50));
-  }
-  expect(f, findsWidgets);
+  await waitUntil(tester, () => f.evaluate().isNotEmpty);
   await tester.pumpAndSettle();
 }
 
@@ -503,10 +497,7 @@ Future<FakeSession> _wizard(
     ],
   );
   expect(find.byType(FirstRunScreen), findsOneWidget);
-  await tester.runAsync(
-    () => Future<void>.delayed(const Duration(milliseconds: 200)),
-  );
-  await tester.pumpAndSettle();
+  await _waitFor(tester, find.byKey(const ValueKey('fr-next')));
   return tg;
 }
 
