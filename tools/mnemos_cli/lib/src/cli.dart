@@ -471,7 +471,9 @@ final class _Run {
             '${restored.newerKeyMissing ? 'the mirror holds records this key '
                       'does not open' : 'journal records in the mirror are '
                       'missing or damaged'}; '
-            'the restored state may not be the last one';
+            'the restored state may not be the last one'
+            '${restored.recordsMissing ? ', files purged by the trash term '
+                      'stay in the trash, their term starts again' : ''}';
         if (!opts.acceptOlder) {
           throw CliError('$warning (go on with --accept-older)');
         }
@@ -502,8 +504,10 @@ final class _Run {
         );
       if (restored.emergency) {
         out.writeln(
-          'warning: the map of the mirror was not complete: dates are '
-          'approximate, and files purged by the trash term may be back',
+          'warning: the map of the mirror was not complete'
+          '${restored.approximate ? ': dates are approximate, and files '
+                    'purged by the trash term may be back' : ', the copies '
+                    'were used; check your important files'}',
         );
       }
     } finally {

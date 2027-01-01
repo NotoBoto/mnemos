@@ -146,6 +146,7 @@ void main() {
         r'^(objects/[0-9a-f]{32}/\d+\.mnm(\.cap)?'
         r'|journal/\d+\.mnj'
         r'|meta/\d+(-[A-Za-z0-9._]+|\.txt)'
+        r'|meta/dates/[0-9a-f]{32}\.txt'
         r'|meta/map/[0-9a-f]{32}/\d+\.mnm(\.cap)?)$',
       );
       for (final p in fs.files.keys) {
@@ -1014,7 +1015,9 @@ void main() {
     test('the emergency map (SYNC-12.2-b): the map is lost, the copies are '
         'enough; the state is usable, not read-only', () async {
       final fs = await before();
-      fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
+      fs.files.removeWhere(
+        (k, _) => k.startsWith('meta/map/') || k.startsWith('meta/dates/'),
+      );
       final restoredAt = channel.clock + 3600;
       final (engine, _, _, view, _) = await restore(
         DiskMirrorStore(fs),
@@ -1098,7 +1101,9 @@ void main() {
             a.engine.sql.one('SELECT mirror_id FROM mirrors')!['mirror_id']!
                 as Uint8List;
         await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
-        fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
+        fs.files.removeWhere(
+          (k, _) => k.startsWith('meta/map/') || k.startsWith('meta/dates/'),
+        );
         final (engine, _, _, view, _) = await restore(
           DiskMirrorStore(fs),
           lastKnownDate: channel.clock + 60 * day,
@@ -1149,7 +1154,9 @@ void main() {
           a.engine.sql.one('SELECT mirror_id FROM mirrors')!['mirror_id']!
               as Uint8List;
       await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
-      fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
+      fs.files.removeWhere(
+        (k, _) => k.startsWith('meta/map/') || k.startsWith('meta/dates/'),
+      );
       final (engine, _, _, view, _) = await restore(
         DiskMirrorStore(fs),
         lastKnownDate: channel.clock,
@@ -1181,7 +1188,9 @@ void main() {
         if (ids.any((s) => s.compareTo(newest) > 0)) break;
       }
       await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
-      fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
+      fs.files.removeWhere(
+        (k, _) => k.startsWith('meta/map/') || k.startsWith('meta/dates/'),
+      );
       final (engine, _, _, view, _) = await restore(DiskMirrorStore(fs));
       expect(view.contents.emergency, isTrue);
       expect(hexOf(engine.sql.local('loaded_snapshot')! as Uint8List), newest);
@@ -1199,7 +1208,9 @@ void main() {
         await a.flush();
         await a.snapshotNow();
         await a.runMirror(mid, DiskMirrorStore(fs, source: channel));
-        fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
+        fs.files.removeWhere(
+          (k, _) => k.startsWith('meta/map/') || k.startsWith('meta/dates/'),
+        );
         final snapshots = [
           for (final r in a.engine.sql.select(
             'SELECT object_id FROM channel_snapshots GROUP BY object_id '
@@ -1539,7 +1550,9 @@ void main() {
             (k, _) => others.any((o) => k.startsWith('objects/$o/')),
           );
         }
-        fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
+        fs.files.removeWhere(
+          (k, _) => k.startsWith('meta/map/') || k.startsWith('meta/dates/'),
+        );
         final (engine, db, dev, view, keysBin) = await restore(
           DiskMirrorStore(fs),
           lastKnownDate: channel.clock,

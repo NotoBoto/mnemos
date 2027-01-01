@@ -1,9 +1,11 @@
 // Mirror map batches (INDEX_SYNC_SPEC.md 12.2, SYNC-12.2-a) and disk mirror paths
-// (12.3, SYNC-12.3-a).
-import { fail } from './bytes';
+// (12.3, SYNC-12.3-a); records of dates (SYNC-12.2-d, CRYPTO-9-c).
+import { concat, fail, readU32, toHex, u32, utf8 } from './bytes';
 import { CborMap, CborValue, decodeCbor } from './cbor';
 import { parsePartFileName } from './object';
-import { JOURNAL_PREFIX } from './envelope';
+import { envelopeFromText, JOURNAL_MAX_CHARS, JOURNAL_PREFIX, MIRROR_DATES_PREFIX, openEnvelope } from './envelope';
+import { KeyRing } from './keys';
+import { blake2b256 } from './primitives';
 
 export const MapKind = { Part: 1, Journal: 2, Service: 3 } as const;
 
@@ -49,6 +51,71 @@ export function parseMapBatch(cbor: Uint8Array): MapBatch {
     return { msgId, date, kind, place };
   });
   return { v: 1, mirrorId: mirror, n, epoch, entries };
+}
+
+export const MAX_DATES_ROWS = 100;
+
+export interface DatesRow {
+  msgId: number;
+  date: number;
+  kind: number;
+  /** First 8 bytes of BLAKE2b-256 of the message text, or of the name of a document. */
+  h: Uint8Array;
+}
+
+export interface MirrorDates {
+  keyVersion: number;
+  mirrorId: Uint8Array;
+  epoch: number;
+  rows: DatesRow[];
+}
+
+/** `h` of a message: what a row and the copy have in common. */
+export function mirrorMark(text: string | null, fileName: string | null): Uint8Array {
+  return blake2b256(utf8(text ?? fileName ?? '')).slice(0, 8);
+}
+
+/** Path of the record in a disk mirror: `meta/dates/<32 hex>.txt`. */
+export function mirrorDatesPath(text: string): string {
+  return `meta/dates/${toHex(blake2b256(utf8(text)).slice(0, 16))}.txt`;
+}
+
+/**
+ * Opens a record of dates: a text envelope `μd1:` with IK, AD `"mdat" || key_version(u32)`,
+ * plaintext `length(u32) || CBOR || zeros` to a multiple of 256. Throws on anything a reader
+ * takes for absent.
+ */
+export function openMirrorDates(text: string, ring: KeyRing): MirrorDates {
+  const { keyVersion, plaintext: pt } = openEnvelope(
+    envelopeFromText(text, MIRROR_DATES_PREFIX, JOURNAL_MAX_CHARS),
+    (v) => (ring.has(v) ? ring.ik(v) : fail('no-key-version', String(v))),
+    (v) => concat(utf8('mdat'), u32(v)),
+  );
+  if (pt.length === 0 || pt.length % 256 !== 0) fail('dates-padding');
+  const len = readU32(pt, 0);
+  if (len > pt.length - 4 || pt.subarray(4 + len).some((b) => b !== 0)) fail('dates-padding');
+  const v = decodeCbor(pt.subarray(4, 4 + len));
+  if (!(v instanceof CborMap)) fail('dates-not-map');
+  for (const k of v.textKeys()) if (!['v', 'mirror', 'epoch', 'e'].includes(k)) fail('dates-unknown-key', k);
+  if (v.get('v') !== 1) fail('dates-version');
+  const mirrorId = v.get('mirror');
+  if (!(mirrorId instanceof Uint8Array) || mirrorId.length !== 16) fail('dates-mirror');
+  const epoch = v.get('epoch');
+  if (typeof epoch !== 'number' || epoch < 0) fail('dates-epoch');
+  const e = v.get('e');
+  if (!Array.isArray(e) || e.length === 0 || e.length > MAX_DATES_ROWS) fail('dates-rows');
+  let prev = 0;
+  const rows = e.map((x: CborValue): DatesRow => {
+    if (!Array.isArray(x) || x.length !== 4) fail('dates-row');
+    const [msgId, date, kind, h] = x;
+    if (typeof msgId !== 'number' || typeof date !== 'number' || date < 0) fail('dates-row');
+    if (msgId <= prev) fail('dates-order', 'rows by increasing msg_id, from 1');
+    if (kind !== 1 && kind !== 2 && kind !== 3) fail('dates-kind');
+    if (!(h instanceof Uint8Array) || h.length !== 8) fail('dates-hash');
+    prev = msgId;
+    return { msgId, date, kind, h };
+  });
+  return { keyVersion, mirrorId, epoch, rows };
 }
 
 /** A relative path inside the mirror folder: no root, no `..`, no backslash, no empty segment. */

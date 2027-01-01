@@ -3125,8 +3125,43 @@ final class SyncEngine {
   /// SYNC-12.2-c: from here on the journal of a mirror is applied to the
   /// state just loaded; see [historyGap] and [recordsMissing]. Without
   /// [compare] its checkpoints are skipped: a record is missing.
-  void watchForGap({bool compare = true}) =>
-      _gap = JournalGap(channelEpoch, seenOps, compare: compare);
+  void watchForGap({bool compare = true}) => _gap = JournalGap(
+    channelEpoch,
+    seenOps,
+    compare: compare,
+    gone: {
+      for (final r in _sql.select('SELECT node_id FROM nodes WHERE purged = 2'))
+        hexOf(r['node_id']! as Uint8List),
+    },
+  );
+
+  /// SYNC-12.2-c: records are missing, maybe a restore from the bin: what the
+  /// trash term deleted since [watchForGap] is in the bin again, and all that
+  /// is there gets a full term from the switch of the channel.
+  void keepInBin() => _tx(() {
+    RulesV1(_sql, _crypto).keepInBin(
+      _gap!.gone,
+      // [restartBinTerm] gives the real date.
+      ApplyContext(
+        msgId: appliedUpto,
+        date: 0,
+        dev: deviceId,
+        sealedKeyVersion: keyVersion,
+      ),
+    );
+    _sql.setLocal('restart_bin', 1);
+  });
+
+  /// The term of everything in the bin starts at [date], if [keepInBin] was
+  /// called.
+  void restartBinTerm(int date) {
+    if (_sql.local('restart_bin') != 1) return;
+    _sql.exec(
+      'UPDATE nodes SET bin_from = max(bin_from, ?) WHERE bin_from IS NOT NULL',
+      [date],
+    );
+    _sql.setLocal('restart_bin', null);
+  }
 
   /// SYNC-12.2-c: whether the journal applied since [watchForGap] lacks a
   /// record: a hole in `seq` the loaded state did not have, or one of
@@ -3160,6 +3195,32 @@ final class SyncEngine {
           );
     } on MnemosCryptoException {
       return true;
+    } on RecordFormatException {
+      return true;
+    }
+  }
+
+  /// SYNC-12.2-d: whether journal record [text], whose date is not known,
+  /// could still change the state just loaded.
+  bool mayApply(String? text) {
+    try {
+      if (text == null) return false;
+      final kv = journalKeyVersionOf(text);
+      if (kv < keyVersion || !_keys.hasVersion(kv)) return false;
+      final opened = EnvelopeCodec(_crypto, _keys).openJournalAnyEpoch(
+        text,
+        storageId: _storageId,
+        maxEpoch: channelEpoch + maxEpochsAhead,
+      );
+      if (opened == null || opened.$1 < channelEpoch) return false;
+      final r = decodeRecordPayload(unpadJournalPayload(opened.$2));
+      return !seenOps.contains(r.dev, r.seq) &&
+          !_sql.exists(
+            'SELECT 1 FROM devices WHERE device_id = ? AND retired = 1',
+            [r.dev],
+          );
+    } on MnemosCryptoException {
+      return false;
     } on RecordFormatException {
       return true;
     }

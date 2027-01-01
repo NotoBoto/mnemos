@@ -6,6 +6,8 @@ import { KeyRing } from './keys';
 
 export const CAPTION_PREFIX = 'μ1:';
 export const JOURNAL_PREFIX = 'μj1:';
+/** Mirror record of dates (CRYPTO-9-c); its length limit is the one of a journal message. */
+export const MIRROR_DATES_PREFIX = 'μd1:';
 export const CAPTION_MAX_CHARS = 1024;
 export const JOURNAL_MAX_CHARS = 4096;
 

@@ -99,7 +99,12 @@ final class SkippedPurges {
 /// SYNC-12.2-c: what the journal of a mirror told, while it was applied,
 /// about records the mirror no longer has. In memory, like [SkippedPurges].
 final class JournalGap {
-  JournalGap(this.loadedEpoch, this.loadedOps, {required this.compare});
+  JournalGap(
+    this.loadedEpoch,
+    this.loadedOps, {
+    required this.compare,
+    required this.gone,
+  });
 
   /// Epoch of the state the journal is applied to.
   final int loadedEpoch;
@@ -110,6 +115,10 @@ final class JournalGap {
   /// Whether checkpoints are compared: not when a record is known to be
   /// missing.
   final bool compare;
+
+  /// Tombstones of purges by the trash term in that state (hex ids) that have
+  /// not come back since.
+  final Set<String> gone;
 
   /// Author and number of the last record read.
   (Uint8List, int)? last;
@@ -267,6 +276,51 @@ final class RulesV1 implements Rules {
     final applied = _dispatch(op, ctx);
     _recount(ctx);
     return applied;
+  }
+
+  /// SYNC-12.2-c: what purges by the trash term deleted goes back to the bin,
+  /// but for what was [gone] before the journal. Its `object.gc` may have been
+  /// empty in the channel: whether the bytes are there the switch of the
+  /// channel finds out (SYNC-12.6-b).
+  void keepInBin(Set<String> gone, ApplyContext c) {
+    _touched.clear();
+    _purgedFiles.clear();
+    _collectedIn.clear();
+    bool back(_Node n) => !gone.contains(hexOf(n.id));
+    void uncollect(Uint8List? id) {
+      if (id == null) return;
+      _sql.exec(
+        'UPDATE objects SET state = 2 WHERE object_id = ? AND state = 3',
+        [id],
+      );
+      _touch(id);
+    }
+
+    for (final r in _sql.select(
+      'SELECT n.node_id, o.object_id, o.container FROM nodes n JOIN objects o '
+      'ON o.object_id = n.object_id OR o.object_id IN (SELECT object_id FROM '
+      'versions WHERE node_id = n.node_id) WHERE n.purged = 2',
+    )) {
+      if (gone.contains(hexOf(r['node_id']! as Uint8List))) continue;
+      uncollect(r['object_id']! as Uint8List);
+      uncollect(r['container'] as Uint8List?);
+      for (final p in _packsOf(r['object_id']! as Uint8List)) {
+        uncollect(p);
+      }
+    }
+    final tops = [
+      for (final r in _sql.select(
+        'SELECT n.* FROM nodes n LEFT JOIN nodes p ON p.node_id = n.parent_id '
+        'WHERE n.purged = 2 AND coalesce(p.purged, 0) = 0 ORDER BY n.node_id',
+      ))
+        if (_Node(r) case final n when back(n) && !_erased(n.objectId)) n,
+    ];
+    _revive(
+      [for (final n in tops) (n, parent: n.parent, above: null)],
+      c,
+      only: back,
+    );
+    _recount(c);
   }
 
   bool _dispatch(KnownOp op, ApplyContext c) => switch (op.type) {
@@ -963,15 +1017,18 @@ final class RulesV1 implements Rules {
       _collectedIn.add(hexOf(box));
     }
     // Packs holding its previews or text may lose their last live entry.
+    _packsOf(id).forEach(_touch);
+    return true;
+  }
+
+  List<Uint8List> _packsOf(Uint8List object) => [
     for (final r in _sql.select(
       'SELECT pack_id FROM thumbs WHERE object_id = ? UNION '
       'SELECT pack_id FROM texts WHERE object_id = ?',
-      [id, id],
-    )) {
-      _touch(r['pack_id'] as Uint8List?);
-    }
-    return true;
-  }
+      [object, object],
+    ))
+      r['pack_id']! as Uint8List,
+  ];
 
   /// SYNC-12.2-b: whether file [id] has holders and the channel may have
   /// deleted all of them.
@@ -1283,8 +1340,9 @@ final class RulesV1 implements Rules {
   /// when the tombstone of the folder is in the bin.
   void _revive(
     List<(_Node, {Uint8List? parent, int? above})> queue,
-    ApplyContext c,
-  ) {
+    ApplyContext c, {
+    bool Function(_Node)? only,
+  }) {
     for (var i = 0; i < queue.length; i++) {
       final (t, :parent, :above) = queue[i];
       final trashedAt = t.trashedAt == above ? null : t.trashedAt;
@@ -1293,6 +1351,7 @@ final class RulesV1 implements Rules {
         'bin_from = ? WHERE node_id = ?',
         [trashedAt, trashedAt == null ? null : c.date, t.id],
       );
+      c.gap?.gone.remove(hexOf(t.id));
       _setPlace(t, parent, t.name, trashed: trashedAt != null);
       // Of a hidden file they stay: they tell that content was hidden.
       if (t.isFile && !_markOf(t.id).hidden) {
@@ -1309,6 +1368,7 @@ final class RulesV1 implements Rules {
         _touch(v['object_id']! as Uint8List);
       }
       for (final child in _purgedIn(t.id)) {
+        if (only != null && !only(child)) continue;
         queue.add((child, parent: t.id, above: t.trashedAt));
       }
     }

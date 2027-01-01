@@ -4,7 +4,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { concat, fromHex, toHex } from '../../src/format/bytes';
 import { initSodium } from '../../src/format/primitives';
 import { parseTextPack, parseThumbPack } from '../../src/format/packs';
-import { isSafeRelativePath, mirrorPath, parseMapBatch } from '../../src/format/mirror';
+import { isSafeRelativePath, mirrorDatesPath, mirrorMark, mirrorPath, openMirrorDates, parseMapBatch } from '../../src/format/mirror';
+import { KeyRing } from '../../src/format/keys';
 import { encodeCbor, CborMap, decodeCbor } from '../../src/format/cbor';
 import { gunzipSingle } from '../../src/format/gzip';
 import { gzip, V } from './vectors';
@@ -54,6 +55,19 @@ describe('mirror map batch (SYNC-12.2-a)', () => {
     expect(() => parseMapBatch(withE([[2, 1, 1, null], [1, 1, 1, null]]))).toThrow(/map-order/);
     expect(() => parseMapBatch(encodeCbor(new CborMap([...v.entries, ['zz', 1]])))).toThrow(/map-unknown-key/);
   });
+});
+
+describe('mirror record of dates (SYNC-12.2-d, CRYPTO-9-c)', () => {
+  const D = L.mirror_dates;
+  const ring = () => new KeyRing(Object.fromEntries(Object.entries(D.mk).map(([k, v]) => [k, fromHex(v)])));
+  it('opens, and its rows name the messages', () => {
+    const d = openMirrorDates(D.text, ring());
+    expect([d.keyVersion, toHex(d.mirrorId), d.epoch]).toEqual([D.key_version, D.mirror_id, D.epoch]);
+    expect(d.rows.map((r) => [r.msgId, r.date, r.kind, toHex(r.h)])).toEqual(D.rows.map((r) => [r.id, r.date, r.kind, r.h]));
+    expect(D.rows.map((r) => toHex(mirrorMark(r.text, r.file_name)))).toEqual(D.rows.map((r) => r.h));
+  });
+  it('lies at its path', () => expect(mirrorDatesPath(D.text)).toBe(D.path));
+  for (const n of D.negative) it(`counts as absent: ${n.id}`, () => expect(() => openMirrorDates(n.text, ring())).toThrow());
 });
 
 describe('disk mirror paths (SYNC-12.3-a)', () => {
