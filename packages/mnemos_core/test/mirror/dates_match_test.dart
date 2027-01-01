@@ -344,6 +344,34 @@ void main() {
       await exact(m);
     });
 
+    test('the copying was cut off after a key change: a purge by the term '
+        'deletes nothing ($where; SYNC-12.2-c)', () async {
+      await run(a, [node('trash', f)]);
+      net.clock += 31 * day;
+      await run(a, [
+        node('purge', f, {'expired': true}),
+      ]);
+      expect(nodeRow(a.engine.sql, f)!['purged'], isNot(0));
+      final m = mirror();
+      await m.copy();
+      final files = {...m.fs.files.keys};
+      final ids = {for (final x in m.copies.messages) x.id};
+      final old = await rotate();
+      await m.copy();
+      // The batch of the map with the new key was not written yet.
+      m.fs.files.removeWhere(
+        (k, _) => k.startsWith('meta/map/') && !files.contains(k),
+      );
+      await m.copies.deleteMessages([
+        for (final x in m.copies.messages)
+          if (!ids.contains(x.id) && x.text == null) x.id,
+      ]);
+      final (e, r, _) = await m.restoreView(keys: old);
+      addTearDown(e.dispose);
+      expect((r.emergency, r.recordsMissing), (false, true));
+      expect(nodeRow(e.engine.sql, f)!['purged'], 0);
+    });
+
     for (final lostMap in [false, true]) {
       final map = lostMap ? 'lost' : 'intact';
       test('records are missing: a purge by the term deletes nothing, map '
@@ -355,6 +383,25 @@ void main() {
           node('purge', f, {'expired': true}), // empty in the channel
         ]);
         expect(nodeRow(a.engine.sql, f)!['trashed_at'], isNull);
+        // A share is revoked by its date as ever.
+        final share = net.id();
+        await run(a, [
+          op('share.create', {
+            'share_id': share,
+            'kind': 'file',
+            'live': false,
+            'password': false,
+            'title': 'a',
+            'allow_save': false,
+            'mfk': net.bytes(32),
+            'node_ids': <Uint8List>[],
+            'share_msg_ids': <int>[],
+            'expires_at': 1000,
+          }),
+        ]);
+        await run(a, [
+          op('share.revoke', {'share_id': share, 'expired': true}),
+        ]);
         final m = mirror();
         await m.copy();
         if (lostMap) await m.loseMap();
@@ -366,6 +413,12 @@ void main() {
         final row = nodeRow(e.engine.sql, f)!;
         expect(row['purged'], 0);
         expect(row['trashed_at'], isNotNull);
+        expect(
+          e.engine.sql.one('SELECT revoked_at FROM shares WHERE share_id = ?', [
+            share,
+          ])!['revoked_at'],
+          isNotNull,
+        );
 
         // The term starts again with the new channel, not with the old date.
         final moved = SimNet(seed: 12, movedFrom: net)..clock += 400 * day;
@@ -682,8 +735,13 @@ void main() {
     await send([
       node('rename', f, {'name': 'new epoch'}),
     ]);
-    // Records of the old epoch never applied here, after the move.
+    // Records of the old epoch never applied here, after the move: one
+    // mirrored, one put into the mirror without a date.
     channel.post(stale);
+    await e.engine.ingest(channel.messages.last);
+    final foreign = await run(b, [
+      node('rename', f, {'name': 'i.txt'}),
+    ]);
     for (final account in [false, true]) {
       final fs = MemoryMirrorFileSystem();
       final copies = InMemoryChannelBackend(chatId: -1004);
@@ -702,12 +760,21 @@ void main() {
         mirrorId: net.id(),
       ).run();
       fs.files.removeWhere((k, _) => k.startsWith('meta/map/'));
+      fs.files['journal/999.mnj'] = utf8.encode(foreign);
       for (final m in copies.messages.toList()) {
         final name = parsePartFileName(m.fileName);
         if (name != null && m.id > copies.messages.last.id - 1) {
           await copies.deleteMessages([m.id]);
         }
       }
+      copies.post(foreign);
+      expect(
+        [
+          fs.files.values.map((v) => utf8.decode(v, allowMalformed: true)),
+          copies.messages.map((m) => m.text),
+        ].expand((x) => x).where((text) => text == stale),
+        hasLength(1),
+      );
       final back = await readMirror(
         crypto: crypto,
         keys: e.ring,
@@ -715,6 +782,18 @@ void main() {
         lastKnownDate: channel.clock,
       );
       expect(back.emergency, isTrue);
+      // Not the ids the old epoch gave the same texts.
+      expect(back.undated, [foreign]);
+      // On a disk the folder tells its own records from a copied text.
+      expect(
+        back.entries.any((x) => x.copy!.text?.startsWith('μd1:') ?? false),
+        !account,
+      );
+      for (final x in back.entries) {
+        if (!x.copy!.isJournal || x.copy!.text == foreign) continue;
+        final real = channel.byId(x.id)!;
+        expect((real.text, real.date), (x.copy!.text, x.date));
+      }
       final g = SimDevice(net, 'G');
       addTearDown(g.dispose);
       final r = await restoreFromMirror(
@@ -725,6 +804,38 @@ void main() {
       expect((g.engine.channelEpoch, r.approximate), (1, false));
       expect(g.hash, e.hash);
     }
+
+    // Only the dates of the old epoch are left: nothing to tell by.
+    final copies = InMemoryChannelBackend(chatId: -1005);
+    channel.peers[copies.chatId] = copies;
+    final store = ChannelMirrorStore(
+      mirror: copies,
+      source: channel,
+      mirrorChatId: copies.chatId,
+    );
+    final mirrorId = net.id();
+    await MirrorCopier(
+      engine: e.engine,
+      source: channel,
+      store: store,
+      mirrorId: mirrorId,
+    ).run();
+    int? epochOf(String? text) => text == null
+        ? null
+        : openMirrorDates(crypto: crypto, keys: e.ring, text: text)?.epoch;
+    await copies.deleteMessages([
+      for (final m in copies.messages)
+        if (epochOf(m.text) == 1) m.id,
+    ]);
+    expect(copies.messages.map((m) => epochOf(m.text)), contains(0));
+    final back = await readMirror(
+      crypto: crypto,
+      keys: e.ring,
+      store: store,
+      mirrorId: mirrorId,
+    );
+    expect(back.emergency, isFalse);
+    expect(back.lost.where((l) => l.$1 == 0), isEmpty);
   });
 }
 

@@ -111,6 +111,88 @@ void main() {
         ),
   ];
 
+  group('rows that name one id twice', () {
+    late KeyRing old, ring;
+    setUp(() {
+      old = KeyRing(crypto, currentVersion: 1)
+        ..addMaster(1, crypto.secureCopy(Uint8List(32)..fillRange(0, 32, 1)));
+      ring = KeyRing(crypto, currentVersion: 2)
+        ..addMaster(1, crypto.secureCopy(Uint8List(32)..fillRange(0, 32, 1)))
+        ..addMaster(2, crypto.secureCopy(Uint8List(32)..fillRange(0, 32, 2)));
+      addTearDown(old.dispose);
+      addTearDown(ring.dispose);
+    });
+    late final mark = mirrorMark(crypto, 'μj1:T', null);
+    DatesRow row(int id, int date) =>
+        (id: id, date: date, kind: MirrorKind.journal, mark: mark);
+    DatedCopy copy(Object loc, {int? id, String? dates}) => DatedCopy(
+      loc: loc,
+      kind: dates == null ? MirrorKind.journal : MirrorKind.service,
+      mark: mark,
+      dates: dates,
+      origMsg: id,
+    );
+
+    test('a disk: rows of one key that differ cancel each other', () {
+      int? dateOf(List<int> dates) {
+        final list = [
+          for (final d in dates)
+            copy('$d', dates: forged(ring, 0, [row(5, d)])),
+          copy('journal/5.mnj', id: 5),
+        ];
+        return MirrorDates.read(crypto, ring, list)!.of('journal/5.mnj')?.date;
+      }
+
+      expect(dateOf([10]), 10);
+      expect(dateOf([10, 20]), isNull);
+      expect(dateOf([20, 10]), isNull);
+    });
+
+    test('a channel: a message copied again under a new key leaves its row to '
+        'the first copy', () {
+      final list = [
+        copy(1, dates: forged(old, 0, [row(5, 10), row(7, 20)])),
+        copy(2),
+        copy(3),
+        copy(4, dates: forged(ring, 0, [row(5, 10)])),
+        copy(5),
+      ];
+      final dates = MirrorDates.read(crypto, ring, list)!;
+      expect(
+        [for (final c in list) dates.of(c.loc)?.id],
+        [null, 5, 7, null, null],
+      );
+      expect(list.last.repeated, isTrue);
+    });
+
+    test('a channel: no date where the copies may be those of other rows', () {
+      List<int?> ids(List<DatedCopy> list) {
+        final dates = MirrorDates.read(crypto, ring, list)!;
+        return [
+          for (final c in list)
+            if (c.dates == null) dates.of(c.loc)?.id,
+        ];
+      }
+
+      String dates(int id) => forged(ring, 0, [row(id, id)]);
+      // Two leaders wrote their dates one after the other.
+      expect(
+        ids([copy(1, dates: dates(5)), copy(2, dates: dates(9)), copy(3)]),
+        [null],
+      );
+      // The ids of one text go back.
+      expect(
+        ids([
+          copy(1, dates: dates(9)),
+          copy(2),
+          copy(3, dates: dates(5)),
+          copy(4),
+        ]),
+        [9, null],
+      );
+    });
+  });
+
   test('the sealed bytes are fixed, a full block fits one message', () {
     final keys = KeyRing(crypto, currentVersion: 1)
       ..addMaster(1, crypto.secureCopy(Uint8List(32)..fillRange(0, 32, 7)));
@@ -292,7 +374,20 @@ void main() {
       await m.loseMap();
       await check(m);
       await m.loseDates();
+      // In a channel only what lies before the copies can date them.
+      final copies = [
+        for (final x in m.copies.messages) (x, m.copies.documents[x.id]),
+      ];
+      await m.copies.deleteMessages([for (final (x, _) in copies) x.id]);
       await plant(m, forged(old, 0, wrong()));
+      for (final (x, bytes) in copies) {
+        m.copies.post(
+          x.text,
+          fileName: x.fileName,
+          caption: x.caption,
+          bytes: bytes,
+        );
+      }
       await check(m, exact: false);
     });
 

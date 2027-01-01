@@ -90,16 +90,20 @@ final class SimMirror {
     return (e, r);
   }
 
-  Future<(SimDevice, RestoredState, MirrorView)> restoreView() async {
+  /// [keys]: of an older keys.bin, if the mirror has no newer one.
+  Future<(SimDevice, RestoredState, MirrorView)> restoreView({
+    KeyRing? keys,
+  }) async {
     // Not the one the test has changed the files under (SYNC-12.2-c).
     final store = account ? this.store : DiskMirrorStore(fs);
     final contents = await readMirror(
       crypto: crypto,
-      keys: a.ring,
+      keys: keys ?? a.ring,
       store: store,
       lastKnownDate: net.clock,
     );
-    final e = SimDevice(net, 'E')..enterPassword();
+    final e = SimDevice(net, 'E');
+    if (keys == null) e.enterPassword();
     final view = MirrorView(store, contents);
     final r = await restoreFromMirror(
       engine: e.engine,
