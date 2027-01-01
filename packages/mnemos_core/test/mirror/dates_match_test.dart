@@ -1011,8 +1011,15 @@ final class OnlyDates implements MirrorStore {
   @override
   Future<void> putDates(String path, String text) => store.putDates(path, text);
   @override
-  Future<List<Object>> copy(List<ChannelEntry> entries) =>
-      throw StateError('cut off');
+  Future<int> stamp() => store.stamp();
+  @override
+  Future<List<MirrorCopy>> enumerate() => store.enumerate();
+  @override
+  Future<List<Object?>> copy(
+    List<ChannelEntry> entries, {
+    required Stream<List<int>> Function(ChannelEntry, Stream<List<int>>)
+    checked,
+  }) => throw StateError('cut off');
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }

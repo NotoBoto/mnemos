@@ -178,7 +178,7 @@ Future<MirrorContents> readMirror({
   // Read once, after the map: from here on a copy is known to be there or
   // not, and one that cannot be reached is an error (SYNC-12.2-c).
   final listed = await store.enumerate();
-  final parts = _partsOf(crypto, keys, listed);
+  final parts = await _partsOf(crypto, keys, store, listed);
   MirrorCopy chosen(MirrorCopy c) => parts[_partKey(c)] ?? c;
   final copies = [
     for (final c in listed)
@@ -263,18 +263,27 @@ Future<MirrorContents> readMirror({
 }
 
 /// SYNC-12.2-d: of several copies with the name of one part the first whose
-/// caption opens and names it; the first of all if none does.
-Map<String, MirrorCopy> _partsOf(
+/// caption opens and whose bytes have the hash in it; else the first whose
+/// caption opens; the first of all if none does.
+Future<Map<String, MirrorCopy>> _partsOf(
   CryptoPrimitives crypto,
   KeyRing keys,
+  MirrorStore store,
   List<MirrorCopy> copies,
-) {
+) async {
   final named = <String, List<MirrorCopy>>{};
   for (final c in copies) {
     if (_partKey(c) case final key?) (named[key] ??= []).add(c);
   }
-  bool opens(MirrorCopy c) =>
-      openPartCaption(
+  final out = <String, MirrorCopy>{};
+  for (final MapEntry(key: name, value: same) in named.entries) {
+    if (same.length == 1) {
+      out[name] = same.single;
+      continue;
+    }
+    MirrorCopy? opens, good;
+    for (final c in same) {
+      final caption = openPartCaption(
         crypto: crypto,
         keys: keys,
         entry: ChannelEntry(
@@ -283,16 +292,17 @@ Map<String, MirrorCopy> _partsOf(
           fileName: c.fileName,
           caption: c.caption,
         ),
-      ) !=
-      null;
-  return named.map(
-    (name, same) => MapEntry(
-      name,
-      same.length == 1
-          ? same.single
-          : same.firstWhere(opens, orElse: () => same.first),
-    ),
-  );
+      )?.caption;
+      if (caption == null) continue;
+      opens ??= c;
+      if (await partHasHash(crypto, store.stream(c.loc), caption.partHash)) {
+        good = c;
+        break;
+      }
+    }
+    out[name] = good ?? opens ?? same.first;
+  }
+  return out;
 }
 
 /// Object (hex) and number of the part [c] is a copy of; null for the rest.
@@ -507,6 +517,12 @@ final class MirrorView implements StorageChannel {
       caption: c.caption,
     );
   }
+
+  /// Where the copy of message [id] lies.
+  Object? locOf(int id) => switch (_index[id]) {
+    final i? => entries[i].loc,
+    null => null,
+  };
 
   /// The copy of part [index] of object [objectHex] (the pair is what the
   /// restore translates, SYNC-12.6-b).
