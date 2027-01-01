@@ -44,6 +44,42 @@ final class _HookFs implements MirrorFileSystem {
   Future<List<String>> list(String dir) => files.list(dir);
 }
 
+/// The disk [files] with [room] bytes left: a write that needs more fails and
+/// leaves nothing, as a temporary file and a rename do.
+final class _FullFs implements MirrorFileSystem {
+  _FullFs(this.files, this.room);
+  final MemoryMirrorFileSystem files;
+  int room;
+
+  @override
+  Future<void> write(String path, Stream<List<int>> data) async {
+    final b = BytesBuilder();
+    await for (final c in data) {
+      b.add(c);
+      if (b.length > room) throw FileSystemException('no space left', path);
+    }
+    room -= b.length;
+    files.files[path] = b.takeBytes();
+  }
+
+  @override
+  Future<void> delete(String path) async {
+    room += files.files[path]?.length ?? 0;
+    await files.delete(path);
+  }
+
+  @override
+  Future<Uint8List> read(String path) => files.read(path);
+  @override
+  Stream<List<int>> openRead(String path) => files.openRead(path);
+  @override
+  Future<int> length(String path) => files.length(path);
+  @override
+  Future<bool> exists(String path) => files.exists(path);
+  @override
+  Future<List<String>> list(String dir) => files.list(dir);
+}
+
 /// [store], the run cut off before its first map batch.
 final class _NoMap implements MirrorStore {
   _NoMap(this.store);
@@ -1200,6 +1236,46 @@ void main() {
         }
       }
     });
+
+    for (final room in [0, 3000, 12000, 21000, 30000]) {
+      test('the disk is full after a key change ($room bytes left): the run '
+          'stops and loses nothing, and goes on when there is room', () async {
+        await w.start(limit: 30000);
+        for (var i = 0; i < 4; i++) {
+          await w.put(w.a, {'f$i': patternBytes(9000, i)});
+        }
+        await w.copy();
+        final inside = w.held();
+        expect(inside, hasLength(3));
+        Map<String, Uint8List> parts() => {
+          for (final MapEntry(:key, :value) in w.fs.files.entries)
+            if (key.startsWith('objects/')) key: value,
+        };
+        final had = parts();
+        await w.change();
+        final disk = _FullFs(w.fs, room);
+        final store = DiskMirrorStore(disk, source: w.channel);
+        // The channel collects the old objects while the disk stays full.
+        for (var i = 0; i < 3; i++) {
+          await expectLater(
+            w.copy(store),
+            throwsA(isA<FileSystemException>()),
+            reason: 'run $i',
+          );
+          final now = parts();
+          for (final MapEntry(:key, :value) in had.entries) {
+            expect(now[key], value, reason: 'run $i');
+          }
+          await w.month();
+        }
+        disk.room = 1 << 30;
+        await w.copy(store);
+        await w.copy(store);
+        expect(w.held(), containsAll(inside));
+        expect(w.heldBytes, lessThanOrEqualTo(30000));
+        await w.expectRestores(inside, w.documents());
+      });
+    }
 
     for (final between in [false, true]) {
       test('a file purged by the term comes back after its old copy was '

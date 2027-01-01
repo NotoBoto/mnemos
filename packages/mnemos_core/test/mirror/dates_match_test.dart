@@ -752,15 +752,16 @@ void main() {
 
     test('of several documents with the name of a part the first whose '
         'caption names that part is moved with the channel', () async {
-      // Two parts as an object over 2 GiB has; the bytes are not read here.
+      // Two parts as an object over 2 GiB has; here they are 5 bytes each.
       final big = net.id(), n = net.id();
       final ids = <int>[];
+      final bytes = [for (var i = 0; i < 2; i++) net.bytes(5)];
       for (var i = 0; i < 2; i++) {
         ids.add(
           net.post(
             null,
             fileName: partFileName(big, i),
-            bytes: Uint8List(5),
+            bytes: bytes[i],
             caption: EnvelopeCodec(crypto, a.ring).sealCaption(
               objectId: big,
               partIndex: i,
@@ -773,7 +774,7 @@ void main() {
                 mtime: 0,
                 mime: 'video/mp4',
                 fk: net.bytes(32),
-                partHash: net.bytes(32),
+                partHash: crypto.blake2b(bytes[i]),
               ).encode(),
             ),
           ),
@@ -788,7 +789,8 @@ void main() {
           'mime': 'video/mp4',
           'padded': false,
           'parts': [
-            for (final id in ids) {'msg_id': id, 'part_hash': net.bytes(32)},
+            for (final (i, id) in ids.indexed)
+              {'msg_id': id, 'part_hash': crypto.blake2b(bytes[i])},
           ],
         }),
         fileNode(n, null, 'big.mp4', big),

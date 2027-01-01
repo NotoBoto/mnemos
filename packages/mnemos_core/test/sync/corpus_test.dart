@@ -1931,6 +1931,9 @@ Future<SimNet> _containersMovedScenario() async {
     );
     await r.run([reenc(m[2], gm, w, 2)]);
     expect((state(gm), state(m[2])), (0, 2));
+    // Nor does a file in state 2, which could still come back.
+    await r.run([reenc(m[2], gone, x, 5)]);
+    expect((state(m[2]), known(gone)), (2, false));
     // SYNC-5.3-r: restored after a purge by the term: the file of the mirror
     // comes back, the one outside it stays deleted.
     await r.run([

@@ -571,8 +571,6 @@ final class ChannelSwitch {
   }
 }
 
-/// A copy in the mirror does not have the hash of its part.
-
 /// Serves the parts of one object from the mirror by their number.
 final class _PartsByIndex extends DocumentsOnlyChannel {
   _PartsByIndex(this.view, this.objectHex);

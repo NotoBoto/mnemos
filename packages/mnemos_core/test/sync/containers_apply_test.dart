@@ -1,9 +1,11 @@
 // Containers of small files in the index (INDEX_SYNC_SPEC.md 4.4, 4.5,
 // 7.1–7.3; CRYPTO_SPEC.md 4.5, 5.7): `object.add` and `object.reencrypt`
 // with `in`, `container.repack`, references and GC of containers.
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
 import '../support/crypto_env.dart';
@@ -1424,9 +1426,15 @@ void main() {
       expect(nodeRow(a.engine.sql, n)!['object_id'], to);
       expect((state(to), state(f), state(good)), (0, 2, 0));
 
-      // The old object is not in state 0: registered with the state of its
+      // In state 2 its bytes are there too.
+      final still = rows();
+      await a.run([reenc(f, net.id(), dead, o2), reenc(f, net.id(), outside)]);
+      await both();
+      expect(rows(), still);
+
+      // The old bytes are gone as well: registered with the state of its
       // place, as before.
-      for (final (from, was) in [(f, 2), (g, 3), (g, 4)]) {
+      for (final (from, was) in [(g, 3), (g, 4)]) {
         if (was > 2) {
           for (final d in [a, b]) {
             d.engine.sql.exec(
@@ -1441,6 +1449,112 @@ void main() {
           await both();
           expect(state(late), expected, reason: '$was into $expected');
         }
+      }
+    });
+
+    test('a file purged by the term, then moved where the bytes are gone: a '
+        'late node.untrash brings it back whole (SYNC-5.3-r)', () async {
+      final box = net.id(), f = net.id(), n = net.id(), dead = net.id();
+      final keep = net.id(), nk = net.id();
+      await upload(box, [f, keep], [n, nk]);
+      await upload(dead, const [], const []);
+      await a.run([
+        op('object.gc', {'object_id': dead}),
+        op('node.trash', {'node_id': n}),
+      ]);
+      await both();
+      expect(state(dead), 3);
+      net.clock += 31 * 24 * 3600;
+      await a.run([
+        op('node.purge', {'node_id': n, 'expired': true}),
+      ]);
+      expect(state(f), 2);
+      final to = net.id();
+      await a.run([reenc(f, to, dead)]);
+      await b.run([
+        op('node.untrash', {'node_id': n}),
+      ]);
+      await both();
+      expect(nodeRow(a.engine.sql, n)!['object_id'], f);
+      expect((state(f), state(box), known(to)), (0, 0, false));
+      // Two moves of one file into containers that are there still converge.
+      final c1 = net.id(), c2 = net.id(), t1 = net.id(), t2 = net.id();
+      await a.run([containerAdd(net, c1, size: size), reenc(f, t1, c1)]);
+      await b.run([containerAdd(net, c2, size: size), reenc(f, t2, c2)]);
+      await both();
+      expect((state(t1), state(f), state(t2)), (0, 2, 2));
+    });
+
+    test('random moves, purges, returns and collections: no content is lost '
+        'by a move, and a device from a snapshot agrees', () async {
+      for (var seed = 1; seed <= 25; seed++) {
+        final rnd = Random(seed);
+        T any<T>(List<T> l) => l[rnd.nextInt(l.length)];
+        final boxes = <Uint8List>[], files = <Uint8List>[];
+        final nodes = <Uint8List>[];
+        for (var i = 0; i < 3; i++) {
+          final f = [net.id(), net.id()], n = [net.id(), net.id()];
+          boxes.add(net.id());
+          await upload(boxes.last, f, n);
+          files.addAll(f);
+          nodes.addAll(n);
+        }
+        boxes.add(net.id());
+        await upload(boxes.last, const [], const []);
+        await both();
+        Map<String, int> gone() => {
+          for (final n in nodes)
+            if (nodeRow(a.engine.sql, n)!['object_id'] case final Uint8List o
+                when state(o) > 2)
+              hexOf(n): state(o),
+        };
+        for (var i = 0; i < 25; i++) {
+          final before = gone();
+          final d = rnd.nextBool() ? a : b;
+          final k = rnd.nextInt(10);
+          switch (k) {
+            case 0:
+              await d.run([
+                op('node.trash', {'node_id': any(nodes)}),
+              ]);
+              net.clock += 31 * 24 * 3600;
+            case 1 || 2:
+              await d.run([
+                op('node.purge', {
+                  'node_id': any(nodes),
+                  if (rnd.nextInt(4) > 0) 'expired': true,
+                }),
+              ]);
+            case 3 || 4:
+              await d.run([
+                op('node.untrash', {'node_id': any(nodes)}),
+              ]);
+            case 5 || 6:
+              await d.run([
+                op('object.gc', {
+                  'object_id': any([...files, ...boxes]),
+                }),
+              ]);
+            default:
+              final from = any(files);
+              files.add(net.id());
+              await d.run([
+                reenc(from, files.last, any(boxes), any([o1, o2, o3])),
+              ]);
+          }
+          await both();
+          if (k > 6) expect(gone(), before, reason: 'seed $seed, step $i');
+        }
+        final c = SimDevice(net, 'c$seed');
+        final snap = openSnapshotFile(
+          sqlite: sqlite3,
+          crypto: crypto,
+          gz: a.engine.buildSnapshot(sqlite3, appVersion: 'test'),
+        );
+        c.engine.loadSnapshot(snap);
+        snap.close();
+        expect(c.hash, a.hash, reason: 'seed $seed');
+        c.dispose();
       }
     });
 
