@@ -455,6 +455,7 @@ void main() {
         final after = nodeRow(e2.engine.sql, f)!;
         expect(after['bin_from'], start);
         expect(after['trashed_at'], row['trashed_at']);
+        expect(e2.engine.sql.local('restart_bin'), isNull); // once
 
         // Another device sees the same, and so it stays for the full term.
         final there = SimDevice(moved, 'E', id: e2.deviceId, database: e2.db);
@@ -483,19 +484,27 @@ void main() {
           'empty, map $map ($where; SYNC-12.2-c)', () async {
         final box = net.id(), box2 = net.id(), p = net.id(), q = net.id();
         final op1 = net.id(), oq = net.id();
-        // Deleted for good before the snapshot: stays so.
-        final z = net.id(), oz = net.id();
-        await run(a, [objectAdd(net, oz), fileNode(z, null, 'z', oz)]);
-        await run(a, [node('trash', z)]);
+        // Deleted for good before the snapshot: stays so, also in a folder
+        // deleted after it.
+        final z = net.id(), y = net.id(), dir = net.id();
+        await run(a, [
+          folder(z, null, 'z'),
+          folder(dir, null, 'dir'),
+          folder(y, dir, 'y'),
+        ]);
+        await run(a, [node('trash', z), node('trash', y)]);
         net.clock += 31 * day;
         await run(a, [
           node('purge', z, {'expired': true}),
-        ]);
-        await run(a, [
-          op('object.gc', {'object_id': oz}),
+          node('purge', y, {'expired': true}),
         ]);
         await a.snapshots.publish();
         await settle();
+        await run(a, [node('trash', dir)]);
+        net.clock += 31 * day;
+        await run(a, [
+          node('purge', dir, {'expired': true}),
+        ]);
         await run(a, [
           containerAdd(net, box),
           fileIn(net, op1, box, off: 0),
@@ -514,6 +523,9 @@ void main() {
         await run(a, [
           containerAdd(net, box2),
           containerRepack(box, box2, [(oq, 0, 200)]),
+        ]);
+        await run(a, [
+          op('object.gc', {'object_id': box}),
         ]);
         await run(a, [node('trash', d)]);
         await run(a, [
@@ -537,12 +549,18 @@ void main() {
           box2,
         );
         expect(nodeRow(sql, p)!['purged'], 0);
-        expect(nodeRow(sql, z)!['purged'], 2);
+        expect(
+          [
+            for (final x in [z, y, dir]) nodeRow(sql, x)!['purged'],
+          ],
+          [2, 2, 0],
+        );
         Object? state(Uint8List id) => sql.one(
           'SELECT state FROM objects WHERE object_id = ?',
           [id],
         )!['state'];
-        expect((state(op1), state(oz)), (0, 3));
+        // The switch looks for the bytes of both (SYNC-12.6-b).
+        expect((state(op1), state(box)), (0, 0));
         expect(
           nodeRow(sql, d)!['parent_id'],
           nodeRow(a.engine.sql, d)!['parent_id'],

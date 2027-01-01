@@ -116,8 +116,7 @@ final class JournalGap {
   /// missing.
   final bool compare;
 
-  /// Tombstones of purges by the trash term and collected objects of that
-  /// state (hex ids).
+  /// Tombstones of purges by the trash term in that state (hex ids).
   final Set<String> gone;
 
   /// Author and number of the last record read.
@@ -288,7 +287,7 @@ final class RulesV1 implements Rules {
     _collectedIn.clear();
     bool back(_Node n) => !gone.contains(hexOf(n.id));
     void uncollect(Uint8List? id) {
-      if (id == null || gone.contains(hexOf(id))) return;
+      if (id == null) return;
       _sql.exec(
         'UPDATE objects SET state = 2 WHERE object_id = ? AND state = 3',
         [id],

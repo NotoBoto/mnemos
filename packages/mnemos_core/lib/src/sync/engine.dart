@@ -3130,11 +3130,8 @@ final class SyncEngine {
     seenOps,
     compare: compare,
     gone: {
-      for (final r in _sql.select(
-        'SELECT node_id AS id FROM nodes WHERE purged = 2 UNION ALL '
-        'SELECT object_id FROM objects WHERE state = 3',
-      ))
-        hexOf(r['id']! as Uint8List),
+      for (final r in _sql.select('SELECT node_id FROM nodes WHERE purged = 2'))
+        hexOf(r['node_id']! as Uint8List),
     },
   );
 
