@@ -51,6 +51,7 @@ final class MirrorContents {
     this.entries, {
     required this.emergency,
     required this.parts,
+    this.doubtful = const {},
     this.batches = 0,
     this.lost = const [],
     this.shorter,
@@ -67,6 +68,10 @@ final class MirrorContents {
   /// The copy of each part, by object (hex) and number.
   final Map<String, MirrorCopy> parts;
   final int batches;
+
+  /// Locations of copies chosen among several although none has the hash of
+  /// its caption (SYNC-12.1-h).
+  final Set<Object> doubtful;
 
   /// Epoch and original id of the journal records that the readable batches
   /// of the map list and the mirror does not hold (SYNC-12.2-c).
@@ -175,10 +180,11 @@ Future<MirrorContents> readMirror({
     if (mirrorId != null && !bytesEqual(b.mirrorId, mirrorId)) continue;
     batches.putIfAbsent(b.n, () => []).add(b);
   }
+  final doubtful = <Object>{};
   // Read once, after the map: from here on a copy is known to be there or
   // not, and one that cannot be reached is an error (SYNC-12.2-c).
   final listed = await store.enumerate();
-  final parts = await _partsOf(crypto, keys, store, listed);
+  final parts = await _partsOf(crypto, keys, store, listed, doubtful);
   MirrorCopy chosen(MirrorCopy c) => parts[_partKey(c)] ?? c;
   final copies = [
     for (final c in listed)
@@ -216,6 +222,7 @@ Future<MirrorContents> readMirror({
     keys,
     lastKnownDate,
     parts: parts,
+    doubtful: doubtful,
     lost: lost,
     shorter: shorter,
   );
@@ -246,6 +253,7 @@ Future<MirrorContents> readMirror({
     ],
     emergency: false,
     parts: parts,
+    doubtful: doubtful,
     batches: batches.length,
     lost: [...lost, ...unlisted],
   );
@@ -270,6 +278,7 @@ Future<Map<String, MirrorCopy>> _partsOf(
   KeyRing keys,
   MirrorStore store,
   List<MirrorCopy> copies,
+  Set<Object> doubtful,
 ) async {
   final named = <String, List<MirrorCopy>>{};
   for (final c in copies) {
@@ -301,6 +310,7 @@ Future<Map<String, MirrorCopy>> _partsOf(
       }
     }
     out[name] = good ?? opens ?? same.first;
+    if (good == null) doubtful.add(out[name]!.loc);
   }
   return out;
 }
@@ -327,6 +337,7 @@ MirrorContents _emergency(
   KeyRing keys,
   int lastKnownDate, {
   required Map<String, MirrorCopy> parts,
+  required Set<Object> doubtful,
   required List<(int, int)> lost,
   MirrorContents? shorter,
 }) {
@@ -344,6 +355,7 @@ MirrorContents _emergency(
       out,
       emergency: true,
       parts: parts,
+      doubtful: doubtful,
       lost: lost,
       shorter: shorter,
     );
@@ -381,6 +393,7 @@ MirrorContents _emergency(
     out,
     emergency: true,
     parts: parts,
+    doubtful: doubtful,
     lost: lostToo,
     shorter: shorter,
     undated: [
@@ -391,6 +404,7 @@ MirrorContents _emergency(
       _standIns(copies, const {}, lastKnownDate),
       emergency: true,
       parts: parts,
+      doubtful: doubtful,
       lost: lostToo,
       shorter: shorter,
     ),

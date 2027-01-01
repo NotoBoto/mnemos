@@ -1635,7 +1635,13 @@ void main() {
             log.add('captions repeated');
             final own = [
               for (final m in w.channel.messages)
-                if (m.caption != null) m,
+                // Not of an orphan: its adoption (SYNC-10) may take the
+                // repeated document for the real one.
+                if (m.caption != null &&
+                    !waiting.any(
+                      (o) => m.fileName == partFileName(o.objectId, 0),
+                    ))
+                  m,
             ];
             for (var j = 0; j < 3 && own.isNotEmpty; j++) {
               final m = own[rnd.nextInt(own.length)];

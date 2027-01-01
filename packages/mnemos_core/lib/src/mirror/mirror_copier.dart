@@ -261,7 +261,8 @@ final class MirrorCopier {
         'orig_date = excluded.orig_date, kind = excluded.kind, '
         'loc = excluded.loc, object_id = excluded.object_id, '
         'part_index = excluded.part_index, obj_type = excluded.obj_type, '
-        'removed = excluded.removed WHERE loc IS NULL',
+        'removed = excluded.removed WHERE loc IS NULL AND '
+        'excluded.orig_date <> 0',
         [
           mirrorId,
           msg,

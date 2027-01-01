@@ -408,6 +408,7 @@ final class ChannelSwitch {
           // check; any other may hold anything under a genuine caption.
           if (loc is int &&
               (!view.contents.approximate &&
+                      !view.contents.doubtful.contains(loc) &&
                       view.locOf(ids[i]! as int) == loc ||
                   await _hasHash(
                     view.store.stream(loc),
