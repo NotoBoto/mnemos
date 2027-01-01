@@ -33,8 +33,6 @@ class MainActivity : FlutterFragmentActivity() {
     private val diag = DiagChannel(this)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // First: a crash of the start itself is recorded too.
-        CrashGuard.install(this)
         super.onCreate(savedInstanceState)
         val content = findViewById<View>(android.R.id.content)
         content.viewTreeObserver.addOnPreDrawListener(
