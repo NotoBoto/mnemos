@@ -104,3 +104,12 @@ abstract interface class AccountSessions {
   Future<List<AccountSession>> activeSessions();
   Future<void> terminateSession(int sessionId);
 }
+
+/// A backend whose Telegram client closes and opens again under an open
+/// profile (INVARIANTS.md #31) implements this next to [ChannelBackend].
+abstract interface class ReopeningBackend {
+  /// Called each time a new client begins to open, before any request can
+  /// reach it: what the profile knew from the client before counts no more
+  /// (SYNC-13-g, SYNC-4.1-e).
+  set onReopen(void Function()? heard);
+}

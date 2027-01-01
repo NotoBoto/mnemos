@@ -231,6 +231,9 @@ final class ProfileSessions extends ChangeNotifier {
         await Future.any([p.whenIdle(), lost.future]);
         await sub.cancel();
       }
+    } on Object catch (e) {
+      // The return says it: no new client opens after it ([onWakeFailed]).
+      debugPrint('client of ${o.record.id} not closed: ${e.runtimeType}');
     } finally {
       _parking.remove(o.record.id);
     }
@@ -238,11 +241,10 @@ final class ProfileSessions extends ChangeNotifier {
 
   Future<void> _wake(OpenProfile o, ParkableBackend b) async {
     final p = o.profile;
-    final opened = b.wake();
-    // SYNC-13-g: asked first, before the sync may write.
-    p.recheckChannel();
     try {
-      await opened;
+      // SYNC-13-g: the core hears of the new client and checks its channel
+      // first; no write goes out before the answer.
+      await b.wake();
     } on Object catch (e) {
       // Away again, or closed meanwhile: nothing failed.
       if (b.parked || !identical(_open[o.record.id], o)) return;
@@ -370,6 +372,11 @@ final class ProfileSessions extends ChangeNotifier {
     _closing[id] = was;
     try {
       await host.closeProfile(id, keysWait: keysWait);
+      // The keys are wiped by now; a client that was still opening is
+      // closed before another one may start on its folder.
+      if (was.profile.config.backend case final ParkableBackend b) {
+        await b.closed;
+      }
       // Events the closing pass emitted are delivered first; then the
       // stores they started are waited for.
       await Future<void>.delayed(Duration.zero);

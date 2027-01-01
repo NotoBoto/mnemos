@@ -1224,6 +1224,32 @@ void main() {
     expect(backend.tempDir.existsSync(), isFalse);
   });
 
+  test('a part still being written by the client before does not fail the '
+      'next opening; its folder gone does not fail the writer', () async {
+    final gate = Completer<void>(), begun = Completer<void>();
+    Stream<List<int>> bytes() async* {
+      yield [1, 2, 3];
+      begun.complete();
+      await gate.future;
+    }
+
+    final sent = backend.sendPart(
+      '0123456789abcdef0123456789abcdef.0.mnm',
+      3,
+      bytes(),
+      caption: () async => 'μ1:part',
+    );
+    final ended = expectLater(sent, throwsA(isA<ChannelException>()));
+    await begun.future;
+    await backend.close();
+    await TdlibChannelBackend.clearTemp(backend.tempDir);
+    gate.complete();
+    await ended;
+    // The writer took its file away, where the clearing could not.
+    await TdlibChannelBackend.clearTemp(backend.tempDir);
+    expect(backend.tempDir.existsSync(), isFalse);
+  });
+
   test('account sessions are listed and ended (INDEX_SYNC_SPEC 7.5)', () async {
     final sessions = await backend.activeSessions();
     expect(sessions.map((s) => (s.id, s.isCurrent)), [

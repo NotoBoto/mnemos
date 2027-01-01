@@ -9,14 +9,6 @@ import 'package:mnemos_core/mnemos_core.dart';
 import '../client.dart';
 import 'td_errors.dart';
 
-/// [ChannelBackend] over one TDLib client and one channel (`chat_id` of a
-/// channel supergroup), docs/ARCHITECTURE.md, section 2.
-///
-/// Translates interface calls into TDLib requests and nothing more: no
-/// storage logic lives here. Only `(chat_id, message_id)` is kept; file ids
-/// are taken from a fresh `getMessage` before every read, with one retry on
-/// `FILE_REFERENCE_EXPIRED`. Parts are written to [tempDir] before sending
-/// and removed afterwards (section 5).
 /// Whether requests can reach the server now (INVARIANTS.md #31): TDLib
 /// holds them for as long as there is no connection, so waiting for the
 /// work to end would keep the client open for nothing.
@@ -29,6 +21,14 @@ abstract interface class ConnectionSource {
   Stream<bool> get offlineChanges;
 }
 
+/// [ChannelBackend] over one TDLib client and one channel (`chat_id` of a
+/// channel supergroup), docs/ARCHITECTURE.md, section 2.
+///
+/// Translates interface calls into TDLib requests and nothing more: no
+/// storage logic lives here. Only `(chat_id, message_id)` is kept; file ids
+/// are taken from a fresh `getMessage` before every read, with one retry on
+/// `FILE_REFERENCE_EXPIRED`. Parts are written to [tempDir] before sending
+/// and removed afterwards (section 5).
 final class TdlibChannelBackend
     implements
         ConnectionSource,
@@ -156,9 +156,18 @@ final class TdlibChannelBackend
 
   var _opened = false;
 
-  /// Removes what an interrupted run left in [tempDir].
-  static Future<void> clearTemp(Directory tempDir) async {
-    if (await tempDir.exists()) await tempDir.delete(recursive: true);
+  /// Removes what an interrupted run left in [tempDir]. What cannot be
+  /// removed stays for the next opening: a part the client before was still
+  /// writing when it closed (Windows keeps an open file) is no reason not
+  /// to open; its writer removes it ([_withTempFile]).
+  static Future<void> clearTemp(Directory tempDir) => _remove(tempDir);
+
+  static Future<void> _remove(Directory dir) async {
+    try {
+      await dir.delete(recursive: true);
+    } on FileSystemException {
+      // Gone already, or in use.
+    }
   }
 
   final _offline = StreamController<bool>.broadcast();
@@ -475,7 +484,7 @@ final class TdlibChannelBackend
     try {
       return await body(File('${dir.path}${Platform.pathSeparator}$fileName'));
     } finally {
-      await dir.delete(recursive: true);
+      await _remove(dir);
     }
   }
 

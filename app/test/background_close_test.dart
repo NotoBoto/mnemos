@@ -72,8 +72,13 @@ final class FakeClient extends InMemoryChannelBackend
   bool get offline => _held != null;
   @override
   Stream<bool> get offlineChanges => _conn.stream;
+  Object? pacer;
   @override
-  set checkPacer(Object? pacer) {}
+  set checkPacer(Object? p) => pacer = p;
+
+  /// What the next record sent, and the closing, end with.
+  ChannelException? sendError;
+  Object? closeError;
 
   void setOffline({required bool on}) {
     if (on) {
@@ -94,7 +99,21 @@ final class FakeClient extends InMemoryChannelBackend
   @override
   Future<SentMessage> sendText(String text) async {
     await _wait('sendText');
+    if (sendError case final e?) {
+      sendError = null;
+      throw e;
+    }
     return super.sendText(text);
+  }
+
+  /// Like a request without a connection, a check [checkGate] holds ends
+  /// with the closing.
+  @override
+  Future<ChannelCheck> checkChannel() async {
+    await _wait('checkChannel');
+    await Future.any([checkGate ?? Future<void>.value(), _cut.future]);
+    if (closed) throw const NetworkError('backend closed');
+    return check;
   }
 
   @override
@@ -111,6 +130,7 @@ final class FakeClient extends InMemoryChannelBackend
     closed = true;
     if (!_cut.isCompleted) _cut.complete();
     await super.close();
+    if (closeError case final e?) throw e;
   }
 }
 
@@ -127,6 +147,12 @@ final class FakeOpener implements ProfileOpener {
 
   /// Set: an opening of a client waits for it.
   Completer<void>? hold;
+
+  /// Every client made from now on goes through it first.
+  void Function(FakeClient c)? prepare;
+
+  /// The local files of the profile.
+  final files = <String, LocalSource>{};
 
   /// Openings that fail before one works.
   int failures = 0;
@@ -154,6 +180,7 @@ final class FakeOpener implements ProfileOpener {
     }
     if (open != 0) throw StateError('one client per TDLib folder');
     final c = (clients.isEmpty ? _first : clients.last).next();
+    prepare?.call(c);
     clients.add(c);
     return c;
   }
@@ -193,7 +220,7 @@ final class FakeOpener implements ProfileOpener {
       storageId: made.storageId,
       deviceId: r.deviceId,
       deviceName: 'test',
-      sources: (_) => null,
+      sources: (k) => files[k],
       sinks: (k, {required resumeAt}) async => MemorySink(),
       batchDelay: Duration.zero,
       loginKeys: AcceptedKeys(
@@ -270,19 +297,29 @@ void main() {
       await send;
     });
 
-    test('SYNC-4.1-e: after a wake no record goes out before the channel is '
-        'read to its end', () async {
-      await b.sendText('before');
+    test('the profile hears of a new client before any request can reach '
+        'it', () async {
+      var heard = 0;
+      b.onReopen = () {
+        heard++;
+        expect(b.parked, isFalse);
+        expect(made, hasLength(heard));
+      };
+      for (var i = 1; i < 3; i++) {
+        await b.park();
+        expect(heard, i - 1);
+        await b.wake();
+        expect(heard, i);
+      }
+    });
+
+    test('SYNC-13-f: a new client gets the pacer of the checks', () async {
+      Future<ChannelCheck> pacer(Future<ChannelCheck> Function() f) => f();
+      b.checkPacer = pacer;
       await b.park();
-      made.last.post('from another device');
       await b.wake();
-      await expectLater(b.sendText('late'), throwsA(isA<ChannelError>()));
-      final page = await b.history();
-      expect(page.map((e) => e.text), ['before', 'from another device']);
-      await expectLater(b.sendText('late'), throwsA(isA<ChannelError>()));
-      expect(await b.history(afterId: page.last.id), isEmpty);
-      await b.sendText('now');
-      expect(made.last.messages.last.text, 'now');
+      expect(made.last, isNot(same(first)));
+      expect(made.last.pacer, same(pacer));
     });
 
     test('the streams go on over the new client', () async {
@@ -344,9 +381,9 @@ void main() {
           unawaited(b.wake());
           await pumpEventQueue();
         }
-        final closing = b.close();
+        await b.close(); // does not wait for the opening held here
         hold?.complete();
-        await closing;
+        await b.closed;
         expect(made.where((c) => !c.closed), isEmpty);
         await b.wake();
         expect(made.where((c) => !c.closed), isEmpty);
@@ -365,6 +402,60 @@ void main() {
       expect(tries, 2);
       await c.close();
     });
+
+    for (final end in ['closed', 'parked']) {
+      test('$end during an opening that fails: not tried again', () async {
+        var tries = 0;
+        final held = Completer<void>();
+        final c = ParkableBackend(FakeClient(), () async {
+          tries++;
+          await held.future;
+          throw const SessionLost('x');
+        });
+        await c.park();
+        final woken = expectLater(c.wake(), throwsA(isA<SessionLost>()));
+        await pumpEventQueue();
+        final ended = end == 'closed' ? c.close() : c.park();
+        held.complete();
+        await ended;
+        await woken;
+        await c.closed;
+        expect(tries, 1);
+      });
+    }
+
+    test('a request made in another error zone does not hang on an opening '
+        'that fails', () async {
+      final c = ParkableBackend(
+        FakeClient(),
+        () async => throw StateError('x'),
+      );
+      await c.park();
+      c.wake().ignore();
+      final ended = Completer<Object>();
+      unawaited(
+        runZonedGuarded(
+          () => c.history().then((_) {}, onError: ended.complete),
+          (e, _) => fail('$e'),
+        ),
+      );
+      expect(await ended.future, isA<ChannelError>());
+      await c.close();
+    });
+
+    test('a request that waits for an opening does not reach the client of a '
+        'backend closed meanwhile', () async {
+      await b.park();
+      hold = Completer();
+      unawaited(b.wake());
+      final read = expectLater(b.history(), throwsA(isA<ChannelError>()));
+      await pumpEventQueue();
+      await b.close();
+      hold!.complete();
+      await read;
+      await b.closed;
+      expect(made.last.log, isEmpty);
+    });
   });
 
   group('sessions', () {
@@ -374,13 +465,19 @@ void main() {
     late List<String> failed;
     late Profile p;
     Completer<void>? pause;
+    late int skew;
 
     setUp(() async {
       pause = null;
+      skew = 0;
       opener = FakeOpener(ProfileKeyStore(MemoryKeyVault(), crypto));
       await opener.make();
       await opener.keys.saveMasters(idA, opener.made.keys, strict: false);
-      host = CoreHost(crypto: crypto, sleep: (_) async => pause?.future);
+      host = CoreHost(
+        crypto: crypto,
+        nowMs: () => DateTime.now().millisecondsSinceEpoch + skew,
+        sleep: (_) async => pause?.future,
+      );
       final store = SettingsStore(MemorySettingsFile());
       await store.load();
       failed = [];
@@ -632,6 +729,129 @@ void main() {
       }
       await until(() => opener.open == 1 && p.isIdle);
       await p.sync();
+      expect(failed, isEmpty);
+    });
+
+    const public = ChannelCheck(isPublic: true);
+
+    test('SYNC-13-g: back, a queued record waits for the answer of the new '
+        'client about its channel; made public meanwhile: it stays', () async {
+      opener.now.setOffline(on: true);
+      p.mkdirs('ждёт');
+      await pumpEventQueue();
+      sessions.wentAway();
+      await until(() => opener.open == 0 && p.isIdle);
+      final answer = Completer<void>();
+      opener
+        ..now.check = public
+        ..prepare = (c) => c.checkGate = answer.future;
+      sessions.cameBack();
+      await until(() => opener.open == 1);
+      // The channel is read, and the record is asked for.
+      await until(() => opener.now.log.contains('history'));
+      for (var i = 0; i < 20; i++) {
+        await pumpEventQueue();
+      }
+      expect(opener.now.log.first, 'checkChannel');
+      expect(opener.now.log, isNot(contains('sendText')));
+      expect(p.channelProblems, isEmpty);
+      answer.complete();
+      await until(() => p.channelProblems.isNotEmpty && p.isIdle);
+      expect(p.channelProblems, [ChannelProblem.public]);
+      expect(opener.now.log, isNot(contains('sendText')));
+      expect(p.engine.pendingOps(), isNotEmpty);
+      // Private again: it goes out by itself.
+      opener.now.setCheck(ChannelCheck.fine);
+      await until(() => p.engine.pendingOps().isEmpty && p.isIdle);
+      expect(opener.now.log.where((e) => e == 'sendText'), hasLength(1));
+    });
+
+    test('SYNC-13-g: back while the closing cuts a check held without a '
+        'connection: the new client is asked, with nothing to send', () async {
+      skew += Profile.recheckMinMs;
+      opener.now.checkGate = Completer<void>().future;
+      sessions.recheckChannels();
+      await pumpEventQueue();
+      expect(opener.now.log.last, 'checkChannel');
+      expect(p.isIdle, isTrue);
+      opener
+        ..now.check = public
+        ..prepare = (c) => c.checkGate = null;
+      // The timer, `onShow` and `onResume` of a thawed app.
+      sessions
+        ..wentAway()
+        ..cameBack()
+        ..recheckChannels();
+      await until(() => p.channelProblems.isNotEmpty);
+      expect(opener.clients, hasLength(2));
+      expect(opener.now.log.where((e) => e == 'checkChannel'), hasLength(1));
+      expect(p.channelProblems, [ChannelProblem.public]);
+    });
+
+    test('SYNC-13-g: back sooner than the least time between two checks: a '
+        'new client is asked all the same', () async {
+      sessions.wentAway();
+      await until(() => opener.open == 0);
+      opener.now.check = public;
+      sessions.cameBack();
+      await until(() => p.channelProblems.isNotEmpty);
+    });
+
+    test('SYNC-4.1-e: a sync that slept over the closing in a pause does not '
+        'send before the new client has read the channel; the return sends '
+        'its record once', () async {
+      pause = Completer<void>();
+      opener.now.sendError = const FloodWait(3600);
+      p.mkdirs('после паузы');
+      await until(() => p.scheduler.floodRemainingMs > 0);
+      sessions.wentAway();
+      await until(() => opener.open == 0);
+      expect(p.isIdle, isFalse);
+      sessions.cameBack();
+      await until(() => opener.open == 1);
+      await pumpEventQueue();
+      skew += 3601000;
+      pause!.complete();
+      await until(() => p.engine.pendingOps().isEmpty && p.isIdle);
+      final log = opener.now.log;
+      expect(log.where((e) => e == 'sendText'), hasLength(1));
+      expect(
+        log.indexOf('history'),
+        inInclusiveRange(0, log.indexOf('sendText')),
+      );
+    });
+
+    test('back: a transfer that waited in the queue goes out', () async {
+      opener.files['k'] = MemorySource(Uint8List(1000));
+      p.putFile('k', 'файл');
+      await until(() => p.isIdle);
+      expect(p.transfers.list(), hasLength(1));
+      sessions.wentAway();
+      await until(() => opener.open == 0);
+      sessions.cameBack();
+      await until(() => p.transfers.list().isEmpty);
+      expect(p.list('').map((n) => n.name), contains('файл'));
+    });
+
+    test('CRYPTO_SPEC 10: closed while the client opens: the keys are wiped '
+        'at once, and the closing ends with the client', () async {
+      final ring = p.engine.keys;
+      sessions.wentAway();
+      await until(() => opener.open == 0);
+      final held = opener.hold = Completer<void>();
+      sessions.cameBack();
+      await pumpEventQueue();
+      var done = false;
+      final closing = sessions
+          .closeProfile(idA, keysWait: Duration.zero)
+          .then((_) => done = true);
+      await pumpEventQueue();
+      expect(() => ring.master(1), throwsA(anything));
+      expect(done, isFalse, reason: 'no other client may start yet');
+      held.complete();
+      await closing;
+      expect(opener.clients, hasLength(2));
+      expect(opener.open, 0);
       expect(failed, isEmpty);
     });
 
@@ -936,6 +1156,20 @@ void main() {
       final again = find.byKey(const ValueKey('startup-relogin'));
       await until(tester, () => again.evaluate().isNotEmpty);
       expect(sessions[idA], isNull);
+      await end(tester);
+    });
+
+    testWidgets('the client fails to close: back, the profile opens anew, '
+        'the keys of the one before are wiped', (tester) async {
+      await start(tester);
+      final was = sessions[idA]!.profile;
+      final ring = was.engine.keys;
+      opener.now.closeError = StateError('not closed');
+      await away(tester);
+      show(tester);
+      await until(tester, () => sessions[idA] != null && opener.open == 1);
+      expect(sessions[idA]!.profile, isNot(same(was)));
+      expect(() => ring.master(1), throwsA(anything));
       await end(tester);
     });
 

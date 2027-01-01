@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:sodium/sodium_sumo.dart';
@@ -166,7 +167,12 @@ final FutureProvider<ProfileSessions> sessionsProvider = FutureProvider((
     onChannelLastKnown: channelNotices.onCheck,
     onWakeFailed: (id) => unawaited(
       s.exclusive(() async {
-        await s.closeProfile(id);
+        try {
+          await s.closeProfile(id);
+        } on Object catch (e) {
+          debugPrint('profile $id not closed: ${e.runtimeType}');
+        }
+        // In any case: the profile is no longer among the open ones.
         if (ref.mounted) container.invalidate(startupProvider);
       }),
     ),

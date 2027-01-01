@@ -45,13 +45,15 @@ final class _Relay<T> {
 /// The backend the core gets. [park] closes the client, [wake] opens a new
 /// one; one at a time, a new client never starts before the last one is
 /// closed (one client per TDLib folder). [close] ends it in any state.
+/// The profile hears of every new client ([ReopeningBackend]).
 final class ParkableBackend
     implements
         ChannelBackend,
         AccountSessions,
         AccountStatusSource,
         ChannelCheckSource,
-        PacedChannelChecks {
+        PacedChannelChecks,
+        ReopeningBackend {
   /// [first] is open; [reopen] opens another one on the same channel.
   ParkableBackend(
     ChannelBackend first,
@@ -63,8 +65,10 @@ final class ParkableBackend
 
   final Future<ChannelBackend> Function() _reopen;
 
-  /// The backend of the last opening; asked only while not [parked].
-  Future<ChannelBackend> _open;
+  /// The backend of the last opening, null if it failed; asked only while
+  /// not [parked]. Never an error: requests come from other error zones
+  /// (the profile's tasks), where it would not arrive and they would hang.
+  Future<ChannelBackend?> _open;
 
   /// The closing under way, or done.
   Future<void> _shut = Future.value();
@@ -72,10 +76,8 @@ final class ParkableBackend
   ChannelBackend? _now;
   bool _closed = false;
 
-  /// The channel was not read to its end since the last [wake]: no journal
-  /// record goes out before that (SYNC-4.1-e), not even one of a sync that
-  /// slept over the closing in a retry or a FLOOD_WAIT pause.
-  bool _behind = false;
+  /// [_reopen] runs.
+  bool _opening = false;
 
   /// The client is closed, or closing.
   bool get parked => _parked;
@@ -86,6 +88,10 @@ final class ParkableBackend
   final _checks = _Relay<ChannelCheck>();
   final _offline = _Relay<bool>();
   Future<ChannelCheck> Function(Future<ChannelCheck> Function() check)? _pacer;
+
+  @override
+  set onReopen(void Function()? heard) => _onReopen = heard;
+  void Function()? _onReopen;
 
   void _attach(ChannelBackend b) {
     _now = b;
@@ -120,16 +126,26 @@ final class ParkableBackend
     if (!_parked || _closed) return Future.value();
     _parked = false;
     final shut = _shut;
-    return _open = shut.then((_) async {
+    final opened = shut.then((_) async {
       if (_parked || _closed) throw const ChannelError(0, 'parked again');
-      _behind = true;
-      // Once more on a passing failure (a busy file): the return should
-      // not end in an error for it.
-      final b = await _reopen().onError<Object>((_, _) => _reopen());
-      // Parked or closed meanwhile: that closing waits for this opening.
-      _attach(b);
-      return b;
-    })..ignore();
+      _opening = true;
+      try {
+        // Once more on a passing failure (a busy file): the return should
+        // not end in an error for it.
+        final b = await _reopen().onError<Object>((e, s) {
+          if (_parked || _closed) Error.throwWithStackTrace(e, s);
+          return _reopen();
+        });
+        // Parked or closed meanwhile: that closing waits for this opening.
+        _attach(b);
+        return b;
+      } finally {
+        _opening = false;
+      }
+    });
+    _open = opened.then<ChannelBackend?>((b) => b, onError: (_) => null);
+    _onReopen?.call();
+    return opened..ignore();
   }
 
   Future<void> _shutDown() {
@@ -137,12 +153,8 @@ final class ParkableBackend
     final open = _open;
     return _shut = () async {
       await before;
-      final ChannelBackend b;
-      try {
-        b = await open;
-      } on Object {
-        return; // It did not open: nothing to close.
-      }
+      final b = await open;
+      if (b == null) return; // It did not open: nothing to close.
       _now = null;
       await _messages.detach();
       await _signals.detach();
@@ -152,21 +164,30 @@ final class ParkableBackend
     }();
   }
 
+  /// Does not wait for an opening under way, [closed] does: no request runs
+  /// on a client then, and the keys of a profile being locked are wiped
+  /// after this (CRYPTO_SPEC.md, section 10), not a login later.
   @override
   Future<void> close() {
-    if (_closed) return _shut;
-    _closed = true;
-    return _parked ? _shut : _shutDown();
+    if (!_closed) {
+      _closed = true;
+      if (!_parked) _shutDown();
+    }
+    if (!_opening) return _shut;
+    _shut.ignore(); // told by [closed]
+    return Future.value();
   }
+
+  /// After [close]: no client is left, another one may open on the folder.
+  Future<void> get closed => _shut;
 
   Future<T> _run<T>(Future<T> Function(ChannelBackend b) request) async {
     if (_parked || _closed) throw const ChannelError(0, 'client closed');
     final open = _open;
-    final ChannelBackend b;
-    try {
-      b = await open;
-    } on Object {
-      throw const ChannelError(0, 'client not opened');
+    final b = await open;
+    if (b == null) throw const ChannelError(0, 'client not opened');
+    if (_parked || _closed || !identical(open, _open)) {
+      throw const ChannelError(0, 'client closed');
     }
     try {
       return await request(b);
@@ -206,10 +227,7 @@ final class ParkableBackend
   Future<void> terminateSession(int sessionId) =>
       _run((b) => (b as AccountSessions).terminateSession(sessionId));
   @override
-  Future<SentMessage> sendText(String text) => _run((b) {
-    if (_behind) throw const ChannelError(0, 'channel not read yet');
-    return b.sendText(text);
-  });
+  Future<SentMessage> sendText(String text) => _run((b) => b.sendText(text));
   @override
   Future<SentMessage> sendPart(
     String fileName,
@@ -264,11 +282,7 @@ final class ParkableBackend
   Future<List<ChannelEntry>> history({
     int afterId = 0,
     int limit = StorageChannel.batch,
-  }) => _run((b) async {
-    final page = await b.history(afterId: afterId, limit: limit);
-    if (page.isEmpty) _behind = false;
-    return page;
-  });
+  }) => _run((b) => b.history(afterId: afterId, limit: limit));
   @override
   Future<void> deleteMessages(List<int> ids) =>
       _run((b) => b.deleteMessages(ids));

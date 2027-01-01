@@ -701,7 +701,8 @@ final class Profile {
   /// made the channel public in Telegram and came back must be told.
   static const recheckMinMs = 10000;
 
-  var _rechecking = false;
+  /// The check by [recheckChannel] under way.
+  Object? _rechecking;
 
   /// SYNC-13-g: checks the storage channel again. The app calls it when it
   /// is back on screen: a public name given to the channel in another app
@@ -713,21 +714,30 @@ final class Profile {
   /// hold a check).
   /// A change comes as [ChannelCheckChanged], as after any check.
   void recheckChannel() {
-    if (_closing || _closed || _rechecking || guard.status.dead) return;
+    if (_closing || _closed || _rechecking != null || guard.status.dead) return;
     final looked = guard.lookedAtMs;
     if (looked != null) {
       final since = host.nowMs() - looked;
       if (since >= 0 && since < recheckMinMs) return;
     }
-    _rechecking = true;
+    final mine = _rechecking = Object();
     // SYNC-13-f: through the scheduler, as the check of the opening.
     _spawn(
       'channel check',
-      () => scheduler
-          .request(guard.checkChannel)
-          .whenComplete(() => _rechecking = false),
+      () => scheduler.request(guard.checkChannel).whenComplete(() {
+        if (identical(_rechecking, mine)) _rechecking = null;
+      }),
       counts: false,
     );
+  }
+
+  /// SYNC-13-g: the backend opens a new client ([ReopeningBackend]): its
+  /// channel is checked first, whatever became of a check the client before
+  /// was still asked for (without network it is held until the closing).
+  void _clientReopened() {
+    guard.reopened();
+    _rechecking = null;
+    recheckChannel();
   }
 
   /// SYNC-13-f: the flood pause outlives the process (local only). An
@@ -773,6 +783,9 @@ final class Profile {
     // SYNC-13-f: re-checks the backend makes on its own are paced too.
     if (config.backend case final PacedChannelChecks p) {
       p.checkPacer = (check) => scheduler.request(check);
+    }
+    if (config.backend case final ReopeningBackend b) {
+      b.onReopen = _clientReopened;
     }
     // SYNC-13-c: a restriction seen before is kept (locally only); the UI
     // learns it again on every opening.
@@ -2445,10 +2458,14 @@ final class Profile {
   /// Ingests every new message; returns the stop, if apply stopped.
   Future<Stopped?> _pull() async {
     while (!_closed) {
+      final client = guard.client;
       final page = await scheduler.request(
         () => backend.history(afterId: engine.appliedUpto),
       );
-      if (page.isEmpty) return null;
+      if (page.isEmpty) {
+        if (guard.readToEnd(client)) return null;
+        continue;
+      }
       for (final e in page) {
         final r = await engine.ingest(ChannelMessage.of(e));
         if (r is Stopped) return r;
@@ -3112,10 +3129,13 @@ final class Profile {
     await _live?.cancel();
     // The profile owns its backend (INVARIANTS.md #31: closing the profile
     // closes the TDLib client).
-    await backend.close();
-    _dbGone = true;
-    engine.dispose();
-    config.keys.dispose();
+    try {
+      await backend.close();
+    } finally {
+      _dbGone = true;
+      engine.dispose();
+      config.keys.dispose();
+    }
   }
 }
 
