@@ -395,7 +395,14 @@ void main() {
       () => tester.tap(find.byKey(const ValueKey('fr-next'))),
     );
     // The login step, then its frames: checked on it, not on the welcome.
-    await waitFor(tester, find.byKey(const ValueKey('fr-method-qr')));
+    final lockup = find.descendant(
+      of: find.byKey(const ValueKey('fr-hero')),
+      matching: find.byWidgetPredicate(
+        (w) =>
+            w is Image && (w.image as AssetImage).assetName.contains('/lockup'),
+      ),
+    );
+    await waitUntil(tester, () => lockup.evaluate().isNotEmpty);
     for (var i = 0; i < 10; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
