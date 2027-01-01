@@ -103,7 +103,7 @@ final class JournalGap {
     this.loadedEpoch,
     this.loadedOps, {
     required this.compare,
-    this.gone = const {},
+    required this.gone,
   });
 
   /// Epoch of the state the journal is applied to.
@@ -116,7 +116,8 @@ final class JournalGap {
   /// missing.
   final bool compare;
 
-  /// Tombstones of purges by the trash term in that state (hex ids).
+  /// Tombstones of purges by the trash term in that state (hex ids) that have
+  /// not come back since.
   final Set<String> gone;
 
   /// Author and number of the last record read.
@@ -301,8 +302,11 @@ final class RulesV1 implements Rules {
       'versions WHERE node_id = n.node_id) WHERE n.purged = 2',
     )) {
       if (gone.contains(hexOf(r['node_id']! as Uint8List))) continue;
-      uncollect(r['object_id'] as Uint8List?);
+      uncollect(r['object_id']! as Uint8List);
       uncollect(r['container'] as Uint8List?);
+      for (final p in _packsOf(r['object_id']! as Uint8List)) {
+        uncollect(p);
+      }
     }
     final tops = [
       for (final r in _sql.select(
@@ -1013,15 +1017,18 @@ final class RulesV1 implements Rules {
       _collectedIn.add(hexOf(box));
     }
     // Packs holding its previews or text may lose their last live entry.
+    _packsOf(id).forEach(_touch);
+    return true;
+  }
+
+  List<Uint8List> _packsOf(Uint8List object) => [
     for (final r in _sql.select(
       'SELECT pack_id FROM thumbs WHERE object_id = ? UNION '
       'SELECT pack_id FROM texts WHERE object_id = ?',
-      [id, id],
-    )) {
-      _touch(r['pack_id'] as Uint8List?);
-    }
-    return true;
-  }
+      [object, object],
+    ))
+      r['pack_id']! as Uint8List,
+  ];
 
   /// SYNC-12.2-b: whether file [id] has holders and the channel may have
   /// deleted all of them.
@@ -1344,6 +1351,7 @@ final class RulesV1 implements Rules {
         'bin_from = ? WHERE node_id = ?',
         [trashedAt, trashedAt == null ? null : c.date, t.id],
       );
+      c.gap?.gone.remove(hexOf(t.id));
       _setPlace(t, parent, t.name, trashed: trashedAt != null);
       // Of a hidden file they stay: they tell that content was hidden.
       if (t.isFile && !_markOf(t.id).hidden) {

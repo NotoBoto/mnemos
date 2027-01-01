@@ -165,6 +165,31 @@ void main() {
       expect(list.last.repeated, isTrue);
     });
 
+    test('a channel: a copy that may be a message of a record before the last '
+        'one has no date', () {
+      final list = [
+        copy(1, dates: forged(ring, 0, [row(5, 10), row(7, 20)])),
+        copy(2), // 5 or 7
+        copy(3, dates: forged(ring, 0, [row(9, 30)])),
+        copy(4),
+        copy(5, dates: forged(ring, 0, [row(9, 30)])),
+        copy(6),
+      ];
+      final dates = MirrorDates.read(crypto, ring, list)!;
+      expect([for (final c in list) dates.of(c.loc)?.id], everyElement(isNull));
+      expect(list.last.repeated, isFalse);
+    });
+
+    test('copies without a row take the latest ids: the earliest are missing '
+        '(SYNC-12.1-b)', () {
+      final dates = MirrorDates.read(crypto, ring, [
+        copy(1, dates: forged(ring, 0, [row(5, 10), row(7, 20), row(9, 30)])),
+        copy(2),
+      ])!;
+      expect(dates.journalWithout({mark: 1}), [5, 7]);
+      expect(dates.journalWithout({}), [5, 7, 9]);
+    });
+
     test('a channel: no date where the copies may be those of other rows', () {
       List<int?> ids(List<DatedCopy> list) {
         final dates = MirrorDates.read(crypto, ring, list)!;

@@ -509,6 +509,61 @@ void main() {
         there.ring.dispose();
       });
 
+      test('records are missing: a file purged by the term before the '
+          'snapshot, restored and purged again after it is in the bin, with '
+          'its previews, map $map ($where; SYNC-12.2-c)', () async {
+        final pack = net.id();
+        await run(a, [
+          objectAdd(net, pack, type: 3),
+          op('thumbs.add', {
+            'pack_id': pack,
+            'entries': [
+              {'object_id': o1, 'size_class': 1, 'idx': 0},
+            ],
+          }),
+        ]);
+        await run(a, [node('trash', f)]);
+        net.clock += 31 * day;
+        await run(a, [
+          node('purge', f, {'expired': true}),
+        ]);
+        expect(nodeRow(a.engine.sql, f)!['purged'], 2);
+        await a.snapshots.publish();
+        await settle();
+        await run(b, [node('untrash', f)]); // late: back from the tombstone
+        expect(nodeRow(a.engine.sql, f)!['purged'], 0);
+        await run(a, [node('trash', f)]);
+        net.clock += 31 * day;
+        final t = await run(b, [node('untrash', f)]);
+        // All empty in the channel.
+        await run(a, [
+          node('purge', f, {'expired': true}),
+        ]);
+        await run(a, [
+          op('object.gc', {'object_id': o1}),
+        ]);
+        await run(a, [
+          op('object.gc', {'object_id': pack}),
+        ]);
+        expect(nodeRow(a.engine.sql, f)!['trashed_at'], isNull);
+        final m = mirror();
+        await m.copy();
+        if (lostMap) await m.loseMap();
+        await drop(m, t);
+        final (e, r) = await restore(m);
+        expect((r.recordsMissing, r.approximate), (true, false));
+        final row = nodeRow(e.engine.sql, f)!;
+        expect((row['purged'], row['trashed_at'] == null), (0, false));
+        for (final id in [o1, pack]) {
+          expect(
+            e.engine.sql.one('SELECT state FROM objects WHERE object_id = ?', [
+              id,
+            ])!['state'],
+            0,
+          );
+        }
+      });
+
       test('records are missing: a container repacked after a purge by the '
           'term keeps its live files, a purge that is empty by its date is '
           'empty, map $map ($where; SYNC-12.2-c)', () async {

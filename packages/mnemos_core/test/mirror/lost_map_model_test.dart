@@ -253,10 +253,10 @@ void main() {
   // record is missing; what they deleted is in the bin, and nowhere else.
   test('a record is missing: what the trash term deleted is in the bin again, '
       'the rest is as without that (SYNC-12.2-c)', () async {
-    final from = int.parse(Platform.environment['FROM'] ?? '1');
+    final first = int.parse(Platform.environment['FROM'] ?? '1');
     final runs = int.parse(Platform.environment['RUNS'] ?? '60');
-    var back = 0, erased = 0;
-    for (var seed = from; seed < from + runs; seed++) {
+    var back = 0, erased = 0, old = 0;
+    for (var seed = first; seed < first + runs; seed++) {
       final r = Random(seed * 7919 + 13);
       final net = SimNet(seed: seed);
       final devices = [for (final n in 'ABCKP'.split('')) SimDevice(net, n)];
@@ -282,11 +282,22 @@ void main() {
         if (ops.isNotEmpty) await [a, b, c][r.nextInt(3)].run(ops);
       }
       final lost = start + r.nextInt(net.messages.length - start);
-      kept.engine.watchForGap(compare: false);
+      // The snapshot; what was purged by then and has not come back since.
+      final from = r.nextInt(lost + 1);
+      var before = <String>{};
+      Set<String> tombstones() => {
+        for (final MapEntry(:key, :value) in rowsOf(plain.engine.sql).entries)
+          if (value['purged'] == 2) key,
+      };
       for (final (i, m) in net.messages.toList().indexed) {
+        if (i == from) {
+          kept.engine.watchForGap(compare: false);
+          before = tombstones();
+        }
         if (i == lost) continue;
         expect(await kept.engine.ingest(m), isNot(isA<Stopped>()));
         expect(await plain.engine.ingest(m), isNot(isA<Stopped>()));
+        before = before.intersection(tombstones());
       }
       kept.engine.keepInBin();
       final k = rowsOf(kept.engine.sql), p = rowsOf(plain.engine.sql);
@@ -298,7 +309,8 @@ void main() {
               as int?;
       for (final MapEntry(key: id, value: row) in p.entries) {
         final now = k[id]!;
-        if (row['purged'] != 2) {
+        if (row['purged'] != 2 || before.contains(id)) {
+          if (row['purged'] == 2) old++;
           expect(now, row, reason: '$seed $id');
         } else {
           back++;
@@ -315,6 +327,7 @@ void main() {
     }
     expect(back, greaterThan(runs < 60 ? -1 : 0));
     expect(erased, greaterThan(runs < 60 ? -1 : 0));
+    expect(old, greaterThan(runs < 60 ? -1 : 0));
   }, timeout: Timeout.none);
 
   final from = int.parse(Platform.environment['FROM'] ?? '121');
