@@ -214,15 +214,9 @@ Future<void> _tap(WidgetTester tester, String key) async {
   await _settle(tester);
 }
 
-/// Polls (real time and fake time) until [f] finds something.
+/// Real time and fake time until [f] finds something.
 Future<void> _waitFor(WidgetTester tester, Finder f) async {
-  for (var i = 0; i < 100 && f.evaluate().isEmpty; i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 50)),
-    );
-    await tester.pump(const Duration(milliseconds: 50));
-  }
-  expect(f, findsWidgets);
+  await waitUntil(tester, () => f.evaluate().isNotEmpty);
   await tester.pumpAndSettle();
 }
 

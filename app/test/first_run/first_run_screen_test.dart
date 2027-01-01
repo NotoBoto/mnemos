@@ -156,15 +156,9 @@ KeysService fastKeys() => KeysService(
   memLimitKiB: KeysFormat.minMemLimitKiB,
 );
 
-/// Polls (real time and fake time) until [f] finds something.
-Future<void> waitFor(WidgetTester tester, Finder f, {int tries = 100}) async {
-  for (var i = 0; i < tries && f.evaluate().isEmpty; i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 50)),
-    );
-    await tester.pump(const Duration(milliseconds: 50));
-  }
-  expect(f, findsWidgets);
+/// Real time and fake time until [f] finds something.
+Future<void> waitFor(WidgetTester tester, Finder f) async {
+  await waitUntil(tester, () => f.evaluate().isNotEmpty);
 }
 
 Future<void> tapIt(WidgetTester tester, Finder f) async {
@@ -1341,12 +1335,7 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       gate.complete();
       // The wizard's clean-up runs on (real I/O and microtasks).
-      for (var i = 0; i < 60 && profileDirs(support).isNotEmpty; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
-        );
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+      await waitUntil(tester, () => profileDirs(support).isEmpty);
       expect((tg.closed, tg.loggedOut), (true, true));
       expect(profileDirs(support), isEmpty);
       expect(tg.created, 0);
@@ -1361,6 +1350,7 @@ void main() {
       );
       await waitFor(tester, find.text(l.frWelcomeTitle));
       await tester.pumpAndSettle();
+      expect(find.text(l.frWelcomeTitle), findsOneWidget);
     });
 
     testWidgets('requirements 4.1, second device: «Проверить снова» while '

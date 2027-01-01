@@ -88,11 +88,17 @@ Future<SettingsStore> pumpApp(
 /// Real I/O and frames until [done]; by default until nothing shows work under way
 /// (an endless circle or bar: the wizard shows a bar while busy).
 /// A loaded machine takes longer: no fixed time, only a limit.
+///
+/// Pass [done] where the work shows no indicator (a login answer): the
+/// default then passes at once.
 Future<void> waitUntil(WidgetTester tester, [bool Function()? done]) async {
   final waited = Stopwatch()..start();
   await tester.pump();
   final busy = find.byWidgetPredicate(
     (w) => w is ProgressIndicator && w.value == null,
+    // The wizard's bar is the first item of its list: scrolled out of view
+    // it is still work under way.
+    skipOffstage: false,
   );
   while (!(done?.call() ?? busy.evaluate().isEmpty)) {
     if (waited.elapsed > const Duration(seconds: 30)) {
