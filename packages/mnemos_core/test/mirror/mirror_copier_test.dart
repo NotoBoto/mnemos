@@ -1827,6 +1827,38 @@ void main() {
     );
   });
 
+  for (final hole in [false, true]) {
+    test('the journal goes on from a snapshot before the history start'
+        '${hole ? ', but not when the snapshot itself lacks a number' : ''} '
+        '(SYNC-12.2-c)', () async {
+      await w.start();
+      await w.bare('x', 1);
+      final b = await w.open('B', await w.join());
+      await b.flush();
+      w.channel.liveEvents = false;
+      final before = w.channel.messages.last.id;
+      b.mkdirs('one');
+      await b.flush();
+      final lost = [
+        for (final m in w.channel.messages)
+          if (m.id > before) m.id,
+      ];
+      b.mkdirs('two');
+      await b.flush();
+      if (hole) await w.channel.deleteMessages(lost);
+      await w.a.flush();
+      expect(w.a.engine.seenOps.gaps(), hole ? hasLength(1) : isEmpty);
+      await w.a.snapshotNow();
+      final s = await w.compactAcrossChange();
+      await w.copy();
+      expect(w.holds(s.objectId), isFalse);
+      final restore = w.expectRestores(w.held(), w.documents());
+      await (hole
+          ? expectLater(restore, throwsA(isA<MirrorHistoryMissing>()))
+          : restore);
+    });
+  }
+
   test('a snapshot of history.compact without one of its parts does not let '
       'the journal go', () async {
     await w.start();
