@@ -231,53 +231,67 @@ final class MirrorDates {
     List<DatedCopy> copies,
     Map<Object, MirrorDatesRecord> opened,
   ) {
-    final named = <(MirrorKind, String), _Named>{};
-    final claims = <(DatedCopy, int, DatesRow)>[];
-    final owner = <int, (DatedCopy, int)>{};
+    final nearest = <(MirrorKind, String), _Named>{};
+    final all = <_Named>[];
+    final of = <DatedCopy, (_Named, int)>{};
     for (final c in copies) {
-      if (c.dates != null) {
-        final r = opened[c.loc];
-        if (r == null) continue;
-        final here = <(MirrorKind, String), _Named>{};
-        for (final row in r.rows) {
-          (here[(row.kind, row.mark)] ??= _Named(r.keyVersion)).rows.add(row);
-        }
-        for (final MapEntry(:key, :value) in here.entries) {
-          final ids = {for (final row in value.rows) row.id};
-          if (named[key] case final had?) {
-            value.earlier
-              ..addAll(had.earlier)
-              ..addAll(had.rows.skip(had.used).map((row) => row.id))
-              ..removeAll(ids);
-          }
-          named[key] = value;
-        }
+      if (c.dates == null) {
+        final n = nearest[(c.kind, c.mark)];
+        if (n == null || n.keyVersion < c.keyVersion) continue;
+        of[c] = (n, n.copies.length);
+        n.copies.add(c);
         continue;
       }
-      final n = named[(c.kind, c.mark)];
-      if (n == null || n.keyVersion < c.keyVersion) continue;
-      final row = n.rows[min(n.used++, n.rows.length - 1)];
-      // Two devices led the mirror at once: whose copy it is is not known.
-      if (n.earlier.isNotEmpty) continue;
-      claims.add((c, n.keyVersion, row));
-      final had = owner[row.id];
-      if (had == null || had.$2 < n.keyVersion && !had.$1.sameAs(c)) {
-        owner[row.id] = (c, n.keyVersion);
+      final r = opened[c.loc];
+      if (r == null) continue;
+      final here = <(MirrorKind, String), _Named>{};
+      for (final row in r.rows) {
+        final key = (row.kind, row.mark);
+        (here[key] ??= _Named(r.keyVersion, nearest[key])).rows.add(row);
+      }
+      nearest.addAll(here);
+      all.addAll(here.values);
+    }
+
+    final owner = <int, (DatedCopy, int)>{};
+    for (final n in all) {
+      if (n.before case final before?) {
+        n.earlier.addAll(before.earlier);
+        if (!before.clear) n.earlier.addAll(before.ids);
+        n.earlier.removeAll(n.ids);
+      }
+      if (!n.clear) continue;
+      for (final (i, c) in n.copies.indexed) {
+        final id = n.rowOf(i).id;
+        final had = owner[id];
+        if (had == null || had.$2 < n.keyVersion && !had.$1.sameAs(c)) {
+          owner[id] = (c, n.keyVersion);
+        }
       }
     }
     final out = <Object, DatesRow>{};
     final last = <(MirrorKind, String), int>{};
-    for (final (c, _, row) in claims) {
-      final first = owner[row.id]!.$1;
-      if (!identical(first, c)) {
-        if (first.sameAs(c)) c.repeated = true;
-        continue;
-      }
+    for (final c in copies) {
+      final (n, i) = of[c] ?? (null, 0);
+      if (n == null || !n.clear) continue;
+      final row = n.rowOf(i);
       // Copies of one text go in the order of their ids.
       final key = (c.kind, c.mark);
-      if (row.id < (last[key] ?? 0)) continue;
+      if (!identical(owner[row.id]!.$1, c) || row.id < (last[key] ?? 0)) {
+        continue;
+      }
       last[key] = row.id;
       out[c.loc] = row;
+    }
+    // The same message once more: every id it may have is taken.
+    final taken = {for (final r in out.values) (r.kind, r.mark, r.id)};
+    for (final MapEntry(key: c, value: (n, i)) in of.entries) {
+      c.repeated =
+          !out.containsKey(c.loc) &&
+          {
+            ...n.clear ? {n.rowOf(i).id} : n.ids,
+            ...n.earlier,
+          }.every((id) => taken.contains((c.kind, c.mark, id)));
     }
     return out;
   }
@@ -286,7 +300,8 @@ final class MirrorDates {
   DatesRow? of(Object loc) => _byCopy[loc];
 
   /// Original ids of the journal records no copy got. [undated]: how many
-  /// copies of each text have no row; so many of its ids may be theirs.
+  /// copies of each text have no row: they take its latest ids, for the
+  /// mirror itself removes only the earliest ones (SYNC-12.1-b).
   List<int> journalWithout(Map<String, int> undated) {
     final got = {for (final r in _byCopy.values) r.id};
     final left = <String, List<int>>{};
@@ -295,7 +310,7 @@ final class MirrorDates {
     }
     return [
       for (final MapEntry(:key, :value) in left.entries)
-        if (value.length > (undated[key] ?? 0)) ...value,
+        ...(value..sort()).take(max(0, value.length - (undated[key] ?? 0))),
     ];
   }
 
@@ -333,15 +348,26 @@ final class DatedCopy {
   bool sameAs(DatedCopy o) => kind == o.kind && mark == o.mark;
 }
 
-/// The rows of one record that name one text, and how many copies took one.
+/// The rows of one record that name one text, and the copies after it.
 final class _Named {
-  _Named(this.keyVersion);
+  _Named(this.keyVersion, this.before);
   final int keyVersion;
-  final List<DatesRow> rows = [];
-  int used = 0;
 
-  /// Ids that earlier records gave the same text and no copy took.
+  /// The record before it that names the text.
+  final _Named? before;
+  final List<DatesRow> rows = [];
+  final List<DatedCopy> copies = [];
+
+  /// Ids that records before it gave the text and no copy took.
   final Set<int> earlier = {};
+
+  Set<int> get ids => {for (final row in rows) row.id};
+
+  /// Whether the copies go to the rows one by one. Not when some are missing
+  /// (which?), or when two devices led the mirror at once.
+  bool get clear => earlier.isEmpty && copies.length >= rows.length;
+
+  DatesRow rowOf(int copy) => rows[min(copy, rows.length - 1)];
 }
 
 extension on (int, int) {

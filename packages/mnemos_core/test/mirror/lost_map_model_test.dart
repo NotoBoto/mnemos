@@ -1,4 +1,6 @@
-// SYNC-12.2-b, SYNC-12.2-d: random histories, a mirror whose map is lost.
+// SYNC-12.2-b, SYNC-12.2-d: random histories, a mirror whose map is lost:
+// with key changes, records repeated by somebody without keys, and a third
+// of them moved to a new channel, which is then mirrored and lost again.
 // With the dates the restored state is the one of the channel, to the hash:
 // there is no list of accepted differences. Without them the same model must
 // meet the known harm, or it would prove nothing. More histories:
@@ -8,6 +10,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
 import '../support/crypto_env.dart';
@@ -216,21 +219,50 @@ List<KnownOp> step(Random r, SimNet net, Sql q, List<Uint8List> made) {
   ];
 }
 
+final keysBin = Uint8List(50);
+
+/// A change of the main key, of which every device learns at once.
+Future<void> rotate(SimNet net, SimDevice by, List<SimDevice> all) async {
+  final version = net.masters.length + 1;
+  net.masters[version] = net.bytes(32);
+  await by.run([
+    op('keys.rotate', {
+      'new_version': version,
+      'keys_hash': keysFileHash(crypto, keysBin),
+    }),
+  ]);
+  for (final d in all) {
+    d.enterPassword();
+    await d.pull();
+  }
+}
+
+/// One of the records is posted again by somebody without keys.
+void repeat(Random r, SimNet net) {
+  final records = [
+    for (final m in net.messages)
+      if (m.text?.startsWith('μj1:') ?? false) m.text,
+  ];
+  net.post(records[r.nextInt(records.length)]);
+}
+
 void main() {
   setUpAll(initCrypto);
-  final from = int.parse(Platform.environment['FROM'] ?? '251');
+  final from = int.parse(Platform.environment['FROM'] ?? '121');
   final runs = int.parse(Platform.environment['RUNS'] ?? '60');
 
   test('the state restored without the map is the one of the channel '
       '(SYNC-12.2-b, SYNC-12.2-d)', () async {
     final met = <String, int>{};
     final wrong = <String>[];
+    var moves = 0;
     for (var seed = from; seed < from + runs; seed++) {
       final r = Random(seed * 7919 + 13);
       final net = SimNet(seed: seed);
       final devices = [for (final n in 'ABC'.split('')) SimDevice(net, n)];
       final a = devices.first;
-      final mirror = SimMirror(net, a, account: seed.isOdd);
+      final moved = SimNet(seed: seed + 1, movedFrom: net);
+      final mirror = SimMirror(net, a, account: seed.isOdd, copies: moved);
       final snapshotAt = r.nextBool() ? r.nextInt(50) : -1;
       final made = <Uint8List>[];
       // Reads along as from an emergency map without dates.
@@ -257,6 +289,10 @@ void main() {
           await a.pull();
           if (i == snapshotAt) await a.snapshots.publish();
           if (r.nextInt(12) == 0) await mirror.copy();
+          if (r.nextInt(25) == 0) {
+            await rotate(net, a, [...devices, guess]);
+          }
+          if (r.nextInt(12) == 0) repeat(r, net);
           final ops = [
             for (var k = r.nextInt(5) == 0 ? 3 : 1; k > 0; k--)
               ...step(r, net, a.engine.sql, made),
@@ -269,17 +305,59 @@ void main() {
         }
         await mirror.copy();
         await mirror.loseMap();
-        final (e, exact) = await mirror.restore();
-        final there = rowsOf(a.engine.sql);
-        final found = harm(there, rowsOf(e.engine.sql));
-        if (hexOf(e.hash) != hexOf(a.hash) ||
-            exact.approximate ||
-            exact.mayBeOlder ||
-            found.isNotEmpty) {
-          wrong.add(
-            '$seed: $found approximate=${exact.approximate} '
-            'missing=${exact.recordsMissing}',
-          );
+        final (e, exact, view) = await mirror.restoreView();
+        void compare(String what, SimDevice a, SimDevice e, RestoredState r) {
+          final found = harm(rowsOf(a.engine.sql), rowsOf(e.engine.sql));
+          if (hexOf(e.hash) != hexOf(a.hash) ||
+              r.approximate ||
+              r.mayBeOlder ||
+              found.isNotEmpty) {
+            wrong.add(
+              '$seed $what: $found approximate=${r.approximate} '
+              'missing=${r.recordsMissing}',
+            );
+          }
+        }
+
+        compare('first', a, e, exact);
+        if (seed % 3 == 0) {
+          moved.masters.addAll(net.masters);
+          moved.clock = net.clock;
+          await ChannelSwitch(
+            engine: e.engine,
+            view: view,
+            sqlite: sqlite3,
+            newChannel: moved,
+            newChannelRef: moved.chatId,
+            keysBin: keysBin,
+            fromMirrorChannel: mirror.account,
+            oldAdminRemoved: true,
+          ).run();
+          final there = SimDevice(moved, 'E', id: e.deviceId, database: e.db)
+            ..enterPassword();
+          there.lastId = there.engine.appliedUpto;
+          final again = SimMirror(moved, there, account: r.nextBool());
+          try {
+            await there.run([register(there)]);
+            for (var i = 0; i < 15; i++) {
+              moved.clock += r.nextInt(5) == 0 ? 31 * day : r.nextInt(100);
+              if (r.nextInt(5) == 0) await again.copy();
+              if (r.nextInt(12) == 0) await rotate(moved, there, [there]);
+              if (r.nextInt(5) == 0) repeat(r, moved);
+              final ops = step(r, moved, there.engine.sql, made);
+              if (ops.isNotEmpty) await there.run(ops);
+            }
+            await again.copy();
+            await again.loseMap();
+            final (g, second) = await again.restore();
+            compare('moved', there, g, second);
+            expect(g.engine.channelEpoch, 1);
+            g.dispose();
+            moves++;
+          } finally {
+            there.engine.dispose();
+            there.ring.dispose();
+          }
         }
         e.dispose();
         for (final h in guessed) {
@@ -295,8 +373,9 @@ void main() {
     // ignore: avoid_print
     if (runs > 60) print('$from+$runs, without the dates: $met');
     expect(wrong, isEmpty);
+    expect(moves, runs < 3 ? anything : greaterThan(0));
     // Known of the default range only: a short other one may meet less.
-    if (from == 251 && runs >= 60) {
+    if (from == 121 && runs >= 60) {
       expect(met.keys, containsAll(['deleted', 'shown', 'binned']));
     }
   }, timeout: Timeout.none);

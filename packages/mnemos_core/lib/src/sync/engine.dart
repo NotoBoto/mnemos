@@ -3135,6 +3135,21 @@ final class SyncEngine {
     _skipped = SkippedPurges(dated: true);
   }
 
+  /// SYNC-12.2-c: records are missing, so what is in the bin gets a full term
+  /// again when the channel is switched.
+  void restartBinTermOnSwitch() => _sql.setLocal('restart_bin', 1);
+
+  /// The term of everything in the bin starts at [date], if
+  /// [restartBinTermOnSwitch] was called.
+  void restartBinTerm(int date) {
+    if (_sql.local('restart_bin') != 1) return;
+    _sql.exec(
+      'UPDATE nodes SET bin_from = max(bin_from, ?) WHERE bin_from IS NOT NULL',
+      [date],
+    );
+    _sql.setLocal('restart_bin', null);
+  }
+
   /// SYNC-12.2-c: whether the journal applied since [watchForGap] lacks a
   /// record: a hole in `seq` the loaded state did not have, or one of
   /// [copies], the texts of its records in the mirror, that is damaged, or is

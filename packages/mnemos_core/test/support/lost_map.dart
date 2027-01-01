@@ -14,13 +14,18 @@ import 'sync_sim.dart';
 /// A mirror of the channel [net] led by [a]: in a second account, where the
 /// original ids are not in the names, or on a disk.
 final class SimMirror {
-  SimMirror(this.net, this.a, {this.account = false}) {
-    net.peers[copies.chatId] = copies;
+  SimMirror(
+    this.net,
+    this.a, {
+    this.account = false,
+    InMemoryChannelBackend? copies,
+  }) : copies = copies ?? InMemoryChannelBackend(chatId: -1003) {
+    net.peers[this.copies.chatId] = this.copies;
     store = account
         ? ChannelMirrorStore(
-            mirror: copies,
+            mirror: this.copies,
             source: net,
-            mirrorChatId: copies.chatId,
+            mirrorChatId: this.copies.chatId,
           )
         : DiskMirrorStore(fs, source: net);
   }
@@ -30,7 +35,7 @@ final class SimMirror {
   final bool account;
   final Uint8List id = crypto.randomBytes(16);
   final fs = MemoryMirrorFileSystem();
-  final copies = InMemoryChannelBackend(chatId: -1003);
+  final InMemoryChannelBackend copies;
   late final MirrorStore store;
 
   Future<void> copy([MirrorStore? to]) async {
@@ -81,6 +86,11 @@ final class SimMirror {
 
   /// A new device restored from what is left.
   Future<(SimDevice, RestoredState)> restore() async {
+    final (e, r, _) = await restoreView();
+    return (e, r);
+  }
+
+  Future<(SimDevice, RestoredState, MirrorView)> restoreView() async {
     // Not the one the test has changed the files under (SYNC-12.2-c).
     final store = account ? this.store : DiskMirrorStore(fs);
     final contents = await readMirror(
@@ -90,11 +100,12 @@ final class SimMirror {
       lastKnownDate: net.clock,
     );
     final e = SimDevice(net, 'E')..enterPassword();
+    final view = MirrorView(store, contents);
     final r = await restoreFromMirror(
       engine: e.engine,
-      view: MirrorView(store, contents),
+      view: view,
       sqlite: sqlite3,
     );
-    return (e, r);
+    return (e, r, view);
   }
 }

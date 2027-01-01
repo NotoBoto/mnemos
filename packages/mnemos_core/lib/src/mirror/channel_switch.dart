@@ -173,6 +173,7 @@ Future<RestoredState> restoreFromMirror({
       final settled =
           !(missing || older) || view.contents.approximate || !compare;
       if (!hole && settled) {
+        if (older || missing || !compare) engine.restartBinTermOnSwitch();
         return RestoredState(
           snapshot: c,
           emergency: emergency,
@@ -294,6 +295,7 @@ final class ChannelSwitch {
     // its keys.bin, notice and uploaded parts are found and kept.
     final earlier = <String, ChannelEntry>{};
     int? keysId, noticeId;
+    var epochDate = 0;
     if (!fromMirrorChannel) {
       await for (final e in readWholeChannel(newChannel)) {
         if (e.fileName == keysFileName) {
@@ -303,6 +305,7 @@ final class ChannelSwitch {
               await newChannel.documentSize(e.id) == keysBin.length &&
               bytesEqual(await newChannel.downloadDocument(e.id), keysBin)) {
             keysId = e.id;
+            epochDate = e.date;
           }
         } else if (e.text == storageNotice && keysId != null) {
           noticeId ??= e.id;
@@ -320,6 +323,7 @@ final class ChannelSwitch {
       final notice = await newChannel.sendText(storageNotice);
       await newChannel.setPinned(notice.id, pinned: true);
       keysId = keys.id;
+      epochDate = keys.date;
       noticeId = notice.id;
     }
     final int epochStart = keysId;
@@ -331,6 +335,7 @@ final class ChannelSwitch {
     // ---- step 2: translate into the new numbering ----------------------
     var outside = 0;
     engine.transaction(() {
+      engine.restartBinTerm(epochDate);
       outside = _translate(translation, epochStart, noticeAt, epoch);
     });
 

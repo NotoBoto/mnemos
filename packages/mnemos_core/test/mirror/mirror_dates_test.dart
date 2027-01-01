@@ -334,6 +334,8 @@ void main() {
         for (final c in await m.store.enumerate()) {
           if (c.text == renamed.text) await m.store.remove([c.loc]);
         }
+        // In a channel the dates lie before the copies (SYNC-12.2-d).
+        final copies = [...m.copies.messages];
         // The dates again, without the lost record.
         await plant(
           m,
@@ -350,6 +352,10 @@ void main() {
                 ),
           ]),
         );
+        for (final c in copies) {
+          m.copies.post(c.text, fileName: c.fileName, caption: c.caption);
+        }
+        await m.copies.deleteMessages([for (final c in copies) c.id]);
         final (e, r) = await m.restore();
         addTearDown(e.dispose);
         expect((r.approximate, r.recordsMissing), (false, true));
