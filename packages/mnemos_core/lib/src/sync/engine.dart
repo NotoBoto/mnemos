@@ -250,6 +250,7 @@ final class SyncEngine {
       // The checkpoint that failed: failing again after this rebuild is final.
       _sql.setLocal('rebuilt_for', _sql.local('mismatch_at'));
       final epoch = channelEpoch;
+      _notePlaces();
       clearSyncedState(_db);
       // SYNC-5.8-a: the empty state already carries rules_version = 1.
       seedSyncedState(_db);
@@ -475,8 +476,9 @@ final class SyncEngine {
           gap: _gap,
         );
         for (final op in ops.cast<KnownOp>()) {
-          if (r.apply(op, ctx) && op.type == 'object.reencrypt') {
-            _noteMoved(op);
+          if (r.apply(op, ctx)) {
+            if (op.type == 'object.reencrypt') _noteMoved(op);
+            _noteMirrorMove(op);
           }
           _logAction(m, index++, op, record.dev);
           if (rulesVersion != rulesNow) {
@@ -1130,6 +1132,57 @@ final class SyncEngine {
     );
   }
 
+  /// SYNC-12.1-g: what an applied [op] put in place of what, a file in a
+  /// container counting as the container: a mirror with a limit never leaves
+  /// out what replaces a copy it holds.
+  void _noteMirrorMove(KnownOp op) {
+    if (op.type != 'object.reencrypt' && op.type != 'container.repack') return;
+    if (!_sql.exists('SELECT 1 FROM mirrors')) return;
+    _sql.exec(
+      'INSERT OR IGNORE INTO mirror_moves(new_id, old_id) '
+      'WITH u(n, o) AS (SELECT coalesce(n.container, n.object_id), '
+      'coalesce(o.container, o.object_id) FROM objects n, objects o '
+      'WHERE n.object_id = ? AND o.object_id = ?) '
+      'SELECT n, o FROM u UNION '
+      'SELECT u.n, m.old_id FROM u JOIN mirror_moves m ON m.new_id = u.o',
+      [op.id('new_object_id'), op.id('old_object_id')],
+    );
+  }
+
+  /// SYNC-12.1-g: where the files lie before the state is dropped, for
+  /// [_noteMirrorMovesInside]. A state that is rebuilt is dropped twice, the
+  /// second time empty.
+  void _notePlaces() {
+    if (!_sql.exists('SELECT 1 FROM mirrors')) return;
+    _sql.exec('DELETE FROM mirror_before');
+    _sql.exec(
+      'INSERT INTO mirror_before(object_id, unit, node_id, created_at) '
+      'SELECT o.object_id, coalesce(o.container, o.object_id), v.node_id, '
+      'v.created_at FROM objects o LEFT JOIN versions v ON v.object_id = '
+      'o.object_id WHERE o.type = 1 AND o.state IN (0, 1, 2)',
+    );
+  }
+
+  /// SYNC-12.1-g: the moves a loaded snapshot already contains. A repack
+  /// keeps the object and changes its container; `object.reencrypt` puts
+  /// the new object into the version of the old one.
+  void _noteMirrorMovesInside() {
+    _sql.exec(
+      'INSERT OR IGNORE INTO mirror_moves(new_id, old_id) '
+      'WITH u(n, o) AS ('
+      'SELECT n.container, b.unit FROM mirror_before b JOIN objects n '
+      'ON n.object_id = b.object_id WHERE n.container <> b.unit '
+      'UNION SELECT coalesce(n.container, n.object_id), b.unit '
+      'FROM mirror_before b JOIN versions v ON v.node_id = b.node_id AND '
+      'v.created_at = b.created_at JOIN objects n ON n.object_id = '
+      'v.object_id WHERE NOT EXISTS (SELECT 1 FROM mirror_before x WHERE '
+      'x.object_id = v.object_id)) '
+      'SELECT n, o FROM u WHERE n <> o UNION '
+      'SELECT u.n, m.old_id FROM u JOIN mirror_moves m ON m.new_id = u.o',
+    );
+    _sql.exec('DELETE FROM mirror_before');
+  }
+
   /// SYNC-4.3-g, item 5: own `object.reencrypt` operations a loaded snapshot
   /// already contains. Only one that created its new object moved the files:
   /// another device may have registered that object before it. Then the old
@@ -1724,8 +1777,10 @@ final class SyncEngine {
   void loadSnapshot(OpenedSnapshot snap) {
     final info = snap.info;
     _tx(() {
+      _notePlaces();
       clearSyncedState(_db);
       copySnapshotTables(snap, _db);
+      _noteMirrorMovesInside();
       _sql.setMeta('applied_upto_msg', info.appliedUpto);
       _sql.setLocal('last_journal_msg', info.appliedUpto);
       _sql.setLocal('ops_since_checkpoint', 0);

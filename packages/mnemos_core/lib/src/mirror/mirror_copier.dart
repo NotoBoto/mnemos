@@ -159,23 +159,40 @@ final class MirrorCopier {
   /// holds a map of an older epoch (SYNC-12.6-f).
   Future<MirrorRun> run({int maxBlocks = 1 << 30}) async {
     if (upto == 0 && _state('batch') == null) await _checkStoreEpoch();
-    var copied = 0, filtered = 0;
+    var copied = 0, filtered = 0, blocks = 0;
     var caughtUp = false;
-    final limitTo = engine.appliedUpto;
-    for (var block = 0; block < maxBlocks; block++) {
-      final page = [
-        for (final e in await source.history(afterId: upto))
-          if (e.id <= limitTo) e,
-      ];
-      if (page.isEmpty) {
-        caughtUp = true;
-        break;
-      }
-      final (c, f) = await _copyBlock(page);
+    Future<bool> block(List<ChannelEntry> page, {bool late = false}) async {
+      if (blocks++ == maxBlocks) return false;
+      final (c, f) = await _copyBlock(page, late: late);
       copied += c;
       filtered += f;
+      return true;
     }
-    if (!caughtUp && upto >= limitTo) caughtUp = true;
+
+    run:
+    while (!caughtUp) {
+      final limitTo = engine.appliedUpto;
+      _bytes = _heldBytes();
+      while (true) {
+        final page = [
+          for (final e in await source.history(afterId: upto))
+            if (e.id <= limitTo) e,
+        ];
+        if (page.isEmpty) break;
+        if (!await block(page)) break run;
+      }
+      // SYNC-12.1-f: after the blocks, so that a block cut short before its
+      // map batch is written again first.
+      final late = _lateParts();
+      for (var i = 0; i < late.length; i += StorageChannel.batch) {
+        final ids = late.skip(i).take(StorageChannel.batch).toList();
+        final page = (await source.getMessages(ids)).nonNulls.toList();
+        if (page.isNotEmpty && !await block(page, late: true)) break run;
+      }
+      // SYNC-12.1-b: the state that says what was collected must not be
+      // ahead of the copies.
+      caughtUp = engine.appliedUpto == limitTo;
+    }
     var removed = 0, failed = 0;
     if (caughtUp) (removed, failed) = await _removeCollected();
     return MirrorRun(
@@ -188,12 +205,77 @@ final class MirrorCopier {
     );
   }
 
-  Future<(int, int)> _copyBlock(List<ChannelEntry> page) async {
+  /// SYNC-12.1-g: bytes of files the mirror holds, as [_decide] goes on.
+  var _bytes = 0;
+
+  /// Copies of `h` a mirror `?1` holds now.
+  static const _held =
+      'EXISTS (SELECT 1 FROM mirror_entries e WHERE e.mirror_id = ?1 AND '
+      'e.object_id = h.object_id AND e.kind = 1 AND e.loc IS NOT NULL AND '
+      'e.removed = 0)';
+
+  /// No live file lies in `h` (SYNC-12.1-f). A container stays in `state` 0
+  /// until the last of its files, moved or deleted, is collected.
+  static String _dead(String h) =>
+      '($h.type IN (1, 7) AND ($h.state IN (2, 3) OR $h.type = 7 AND NOT '
+      'EXISTS (SELECT 1 FROM objects f WHERE f.container = $h.object_id AND '
+      'f.state IN (0, 1))))';
+
+  /// Something live took the place of `h`.
+  static final _replaced =
+      'EXISTS (SELECT 1 FROM mirror_moves m JOIN objects n ON n.object_id = '
+      'm.new_id WHERE m.old_id = h.object_id AND n.state IN (0, 1) AND NOT '
+      '${_dead('n')})';
+
+  int _heldBytes() =>
+      _sql.one(
+            'SELECT coalesce(sum(size), 0) AS n FROM objects h WHERE '
+            'type IN (1, 7) AND $_held AND NOT (${_dead('h')} AND $_replaced)',
+            [mirrorId],
+          )!['n']!
+          as int;
+
+  /// SYNC-12.1-g: [objectId] is in place of a copy the mirror holds or takes
+  /// in this block ([decided]).
+  bool _replaces(Uint8List objectId, Map<String, bool> decided) =>
+      _sql
+          .select('SELECT old_id FROM mirror_moves WHERE new_id = ?', [
+            objectId,
+          ])
+          .any((r) => decided[hexOf(r['old_id']! as Uint8List)] ?? false) ||
+      _sql.exists(
+        'SELECT 1 FROM mirror_moves m JOIN objects h ON h.object_id = '
+        'm.old_id WHERE m.new_id = ?2 AND $_held',
+        [mirrorId, objectId],
+      );
+
+  /// SYNC-12.1-f: messages put off earlier that the index now names.
+  List<int> _lateParts() => [
+    for (final r in _sql.select(
+      'SELECT e.orig_msg AS msg, e.part_index AS part, h.part_msg_ids AS ids '
+      'FROM mirror_entries e JOIN objects h ON h.object_id = e.object_id '
+      'WHERE e.mirror_id = ? AND e.kind = 3 AND h.state <> 3 '
+      'AND (? OR NOT ${_dead('h')}) ORDER BY e.orig_msg',
+      [mirrorId, filter.limit == null ? 1 : 0],
+    ))
+      if (_names(r['ids'], r['part']! as int, r['msg']! as int))
+        r['msg']! as int,
+  ];
+
+  static bool _names(Object? partMsgIds, int part, int msgId) {
+    final ids = (cborDecode(partMsgIds! as Uint8List)! as List).cast<int>();
+    return part < ids.length && ids[part] == msgId;
+  }
+
+  /// [late]: [page] are messages before [upto] that were put off.
+  Future<(int, int)> _copyBlock(
+    List<ChannelEntry> page, {
+    required bool late,
+  }) async {
     final f = filter;
     final kinds = <MirrorKind>[];
     final take = <bool>[];
     final parts = <(String, int)?>[];
-    var bytes = (_state('bytes') as int?) ?? 0;
     final decided = <String, bool>{};
     for (final e in page) {
       final text = e.text;
@@ -206,21 +288,20 @@ final class MirrorCopier {
               : MirrorKind.service,
         );
         take.add(true);
-      } else if (part != null && _authenticPart(e, part)) {
+      } else if (part != null && !_putOff(e, part, f)) {
         kinds.add(MirrorKind.part);
         final hex = part.$1;
         var keep = decided[hex] ?? _previousDecision(hex);
         if (keep == null) {
-          final (k, size) = _decide(hexDecode(hex), f, bytes);
+          final (k, size) = _decide(hexDecode(hex), f, decided);
           keep = k;
-          if (k) bytes += size;
+          if (k) _bytes += size;
         }
         decided[hex] = keep;
         take.add(keep);
       } else if (part != null) {
-        // A document named like a part that is not one (review B4): not
-        // copied, so it can never replace a real copy in the mirror.
-        parts[parts.length - 1] = null;
+        // SYNC-12.1-f: not copied now, so it can never replace a real copy
+        // in the mirror; [_lateParts] takes it once the index names it.
         kinds.add(MirrorKind.service);
         take.add(false);
       } else {
@@ -331,14 +412,25 @@ final class MirrorCopier {
       }
       // SYNC-12.1-b: the position moves only after the copies and their
       // map batch are stored.
-      _setState('upto', page.last.id);
+      if (!late) _setState('upto', page.last.id);
       _setState('batch', n + 1);
-      _setState('bytes', bytes);
     });
     return (toCopy.length, page.length - toCopy.length);
   }
 
-  /// SYNC-12.1-b / 12.3-a (review B4): a document is copied as a part only
+  /// SYNC-12.1-f: [e], named like [part], is not copied now: not authentic
+  /// so far, or of an object without live files that a mirror with a limit
+  /// has not taken yet.
+  bool _putOff(ChannelEntry e, (String, int) part, MirrorFilter f) =>
+      !_authenticPart(e, part) ||
+      f.limit != null &&
+          _previousDecision(part.$1) == null &&
+          _sql.exists(
+            'SELECT 1 FROM objects h WHERE object_id = ? AND ${_dead('h')}',
+            [hexDecode(part.$1)],
+          );
+
+  /// SYNC-12.1-f / 12.3-a (review B4): a document is copied as a part only
   /// when it is one: its message is a part of that object by the index, or
   /// (object not in the index yet: an own upload going on, an orphan) its
   /// caption is authentic and names the same object and part.
@@ -346,11 +438,7 @@ final class MirrorCopier {
     final o = _sql.one('SELECT part_msg_ids FROM objects WHERE object_id = ?', [
       hexDecode(part.$1),
     ]);
-    if (o != null) {
-      final ids = (cborDecode(o['part_msg_ids']! as Uint8List)! as List)
-          .cast<int>();
-      return part.$2 < ids.length && ids[part.$2] == e.id;
-    }
+    if (o != null) return _names(o['part_msg_ids'], part.$2, e.id);
     final c = openPartCaption(
       crypto: engine.crypto,
       keys: engine.keys,
@@ -365,7 +453,7 @@ final class MirrorCopier {
   bool? _previousDecision(String hex) {
     final r = _sql.one(
       'SELECT loc FROM mirror_entries WHERE mirror_id = ? AND object_id = ? '
-      'ORDER BY orig_msg LIMIT 1',
+      'AND kind = 1 ORDER BY orig_msg LIMIT 1',
       [mirrorId, hexDecode(hex)],
     );
     return r == null ? null : r['loc'] != null;
@@ -376,8 +464,13 @@ final class MirrorCopier {
   /// container passes when one of its files in `state` 0 or 2 passes; the
   /// limit counts the size of the container; a container whose files are
   /// not all registered yet (SYNC-4.5-b, several records) passes `photos`
-  /// and `folders`, not the limit.
-  (bool, int) _decide(Uint8List objectId, MirrorFilter f, int bytesSoFar) {
+  /// and `folders`, not the limit. SYNC-12.1-g: what replaces a copy the
+  /// mirror holds passes the limit.
+  (bool, int) _decide(
+    Uint8List objectId,
+    MirrorFilter f,
+    Map<String, bool> decided,
+  ) {
     final o = _sql.one(
       'SELECT type, size, mime FROM objects WHERE object_id = ?',
       [objectId],
@@ -409,7 +502,11 @@ final class MirrorCopier {
     }
     final size = o['size']! as int;
     final limit = f.limit;
-    if (limit != null && bytesSoFar + size > limit) return (false, 0);
+    if (limit != null &&
+        _bytes + size > limit &&
+        !_replaces(objectId, decided)) {
+      return (false, 0);
+    }
     return (true, size);
   }
 

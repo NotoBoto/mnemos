@@ -1360,6 +1360,128 @@ void main() {
       );
     });
 
+    KnownOp reenc(
+      Uint8List from,
+      Uint8List to,
+      Uint8List? into, [
+      int o = o1,
+    ]) => op('object.reencrypt', {
+      'old_object_id': from,
+      'new_object_id': to,
+      'fk': net.bytes(32),
+      'parts': <Object?>[
+        if (into == null) {'msg_id': 5, 'part_hash': net.bytes(32)},
+      ],
+      if (into != null) 'in': {'o': into, 'off': o, 'len': 200},
+    });
+    bool known(Uint8List id) =>
+        a.engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id]);
+
+    test('a file that is there never moves where the bytes are gone: the '
+        'operation is empty, and a later move works (INVARIANTS.md #14)', () async {
+      final box = net.id(), f = net.id(), g = net.id();
+      final n = net.id(), ng = net.id();
+      await upload(box, [f, g], [n, ng]);
+      await a.run([fileNode(net.id(), null, 'ссылка.txt', f)]);
+      // Collected, and outside the mirror (set here as a move does it).
+      final dead = net.id(), outside = net.id();
+      await a.run([
+        containerAdd(net, dead, size: size),
+        containerAdd(net, outside, size: size),
+      ]);
+      await both();
+      await upload(dead, const [], const []);
+      await a.run([
+        op('object.gc', {'object_id': dead}),
+      ]);
+      await both();
+      for (final d in [a, b]) {
+        d.engine.sql.exec('UPDATE objects SET state = 4 WHERE object_id = ?', [
+          outside,
+        ]);
+        if (objectState(d.engine.sql, dead) != 3) {
+          d.engine.sql.exec(
+            'UPDATE objects SET state = 3 WHERE object_id = ?',
+            [dead],
+          );
+        }
+      }
+      String rows() =>
+          '${[
+            for (final t in ['objects', 'nodes', 'versions', 'thumbs', 'texts', 'media'])
+              for (final r in a.engine.sql.select('SELECT * FROM $t ORDER BY 1, 2')) r.values,
+          ]}';
+      final before = rows();
+      final to = net.id();
+      await a.run([reenc(f, to, dead), reenc(f, to, outside)]);
+      await both();
+      expect(rows(), before);
+      expect(known(to), isFalse);
+      // The same id is still free for a container that is there.
+      final good = net.id();
+      await a.run([containerAdd(net, good, size: size), reenc(f, to, good)]);
+      await both();
+      expect(nodeRow(a.engine.sql, n)!['object_id'], to);
+      expect((state(to), state(f), state(good)), (0, 2, 0));
+
+      // The old object is not in state 0: registered with the state of its
+      // place, as before.
+      for (final (from, was) in [(f, 2), (g, 3), (g, 4)]) {
+        if (was > 2) {
+          for (final d in [a, b]) {
+            d.engine.sql.exec(
+              'UPDATE objects SET state = ? WHERE object_id = ?',
+              [was, from],
+            );
+          }
+        }
+        for (final (at, expected) in [(dead, 3), (outside, 4)]) {
+          final late = net.id();
+          await a.run([reenc(from, late, at, o2)]);
+          await both();
+          expect(state(late), expected, reason: '$was into $expected');
+        }
+      }
+    });
+
+    test('into a container that waits for its collection: an ordinary move, '
+        'the container lives again (SYNC-7.1-r)', () async {
+      final box = net.id(), f = net.id(), n = net.id();
+      await upload(box, [f], [n]);
+      final waits = net.id(), x = net.id(), nx = net.id();
+      await upload(waits, [x], [nx]);
+      await purgeAndCollect(nx, x);
+      expect(state(waits), 2);
+      final to = net.id();
+      await a.run([reenc(f, to, waits, o2)]);
+      await both();
+      expect((state(to), state(waits), state(f)), (0, 0, 2));
+      expect(row(waits)['unref_since_msg'], isNull);
+    });
+
+    test(
+      'without `in`, and with a new id that is registered: as before',
+      () async {
+        final box = net.id(), f = net.id(), n = net.id();
+        await upload(box, [f], [n]);
+        final other = net.id(), to = net.id();
+        await a.run([
+          objectAdd(net, other),
+          fileNode(net.id(), null, 'o', other),
+        ]);
+        await both();
+        final hash = a.hash;
+        await a.run([reenc(f, other, null)]);
+        await both();
+        expect((state(f), state(other)), (0, 0));
+        expect(nodeRow(a.engine.sql, n)!['object_id'], f);
+        expect(a.hash, isNot(hash), reason: 'the record itself is counted');
+        await a.run([reenc(f, to, null)]);
+        await both();
+        expect((state(f), state(to)), (2, 0));
+      },
+    );
+
     test('a nested file re-encrypted on its own has no container', () async {
       final box = net.id(), f = net.id(), n = net.id();
       await upload(box, [f], [n]);

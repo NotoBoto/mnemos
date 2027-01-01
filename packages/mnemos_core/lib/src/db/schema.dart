@@ -359,6 +359,14 @@ CREATE TABLE IF NOT EXISTS own_records (
 CREATE TABLE IF NOT EXISTS gc_msgs (
   object_id BLOB PRIMARY KEY, msg_id INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mirror_moves (
+  new_id BLOB NOT NULL, old_id BLOB NOT NULL, PRIMARY KEY (new_id, old_id)
+);
+CREATE INDEX IF NOT EXISTS mirror_moves_old ON mirror_moves(old_id);
+CREATE TABLE IF NOT EXISTS mirror_before (
+  object_id BLOB NOT NULL, unit BLOB NOT NULL, node_id BLOB, created_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS mirror_before_object ON mirror_before(object_id);
 ''';
 
 /// Creates the synchronised tables of section 3.1 in [db] (a profile
@@ -595,5 +603,7 @@ const List<String> channelPositionTables = [
   'own_records',
   'mirror_entries',
   'mirror_blocks',
+  'mirror_moves',
+  'mirror_before',
   'mirror_state',
 ];

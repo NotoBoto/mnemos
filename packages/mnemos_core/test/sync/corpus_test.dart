@@ -1901,8 +1901,10 @@ Future<SimNet> _containersMovedScenario() async {
       }),
     ]);
     expect((state(again), state(f[2])), (0, 4));
-    // SYNC-4.5-c: the new object has the state of the place in `in`.
+    // SYNC-4.5-c: the new object has the state of the place in `in`; a file
+    // that is there does not move outside the mirror, and moves later.
     final g3 = net.id(), g4 = net.id(), gm = net.id();
+    final gone = net.id();
     KnownOp reenc(Uint8List from, Uint8List to, Uint8List box, int at) =>
         op('object.reencrypt', {
           'old_object_id': from,
@@ -1914,16 +1916,21 @@ Future<SimNet> _containersMovedScenario() async {
     await r.run([
       reenc(f[3], g3, w, 1),
       reenc(f[4], g4, x, 4),
-      reenc(m[2], gm, x, 5),
+      reenc(m[2], gone, x, 5),
     ]);
+    bool known(Uint8List id) =>
+        r.engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id]);
+    expect(known(gone), isFalse);
     expect(
       [
-        for (final o in [g3, g4, gm, f[3], f[4], m[2]]) state(o),
+        for (final o in [g3, g4, f[3], f[4], m[2]]) state(o),
       ],
       [
-        0, 4, 4, 4, 4, 2, //
+        0, 4, 4, 4, 0, //
       ],
     );
+    await r.run([reenc(m[2], gm, w, 2)]);
+    expect((state(gm), state(m[2])), (0, 2));
     // SYNC-5.3-r: restored after a purge by the term: the file of the mirror
     // comes back, the one outside it stays deleted.
     await r.run([
@@ -1955,6 +1962,9 @@ Future<SimNet> _containersMovedScenario() async {
       containerRepack(y, q, [(m[0], off(0), 200), (m[1], off(1), 200)]),
       op('object.gc', {'object_id': y}),
     ]);
+    // Nor into a collected container.
+    await r.run([reenc(m[0], gone, y, 0)]);
+    expect((state(y), state(m[0]), known(gone)), (3, 0, false));
     // Nothing of x is referenced any more: it still stays outside.
     await r.run([
       op('node.purge', {'node_id': out}),

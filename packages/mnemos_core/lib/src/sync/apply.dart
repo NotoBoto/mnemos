@@ -911,6 +911,9 @@ final class RulesV1 implements Rules {
     if (place != null && old['type'] != 1) {
       throw const StopApply('object.reencrypt of a non-file into a container');
     }
+    // SYNC-4.5-c, INVARIANTS.md #14: a file that is there never moves into a
+    // container whose bytes are gone (state 3, 4).
+    if (old['state'] == 0 && (place?.initialState ?? 0) != 0) return false;
     final parts = op.structs('parts');
     // The earliest the old copies can go is 30 days after the last one
     // (CRYPTO_SPEC.md 4.5, item 6): the progress screen shows it. Local:
