@@ -17,8 +17,21 @@ import 'td_errors.dart';
 /// are taken from a fresh `getMessage` before every read, with one retry on
 /// `FILE_REFERENCE_EXPIRED`. Parts are written to [tempDir] before sending
 /// and removed afterwards (section 5).
+/// Whether requests can reach the server now (INVARIANTS.md #31): TDLib
+/// holds them for as long as there is no connection, so waiting for the
+/// work to end would keep the client open for nothing.
+abstract interface class ConnectionSource {
+  /// No connection to Telegram: no network, or still connecting. False
+  /// while the client has said nothing yet.
+  bool get offline;
+
+  /// [offline] after each change of the connection.
+  Stream<bool> get offlineChanges;
+}
+
 final class TdlibChannelBackend
     implements
+        ConnectionSource,
         ChannelBackend,
         AccountSessions,
         AccountStatusSource,
@@ -92,6 +105,7 @@ final class TdlibChannelBackend
       await b._updates.cancel();
       await b._new.close();
       await b._signals.close();
+      await b._offline.close();
       await b._checks.close();
       rethrow;
     }
@@ -146,6 +160,19 @@ final class TdlibChannelBackend
   static Future<void> clearTemp(Directory tempDir) async {
     if (await tempDir.exists()) await tempDir.delete(recursive: true);
   }
+
+  final _offline = StreamController<bool>.broadcast();
+
+  @override
+  bool get offline => switch (client.connectionState?['@type']) {
+    'connectionStateWaitingForNetwork' ||
+    'connectionStateConnectingToProxy' ||
+    'connectionStateConnecting' => true,
+    _ => false,
+  };
+
+  @override
+  Stream<bool> get offlineChanges => _offline.stream;
 
   final _signals = StreamController<AccountSignal>.broadcast();
 
@@ -356,6 +383,8 @@ final class TdlibChannelBackend
       case 'updateSupergroup':
         final id = (u['supergroup'] as TdObject?)?['id'];
         if (id != null && id == _supergroupId) _recheck();
+      case 'updateConnectionState':
+        if (!_offline.isClosed) _offline.add(offline);
       case 'updateFreezeState':
         if (!_signals.isClosed) _signals.add(freezeSignalOf(u));
       case 'updateAuthorizationState':
@@ -809,6 +838,7 @@ final class TdlibChannelBackend
     _sending.clear();
     await _new.close();
     await _signals.close();
+    await _offline.close();
     await _checks.close();
     if (ownsClient) await client.close();
   }

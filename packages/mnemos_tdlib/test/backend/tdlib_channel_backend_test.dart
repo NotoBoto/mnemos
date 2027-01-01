@@ -167,6 +167,42 @@ void main() {
     );
   });
 
+  test('INVARIANTS.md #31: no connection is told; one lost before the '
+      'backend opened is known at once', () async {
+    Future<void> state(String name) async {
+      tg.push({
+        '@type': 'updateConnectionState',
+        'state': {'@type': 'connectionState$name'},
+      });
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    expect(backend.offline, isFalse);
+    final got = <bool>[];
+    final sub = backend.offlineChanges.listen(got.add);
+    for (final s in [
+      'WaitingForNetwork',
+      'ConnectingToProxy',
+      'Connecting',
+      'Updating',
+      'Ready',
+    ]) {
+      await state(s);
+    }
+    expect(got, [true, true, true, false, false]);
+    await sub.cancel();
+
+    await state('WaitingForNetwork');
+    final second = TdlibChannelBackend(
+      client,
+      chatId: tg.chatId,
+      tempDir: backend.tempDir,
+      ownsClient: false,
+    );
+    expect(second.offline, isTrue);
+    await second.close();
+  });
+
   group('SYNC-13-c: account problems (MNEMOS_REQUIREMENTS.md 3.9)', () {
     test('errors: spam restriction, freeze, gone account, ended session; '
         'checked before FLOOD_WAIT; the message keeps only the code', () {

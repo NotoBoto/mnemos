@@ -510,6 +510,21 @@ session id:int64 is_current:Bool is_password_pending:Bool is_unconfirmed:Bool ca
 //@inactive_session_ttl_days Number of days of inactivity before sessions will automatically be terminated; 1-366 days
 sessions sessions:vector<session> inactive_session_ttl_days:int32 = Sessions;
 
+//@description Waiting for the network to become available. Use setNetworkType to change the available network type
+connectionStateWaitingForNetwork = ConnectionState;
+
+//@description Establishing a connection with a proxy server
+connectionStateConnectingToProxy = ConnectionState;
+
+//@description Establishing a connection to the Telegram servers
+connectionStateConnecting = ConnectionState;
+
+//@description Downloading data expected to be received while the application was offline
+connectionStateUpdating = ConnectionState;
+
+//@description There is a working connection to the Telegram servers
+connectionStateReady = ConnectionState;
+
 //@description Contains some binary data @data Data
 data data:bytes = Data;
 
@@ -542,6 +557,9 @@ updateChatHasProtectedContent chat_id:int53 has_protected_content:Bool = Update;
 //@description Some data of a supergroup or a channel has changed. This update is guaranteed to come before the supergroup identifier is returned to the application
 //@supergroup New data about the supergroup
 updateSupergroup supergroup:supergroup = Update;
+
+//@description The connection state has changed. This update must be used only to show a human-readable description of the connection state @state The new connection state
+updateConnectionState state:ConnectionState = Update;
 
 //@description The freeze state of the current user's account has changed
 //@is_frozen True, if the account is frozen
