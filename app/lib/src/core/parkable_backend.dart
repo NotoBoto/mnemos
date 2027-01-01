@@ -235,8 +235,9 @@ final class ParkableBackend
     String fileName,
     Uint8List bytes, {
     String? caption,
-  }) =>
-      _run((b) => b.replaceDocument(msgId, fileName, bytes, caption: caption));
+  }) => _run(
+    (inner) => inner.replaceDocument(msgId, fileName, bytes, caption: caption),
+  );
   @override
   Future<Uint8List> downloadDocument(int msgId) =>
       _run((b) => b.downloadDocument(msgId));
