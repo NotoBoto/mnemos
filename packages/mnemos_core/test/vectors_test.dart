@@ -416,6 +416,39 @@ void main() {
       41,
       null,
     ]);
+    final md = v['mirror_dates']! as Map<String, Object?>;
+    final keys = KeyRing(crypto, currentVersion: 2);
+    addTearDown(keys.dispose);
+    for (final e in (md['mk']! as Map).entries) {
+      keys.addMaster(int.parse(e.key as String), crypto.secureCopy(h(e.value)));
+    }
+    final dates = openMirrorDates(
+      crypto: crypto,
+      keys: keys,
+      text: md['text']! as String,
+    )!;
+    expect((dates.keyVersion, dates.epoch), (md['key_version'], md['epoch']));
+    expect(dates.rows, [
+      for (final r in (md['rows']! as List).cast<Map<String, Object?>>())
+        (
+          id: r['id']! as int,
+          date: r['date']! as int,
+          kind: MirrorKind.of(r['kind']! as int)!,
+          mark: mirrorMark(
+            crypto,
+            r['text'] as String?,
+            r['file_name'] as String?,
+          ),
+        ),
+    ]);
+    expect(mirrorDatesPath(crypto, md['text']! as String), md['path']);
+    for (final n in (md['negative']! as List).cast<Map<String, Object?>>()) {
+      expect(
+        openMirrorDates(crypto: crypto, keys: keys, text: n['text']! as String),
+        isNull,
+        reason: n['id']! as String,
+      );
+    }
     for (final p in (v['mirror_paths']! as List).cast<Map<String, Object?>>()) {
       final e = ChannelEntry(
         id: p['id']! as int,

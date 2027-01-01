@@ -61,10 +61,16 @@ int trashDaysIn(Sql sql) {
       : defaultTrashDays;
 }
 
-/// SYNC-12.2-b: what the purges by the trash term, skipped on an emergency
-/// mirror map, had deleted in the channel. In memory: such a restore always
+/// SYNC-12.2-b, SYNC-12.2-c: what the purges by the trash term, skipped
+/// while a mirror is read back, had deleted in the channel. In memory: such a restore always
 /// starts from a fresh database.
 final class SkippedPurges {
+  SkippedPurges({this.dated = false});
+
+  /// The dates are the real ones and only records are missing
+  /// (SYNC-12.2-c): a purge that is empty by them stays empty.
+  final bool dated;
+
   /// Nodes of the skipped purges, with all that lay in them (hex ids), and
   /// the numbers of the purges that covered each.
   final Map<String, Set<int>> nodes = {};
@@ -172,8 +178,9 @@ final class ApplyContext {
   /// container, so its files get one node).
   final Set<String> repeatedInRecord;
 
-  /// Set only on an emergency mirror map (SYNC-12.2-b): its stand-in dates
-  /// cannot tell whether the trash term is over.
+  /// Set only while a mirror is read back with stand-in dates (SYNC-12.2-b)
+  /// or with records missing (SYNC-12.2-c): a purge by the term deletes
+  /// nothing.
   final SkippedPurges? skipped;
 
   /// Set only while a mirror is read back (SYNC-12.2-c).
@@ -1481,10 +1488,13 @@ final class RulesV1 implements Rules {
   bool _binExpired(_Node n, ApplyContext c) {
     final at = n.binFrom, days = trashDaysIn(_sql);
     if (days == trashNeverPurge) return false;
+    final over = at != null && c.date - at > days * 24 * 3600;
     if (c.skipped case final skipped?) {
-      return at != null || skipped.moved.contains(hexOf(n.id));
+      return over ||
+          at != null && !skipped.dated ||
+          skipped.moved.contains(hexOf(n.id));
     }
-    return at != null && c.date - at > days * 24 * 3600;
+    return over;
   }
 
   /// SYNC-12.2-b: what lies outside the folder with the nodes [ids] here but
@@ -2002,7 +2012,7 @@ final class RulesV1 implements Rules {
   /// date of the message; the dates of an emergency mirror map say nothing.
   bool _shareRevoke(KnownOp op, ApplyContext c) {
     final expired = op['expired'] == true;
-    if (expired && c.skipped != null) return false;
+    if (expired && c.skipped?.dated == false) return false;
     _sql.exec(
       'UPDATE shares SET revoked_at = ?1 WHERE share_id = ?2 AND revoked_at '
       'IS NULL AND (?3 = 0 OR expires_at < ?1)',

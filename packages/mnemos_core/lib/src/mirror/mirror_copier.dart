@@ -8,7 +8,6 @@
 /// on a user action (INVARIANTS.md #32, #33).
 library;
 
-import 'dart:convert';
 import 'dart:typed_data';
 
 import '../backend/storage_channel.dart';
@@ -253,8 +252,7 @@ final class MirrorCopier {
               ),
         ],
       );
-      final hash = engine.crypto.blake2b(utf8.encode(dates));
-      await store.putDates(hexOf(hash.sublist(0, 16)), dates);
+      await store.putDates(mirrorDatesPath(engine.crypto, dates), dates);
     }
     final locs = toCopy.isEmpty ? <Object>[] : await store.copy(toCopy);
     final entries = <MirrorEntry>[];

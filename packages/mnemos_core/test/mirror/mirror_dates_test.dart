@@ -101,11 +101,11 @@ void main() {
   /// Every journal record, as if posted long ago: the purge would be empty
   /// or real the other way round.
   List<DatesRow> wrong() => [
-    for (final (i, m) in net.messages.indexed)
+    for (final m in net.messages)
       if (m.text?.startsWith('μj1:') ?? false)
         (
-          id: i + 1,
-          date: 1000 + i,
+          id: m.id,
+          date: 1000 + m.id,
           kind: MirrorKind.journal,
           mark: mirrorMark(crypto, m.text, null),
         ),

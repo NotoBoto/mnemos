@@ -41,7 +41,7 @@ Future<Map<String, String>> generateVectors(SodiumSumo sodium) async {
     'cid': await _cid(sodium),
     'link_wrap': _link(sodium),
     'recovery_key': _recovery(sodium),
-    'layouts': _layouts(),
+    'layouts': _layouts(sodium),
     'manifest': await _manifest(sodium),
     'negative': await negativeVectors(sodium),
     'nfkc': _nfkc(),
@@ -954,7 +954,7 @@ Map<String, Object?> _recovery(SodiumSumo sodium) {
 /// journal blocks, mirror map batches and the mirror folder layout. gzip
 /// output is not compared (SYNC-4.4-z), so the uncompressed bytes are given;
 /// readers gunzip a single member before them (6.1).
-Map<String, Object?> _layouts() {
+Map<String, Object?> _layouts(SodiumSumo sodium) {
   final id1 = vectorPattern(16, 21);
   final id2 = vectorPattern(16, 22);
   final thumb = BytesBuilder()
@@ -1017,6 +1017,7 @@ Map<String, Object?> _layouts() {
     'description':
         'Uncompressed layouts: thumb pack (CRYPTO-5.5), text pack and journal '
         'block (SYNC-7.3-a, 4.4), mirror map batch (SYNC-12.2-a), mirror '
+        'record of dates (SYNC-12.2-d, sealed: CRYPTO-9-c), mirror '
         'folder paths (SYNC-12.3-a) and part file names',
     'thumb_pack': {
       'entries': [
@@ -1047,6 +1048,7 @@ Map<String, Object?> _layouts() {
       'epoch': 1,
       'cbor': _hex(batch.encode()),
     },
+    'mirror_dates': _mirrorDates(sodium),
     'mirror_paths': [
       for (final e in docs)
         {
@@ -1062,6 +1064,138 @@ Map<String, Object?> _layouts() {
       'name': partFileName(id1, 12),
     },
   };
+}
+
+/// CRYPTO-9-c, SYNC-12.2-d: a record of dates of a mirror, and texts a reader
+/// takes for absent.
+Map<String, Object?> _mirrorDates(SodiumSumo sodium) {
+  final c = _det(sodium, 16);
+  final ring = KeyRing(c, currentVersion: 2)
+    ..addMaster(1, c.randomKey())
+    ..addMaster(2, c.randomKey());
+  try {
+    final mirrorId = c.randomBytes(16);
+    final part = partFileName(vectorPattern(16, 21), 0);
+    final sources = [
+      (5, 1765700000, MirrorKind.service, null, 'keys.bin'),
+      (6, 1765700001, MirrorKind.journal, 'μj1:AAAA', null),
+      (7 << 20, 1765700002, MirrorKind.part, null, part),
+    ];
+    final rows = [
+      for (final (id, date, kind, text, name) in sources)
+        (id: id, date: date, kind: kind, mark: mirrorMark(c, text, name)),
+    ];
+    final text = sealMirrorDates(
+      crypto: c,
+      keys: ring,
+      mirrorId: mirrorId,
+      epoch: 3,
+      rows: rows,
+    );
+    String seal(Object? content, {String ad = 'mdat'}) => envelopeToText(
+      mirrorDatesPrefix,
+      sealEnvelope(
+        crypto: c,
+        key: ring.indexKey(2),
+        keyVersion: 2,
+        plaintext: padJournalPayload(cborEncode(content)),
+        ad: Uint8List.fromList([...utf8.encode(ad), ..._u32(2)]),
+      ),
+    );
+    List<Object?> row([int id = 6, int date = 1, int kind = 2, int h = 8]) => [
+      id,
+      date,
+      kind,
+      Uint8List(h),
+    ];
+    Map<String, Object?> content([Map<String, Object?> other = const {}]) => {
+      'v': 1,
+      'mirror': mirrorId,
+      'epoch': 3,
+      'e': [row()],
+      ...other,
+    };
+    final bad = <String, String>{
+      'other AD label': seal(content(), ad: 'mmap'),
+      'v is 2': seal(content({'v': 2})),
+      'unknown key': seal(content({'zz': 1})),
+      'mirror of 15 bytes': seal(content({'mirror': Uint8List(15)})),
+      'negative epoch': seal(content({'epoch': -1})),
+      'no rows': seal(content({'e': <Object?>[]})),
+      '101 rows': seal(
+        content({
+          'e': [for (var i = 1; i <= 101; i++) row(i, 1, 2, 8)],
+        }),
+      ),
+      'ids not ascending': seal(
+        content({
+          'e': [row(7), row()],
+        }),
+      ),
+      'an id twice': seal(
+        content({
+          'e': [row(), row()],
+        }),
+      ),
+      'id 0': seal(
+        content({
+          'e': [row(0)],
+        }),
+      ),
+      'negative date': seal(
+        content({
+          'e': [row(6, -1)],
+        }),
+      ),
+      'kind 4': seal(
+        content({
+          'e': [row(6, 1, 4)],
+        }),
+      ),
+      'h of 7 bytes': seal(
+        content({
+          'e': [row(6, 1, 2, 7)],
+        }),
+      ),
+      'row of 3': seal(
+        content({
+          'e': [row().sublist(0, 3)],
+        }),
+      ),
+      'journal prefix': text.replaceFirst(
+        mirrorDatesPrefix,
+        EnvelopeFormat.journalPrefix,
+      ),
+      'cut short': text.substring(0, text.length - 4),
+    };
+    return {
+      'mk': {
+        for (final v in [1, 2]) '$v': _hex(ring.master(v).extractBytes()),
+      },
+      'mirror_id': _hex(mirrorId),
+      'epoch': 3,
+      'key_version': 2,
+      'rows': [
+        for (final (i, (id, date, kind, text, name)) in sources.indexed)
+          {
+            'id': id,
+            'date': date,
+            'kind': kind.code,
+            'text': text,
+            'file_name': name,
+            'h': rows[i].mark,
+          },
+      ],
+      'text': text,
+      'path': mirrorDatesPath(c, text),
+      'negative': [
+        for (final MapEntry(:key, :value) in bad.entries)
+          {'id': key, 'text': value},
+      ],
+    };
+  } finally {
+    ring.dispose();
+  }
 }
 
 /// Big-endian u32, as in CRYPTO_SPEC.md.

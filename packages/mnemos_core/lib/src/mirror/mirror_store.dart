@@ -46,9 +46,12 @@ final class MirrorCopy {
   final int? origMsg;
 
   /// A record of dates (SYNC-12.2-d), readable or not.
-  bool get isDates =>
-      (text?.startsWith(mirrorDatesPrefix) ?? false) ||
-      (loc is String && (loc as String).startsWith('meta/dates/'));
+  /// On a disk only its folder tells: a `μd1:` text posted in the storage
+  /// channel is copied as a service text.
+  bool get isDates => switch (loc) {
+    final String path => path.startsWith('meta/dates/'),
+    _ => text?.startsWith(mirrorDatesPrefix) ?? false,
+  };
 
   bool get isDocument => fileName != null;
 
@@ -64,8 +67,9 @@ abstract interface class MirrorStore {
   /// of them, where the copy lies.
   Future<List<Object>> copy(List<ChannelEntry> entries);
 
-  /// Stores a record of dates (SYNC-12.2-d); [name] is its hash (hex).
-  Future<void> putDates(String name, String text);
+  /// Stores a record of dates (SYNC-12.2-d); [path] is
+  /// [mirrorDatesPath], for a disk.
+  Future<void> putDates(String path, String text);
 
   /// Stores the part files of one map batch.
   Future<void> putMap(List<PartFile> parts);
@@ -211,8 +215,8 @@ final class DiskMirrorStore implements MirrorStore {
   }
 
   @override
-  Future<void> putDates(String name, String text) =>
-      fs.write('meta/dates/$name.txt', Stream.value(utf8.encode(text)));
+  Future<void> putDates(String path, String text) =>
+      fs.write(path, Stream.value(utf8.encode(text)));
 
   @override
   Future<void> putMap(List<PartFile> parts) async {
@@ -387,7 +391,7 @@ final class ChannelMirrorStore implements MirrorStore {
   }
 
   @override
-  Future<void> putDates(String name, String text) => mirror.sendText(text);
+  Future<void> putDates(String path, String text) => mirror.sendText(text);
 
   @override
   Future<void> putMap(List<PartFile> parts) async {

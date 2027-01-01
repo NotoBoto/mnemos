@@ -119,8 +119,8 @@ final class RestoredState {
 /// snapshot that disagrees with a checkpoint is rejected and the next one
 /// tried. If the journal does not reach back to the snapshot or lacks a
 /// record (SYNC-12.2-c), the newest snapshot by content is taken; if records
-/// are missing after that one too, checkpoints are not compared and the
-/// result says so. On an emergency map without dates (SYNC-12.2-d) the
+/// are missing after that one too, checkpoints are not compared, purges by
+/// the trash term delete nothing and the result says so. On an emergency map without dates (SYNC-12.2-d) the
 /// journal is applied from the first copy without checkpoints; duplicates of
 /// the snapshot fall out by `seen_ops`.
 Future<RestoredState> restoreFromMirror({
@@ -168,7 +168,11 @@ Future<RestoredState> restoreFromMirror({
           engine.historyGap(c?.objectId, loadedUpto) ||
           // Every storage has a record: device.register.
           (c == null && engine.seenOps.isEmpty);
-      if (!hole && (!missing || emergency || !compare)) {
+      // Not before the journal was applied once more with nothing purged by
+      // the term (SYNC-12.2-c).
+      final settled =
+          !(missing || older) || view.contents.approximate || !compare;
+      if (!hole && settled) {
         return RestoredState(
           snapshot: c,
           emergency: emergency,

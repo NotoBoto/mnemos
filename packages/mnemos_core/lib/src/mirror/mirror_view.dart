@@ -19,6 +19,7 @@ import '../crypto/errors.dart';
 import '../crypto/keys_file.dart';
 import '../crypto/recovery_key.dart';
 import '../host/storage_setup.dart' show OpenedStorage, keysFileName;
+import '../sync/object_io.dart' show openPartCaption;
 import 'mirror_dates.dart';
 import 'mirror_map.dart';
 import 'mirror_store.dart';
@@ -49,6 +50,7 @@ final class MirrorContents {
   MirrorContents(
     this.entries, {
     required this.emergency,
+    required this.parts,
     this.batches = 0,
     this.lost = const [],
     this.shorter,
@@ -61,6 +63,9 @@ final class MirrorContents {
 
   /// The map was damaged: rebuilt from the copies (SYNC-12.2-b).
   final bool emergency;
+
+  /// The copy of each part, by object (hex) and number.
+  final Map<String, MirrorCopy> parts;
   final int batches;
 
   /// Epoch and original id of the journal records that the readable batches
@@ -172,7 +177,13 @@ Future<MirrorContents> readMirror({
   }
   // Read once, after the map: from here on a copy is known to be there or
   // not, and one that cannot be reached is an error (SYNC-12.2-c).
-  final copies = await store.enumerate();
+  final listed = await store.enumerate();
+  final parts = _partsOf(crypto, keys, listed);
+  MirrorCopy chosen(MirrorCopy c) => parts[_partKey(c)] ?? c;
+  final copies = [
+    for (final c in listed)
+      if (identical(chosen(c), c)) c,
+  ];
   final complete =
       batches.isNotEmpty &&
       List.generate(batches.length, (i) => i).every(batches.containsKey);
@@ -180,7 +191,7 @@ Future<MirrorContents> readMirror({
   final sameMirror = all.every(
     (b) => bytesEqual(b.mirrorId, all.first.mirrorId),
   );
-  final byLoc = {for (final c in copies) c.loc: c};
+  final byLoc = {for (final c in listed) c.loc: chosen(c)};
   final merged = <int, MirrorEntry>{};
   final journal = <(int, int), Object>{};
   for (final n in batches.keys.toList()..sort()) {
@@ -204,11 +215,19 @@ Future<MirrorContents> readMirror({
     copies,
     keys,
     lastKnownDate,
+    parts: parts,
     lost: lost,
     shorter: shorter,
   );
   if (!complete || !sameMirror) return emergency();
   final ids = merged.keys.toList()..sort();
+  // SYNC-12.2-d: the last batch is lost with all it lists.
+  final dates = MirrorDates.read(crypto, keys, _dated(crypto, copies));
+  final unlisted = [
+    if (dates != null && dates.epoch == batches[batches.length - 1]!.last.epoch)
+      for (final id in dates.journalIds)
+        if (!merged.containsKey(id)) (dates.epoch, id),
+  ];
   var lastLoc = 0;
   for (final e in merged.values) {
     if (e.loc case final int loc when loc > lastLoc) lastLoc = loc;
@@ -221,13 +240,14 @@ Future<MirrorContents> readMirror({
             id: id,
             date: merged[id]!.origDate,
             kind: merged[id]!.kind,
-            loc: loc,
+            loc: byLoc[loc]?.loc ?? loc,
             copy: byLoc[loc],
           ),
     ],
     emergency: false,
+    parts: parts,
     batches: batches.length,
-    lost: lost,
+    lost: [...lost, ...unlisted],
   );
   // The last batch is lost, or was never written (SYNC-12.2-c).
   final longer = copies.any(
@@ -242,9 +262,50 @@ Future<MirrorContents> readMirror({
   return longer ? emergency(intact) : intact;
 }
 
+/// SYNC-12.2-d: of several copies with the name of one part the first whose
+/// caption opens and names it; the first of all if none does.
+Map<String, MirrorCopy> _partsOf(
+  CryptoPrimitives crypto,
+  KeyRing keys,
+  List<MirrorCopy> copies,
+) {
+  final named = <String, List<MirrorCopy>>{};
+  for (final c in copies) {
+    if (_partKey(c) case final key?) (named[key] ??= []).add(c);
+  }
+  bool opens(MirrorCopy c) =>
+      openPartCaption(
+        crypto: crypto,
+        keys: keys,
+        entry: ChannelEntry(
+          id: 0,
+          date: 0,
+          fileName: c.fileName,
+          caption: c.caption,
+        ),
+      ) !=
+      null;
+  return named.map(
+    (name, same) => MapEntry(
+      name,
+      same.length == 1
+          ? same.single
+          : same.firstWhere(opens, orElse: () => same.first),
+    ),
+  );
+}
+
+/// Object (hex) and number of the part [c] is a copy of; null for the rest.
+String? _partKey(MirrorCopy c) => c.text != null
+    ? null
+    : switch (parsePartFileName(c.fileName)) {
+        (final hex, final index) => '$hex.$index',
+        null => null,
+      };
+
 MirrorKind _kindOf(MirrorCopy c) => c.isJournal
     ? MirrorKind.journal
-    : c.text == null && parsePartFileName(c.fileName) != null
+    : _partKey(c) != null
     ? MirrorKind.part
     : MirrorKind.service;
 
@@ -255,6 +316,7 @@ MirrorContents _emergency(
   List<MirrorCopy> all,
   KeyRing keys,
   int lastKnownDate, {
+  required Map<String, MirrorCopy> parts,
   required List<(int, int)> lost,
   MirrorContents? shorter,
 }) {
@@ -264,47 +326,42 @@ MirrorContents _emergency(
   ];
   // Its keys.bin was read a moment ago: the disk went away.
   if (copies.isEmpty) throw StateError('nothing in the mirror');
-  final dates = MirrorDates.read(crypto, keys, [
-    for (final c in all)
-      if (c.isDates) c.text!,
-  ]);
+  final dated = _dated(crypto, all);
+  final dates = MirrorDates.read(crypto, keys, dated);
   if (dates == null) {
     final out = _standIns(copies, const {}, lastKnownDate);
-    return MirrorContents(out, emergency: true, lost: lost, shorter: shorter);
+    return MirrorContents(
+      out,
+      emergency: true,
+      parts: parts,
+      lost: lost,
+      shorter: shorter,
+    );
   }
   final out = <MirrorViewEntry>[];
-  final marks = <(MirrorKind, String), int>{};
   final rest = <MirrorCopy>[];
-  for (final c in copies) {
-    final kind = _kindOf(c);
-    final mark = mirrorMark(crypto, c.text, c.fileName);
-    final rows = dates.of(
-      kind,
-      mark,
-      minKeyVersion: kind == MirrorKind.journal ? _keyVersionOf(c.text!) : 1,
-    );
-    final n = marks.update((kind, mark), (n) => n + 1, ifAbsent: () => 0);
-    if (n < rows.length) {
+  final undated = <String, int>{};
+  for (final (i, c) in all.indexed) {
+    final d = dated[i];
+    if (d.dates != null || d.repeated) continue;
+    if (dates.of(c.loc) case final row?) {
       out.add(
         MirrorViewEntry(
-          id: rows[n].id,
-          date: rows[n].date,
-          kind: kind,
+          id: row.id,
+          date: row.date,
+          kind: d.kind,
           loc: c.loc,
           copy: c,
         ),
       );
-    } else if (rows.isEmpty) {
+    } else {
       rest.add(c);
+      if (c.isJournal) undated.update(d.mark, (n) => n + 1, ifAbsent: () => 1);
     }
   }
   final lostToo = {
     ...lost,
-    for (final id in dates.journalWithout({
-      for (final (kind, mark) in marks.keys)
-        if (kind == MirrorKind.journal) mark,
-    }))
-      (dates.epoch, id),
+    for (final id in dates.journalWithout(undated)) (dates.epoch, id),
   }.toList();
   out.addAll(
     _standIns(rest, {for (final e in out) e.id: e.date}, lastKnownDate),
@@ -313,6 +370,7 @@ MirrorContents _emergency(
   return MirrorContents(
     out,
     emergency: true,
+    parts: parts,
     lost: lostToo,
     shorter: shorter,
     undated: [
@@ -322,11 +380,24 @@ MirrorContents _emergency(
     withoutDates: MirrorContents(
       _standIns(copies, const {}, lastKnownDate),
       emergency: true,
+      parts: parts,
       lost: lostToo,
       shorter: shorter,
     ),
   );
 }
+
+List<DatedCopy> _dated(CryptoPrimitives crypto, List<MirrorCopy> all) => [
+  for (final c in all)
+    DatedCopy(
+      loc: c.loc,
+      kind: _kindOf(c),
+      mark: mirrorMark(crypto, c.text, c.fileName),
+      dates: c.isDates ? c.text : null,
+      origMsg: c.origMsg,
+      keyVersion: c.isJournal ? _keyVersionOf(c.text!) : 1,
+    ),
+];
 
 /// The version a journal text names; 1 if it names none.
 int _keyVersionOf(String text) {
@@ -401,19 +472,8 @@ final class MirrorView implements StorageChannel {
     if (other == null) return false;
     _contents = other;
     _index = _indexOf(entries);
-    _parts = _partsOf(entries);
     return true;
   }
-
-  /// The copies of parts by object and number.
-  late Map<String, MirrorCopy> _parts = _partsOf(entries);
-  static Map<String, MirrorCopy> _partsOf(List<MirrorViewEntry> entries) => {
-    for (final e in entries)
-      if (e.kind == MirrorKind.part)
-        if (e.copy case final c?)
-          if (parsePartFileName(c.fileName) case final name?)
-            '${name.$1}.${name.$2}': c,
-  };
 
   List<MirrorViewEntry> get entries => contents.entries;
 
@@ -451,7 +511,7 @@ final class MirrorView implements StorageChannel {
   /// The copy of part [index] of object [objectHex] (the pair is what the
   /// restore translates, SYNC-12.6-b).
   MirrorCopy? partCopy(String objectHex, int index) =>
-      _parts['$objectHex.$index'];
+      contents.parts['$objectHex.$index'];
 
   @override
   Future<List<ChannelEntry>> history({
