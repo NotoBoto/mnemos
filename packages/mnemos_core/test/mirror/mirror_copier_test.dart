@@ -600,15 +600,21 @@ void main() {
 
     test('moves inside a loaded snapshot: the limit leaves out nothing they '
         'moved, also through later moves', () async {
-      await w.start(limit: 30000);
-      final old = [for (var i = 0; i < 3; i++) await w.bare('f$i', i)];
+      await w.start(limit: 40000);
+      final old = [for (var i = 0; i < 4; i++) await w.bare('f$i', i)];
       await w.copy();
       late UploadedObject once, twice, mid;
+      final pair = await w.again(old[3], 16); // before it, not copied
+      late UploadedObject chained;
       await w.insideSnapshot(() async {
         await w.bare('new', 9);
+        await w.bare('new2', 19);
+        await w.bare('new3', 20);
+        await w.bare('new4', 21);
         once = await w.again(old[0], 10);
         twice = await w.again(await w.again(old[1], 11), 12);
         mid = await w.again(old[2], 13);
+        chained = await w.again(pair, 17);
       });
       final last = await w.again(mid, 14);
       final after = await w.bare('after', 15);
@@ -618,11 +624,43 @@ void main() {
       await w.copy();
       expect(
         [
-          for (final o in [...old, once, twice, last, after])
+          for (final o in [...old, once, twice, last, chained, after])
             w.holds(o.objectId),
         ],
-        [false, false, false, true, true, true, false],
+        [false, false, false, false, true, true, true, true, false],
       );
+    });
+
+    test('a repack inside a loaded snapshot', () async {
+      await w.start(limit: 0);
+      await w.put(w.a, {
+        for (var i = 0; i < 4; i++) '$i': patternBytes(9000, i),
+      });
+      final box = w.liveFiles().values.first;
+      final size =
+          w.a.engine.sql.one('SELECT size FROM objects WHERE object_id = ?', [
+                box,
+              ])!['size']!
+              as int;
+      await w.a.setMirror(
+        mirrorId: w.mirror,
+        kind: MirrorKinds.disk,
+        enabled: true,
+        filter: MirrorFilter(limit: size + 100),
+      );
+      await w.copy();
+      await w.insideSnapshot(() async {
+        for (var i = 10; i < 14; i++) {
+          await w.bare('new$i', i); // takes the room
+        }
+        await w.purge('2');
+        await w.purge('3');
+        await w.month();
+      });
+      final now = w.liveFiles()[hexOf(w.a.stat('0')!.nodeId)]!;
+      expect(now, isNot(box));
+      await w.copy();
+      expect(w.holds(now), isTrue);
     });
 
     for (final rebuilt in [false, true]) {
@@ -646,6 +684,9 @@ void main() {
         await w.copy();
         late UploadedObject first;
         await w.insideSnapshot(() async {
+          // Takes the room: the container no longer counts.
+          await w.bare('new', 8);
+          await w.bare('new2', 9);
           first = await w.againId(w.a.stat('0')!.objectId!, 0);
         }, rebuilt: rebuilt);
         final second = await w.againId(w.a.stat('1')!.objectId!, 1);
@@ -660,19 +701,34 @@ void main() {
       });
     }
 
-    test('a replacement deleted in its turn replaces nothing: both copies '
-        'take room', () async {
-      await w.start(limit: 20000);
-      final old = await w.bare('f', 0);
+    test('a container that replaced another and lost its files replaces '
+        'nothing: both copies take room', () async {
+      await w.start(limit: 0);
+      await w.put(w.a, {
+        for (var i = 0; i < 2; i++) '$i': patternBytes(9000, i),
+      });
+      final box = w.liveFiles().values.first;
+      final size =
+          w.a.engine.sql.one('SELECT size FROM objects WHERE object_id = ?', [
+                box,
+              ])!['size']!
+              as int;
+      w.mirror = await w.a.setMirror(
+        kind: MirrorKinds.disk,
+        enabled: true,
+        filter: MirrorFilter(limit: 2 * size + 100),
+      );
       await w.copy();
-      final now = await w.again(old, 1);
+      await w.change();
       await w.copy();
-      await w.purge('f');
+      final now = w.liveFiles().values.first;
+      await w.purge('0');
+      await w.purge('1');
       final added = await w.bare('g', 2);
       await w.copy();
       expect(
         [
-          for (final o in [old, now, added]) w.holds(o.objectId),
+          for (final o in [box, now, added.objectId]) w.holds(o),
         ],
         [true, true, false],
       );
