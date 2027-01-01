@@ -391,9 +391,8 @@ void main() {
       platform: UiPlatform.windows,
     );
     expect(find.byKey(const ValueKey('fr-hero')), findsOneWidget);
-    await tester.runAsync(
-      () => tester.tap(find.byKey(const ValueKey('fr-next'))),
-    );
+    // Scrolled into view: 300 high, «Далее» is below the edge.
+    await tapGo(tester, find.byKey(const ValueKey('fr-next')));
     // The login step, then its frames: checked on it, not on the welcome.
     final lockup = find.descendant(
       of: find.byKey(const ValueKey('fr-hero')),
@@ -1332,12 +1331,7 @@ void main() {
       await logIn(tester);
       await waitFor(tester, find.text(l.frSignedIn));
       // «Вход выполнен» for a moment, then the search, held on its way.
-      for (var i = 0; i < 30; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-      }
+      await waitUntil(tester, () => tg.finds > 0);
       // The search is on its way: Back does nothing.
       await tester.binding.handlePopRoute();
       await tester.pump(const Duration(milliseconds: 300));

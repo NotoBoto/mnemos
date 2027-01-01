@@ -119,11 +119,15 @@ class FakeSession implements TelegramSession {
   /// Holds [findChannels] until completed.
   Completer<void>? findGate;
 
+  /// How many searches were asked for.
+  int finds = 0;
+
   /// The next [findChannels] fails so (a search cut short: В6).
   Object? findFails;
 
   @override
   Future<List<FoundChannel>> findChannels() async {
+    finds++;
     await findGate?.future;
     final f = findFails;
     findFails = null;
