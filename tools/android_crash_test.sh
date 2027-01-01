@@ -3,7 +3,8 @@
 # docs/ARCHITECTURE.md, section 6). Android itself makes them, nothing in
 # the app does: `am crash` throws an uncaught exception into it, `kill
 # -SEGV` ends it as a crash of native code. The next start must take what
-# the crash left into the log and offer the report.
+# the crash left into the log and offer the report. A process without an
+# activity must leave the mark of its crash too.
 #
 # Usage: tools/android_crash_test.sh   (from android_emulator_tests.sh)
 #
@@ -80,8 +81,9 @@ adb shell am broadcast --include-stopped-packages \
   -a androidx.profileinstaller.action.SKIP_FILE \
   -n "$app/androidx.profileinstaller.ProfileInstallReceiver" > /dev/null
 until_ok 'the process without an activity' running
-! adb shell dumpsys activity activities | grep -q "ActivityRecord{.*$app/" \
-  || fail 'an activity runs'
+activities=$(adb shell dumpsys activity activities) || fail 'dumpsys failed'
+[ -n "$activities" ] || fail 'dumpsys gave nothing'
+! grep -q "ActivityRecord{.*$app/" <<< "$activities" || fail 'an activity runs'
 [ -z "$(mark)" ] || fail 'a mark before the crash'
 adb shell am crash "$app"
 until_ok 'the app is gone' gone
