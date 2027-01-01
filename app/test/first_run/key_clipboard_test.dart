@@ -30,45 +30,46 @@ final class _Clip implements SecretClipboard {
 
 List<int> _hash(List<int> b) => [b.length, ...b.reversed];
 
-// The 5 minutes, scaled down: 100 ms here.
+// The 5 minutes, scaled down: 100 ms here, on the fake clock of testWidgets.
 const _after = Duration(milliseconds: 100);
-Future<void> _wait(int ms) => Future<void>.delayed(Duration(milliseconds: ms));
 
 void main() {
-  test(
+  testWidgets(
     '8.4: the key is copied as a secret and cleared when the time is up',
-    () async {
+    (tester) async {
       final clip = _Clip();
       final k = KeyClipboard(clip, clearAfter: _after);
       await k.copy('abandon ability', _hash);
       expect(clip.secret, 1);
-      await _wait(40);
+      await tester.pump(const Duration(milliseconds: 40));
       expect(clip.cleared, 0);
-      await _wait(120);
+      await tester.pump(const Duration(milliseconds: 120));
       expect(clip.cleared, 1);
       expect(clip.text, isNull);
     },
   );
 
-  test('8.4: something else copied meanwhile is left alone', () async {
+  testWidgets('8.4: something else copied meanwhile is left alone', (
+    tester,
+  ) async {
     final clip = _Clip();
     final k = KeyClipboard(clip, clearAfter: _after);
     await k.copy('abandon ability', _hash);
     clip.text = 'my own note';
-    await _wait(160);
+    await tester.pump(const Duration(milliseconds: 160));
     expect(clip.cleared, 0);
     expect(clip.text, 'my own note');
   });
 
-  test('a second copy restarts the time', () async {
+  testWidgets('a second copy restarts the time', (tester) async {
     final clip = _Clip();
     final k = KeyClipboard(clip, clearAfter: _after);
     await k.copy('one', _hash);
-    await _wait(60);
+    await tester.pump(const Duration(milliseconds: 60));
     await k.copy('one', _hash);
-    await _wait(60);
+    await tester.pump(const Duration(milliseconds: 60));
     expect(clip.cleared, 0);
-    await _wait(100);
+    await tester.pump(const Duration(milliseconds: 100));
     expect(clip.cleared, 1);
   });
 
@@ -76,13 +77,13 @@ void main() {
     expect(KeyClipboard(_Clip()).clearAfter, const Duration(minutes: 5));
   });
 
-  test('review of D5: Android in the background cannot read; the key is '
-      'cleared when the app comes back', () async {
+  testWidgets('review of D5: Android in the background cannot read; the key is '
+      'cleared when the app comes back', (tester) async {
     final clip = _Clip();
     final k = KeyClipboard(clip, clearAfter: _after);
     await k.copy('abandon ability', _hash);
     clip.background = true;
-    await _wait(160);
+    await tester.pump(const Duration(milliseconds: 160));
     expect(clip.cleared, 0);
     expect(clip.text, 'abandon ability');
     clip.background = false;
@@ -91,24 +92,26 @@ void main() {
     expect(clip.text, isNull);
   });
 
-  test('a busy clipboard is no crash; the next check clears', () async {
+  testWidgets('a busy clipboard is no crash; the next check clears', (
+    tester,
+  ) async {
     final clip = _Clip()..busy = true;
     final k = KeyClipboard(clip, clearAfter: _after);
     await k.copy('one', _hash);
-    await _wait(160);
+    await tester.pump(const Duration(milliseconds: 160));
     expect(clip.cleared, 0);
     clip.busy = false;
     await k.checkNow();
     expect(clip.cleared, 1);
   });
 
-  test('nothing is checked before the time is up', () async {
+  testWidgets('nothing is checked before the time is up', (tester) async {
     final clip = _Clip();
     final k = KeyClipboard(clip, clearAfter: _after);
     await k.copy('one', _hash);
     await k.checkNow();
     expect(clip.cleared, 0);
-    await _wait(160);
+    await tester.pump(const Duration(milliseconds: 160));
     expect(clip.cleared, 1);
   });
 }
