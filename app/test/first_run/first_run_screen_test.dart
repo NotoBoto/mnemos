@@ -174,7 +174,7 @@ Future<void> tapIt(WidgetTester tester, Finder f) async {
     await tester.tap(f);
     await Future<void>.delayed(const Duration(milliseconds: 50));
   });
-  await tester.pumpAndSettle();
+  await settleWork(tester);
 }
 
 Future<void> tapKey(WidgetTester tester, String key) =>
@@ -363,13 +363,10 @@ void main() {
       lessThan(tester.getTopLeft(find.text(l.frWelcomeTitle)).dx),
     );
     // The QR comes next on a PC: it keeps refreshing, nothing settles.
-    await tester.runAsync(() async {
-      await tester.tap(find.byKey(const ValueKey('fr-next')));
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    });
-    for (var i = 0; i < 50 && !asset(hero).contains('/lockup'); i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
+    await tester.runAsync(
+      () => tester.tap(find.byKey(const ValueKey('fr-next'))),
+    );
+    await waitUntil(tester, () => asset(hero).contains('/lockup'));
     expect(asset(hero), contains('/lockup'));
     final phase = tester.widget<Text>(
       find.descendant(of: hero, matching: find.text(l.frPhaseLogin)),
@@ -394,10 +391,11 @@ void main() {
       platform: UiPlatform.windows,
     );
     expect(find.byKey(const ValueKey('fr-hero')), findsOneWidget);
-    await tester.runAsync(() async {
-      await tester.tap(find.byKey(const ValueKey('fr-next')));
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    });
+    await tester.runAsync(
+      () => tester.tap(find.byKey(const ValueKey('fr-next'))),
+    );
+    // The login step, then its frames: checked on it, not on the welcome.
+    await waitFor(tester, find.byKey(const ValueKey('fr-method-qr')));
     for (var i = 0; i < 10; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
@@ -514,11 +512,7 @@ void main() {
       'code step', (tester) async {
     final (:tg, :opener, :profiles, :support) = await startWizard(tester);
     final l = await MnemosL10n.delegate.load(const Locale('ru'));
-    await tester.runAsync(() async {
-      await tester.tap(find.byKey(const ValueKey('fr-next')));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    });
-    await tester.pumpAndSettle();
+    await tapIt(tester, find.byKey(const ValueKey('fr-next')));
     await tester.tap(find.byKey(const ValueKey('fr-method-phone')));
     await tester.pumpAndSettle();
     final gate = tg.phoneGate = Completer<void>();
@@ -530,9 +524,8 @@ void main() {
     expect(tg.phoneCalls, 1);
     await tester.runAsync(() async {
       gate.complete();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
     });
-    await tester.pumpAndSettle();
+    await settleWork(tester);
     expect(find.text(l.frCodeTitle), findsOneWidget);
     expect(find.text(l.frOther), findsNothing);
     expect(
@@ -545,20 +538,12 @@ void main() {
   testWidgets('a pause from Telegram is «waiting», not an error under the '
       'field (requirements 8.1)', (tester) async {
     final (:tg, :opener, :profiles, :support) = await startWizard(tester);
-    await tester.runAsync(() async {
-      await tester.tap(find.byKey(const ValueKey('fr-next')));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    });
-    await tester.pumpAndSettle();
+    await tapIt(tester, find.byKey(const ValueKey('fr-next')));
     await tester.tap(find.byKey(const ValueKey('fr-method-phone')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const ValueKey('fr-field')), '+99966');
     await tester.pump();
-    await tester.runAsync(() async {
-      await tester.tap(find.byKey(const ValueKey('fr-next')));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    });
-    await tester.pumpAndSettle();
+    await tapIt(tester, find.byKey(const ValueKey('fr-next')));
     tg.codeProblem = const LoginProblem(
       LoginProblemKind.tooManyAttempts,
       waitSeconds: 600,
@@ -594,11 +579,7 @@ void main() {
     Future<FakeSession> toLogin(WidgetTester tester) async {
       final (:tg, :opener, :profiles, :support) = await startWizard(tester);
       l = await MnemosL10n.delegate.load(const Locale('ru'));
-      await tester.runAsync(() async {
-        await tester.tap(find.byKey(const ValueKey('fr-next')));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await tester.pumpAndSettle();
+      await tapIt(tester, find.byKey(const ValueKey('fr-next')));
       return tg;
     }
 
@@ -814,11 +795,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text(l.frRefusedTitle), findsOneWidget);
       tg.step = const LoginPhone();
-      await tester.runAsync(() async {
-        await tester.tap(find.byKey(const ValueKey('fr-start-over')));
-        await Future<void>.delayed(const Duration(milliseconds: 200));
-      });
-      await tester.pumpAndSettle();
+      await tapIt(tester, find.byKey(const ValueKey('fr-start-over')));
+      await waitFor(tester, find.text(l.frLoginHow));
       expect(tg.closed, isTrue);
       expect(tg.loggedOut, isFalse, reason: 'no request to that account');
       expect(find.text(l.frLoginHow), findsOneWidget);
@@ -845,11 +823,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text(l.frEndedTitle), findsOneWidget);
       tg.step = const LoginPhone();
-      await tester.runAsync(() async {
-        await tester.tap(find.byKey(const ValueKey('fr-start-over')));
-        await Future<void>.delayed(const Duration(milliseconds: 200));
-      });
-      await tester.pumpAndSettle();
+      await tapIt(tester, find.byKey(const ValueKey('fr-start-over')));
+      await waitFor(tester, find.text(l.frLoginHow));
       expect(tg.closed, isTrue);
       expect(tg.loggedOut, isFalse, reason: 'nothing to log out');
       expect(find.text(l.frLoginHow), findsOneWidget);
@@ -1010,11 +985,7 @@ void main() {
     await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
     await tester.ensureVisible(find.byKey(const ValueKey('fr-next')));
     await tester.pumpAndSettle();
-    await tester.runAsync(() async {
-      await tester.tap(find.byKey(const ValueKey('fr-next')));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    });
-    await tester.pumpAndSettle();
+    await tapIt(tester, find.byKey(const ValueKey('fr-next')));
     expect(find.text(l.frPhoneTitle), findsWidgets);
     expect(tester.takeException(), isNull);
     await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
@@ -1387,11 +1358,8 @@ void main() {
         profiles: profiles,
         overrides: wizardOverrides(tg, opener, support),
       );
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 200)),
-      );
+      await waitFor(tester, find.text(l.frWelcomeTitle));
       await tester.pumpAndSettle();
-      expect(find.text(l.frWelcomeTitle), findsOneWidget);
     });
 
     testWidgets('requirements 4.1, second device: «Проверить снова» while '

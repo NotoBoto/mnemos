@@ -197,7 +197,7 @@ Future<void> _settle(WidgetTester tester) async {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 20)),
     );
-    await tester.pumpAndSettle();
+    await settleWork(tester);
   }
 }
 
@@ -503,10 +503,7 @@ Future<FakeSession> _wizard(
     ],
   );
   expect(find.byType(FirstRunScreen), findsOneWidget);
-  await tester.runAsync(
-    () => Future<void>.delayed(const Duration(milliseconds: 200)),
-  );
-  await tester.pumpAndSettle();
+  await _waitFor(tester, find.byKey(const ValueKey('fr-next')));
   return tg;
 }
 

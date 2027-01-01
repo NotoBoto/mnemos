@@ -343,7 +343,10 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('forgot-reset')));
       await Future<void>.delayed(const Duration(milliseconds: 300));
     });
-    await settle(tester);
+    await settle(
+      tester,
+      done: () => find.text(l.lkForgotWrong).evaluate().isNotEmpty,
+    );
     expect(find.text(l.lkForgotWrong), findsOneWidget);
     expect(said(tester), [l.lkForgotWrong]);
     expect(c.read(appLockProvider).value!.failures, 1);
@@ -616,7 +619,11 @@ void main() {
       tester.widget<ListTile>(tile).onTap!();
       await Future<void>.delayed(const Duration(milliseconds: 300));
     });
-    await settle(tester);
+    await settle(
+      tester,
+      done: () =>
+          find.byKey(const ValueKey('profile-locked')).evaluate().isNotEmpty,
+    );
     expect(c.read(sessionsProvider).value![record().id], isNull);
     expect(find.byKey(const ValueKey('profile-locked')), findsOneWidget);
     await closeAll();
@@ -687,7 +694,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('forgot-reset')));
       await Future<void>.delayed(const Duration(milliseconds: 300));
     });
-    await settle(tester);
+    await settle(tester, done: () => !lock.locked);
     expect(lock.locked, isFalse);
     // The check opened nothing: the profile itself still asks.
     expect(c.read(sessionsProvider).value![record().id], isNull);

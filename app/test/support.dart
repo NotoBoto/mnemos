@@ -84,3 +84,26 @@ Future<SettingsStore> pumpApp(
   await tester.pumpAndSettle();
   return s;
 }
+
+/// Real I/O and frames until [done]; by default until no spinner is left.
+/// A loaded machine takes longer: no fixed time, only a limit.
+Future<void> waitUntil(WidgetTester tester, [bool Function()? done]) async {
+  final waited = Stopwatch()..start();
+  await tester.pump();
+  while (!(done?.call() ??
+      find.byType(CircularProgressIndicator).evaluate().isEmpty)) {
+    if (waited.elapsed > const Duration(seconds: 30)) {
+      fail('still waiting after 30 s');
+    }
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+}
+
+/// The work behind a spinner ends, then the frames settle.
+Future<void> settleWork(WidgetTester tester) async {
+  await waitUntil(tester);
+  await tester.pumpAndSettle();
+}
