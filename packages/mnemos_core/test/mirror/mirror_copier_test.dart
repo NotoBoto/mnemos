@@ -9,6 +9,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
+import 'package:mnemos_core/src/crypto/bytes.dart' show bytesEqual;
 import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
@@ -86,6 +87,9 @@ final class _Copied implements MirrorStore {
   final MirrorStore store;
   final List<String> copied;
 
+  /// Whole copies read back from the mirror.
+  var read = 0;
+
   @override
   Future<List<Object?>> copy(
     List<ChannelEntry> entries, {
@@ -108,11 +112,19 @@ final class _Copied implements MirrorStore {
   Future<List<(String, String, Future<Uint8List> Function())>> mapParts() =>
       store.mapParts();
   @override
-  Future<Uint8List> bytes(Object loc) => store.bytes(loc);
+  Future<Uint8List> bytes(Object loc) {
+    read++;
+    return store.bytes(loc);
+  }
+
   @override
   Future<int> length(Object loc) => store.length(loc);
   @override
-  Stream<List<int>> stream(Object loc) => store.stream(loc);
+  Stream<List<int>> stream(Object loc) {
+    read++;
+    return store.stream(loc);
+  }
+
   @override
   Future<List<MirrorCopy>> enumerate() => store.enumerate();
 }
@@ -133,6 +145,10 @@ final class _NoMap implements MirrorStore {
       ? (store as dynamic).stamp()
       : i.memberName == #mapParts
       ? store.mapParts()
+      : i.memberName == #stream
+      ? store.stream(i.positionalArguments.single as Object)
+      : i.memberName == #bytes
+      ? store.bytes(i.positionalArguments.single as Object)
       : store.enumerate();
 }
 
@@ -193,15 +209,20 @@ final class World {
     keysService: fastKeys(),
   );
 
-  Future<Profile> open(String id, OpenedStorage s) => host.openProfile(
+  Future<Profile> open(
+    String id,
+    OpenedStorage s, {
+    Database? db,
+    Uint8List? device,
+  }) => host.openProfile(
     ProfileConfig(
       id: id,
-      db: newDb(),
+      db: db ?? newDb(),
       sqlite: sqlite3,
       backend: channel,
       keys: s.keys,
       storageId: s.storageId,
-      deviceId: crypto.randomBytes(16),
+      deviceId: device ?? crypto.randomBytes(16),
       deviceName: id,
       sources: (k) => files[k],
       sinks: (k, {required resumeAt}) async => MemorySink(),
@@ -221,14 +242,14 @@ final class World {
   }
 
   /// A key change with everything re-encrypted: the containers may wait for
-  /// a second run.
-  Future<void> change() async {
+  /// a second run. [whole]: nothing is missing in the channel.
+  Future<void> change({bool whole = true}) async {
     await rotate();
     for (var i = 0; i < 30 && !a.rotationStatus().reencrypted; i++) {
       await a.reencrypt();
       await a.flush();
     }
-    expect(a.rotationStatus().remaining, 0);
+    if (whole) expect(a.rotationStatus().remaining, 0);
   }
 
   /// [moves] as a device sees them that loads a snapshot with them: an old
@@ -298,6 +319,32 @@ final class World {
     );
   }
 
+  /// The document of [o] is deleted by somebody who can write in the channel,
+  /// with [repeated] its caption posted again over other bytes.
+  Future<void> drop(UploadedObject o, {bool repeated = false}) async {
+    if (repeated) repeat(o);
+    await channel.deleteMessages([o.parts.single.msgId]);
+  }
+
+  /// The copies of [id] in the mirror hold other bytes from now on.
+  void spoil(Uint8List id) {
+    final name = partFileName(id, 0);
+    final junk = patternBytes(60, 5);
+    if (account case final m?) {
+      for (final e in m.messages.where((e) => e.fileName == name)) {
+        m.documents[e.id] = junk;
+      }
+    } else {
+      fs.files['objects/${hexOf(id)}/0.mnm'] = junk;
+    }
+  }
+
+  int get journalCopies => switch (account) {
+    final m? =>
+      m.messages.where((e) => e.text?.startsWith('μj') ?? false).length,
+    null => fs.files.keys.where((k) => k.startsWith('journal/')).length,
+  };
+
   /// The caption of [o] under the keys of now, as its owner seals it again.
   Future<void> reseal(UploadedObject o, {int? partCount}) async {
     final m = channel.messages.firstWhere((m) => m.id == o.parts.single.msgId);
@@ -345,6 +392,18 @@ final class World {
       )
       .where((r) => holds(r['o']! as Uint8List))
       .fold(0, (n, r) => n + (r['s']! as int));
+
+  /// The same as the copier knows them: a cut run leaves spare copies in a
+  /// second account that no map names.
+  int get knownBytes =>
+      a.engine.sql.one(
+            'SELECT coalesce(sum(size), 0) AS n FROM objects WHERE type IN '
+            '(1, 7) AND object_id IN (SELECT object_id FROM mirror_entries '
+            'WHERE mirror_id = ? AND kind = 1 AND loc IS NOT NULL AND removed '
+            '= 0)',
+            [mirror],
+          )!['n']!
+          as int;
 
   Future<void> put(Profile p, Map<String, Uint8List> contents) async {
     final batch = contents.length > 1 ? p.newUploadBatch() : null;
@@ -462,14 +521,19 @@ final class World {
   }
 
   /// A snapshot built before a key change and uploaded after it, under the
-  /// key it was built with; then `history.compact` to it.
-  Future<UploadedObject> compactAcrossChange({bool copied = true}) async {
+  /// key it was built with; then `history.compact` to it. [rotated] false:
+  /// no key change; [uploaded] runs before the `history.compact`.
+  Future<UploadedObject> compactAcrossChange({
+    bool copied = true,
+    bool rotated = true,
+    Future<void> Function(UploadedObject)? uploaded,
+  }) async {
     final e = a.engine;
     final upto = e.appliedUpto;
     final hash = e.stateHash();
     final bytes = e.buildSnapshot(sqlite3, appVersion: 't');
     final keys = (await join()).keys;
-    await rotate();
+    if (rotated) await rotate();
     if (copied) await copy();
     final up = await uploadObject(
       crypto: crypto,
@@ -483,6 +547,7 @@ final class World {
     e.recordOwnParts(up.objectId, [
       for (final p in up.parts) (p.msgId, p.keyVersion),
     ]);
+    await uploaded?.call(up);
     await ops([
       KnownOp('checkpoint', {
         'upto_msg': upto,
@@ -517,6 +582,21 @@ final class World {
       'WHERE n.purged = 0 AND o.state = 0',
     ))
       hexOf(r['n']! as Uint8List): r['u']! as Uint8List,
+  };
+
+  /// Names of the parts the mirror holds with the bytes of [documents].
+  Set<String> goodCopies(Map<String, Uint8List> documents) => {
+    for (final MapEntry(:key, :value) in documents.entries)
+      if (switch (account) {
+        final m? => m.messages.any(
+          (e) => e.fileName == key && bytesEqual(m.documents[e.id]!, value),
+        ),
+        null => switch (fs.files['objects/${key.split('.').first}/0.mnm']) {
+          final b? => bytesEqual(b, value),
+          null => false,
+        },
+      })
+        key,
   };
 
   /// Live files whose bytes the mirror holds.
@@ -1919,6 +1999,270 @@ void main() {
     expect(w.liveFiles().values.map(hexOf), isNot(contains(hexOf(box))));
   });
 
+  group('the last copy waits for proven bytes (SYNC-12.1-b, SYNC-12.1-g, '
+      'SYNC-12.1-h)', () {
+    for (final account in [false, true]) {
+      final where = account ? 'second account' : 'disk';
+      Future<void> begin({int? limit}) async {
+        if (account) w.useAccount();
+        await w.start(
+          limit: limit,
+          kind: account ? MirrorKinds.account : MirrorKinds.disk,
+        );
+      }
+
+      test('$where: the snapshot of history.compact deleted and its caption '
+          'repeated', () async {
+        await begin();
+        await w.bare('x', 1);
+        await w.copy();
+        final before = w.journalCopies;
+        final s = await w.compactAcrossChange(rotated: false);
+        await w.drop(s, repeated: true);
+        final run = await w.copy();
+        expect(run.removed, 0);
+        expect(w.journalCopies, greaterThan(before));
+        // The false copy is read once.
+        final again = _Copied(w.store, []);
+        await w.copy(again);
+        expect(again.read, 0);
+        await w.expectRestores(w.held(), w.documents());
+      });
+
+      test('$where: the copy of that snapshot went bad before the journal '
+          'goes', () async {
+        await begin();
+        await w.bare('x', 1);
+        final s = await w.compactAcrossChange(
+          rotated: false,
+          uploaded: (s) async {
+            await w.bare('y', 2);
+            await w.copy();
+            expect(w.holds(s.objectId), isTrue);
+            w.spoil(s.objectId);
+          },
+        );
+        final before = w.journalCopies;
+        await w.copy();
+        expect(w.holds(s.objectId), isTrue);
+        expect(w.journalCopies, greaterThan(before));
+        await w.expectRestores(w.held(), w.documents());
+      });
+
+      test('$where: a good snapshot is read back once, and the journal '
+          'goes', () async {
+        await begin();
+        for (var i = 0; i < 4; i++) {
+          await w.bare('x$i', i);
+        }
+        await w.copy();
+        final before = w.journalCopies;
+        await w.compactAcrossChange(rotated: false);
+        final first = _Copied(w.store, []), second = _Copied(w.store, []);
+        await w.copy(first);
+        expect(w.journalCopies, lessThan(before));
+        await w.copy(second);
+        expect((first.read, second.read), (1, 0));
+        await w.expectRestores(w.held(), w.documents());
+      });
+
+      test('$where: a false copy of that snapshot does not keep the real one '
+          'out', () async {
+        await begin();
+        await w.bare('x', 1);
+        final s = await w.compactAcrossChange();
+        await w.copy();
+        expect(w.holds(s.objectId), isFalse);
+        await w.reseal(s);
+        w.repeat(s);
+        await w.bare('later', 9);
+        await w.copy();
+        final before = w.journalCopies;
+        await w.copy();
+        if (account) expect(w.journalCopies, lessThan(before));
+        await w.expectRestores(w.held(), w.documents());
+      });
+
+      for (final cid in [false, true]) {
+        test('$where: the heir is gone from the channel, another file has the '
+            'same ${cid ? 'content' : 'size and no cid'}', () async {
+          await begin();
+          final f = await w.bare('f', 1, cid: cid);
+          await w.bare('other', cid ? 1 : 2, cid: cid);
+          await w.copy();
+          final n = await w.again(f, 1);
+          await w.drop(n);
+          for (var i = 0; i < 3; i++) {
+            await w.copy();
+            await w.month();
+          }
+          final run = await w.copy();
+          expect(
+            w.a.engine.sql.one(
+              'SELECT state FROM objects WHERE object_id = ?',
+              [f.objectId],
+            )!['state'],
+            3,
+          );
+          expect((w.holds(f.objectId), run.kept), (true, 1));
+        });
+      }
+
+      test('$where: a heir deleted for good may come back: the old copy '
+          'waits for it, not for what was moved on', () async {
+        await begin(limit: 40000);
+        final f = await w.bare('f', 1), g = await w.bare('g', 2);
+        await w.bare('other', 1);
+        await w.copy();
+        final n = await w.again(f, 1);
+        await w.again(await w.again(g, 2), 2);
+        await w.purge('f');
+        await w.drop(n);
+        await w.gc(f);
+        await w.gc(g);
+        final run = await w.copy();
+        expect((w.holds(f.objectId), w.holds(g.objectId)), (true, false));
+        expect(run.kept, 1);
+      });
+
+      test('$where: a file gone from the channel does not make the mirror '
+          'grow with each key change of another with its content', () async {
+        await begin();
+        var f = await w.bare('f', 1);
+        await w.drop(await w.bare('gone', 1));
+        await w.copy();
+        for (var i = 0; i < 4; i++) {
+          f = await w.again(f, 1);
+          await w.copy();
+          await w.month();
+          final run = await w.copy();
+          expect(w.holds(f.objectId), isTrue);
+          expect((run.kept, w.heldBytes), (1, 18000), reason: '$i');
+        }
+      });
+
+      test('$where: a file the limit left out, with the content of a moved '
+          'one, does not keep the old copy for ever', () async {
+        await begin(limit: 10000);
+        final f = await w.bare('f', 1);
+        final twin = await w.bare('twin', 1);
+        await w.copy();
+        expect(w.holds(twin.objectId), isFalse);
+        final n = await w.again(f, 1);
+        await w.copy();
+        await w.month();
+        await w.copy();
+        final run = await w.copy();
+        expect(
+          [
+            for (final o in [f, n, twin]) w.holds(o.objectId),
+          ],
+          [false, true, true],
+        );
+        expect(run.kept, 0);
+      });
+
+      test('$where: the room of an old copy counts while a place of its file '
+          'is missing', () async {
+        await begin(limit: 20000);
+        final f = await w.bare('f', 1);
+        await w.bare('other', 1);
+        await w.copy();
+        await w.drop(await w.again(f, 1));
+        await w.copy();
+        final after = await w.bare('after', 3);
+        await w.copy();
+        expect(w.holds(f.objectId), isTrue);
+        expect(w.holds(after.objectId), isFalse);
+      });
+
+      test('$where: a copy known by its name only is not the new '
+          'place', () async {
+        await begin();
+        final f = await w.bare('f', 1);
+        await w.copy();
+        final n = await w.part(patternBytes(9000, 1));
+        await w.drop(n, repeated: true);
+        await w.bare('later', 2);
+        await expectLater(w.copy(_NoMap(w.store)), throwsStateError);
+        await w.ops([
+          KnownOp('object.reencrypt', {
+            'old_object_id': f.objectId,
+            'new_object_id': n.objectId,
+            'fk': n.fk,
+            'parts': n.partFields,
+          }),
+        ]);
+        for (var i = 0; i < 3; i++) {
+          await w.copy();
+          await w.month();
+        }
+        final run = await w.copy();
+        expect((w.holds(f.objectId), run.kept), (true, 1));
+      });
+
+      for (final old in [false, true]) {
+        test('$where: a repacked container is read back once, also after a '
+            'restart${old ? ' with a database of before' : ''}', () async {
+          await begin();
+          await w.put(w.a, {
+            for (var i = 0; i < 4; i++) '$i': patternBytes(3000, i),
+          });
+          await w.copy();
+          for (var i = 0; i < 3; i++) {
+            await w.purge('$i');
+          }
+          await w.month();
+          final reads = <int>[];
+          Future<void> run(Profile p) async {
+            final s = _Copied(w.store, []);
+            await p.runMirror(w.mirror, s);
+            reads.add(s.read);
+          }
+
+          await run(w.a);
+          final db = w.newDb();
+          await w.dbs.first.backup(db, nPage: -1).drain<void>();
+          if (old) db.execute('DROP TABLE mirror_inside');
+          final p = await w.open(
+            'A again',
+            await w.join(),
+            db: db,
+            device: w.a.engine.deviceId,
+          );
+          await run(p);
+          await run(p);
+          expect(reads, [1, old ? 1 : 0, 0]);
+        });
+      }
+
+      test('$where: a repacked container with other bytes in the mirror tells '
+          'nothing', () async {
+        await begin();
+        await w.put(w.a, {
+          for (var i = 0; i < 4; i++) '$i': patternBytes(3000, i),
+        });
+        await w.copy();
+        final box = w.liveFiles().values.first;
+        for (var i = 0; i < 3; i++) {
+          await w.purge('$i');
+        }
+        await w.month();
+        w.spoil(box);
+        final reads = <int>[];
+        for (var i = 0; i < 2; i++) {
+          final s = _Copied(w.store, []);
+          await w.copy(s);
+          reads.add(s.read);
+        }
+        // A file on the disk may be read right the next time.
+        if (account) expect(reads.last, 0);
+        expect(reads.first, greaterThan(0));
+        expect(w.a.engine.sql.select('SELECT * FROM mirror_inside'), isEmpty);
+      });
+    }
+  });
+
   final from = int.tryParse(Platform.environment['FROM'] ?? '') ?? 1;
   final runs = int.tryParse(Platform.environment['RUNS'] ?? '') ?? 20;
   for (var seed = from; seed < from + runs; seed++) {
@@ -1926,12 +2270,20 @@ void main() {
         'SYNC-12.1-g, SYNC-12.2-d)', () async {
       final rnd = Random(seed);
       final limit = rnd.nextInt(3) == 0 ? null : 3000 + rnd.nextInt(20000);
-      await w.start(limit: limit);
+      final account = rnd.nextInt(3) == 0;
+      if (account) w.useAccount();
+      await w.start(
+        limit: limit,
+        kind: account ? MirrorKinds.account : MirrorKinds.disk,
+      );
+      // In every other history messages disappear from the channel.
+      var losing = rnd.nextBool();
+      final gone = <String>{};
       // Its keys stay old after a rotation: uploads under the old key.
       final leaked = <KeyRing>[];
       final waiting = <UploadedObject>[];
       final docs = <String, Uint8List>{};
-      final log = <String>['limit $limit'];
+      final log = <String>['limit $limit, account $account, losing $losing'];
       final names = <String>[];
       var n = 0;
       // Files the mirror ever held; its tables as a database copied then has
@@ -1942,7 +2294,56 @@ void main() {
         {for (final t in tables) t: []},
       ];
       final binned = <Uint8List>[];
+      // Where the bytes of a file have ever been, and the files of which the
+      // mirror had the right ones.
+      final homes = <String, Set<String>>{};
+      final safe = <String>{};
+      void look() {
+        w.documents().forEach((k, v) => docs.putIfAbsent(k, () => v));
+        final good = w.goodCopies(docs);
+        w.liveFiles().forEach((node, unit) {
+          (homes[node] ??= {}).add(partFileName(unit, 0));
+          if (homes[node]!.any(good.contains)) {
+            safe.add(node);
+          } else {
+            expect(safe, isNot(contains(node)), reason: 'lost, $log');
+          }
+        });
+      }
+
+      // The message of a file, or of the last snapshot, is deleted, maybe
+      // with its caption posted again over other bytes.
+      Future<void> lose() async {
+        look();
+        final snapshot = w.a.engine.sql.local('compact_snapshot') as List?;
+        final names = {
+          for (final u in w.liveFiles().values) partFileName(u, 0),
+          if (snapshot != null) partFileName(snapshot[1] as Uint8List, 0),
+        }.toList();
+        if (names.isEmpty) return;
+        final name = names[rnd.nextInt(names.length)];
+        final m = w.channel.messages
+            .where((m) => m.fileName == name)
+            .firstOrNull;
+        if (m == null) return;
+        final again = rnd.nextBool();
+        log.add('lost${again ? ' and repeated' : ''}');
+        gone.add(name);
+        final bytes = Uint8List.fromList(w.channel.documents[m.id]!)..last ^= 1;
+        await w.channel.deleteMessages([m.id]);
+        if (again) {
+          w.channel.post(
+            null,
+            fileName: m.fileName,
+            caption: m.caption,
+            bytes: bytes,
+          );
+        }
+      }
+
       Future<void> mirror({bool last = false}) async {
+        look();
+        if (losing && rnd.nextInt(3) == 0) await lose();
         ever.addAll(w.held());
         if (!last && rnd.nextInt(4) == 0) {
           log.add('cut');
@@ -1960,15 +2361,29 @@ void main() {
           run = await w.copy();
         }
         expect(run.caughtUp, isTrue, reason: '$log');
-        final live = w.liveFiles().keys.toSet();
+        look();
+        final live = {
+          for (final MapEntry(:key, :value) in w.liveFiles().entries)
+            if (!gone.contains(partFileName(value, 0))) key,
+        };
         ever.addAll(w.held());
         expect(w.held(), containsAll(ever.intersection(live)), reason: '$log');
-        if (limit == null) expect(w.held(), live, reason: '$log');
+        if (limit == null) expect(w.held(), containsAll(live), reason: '$log');
+      }
+
+      // The maintenance stops when the last snapshot is not in the channel.
+      Future<void> month() async {
+        try {
+          await w.month();
+        } on ChannelNotFound {
+          if (gone.isEmpty) rethrow;
+        }
       }
 
       Future<void> change() async {
         leaked.add((await w.join()).keys);
-        await w.change();
+        await w.change(whole: gone.isEmpty);
+        look();
       }
 
       await w.put(w.a, {names.also('f${n++}'): patternBytes(700, seed)});
@@ -2017,7 +2432,7 @@ void main() {
             inside ? await w.insideSnapshot(change) : await change();
           case 13:
             log.add('month');
-            await w.month();
+            await month();
           case 18 || 19:
             if (names.isEmpty) break;
             log.add('purged by the term');
@@ -2104,35 +2519,41 @@ void main() {
             log.add('mirror');
             await mirror();
         }
-        for (final MapEntry(:key, :value) in w.documents().entries) {
-          docs.putIfAbsent(key, () => value);
-        }
+        look();
       }
       // Every history ends with a full limit, three key changes and GC: the
       // mirror is not larger after any of them.
       await mirror();
+      losing = false;
       var size = 1 << 60;
       for (var i = 0; i < 3; i++) {
         await change();
         w.documents().forEach((k, v) => docs.putIfAbsent(k, () => v));
         if (rnd.nextBool()) await mirror();
-        await w.month();
+        await month();
         w.documents().forEach((k, v) => docs.putIfAbsent(k, () => v));
         await mirror(last: true);
-        await w.month();
+        await month();
         await mirror(last: true);
         expect(
-          w.heldBytes,
+          w.knownBytes,
           lessThanOrEqualTo(max(size, limit ?? size)),
           reason: '$log',
         );
-        size = w.heldBytes;
+        size = w.knownBytes;
       }
       await mirror(last: true);
       await w.a.sync();
-      await w.expectRestores(w.held(), docs, reason: '$log');
+      look();
+      final good = w.goodCopies(docs);
+      final inside = {
+        for (final MapEntry(:key, :value) in w.liveFiles().entries)
+          if (good.contains(partFileName(value, 0))) key,
+      };
+      await w.expectRestores(inside, docs, reason: '$log');
+      if (account) return; // restored into the mirror channel itself
       w.loseMap();
-      await w.expectRestores(w.held(), docs, reason: 'map lost, $log');
+      await w.expectRestores(inside, docs, reason: 'map lost, $log');
     });
   }
 }
