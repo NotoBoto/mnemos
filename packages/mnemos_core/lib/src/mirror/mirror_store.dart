@@ -391,7 +391,12 @@ final class DiskMirrorStore implements MirrorStore {
   Future<Uint8List> bytes(Object loc) => fs.read(loc as String);
 
   @override
-  Future<int> length(Object loc) => fs.length(loc as String);
+  Future<int> length(Object loc) async {
+    final path = loc as String;
+    // SYNC-12.3-a: a part without its caption is no copy.
+    if (path.endsWith('.mnm')) await fs.length('$path.cap');
+    return fs.length(path);
+  }
 
   @override
   Stream<List<int>> stream(Object loc) => fs.openRead(loc as String);

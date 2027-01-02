@@ -2070,6 +2070,10 @@ void main() {
         await w.copy();
         expect(w.holds(s.objectId), isTrue);
         expect(w.journalCopies, greaterThan(before));
+        // A file on the disk may be read right the next time.
+        final again = _Copied(w.store, []);
+        await w.copy(again);
+        expect(again.read, account ? 0 : 1);
         await w.expectRestores(w.held(), w.documents());
       });
 
@@ -2283,7 +2287,86 @@ void main() {
         expect(back.copied, isNot(contains(partFileName(n.objectId, 0))));
       });
 
+      test('$where: a new place without a live file, deleted by hand, is made '
+          'again when the file comes back', () async {
+        await begin(limit: 40000);
+        final f = await w.bare('f', 1);
+        final node = hexDecode(w.liveFiles().keys.single);
+        await w.copy();
+        await w.ops([
+          KnownOp('node.trash', {'node_id': node}),
+        ]);
+        final n = await w.again(f, 1);
+        await w.copy();
+        w.channel.clock += 31 * day;
+        w.nowMs = w.channel.clock * 1000;
+        await w.ops([
+          KnownOp('node.purge', {'node_id': node, 'expired': true}),
+        ]);
+        await w.erase(n.objectId);
+        await w.gc(f);
+        for (var i = 0; i < 2; i++) {
+          expect((await w.copy()).kept, 1);
+          expect((w.holds(f.objectId), w.holds(n.objectId)), (true, false));
+        }
+        await w.ops([
+          KnownOp('node.untrash', {'node_id': node}),
+        ]);
+        await w.copy();
+        expect((w.holds(f.objectId), w.holds(n.objectId)), (false, true));
+      });
+
+      test('$where: an old database, and the copy of a live file was deleted '
+          'by hand: it is made again', () async {
+        await begin();
+        final f = await w.bare('f', 1);
+        final db = w.newDb();
+        await w.dbs.first.backup(db, nPage: -1).drain<void>();
+        await w.copy();
+        await w.erase(f.objectId);
+        final p = await w.open(
+          'A again',
+          await w.join(),
+          db: db,
+          device: w.a.engine.deviceId,
+        );
+        await p.runMirror(w.mirror, w.store);
+        expect(w.holds(f.objectId), isTrue);
+      });
+
+      test('$where: the hash and not the size in the index tells a whole '
+          'place', () async {
+        await begin();
+        final f = await w.bare('f', 1);
+        await w.copy();
+        final n = await w.again(f, 1);
+        await w.copy();
+        w.a.engine.sql.exec(
+          'UPDATE objects SET padded = 1 - padded WHERE object_id = ?',
+          [n.objectId],
+        );
+        await w.gc(f);
+        expect((await w.copy()).kept, 0);
+        expect(w.holds(f.objectId), isFalse);
+      });
+
       if (!account) {
+        test('disk: a new place without its caption is not one', () async {
+          await begin();
+          final f = await w.bare('f', 1);
+          await w.copy();
+          final n = await w.again(f, 1);
+          await w.copy();
+          await w.gc(f);
+          final path = 'objects/${hexOf(n.objectId)}/0.mnm.cap';
+          final caption = w.fs.files.remove(path);
+          expect((await w.copy()).kept, 1);
+          expect(w.holds(f.objectId), isTrue);
+          expect((await w.copy()).kept, 0);
+          expect(w.holds(f.objectId), isFalse);
+          expect(w.fs.files[path], caption);
+        });
+
         test('disk: a new place cut short is not one', () async {
           await begin();
           final f = await w.bare('f', 1);
