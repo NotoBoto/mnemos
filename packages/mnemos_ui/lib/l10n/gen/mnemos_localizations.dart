@@ -1973,6 +1973,60 @@ abstract class MnemosL10n {
   /// **'Сбросить «больше не спрашивать»'**
   String get sResetDontAsk;
 
+  /// No description provided for @askAgainDone.
+  ///
+  /// In ru, this message translates to:
+  /// **'Mnemos снова будет предупреждать'**
+  String get askAgainDone;
+
+  /// No description provided for @cwDontAsk.
+  ///
+  /// In ru, this message translates to:
+  /// **'Больше не спрашивать'**
+  String get cwDontAsk;
+
+  /// No description provided for @cwAlwaysTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Включить «Всегда на связи»?'**
+  String get cwAlwaysTitle;
+
+  /// No description provided for @cwAlwaysBody.
+  ///
+  /// In ru, this message translates to:
+  /// **'Изменения с других устройств будут приходить сразу, даже когда Mnemos свёрнут.'**
+  String get cwAlwaysBody;
+
+  /// No description provided for @cwAlwaysBattery.
+  ///
+  /// In ru, this message translates to:
+  /// **'Расходует батарею'**
+  String get cwAlwaysBattery;
+
+  /// No description provided for @cwAlwaysTraffic.
+  ///
+  /// In ru, this message translates to:
+  /// **'Расходует трафик, в том числе мобильный'**
+  String get cwAlwaysTraffic;
+
+  /// No description provided for @cwAlwaysNotification.
+  ///
+  /// In ru, this message translates to:
+  /// **'Постоянное уведомление в шторке. Смахнёте Mnemos из недавних — связь прервётся'**
+  String get cwAlwaysNotification;
+
+  /// No description provided for @cwTurnOn.
+  ///
+  /// In ru, this message translates to:
+  /// **'Включить'**
+  String get cwTurnOn;
+
+  /// No description provided for @alwaysOnlineNotification.
+  ///
+  /// In ru, this message translates to:
+  /// **'Изменения приходят сразу'**
+  String get alwaysOnlineNotification;
+
   /// No description provided for @sDiagLogSize.
   ///
   /// In ru, this message translates to:

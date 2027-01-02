@@ -76,6 +76,9 @@ final class SettingsStore extends ChangeNotifier implements SettingsReader {
   final Map<SettingScope, Map<String, Object?>> _values = {
     for (final s in SettingScope.values) s: <String, Object?>{},
   };
+
+  /// Warnings ticked «Больше не спрашивать» ([stopAsking]).
+  final Set<String> _dontAsk = {};
   StorageSettings? _storage;
   Future<void> _saving = Future.value();
   bool _saveFailed = false;
@@ -105,6 +108,10 @@ final class SettingsStore extends ChangeNotifier implements SettingsReader {
           if (e.key is String) _values[s]![e.key as String] = e.value;
         }
       }
+    }
+    _dontAsk.clear();
+    if (data?['dont_ask'] case final List<Object?> ids) {
+      _dontAsk.addAll(ids.whereType<String>());
     }
     notifyListeners();
   }
@@ -165,6 +172,24 @@ final class SettingsStore extends ChangeNotifier implements SettingsReader {
         await set(d.key, null);
       }
     }
+    await askAgain();
+  }
+
+  // ---------------------------------------------- «больше не спрашивать»
+
+  /// Whether the warning [id] is still shown. Of this device only: neither
+  /// synchronised nor exported.
+  bool asks(String id) => !_dontAsk.contains(id);
+
+  Future<void> stopAsking(String id) async {
+    if (_dontAsk.add(id)) await _persist();
+  }
+
+  /// Every warning is shown again.
+  Future<void> askAgain() async {
+    if (_dontAsk.isEmpty) return;
+    _dontAsk.clear();
+    await _persist();
   }
 
   // ------------------------------------------------------------ storage
@@ -272,6 +297,7 @@ final class SettingsStore extends ChangeNotifier implements SettingsReader {
       'mnemos_device_settings': fileFormat,
       for (final s in SettingScope.values)
         s.name: Map<String, Object?>.of(_values[s]!),
+      if (_dontAsk.isNotEmpty) 'dont_ask': _dontAsk.toList(),
     };
     // Writes run one after another; a failed write does not block the next
     // ones and is not thrown into widget callbacks.

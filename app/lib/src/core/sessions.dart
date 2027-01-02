@@ -21,6 +21,7 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 import '../diag/app_diag_store.dart';
 import '../settings/profile_settings.dart';
 import '../transfer_settings.dart';
+import 'always_online.dart';
 import 'parkable_backend.dart';
 import 'profile_keys.dart';
 import 'profiles.dart';
@@ -172,6 +173,9 @@ final class ProfileSessions extends ChangeNotifier {
 
   OpenProfile? operator [](String id) => _open[id];
 
+  /// A profile is open whose Telegram session has not ended.
+  bool get anyAlive => _open.values.any((o) => !o.profile.accountStatus.dead);
+
   /// SYNC-13-g: the app is on screen again; every open profile checks its
   /// channel (a public name set in another app is not told by Telegram).
   void recheckChannels() {
@@ -192,7 +196,8 @@ final class ProfileSessions extends ChangeNotifier {
 
   /// Requirements 3.7, INVARIANTS.md #31: the app has been away for a
   /// minute. The Telegram client of every open profile closes once it has
-  /// nothing to do; so does one of a profile opened from now on.
+  /// nothing to do; so does one of a profile opened from now on. Not with
+  /// «Всегда на связи» ([alwaysOnlineOf]).
   void wentAway() {
     _away = true;
     for (final o in _open.values) {
@@ -215,7 +220,10 @@ final class ProfileSessions extends ChangeNotifier {
     final b = p.config.backend;
     if (b is! ParkableBackend || !_parking.add(o.record.id)) return;
     try {
-      while (_away && !b.parked && identical(_open[o.record.id], o)) {
+      while (_away &&
+          !alwaysOnlineOf(settings) &&
+          !b.parked &&
+          identical(_open[o.record.id], o)) {
         // Work that cannot go on is not waited for: TDLib holds a request
         // for as long as there is no connection.
         if (p.isIdle ||
@@ -399,6 +407,7 @@ final class ProfileSessions extends ChangeNotifier {
           return;
         }
         onAccountState(e);
+        notifyListeners(); // [anyAlive]
         // SYNC-13-c: lifted — the host syncs the held records itself;
         // queued transfers (uploads waiting in the queue) start here.
         // Their own failures stay in the queue for the next chance.

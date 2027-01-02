@@ -291,6 +291,13 @@ final List<Scene> allScenes = [
     await c.go('/more/settings/transfer');
     await c.tapKey('setting-parallel_transfers');
   }, parts: false),
+  Scene('dialog-cost', gDialogs, 'Предупреждение о батарее и трафике', (
+    t,
+    c,
+  ) async {
+    await c.go('/more/settings/energy');
+    await c.tapKey('setting-always_online');
+  }, parts: false),
   Scene('snackbar-soon', gDialogs, 'Сообщение «скоро» у неготового пункта', (
     t,
     c,

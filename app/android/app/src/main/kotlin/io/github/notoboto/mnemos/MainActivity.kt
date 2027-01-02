@@ -32,6 +32,8 @@ class MainActivity : FlutterFragmentActivity() {
     /** The bug report's file and the exit reasons (requirements 8.6). */
     private val diag = DiagChannel(this)
 
+    private val alwaysOnline = AlwaysOnlineChannel(this)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val content = findViewById<View>(android.R.id.content)
@@ -54,6 +56,18 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onDestroy() {
         findViewById<View>(android.R.id.content)?.removeCallbacks(splashTimeout)
         super.onDestroy()
+    }
+
+    /**
+     * «Назад» on the first screen closes the activity, and Dart with it.
+     * «Всегда на связи» needs Dart: then it only goes to the back.
+     */
+    override fun finish() {
+        if (AlwaysOnlineService.running && isTaskRoot) {
+            moveTaskToBack(true)
+        } else {
+            super.finish()
+        }
     }
 
     private fun releaseSplash() {
@@ -104,6 +118,8 @@ class MainActivity : FlutterFragmentActivity() {
         MethodChannel(messenger, BiometricLock.CHANNEL)
             .setMethodCallHandler(BiometricLock(this))
         MethodChannel(messenger, DiagChannel.CHANNEL).setMethodCallHandler(diag)
+        MethodChannel(messenger, AlwaysOnlineChannel.CHANNEL)
+            .setMethodCallHandler(alwaysOnline)
         screen = MethodChannel(messenger, "io.github.notoboto.mnemos/screen")
         // FLAG_SECURE by the setting «Запретить снимки экрана»: no
         // screenshots, and a blank picture in the app switcher.
@@ -169,6 +185,8 @@ class MainActivity : FlutterFragmentActivity() {
         } catch (_: IllegalArgumentException) {
         }
         screen = null
+        // Swiped away or closed by the system: nobody keeps the connection.
+        AlwaysOnlineService.stop(this)
         super.cleanUpFlutterEngine(flutterEngine)
     }
 }

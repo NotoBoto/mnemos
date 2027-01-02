@@ -1,7 +1,7 @@
 """Parses Android dumps for tools/battery/meas and appends a row to
 docs/measurements.md, comparing it with the previous row of the same scenario.
 
-Usage: python meas_parse.py <dump_dir> <uid> <scenario> <minutes> <commit> <md>
+Usage: python meas_parse.py <dump_dir> <uid> <scenario> <minutes> <commit> <md> [note]
 <dump_dir> holds checkin.txt (dumpsys batterystats --checkin), meminfo.txt,
 gfxinfo.txt, start.txt (am start -W outputs) and lab.txt (MNEMOS_LAB lines).
 Only numbers are written: no names, paths, ids or account data.
@@ -128,6 +128,7 @@ def fmt(v):
 
 def main():
     dump, uid, scenario, minutes, commit, md = (a.strip() for a in sys.argv[1:7])
+    note = sys.argv[7] if len(sys.argv) > 7 else ""
     row = parse_checkin(read(os.path.join(dump, "checkin.txt")), uid)
     row["cold_start_ms"] = parse_start(read(os.path.join(dump, "start.txt")))
     row["janky_pct"] = parse_gfx(read(os.path.join(dump, "gfxinfo.txt")))
@@ -162,7 +163,7 @@ def main():
     date = datetime.date.today().isoformat()
     with open(md, "a", encoding="utf-8", newline="\n") as f:
         f.write(f"| {date} | {commit} | {scenario} | {minutes} | " +
-                " | ".join(cells) + " | |\n")
+                " | ".join(cells) + f" | {note} |\n")
     print(json.dumps({"scenario": scenario, **row}, ensure_ascii=False))
     if flagged:
         print("deviation > 10%: " + ", ".join(flagged))

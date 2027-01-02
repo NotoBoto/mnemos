@@ -105,6 +105,19 @@ def save(im: Image.Image, out: Path) -> None:
     )
 
 
+def notification_icon(mono):
+    """The notification icon (24 dp): the monochrome layer without the
+    margins an adaptive icon needs. Android uses only its alpha."""
+    im = Image.open(mono).convert("RGBA")
+    alpha = im.getchannel("A")
+    alpha = alpha.crop(alpha.getbbox()).resize((88, 88), Image.LANCZOS)
+    out = Image.new("L", (96, 96), 255)
+    a = Image.new("L", (96, 96))
+    a.paste(alpha, (4, 4))
+    out.putalpha(a)
+    out.save(RES / "drawable-xxxhdpi" / "ic_notification.png", optimize=True)
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--chrome")
@@ -130,6 +143,8 @@ def main() -> None:
                mip / "ic_launcher_foreground.png")
         render(chrome, BRAND / "svg" / "monoLayer.svg", size,
                mip / "ic_launcher_monochrome.png")
+        if d == "xxxhdpi":  # one density: the system scales it down
+            notification_icon(mip / "ic_launcher_monochrome.png")
         old = mip / "ic_launcher.png"  # minSdk 26: the adaptive one is used
         if old.exists():
             old.unlink()

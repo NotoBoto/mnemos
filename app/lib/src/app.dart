@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import 'app_shortcuts.dart';
+import 'core/always_online.dart';
 import 'core/background_close.dart';
 import 'core/channel_recheck.dart';
 import 'lock/lock_providers.dart';
@@ -120,20 +121,22 @@ class MnemosApp extends ConsumerWidget {
             child: SystemBars(
               // Above the lock: a locked app closes its client too.
               child: BackgroundClose(
-                // SYNC-13-g: above the lock, so a locked app checks too.
-                child: ChannelRecheckOnResume(
-                  child: LockGate(
-                    child: MouseBackForward(
-                      history: ref.read(navigationHistoryProvider),
-                      enabled:
-                          platform.isDesktop &&
-                          store.value('mouse_back_forward') == true,
-                      child: _AppActions(
-                        router: router,
-                        child: PhysicalShortcuts(
-                          platform: platform,
-                          bindings: appBindings,
-                          child: child!,
+                child: AlwaysOnline(
+                  // SYNC-13-g: above the lock, so a locked app checks too.
+                  child: ChannelRecheckOnResume(
+                    child: LockGate(
+                      child: MouseBackForward(
+                        history: ref.read(navigationHistoryProvider),
+                        enabled:
+                            platform.isDesktop &&
+                            store.value('mouse_back_forward') == true,
+                        child: _AppActions(
+                          router: router,
+                          child: PhysicalShortcuts(
+                            platform: platform,
+                            bindings: appBindings,
+                            child: child!,
+                          ),
                         ),
                       ),
                     ),

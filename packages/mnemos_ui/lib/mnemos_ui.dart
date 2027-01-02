@@ -15,6 +15,7 @@ export 'src/theme/build_theme.dart';
 export 'src/theme/muses.dart';
 export 'src/theme/theme_picker.dart';
 export 'src/widgets/banners.dart';
+export 'src/widgets/cost_warning.dart';
 export 'src/widgets/help_sheet.dart';
 export 'src/widgets/live_region.dart';
 export 'src/widgets/recovery_words.dart';
