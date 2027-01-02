@@ -17,6 +17,7 @@ import 'package:mnemos_core/mnemos_core.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import '../core/core_providers.dart';
+import '../core/parkable_backend.dart';
 import '../core/profile_keys.dart';
 import '../core/profile_opener.dart';
 import '../core/profiles.dart';
@@ -179,7 +180,10 @@ final class InMemoryProfileOpener implements ProfileOpener {
         id: r.id,
         db: db,
         sqlite: sqlite3,
-        backend: backend,
+        backend: ParkableBackend(backend, () async {
+          final was = channels[r.chatId]!;
+          return channels[r.chatId] = was.reopen()..online = was.online;
+        }),
         keys: ring,
         storageId: r.storageId,
         deviceId: r.deviceId,

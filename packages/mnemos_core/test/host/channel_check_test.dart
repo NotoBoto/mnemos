@@ -678,6 +678,57 @@ void main() {
     await guard.close();
   });
 
+  test('SYNC-13-g: a new client under an open profile is not checked yet: a '
+      'write waits for its answer, one of the client before does not count, '
+      'the problems shown stay and are told again', () async {
+    channel.setCheck(const ChannelCheck(isPublic: true), signal: false);
+    final guard = AccountGuard(channel, nowMs: () => nowMs);
+    var changed = 0, confirmed = 0;
+    guard
+      ..onChannelChanged = (() => changed++)
+      ..onChannelConfirmed = () => confirmed++;
+    await guard.checkChannel();
+    expect([changed, confirmed], [1, 0]);
+    final old = Completer<void>();
+    channel.checkGate = old.future;
+    final late = guard.checkChannel();
+    await settle();
+    guard.reopened();
+    expect(guard.channelChecked, isFalse);
+    expect(guard.channelProblems, [ChannelProblem.public]);
+    final answer = Completer<void>();
+    channel.checkGate = answer.future;
+    old.complete();
+    await late;
+    expect(guard.channelChecked, isFalse);
+    expect(guard.lookedAtMs, isNull);
+    final write = guard.setPinned(1, pinned: true);
+    await settle();
+    expect(writes(channel), 0);
+    answer.complete();
+    await expectLater(write, throwsA(isA<ChannelUnfit>()));
+    expect(writes(channel), 0);
+    // Not «confirmed»: that is told as «fit».
+    expect([changed, confirmed], [2, 0]);
+    await guard.close();
+  });
+
+  test('SYNC-4.1-e: over a new client only the reader of the journal lets '
+      'records out, and only having read from that client', () async {
+    final guard = AccountGuard(channel, nowMs: () => nowMs);
+    await guard.sendText('μj1:before');
+    final before = guard.client;
+    guard.reopened();
+    await readWholeChannel(guard).drain<void>();
+    await expectLater(guard.sendText('μj1:x'), throwsA(isA<ChannelError>()));
+    expect(guard.readToEnd(before), isFalse);
+    await expectLater(guard.sendText('μj1:x'), throwsA(isA<ChannelError>()));
+    expect(guard.readToEnd(guard.client), isTrue);
+    await guard.sendText('μj1:x');
+    expect(channel.messages.map((e) => e.text), ['μj1:before', 'μj1:x']);
+    await guard.close();
+  });
+
   test('SYNC-13-b: a write before the first check answers waits for it '
       'and is held if the channel is unfit (review of PR 2: records left '
       'from the last session)', () async {
