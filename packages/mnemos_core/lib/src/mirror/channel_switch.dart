@@ -311,8 +311,8 @@ final class ChannelSwitch {
           }
         } else if (e.text == storageNotice && keysId != null) {
           noticeId ??= e.id;
-        } else if (e.fileName != null && e.caption != null) {
-          earlier['${e.fileName}\n${e.caption}'] = e;
+        } else if (e.fileName != null) {
+          earlier['${e.fileName}\n${e.caption ?? ''}'] = e;
         }
       }
       if (noticeId == null) keysId = null;
@@ -404,8 +404,9 @@ final class ChannelSwitch {
         if (copy == null) continue;
         final loc = copy.loc;
         if (fromMirrorChannel) {
-          // SYNC-12.1-h: the copy of the message the index names needs no
-          // check; any other may hold anything under a genuine caption.
+          // SYNC-12.1-h: the copy of the message the index names is taken
+          // without a check; any other may hold anything under a genuine
+          // caption.
           if (loc is int &&
               (!view.contents.approximate &&
                       !view.contents.doubtful.contains(loc) &&

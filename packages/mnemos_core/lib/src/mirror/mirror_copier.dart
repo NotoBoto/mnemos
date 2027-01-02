@@ -20,7 +20,7 @@ import '../db/sql.dart';
 import '../format/caption.dart' show Caption;
 import '../format/cbor.dart';
 import '../format/container.dart' show openContainer;
-import '../format/part_header.dart' show ObjectType;
+import '../format/part_header.dart' show ObjectType, partFileName;
 import '../sync/engine.dart';
 import '../sync/object_io.dart' show openPartCaption;
 import '../sync/ops.dart';
@@ -212,6 +212,8 @@ final class MirrorCopier {
     }
     var removed = 0, failed = 0, kept = 0;
     if (caughtUp) {
+      // All copies are in the database: a cut below loses nothing of it.
+      _setState('stamp', await store.stamp());
       await _readInside();
       (removed, failed, kept) = await _removeCollected();
     }
@@ -231,7 +233,9 @@ final class MirrorCopier {
   /// not all it did: a run was cut off, the database is from a copy, another
   /// device led the mirror. What lies there goes into `mirror_entries`.
   Future<void> _readStore() async {
-    if ((await store.enumerate()).every((c) => c.isDates)) return;
+    final listed = await store.enumerate();
+    _forgetChecked(listed);
+    if (listed.every((c) => c.isDates)) return;
     var map = await readMirror(
       crypto: engine.crypto,
       keys: engine.keys,
@@ -310,6 +314,35 @@ final class MirrorCopier {
     });
   }
 
+  /// SYNC-12.1-h: what was proven about copies that are not [listed] now, or
+  /// lie under another name. A file on a disk may have been written over.
+  void _forgetChecked(List<MirrorCopy> listed) {
+    final names = {
+      for (final c in listed)
+        if (c.loc is int) c.loc: c.fileName,
+    };
+    for (final r in _sql.select(
+      'SELECT c.orig_msg AS msg, c.loc AS loc, c.ok AS ok, e.object_id AS id, '
+      'e.part_index AS part FROM mirror_checked c LEFT JOIN mirror_entries e '
+      'ON e.mirror_id = c.mirror_id AND e.orig_msg = c.orig_msg WHERE '
+      'c.mirror_id = ?',
+      [mirrorId],
+    )) {
+      final loc = cborDecode(r['loc']! as Uint8List)!;
+      final id = r['id'] as Uint8List?;
+      if (loc is int &&
+          (r['ok'] == 0 ||
+              id != null &&
+                  names[loc] == partFileName(id, r['part']! as int))) {
+        continue;
+      }
+      _sql.exec(
+        'DELETE FROM mirror_checked WHERE mirror_id = ? AND orig_msg = ?',
+        [mirrorId, r['msg']],
+      );
+    }
+  }
+
   /// SYNC-12.1-g: bytes of files the mirror holds, as [_decide] goes on.
   var _bytes = 0;
 
@@ -333,15 +366,28 @@ final class MirrorCopier {
       'f.state IN (0, 1))))';
 
   /// SYNC-12.1-h: the copy of message [orig] at [loc] is not the part it is
-  /// named after. A document in a channel never changes, so it is not read
-  /// again; a file on a disk may be read right the next time.
+  /// named after. In a second account it is not downloaded again; a file on a
+  /// disk may be read right the next time.
   void _wrongBytes(int orig, Object loc) {
-    if (loc is! int) return;
-    _sql.exec(
-      'UPDATE mirror_entries SET removed = 1 WHERE mirror_id = ? AND '
-      'orig_msg = ?',
-      [mirrorId, orig],
-    );
+    if (loc is int) _markRemoved(orig);
+  }
+
+  void _markRemoved(int orig) => _sql.exec(
+    'UPDATE mirror_entries SET removed = 1 WHERE mirror_id = ? AND '
+    'orig_msg = ?',
+    [mirrorId, orig],
+  );
+
+  /// Reading the copy at [loc] failed with [e] because it is not there, and
+  /// not because the store is out of reach.
+  Future<bool> _gone(Object loc, Object e) async {
+    if (loc is int) return e is ChannelNotFound;
+    try {
+      await store.length(loc);
+      return false;
+    } on Object {
+      return _reachable();
+    }
   }
 
   /// SYNC-12.1-g: the files of repacked containers the mirror holds, which
@@ -366,8 +412,8 @@ final class MirrorCopier {
       final hash =
           (cborDecode(h['part_hashes']! as Uint8List)! as List).single
               as Uint8List;
+      final loc = cborDecode(h['loc']! as Uint8List)!;
       try {
-        final loc = cborDecode(h['loc']! as Uint8List)!;
         final bytes = await store.bytes(loc);
         if (!bytesEqual(partHash(engine.crypto, bytes), hash)) {
           _wrongBytes(h['orig']! as int, loc);
@@ -392,8 +438,12 @@ final class MirrorCopier {
         });
         read.add(hexOf(id));
         _unread.remove(hexOf(id));
-      } on Object {
-        _unread.add(hexOf(id)); // the copy stays until it can be read
+      } on Object catch (e) {
+        if (await _gone(loc, e)) {
+          _markRemoved(h['orig']! as int);
+        } else {
+          _unread.add(hexOf(id)); // the copy stays until it can be read
+        }
       } finally {
         fk.dispose();
       }
@@ -409,9 +459,10 @@ final class MirrorCopier {
   static const _noCid = '(n.cid IS NULL OR f.cid IS NULL)';
 
   /// The file [o] is alive or may come back (a late `node.untrash`): a file
-  /// without references that has no versions was re-encrypted itself.
+  /// without references that has no versions was re-encrypted itself. In
+  /// `state` 4 its parts are not in this channel, so no mirror gets them.
   static String _mayLive(String o) =>
-      '$o.state <> 3 AND ($o.state <> 2 OR EXISTS (SELECT 1 FROM versions w '
+      '$o.state NOT IN (3, 4) AND ($o.state <> 2 OR EXISTS (SELECT 1 FROM versions w '
       'WHERE w.object_id = $o.object_id))';
 
   /// For each file of the dead [unit] that is not gone: where it lies now.
@@ -454,6 +505,12 @@ final class MirrorCopier {
     [hexDecode(hex)],
   );
 
+  /// Nothing proved that the copy of this message has other bytes.
+  static const _notBad =
+      'NOT EXISTS (SELECT 1 FROM mirror_checked c WHERE c.mirror_id = '
+      'mirror_entries.mirror_id AND c.orig_msg = mirror_entries.orig_msg AND '
+      'c.ok = 0)';
+
   /// The mirror holds every part of [hex], as the index names them. A copy
   /// known by its name only (date 0, [_readStore]) may hold anything.
   bool _whole(String hex) {
@@ -468,7 +525,7 @@ final class MirrorCopier {
       (msg) => _sql.exists(
         'SELECT 1 FROM mirror_entries WHERE mirror_id = ? AND orig_msg = ? '
         'AND object_id = ? AND kind = 1 AND loc IS NOT NULL AND removed = 0 '
-        'AND orig_date <> 0',
+        'AND orig_date <> 0 AND $_notBad',
         [mirrorId, msg, id],
       ),
     );
@@ -486,9 +543,10 @@ final class MirrorCopier {
     )) {
       if (h['dead'] == 1) {
         final id = h['object_id']! as Uint8List;
-        final places = _unread.contains(hexOf(id)) ? null : _placesNow(id);
-        if (places != null &&
-            places.isNotEmpty &&
+        // Nobody can tell what replaced it: it must not keep that out.
+        if (_unread.contains(hexOf(id))) continue;
+        final places = _placesNow(id);
+        if (places.isNotEmpty &&
             _missing(places).isEmpty &&
             places.values.every(
               (p) => p.any((u) => _whole(u) && !_isDead(u)),
@@ -543,7 +601,9 @@ final class MirrorCopier {
       'SELECT e.orig_msg, e.part_index, 3, h.object_id, h.part_msg_ids '
       'FROM mirror_entries e JOIN objects h ON h.object_id = e.object_id '
       'WHERE e.mirror_id = ?1 AND e.kind = 1 AND e.removed = 1 AND '
-      'h.type IN (1, 7) AND h.state <> 3 AND NOT ${_dead('h')} UNION ALL '
+      'h.type IN (1, 7) AND h.state <> 3 AND NOT ${_dead('h')} AND NOT '
+      'EXISTS (SELECT 1 FROM mirror_checked c WHERE c.mirror_id = ?1 AND '
+      'c.orig_msg = e.orig_msg AND c.ok = 0) UNION ALL '
       'SELECT e.orig_msg, NULL, 3, NULL, NULL FROM mirror_entries e WHERE '
       'e.mirror_id = ?1 AND e.kind = 3 AND e.loc IS NULL AND e.object_id IS '
       'NOT NULL AND e.orig_msg IN (SELECT part_msg FROM journal_blocks) '
@@ -1001,14 +1061,40 @@ final class MirrorCopier {
   }
 
   /// SYNC-12.1-g: of the collected [units], oldest first, those whose copies
-  /// stay: a place where a file of theirs may live now is not in the mirror.
-  /// One whole copy of a content is enough to wait for a place, or each key
-  /// change would leave one more.
+  /// stay. Reading the new copies back may take hours, so after it everything
+  /// is looked at once more (INVARIANTS.md #17).
   Future<Set<String>> _kept(Iterable<String> units) async {
+    while (true) {
+      _read = false;
+      final kept = await _keptNow(units);
+      if (!_read) return kept;
+    }
+  }
+
+  /// Something was read back from the mirror and compared.
+  var _read = false;
+
+  /// A unit stays while a place where a file of it may live now is not in the
+  /// mirror. One whole copy of a content is enough to wait for a place, or
+  /// each key change would leave one more.
+  Future<Set<String>> _keptNow(Iterable<String> units) async {
     final kept = <String>{};
-    final waits = <(String, String)>{};
+    final waits = <(String, String), List<String>>{};
     final seen = <String, bool>{};
-    Future<bool> there(String hex) async => seen[hex] ??= await _there(hex);
+    Future<bool> there(String hex, {bool old = false}) async =>
+        seen[hex] ??= await _there(hex, old: old);
+    // An older copy may turn out to be the last one: its bytes must be right.
+    Future<bool> waited(Set<(String, String)> missing) async {
+      for (final m in missing) {
+        var found = false;
+        for (final old in waits[m] ?? const <String>[]) {
+          if (found = await there(old, old: true)) break;
+        }
+        if (!found) return false;
+      }
+      return true;
+    }
+
     for (final unit in units) {
       if (_unread.contains(unit)) {
         kept.add(unit);
@@ -1016,7 +1102,7 @@ final class MirrorCopier {
       }
       final places = _placesNow(hexDecode(unit));
       final missing = _missing(places);
-      if (waits.containsAll(missing)) {
+      if (await waited(missing)) {
         // The last look before the copy goes (INVARIANTS.md #17).
         for (final MapEntry(key: content, value: all) in places.entries) {
           for (final p in all) {
@@ -1025,26 +1111,28 @@ final class MirrorCopier {
             }
           }
         }
-        if (waits.containsAll(missing)) continue;
+        if (await waited(missing)) continue;
       }
       kept.add(unit);
-      if (await there(unit)) waits.addAll(missing);
-      for (final (_, place) in missing) {
+      for (final m in missing) {
+        (waits[m] ??= []).add(unit);
         // Left out before it replaced anything: the next run judges it again.
         _sql.exec(
           'UPDATE mirror_entries SET kind = 3 WHERE mirror_id = ? AND '
           'object_id = ? AND kind = 1 AND loc IS NULL',
-          [mirrorId, hexDecode(place)],
+          [mirrorId, hexDecode(m.$2)],
         );
       }
     }
     return kept;
   }
 
-  /// SYNC-12.1-g: [hex] is [_whole], and its copies still lie in the store: a
-  /// file somebody deleted or cut short there changes nothing in the database.
-  /// Such a copy is marked as removed, and [_lateParts] makes it again.
-  Future<bool> _there(String hex) async {
+  /// SYNC-12.1-g: [hex] is [_whole], its copies still lie in the store, and
+  /// their bytes are right. In a second account the server copied them, so
+  /// each is read back, once (SYNC-12.1-h); on a disk they were compared when
+  /// written, and only the [old] copy that lets another one go is read.
+  /// A copy that is gone is marked as removed, and [_lateParts] makes it again.
+  Future<bool> _there(String hex, {required bool old}) async {
     if (!_whole(hex)) return false;
     final id = hexDecode(hex);
     final o = _sql.one('SELECT * FROM objects WHERE object_id = ?', [id])!;
@@ -1060,34 +1148,55 @@ final class MirrorCopier {
     );
     var all = true;
     for (final (i, msg) in ids.indexed) {
-      final loc = cborDecode(
-        _sql.one(
-              'SELECT loc FROM mirror_entries WHERE mirror_id = ? AND '
-              'orig_msg = ?',
-              [mirrorId, msg],
-            )!['loc']!
-            as Uint8List,
-      )!;
+      final bytes =
+          _sql.one(
+                'SELECT loc FROM mirror_entries WHERE mirror_id = ? AND '
+                'orig_msg = ?',
+                [mirrorId, msg],
+              )!['loc']!
+              as Uint8List;
+      final loc = cborDecode(bytes)!;
       try {
         final length = await store.length(loc);
-        // A document in a channel never changes; the size in the index is only
-        // a hint, the hash decides.
-        if (loc is int ||
-            i < layout.partCount && length == layout.partLength(i) ||
-            await partHasHash(engine.crypto, store.stream(loc), hashes[i])) {
-          continue;
+        // The size in the index is only a hint, the hash decides.
+        final sized =
+            loc is int ||
+            i < layout.partCount && length == layout.partLength(i);
+        final proven = _sql.exists(
+          'SELECT 1 FROM mirror_checked WHERE mirror_id = ? AND orig_msg = ? '
+          'AND loc = ? AND ok = 1',
+          [mirrorId, msg, bytes],
+        );
+        if (sized && (proven || loc is! int && !old)) continue;
+        final ok = await partHasHash(
+          engine.crypto,
+          store.stream(loc),
+          hashes[i],
+        );
+        _read = _read || !proven;
+        if (ok || loc is int || old) {
+          _sql.exec(
+            'INSERT OR REPLACE INTO mirror_checked(mirror_id, orig_msg, loc, '
+            'ok) VALUES (?, ?, ?, ?)',
+            [mirrorId, msg, bytes, ok ? 1 : 0],
+          );
         }
+        if (ok) continue;
+        all = false;
+        // A wrong copy in a second account must not pass for the file when
+        // the mirror is restored. The [old] file on a disk just stays.
+        if (loc is int ? (await store.remove([loc])).isNotEmpty : old) continue;
+      } on FloodWait {
+        rethrow; // INVARIANTS.md #23; what was proven is kept
+      } on AccountProblem {
+        rethrow;
       } on Object catch (e) {
         all = false;
         // Only a copy that is gone is made again, not one out of reach now.
         if (loc is int ? e is! ChannelNotFound : !await _reachable()) continue;
       }
       all = false;
-      _sql.exec(
-        'UPDATE mirror_entries SET removed = 1 WHERE mirror_id = ? AND '
-        'orig_msg = ?',
-        [mirrorId, msg],
-      );
+      _markRemoved(msg);
     }
     return all;
   }
@@ -1102,9 +1211,11 @@ final class MirrorCopier {
 
   /// The mirror holds every part of the snapshot [s], each with the hash of
   /// its caption (SYNC-12.1-h): in a second account the server copied it, and
-  /// anyone can repeat a caption. Reads [s] back, so it is asked only before
-  /// something is removed.
-  Future<bool> _holdsSnapshot(Uint8List s) async {
+  /// anyone can repeat a caption. The caption in the mirror must open too: a
+  /// restore has the key of [s] from there only, and refuses one wrapped
+  /// under a key older than the state at [start] (SYNC-6.4-a). Reads [s] back,
+  /// so it is asked only before something is removed.
+  Future<bool> _holdsSnapshot(Uint8List s, int start) async {
     final copies = <(int, Object, Caption)>[];
     for (final r in _sql.select(
       'SELECT orig_msg, part_index, loc FROM mirror_entries WHERE mirror_id = '
@@ -1128,6 +1239,21 @@ final class MirrorCopier {
     for (final (msg, loc, c) in copies) {
       if (good.contains(c.partIndex)) continue;
       try {
+        final own = _authentic(
+          ChannelEntry(
+            id: msg,
+            date: 0,
+            fileName: partFileName(s, c.partIndex),
+            caption: await store.caption(loc),
+          ),
+          (hexOf(s), c.partIndex),
+        );
+        if (own == null ||
+            !bytesEqual(own.partHash, c.partHash) ||
+            ByteReader(own.fkWrapped!).u32() <
+                engine.minKeyVersionAt(start + 1)) {
+          continue;
+        }
         if (await partHasHash(engine.crypto, store.stream(loc), c.partHash)) {
           good.add(c.partIndex);
         } else {
@@ -1157,6 +1283,14 @@ final class MirrorCopier {
     String unit(Map<String, Object?> r) => hexOf(r['id']! as Uint8List);
     final kept = await _kept({for (final r in rows) unit(r)});
     rows.removeWhere((r) => kept.contains(unit(r)));
+    // One whose last copy was just found gone or false is not there to keep.
+    kept.removeWhere(
+      (u) => !_sql.exists(
+        'SELECT 1 FROM mirror_entries WHERE mirror_id = ? AND object_id = ? '
+        'AND kind = 1 AND loc IS NOT NULL AND removed = 0',
+        [mirrorId, hexDecode(u)],
+      ),
+    );
     final start = _sql.meta('history_start_msg') as int?;
     final s = start == null ? null : await _compactSnapshot();
     if (start != null && s != null) {
@@ -1193,7 +1327,7 @@ final class MirrorCopier {
           [mirrorId, ObjectType.indexSnapshot.code, s],
         ),
       );
-      if (old.isNotEmpty && await _holdsSnapshot(s)) {
+      if (old.isNotEmpty && await _holdsSnapshot(s, start)) {
         rows.addAll(old);
         // Block references of records before the start protect nothing now.
         _sql.exec(

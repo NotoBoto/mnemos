@@ -131,6 +131,9 @@ abstract interface class MirrorStore {
   Future<int> length(Object loc);
   Stream<List<int>> stream(Object loc);
 
+  /// The caption of a copied part, as it lies here now.
+  Future<String?> caption(Object loc);
+
   /// Every copy and record of dates, in copy order (SYNC-12.2-b). What is not
   /// here is not in the mirror (SYNC-12.2-c).
   Future<List<MirrorCopy>> enumerate();
@@ -372,7 +375,7 @@ final class DiskMirrorStore implements MirrorStore {
       return MirrorCopy(
         loc: path,
         fileName: '${o[1]}.${o[2]}.mnm',
-        caption: cap == null || cap.isEmpty ? null : cap,
+        caption: cap, // empty: of a message whose caption is (SYNC-12.2-c)
       );
     }
     final d = RegExp(r'^meta/(\d{1,19})-([A-Za-z0-9._-]{1,100})$')
@@ -400,6 +403,10 @@ final class DiskMirrorStore implements MirrorStore {
 
   @override
   Stream<List<int>> stream(Object loc) => fs.openRead(loc as String);
+
+  @override
+  Future<String?> caption(Object loc) async =>
+      utf8.decode(await fs.read('$loc.cap'), allowMalformed: true);
 
   @override
   Future<List<MirrorCopy>> enumerate() async {
@@ -500,15 +507,30 @@ final class ChannelMirrorStore implements MirrorStore {
   @override
   Future<int> length(Object loc) => mirror.documentSize(loc as int);
 
+  /// From the server (SYNC-12.1-h): the local copy is dropped before, and
+  /// after, or the cache would grow to the size of the mirror.
   @override
   Stream<List<int>> stream(Object loc) async* {
     final id = loc as int;
-    final size = await mirror.documentSize(id);
-    for (var at = 0; at < size; at += mirrorChunk) {
-      final n = size - at < mirrorChunk ? size - at : mirrorChunk;
-      yield await mirror.readRange(id, at, n);
+    await mirror.forgetLocalCopy(id);
+    try {
+      final size = await mirror.documentSize(id);
+      for (var at = 0; at < size; at += mirrorChunk) {
+        final n = size - at < mirrorChunk ? size - at : mirrorChunk;
+        yield await mirror.readRange(id, at, n);
+      }
+    } finally {
+      try {
+        await mirror.forgetLocalCopy(id);
+      } on ChannelException {
+        // It takes room until the next read of it.
+      }
     }
   }
+
+  @override
+  Future<String?> caption(Object loc) async =>
+      (await mirror.getMessages([loc as int])).single?.caption;
 
   @override
   Future<List<MirrorCopy>> enumerate() async => [

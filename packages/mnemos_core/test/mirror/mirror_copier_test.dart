@@ -90,6 +90,9 @@ class _Copied implements MirrorStore {
   /// Whole copies read back from the mirror.
   var read = 0;
 
+  /// Called before a part is read, with the number of it from 1.
+  Future<void> Function(int)? onRead;
+
   @override
   Future<List<Object?>> copy(
     List<ChannelEntry> entries, {
@@ -120,10 +123,14 @@ class _Copied implements MirrorStore {
   @override
   Future<int> length(Object loc) => store.length(loc);
   @override
-  Stream<List<int>> stream(Object loc) {
+  Stream<List<int>> stream(Object loc) async* {
     read++;
-    return store.stream(loc);
+    await onRead?.call(read);
+    yield* store.stream(loc);
   }
+
+  @override
+  Future<String?> caption(Object loc) => store.caption(loc);
 
   @override
   Future<List<MirrorCopy>> enumerate() => store.enumerate();
@@ -338,16 +345,44 @@ final class World {
     await channel.deleteMessages([o.parts.single.msgId]);
   }
 
-  /// The copies of [id] in the mirror hold other bytes from now on.
-  void spoil(Uint8List id) {
+  /// Somebody who may edit messages of others puts other bytes of the same
+  /// size into the document of [id] in the channel.
+  Future<void> edit(Uint8List id) async {
     final name = partFileName(id, 0);
-    final junk = patternBytes(60, 5);
+    final m = channel.messages.firstWhere((m) => m.fileName == name);
+    await channel.replaceDocument(
+      m.id,
+      name,
+      Uint8List.fromList(channel.documents[m.id]!)..last ^= 1,
+    );
+  }
+
+  /// The caption of the copy of [id] in the mirror is [text] from now on.
+  Future<void> captionInMirror(Uint8List id, String text) async {
+    if (account case final m?) {
+      await m.editCaption(
+        m.messages.lastWhere((e) => e.fileName == partFileName(id, 0)).id,
+        text,
+      );
+    } else {
+      fs.files['objects/${hexOf(id)}/0.mnm.cap'] = Uint8List.fromList(
+        text.codeUnits,
+      );
+    }
+  }
+
+  /// The copies of [id] in the mirror hold other bytes from now on, of the
+  /// [sameSize] or not.
+  void spoil(Uint8List id, {bool sameSize = false}) {
+    final name = partFileName(id, 0);
+    Uint8List junk(Uint8List was) =>
+        patternBytes(sameSize ? was.length : 60, 5);
     if (account case final m?) {
       for (final e in m.messages.where((e) => e.fileName == name)) {
-        m.documents[e.id] = junk;
+        m.documents[e.id] = junk(m.documents[e.id]!);
       }
     } else {
-      fs.files['objects/${hexOf(id)}/0.mnm'] = junk;
+      fs.files.update('objects/${hexOf(id)}/0.mnm', junk);
     }
   }
 
@@ -632,12 +667,15 @@ final class World {
   /// Restores the mirror into a new channel and compares it with the old
   /// one: the same nodes, and every file of [inside] readable there, byte
   /// for byte the document of the channel. [documents] are all the channel
-  /// ever had.
+  /// ever had. The bytes of the [edited] ones are not looked at: a second
+  /// account gives them as they are until something replaces them
+  /// (SYNC-12.1-h).
   Future<void> expectRestores(
     Set<String> inside,
     Map<String, Uint8List> documents, {
     MirrorStore? from,
     String? reason,
+    Set<String> edited = const {},
   }) async {
     final store = from ?? this.store;
     final (st, keysBin) = await openMirrorStorage(
@@ -693,11 +731,9 @@ final class World {
         continue;
       }
       final id = (cborDecode(n['p']! as Uint8List)! as List).single as int;
-      expect(
-        fresh.documents[id],
-        documents[partFileName(n['u']! as Uint8List, 0)],
-        reason: reason,
-      );
+      final name = partFileName(n['u']! as Uint8List, 0);
+      if (edited.contains(name)) continue;
+      expect(fresh.documents[id], documents[name], reason: reason);
     }
     expect(outside.intersection(inside), isEmpty, reason: reason);
   }
@@ -2385,6 +2421,347 @@ void main() {
         });
       }
 
+      for (final batch in [false, true]) {
+        test('$where: the document of the new ${batch ? 'container' : 'object'}'
+            ' was replaced in the channel: the old copy stays, and the false '
+            'one is taken once', () async {
+          await begin();
+          if (batch) {
+            await w.put(w.a, {
+              for (var i = 0; i < 3; i++) '$i': patternBytes(3000, i),
+            });
+          } else {
+            await w.bare('f', 1);
+          }
+          final docs = w.documents();
+          await w.copy();
+          final old = w.liveFiles().values.first;
+          await w.change();
+          final now = w.liveFiles().values.first;
+          await w.edit(now);
+          await w.copy();
+          await w.month();
+          expect((await w.copy()).kept, 1);
+          final name = partFileName(old, 0);
+          expect(w.goodCopies({name: docs[name]!}), {name});
+          expect(w.holds(now), isFalse);
+          for (var i = 0; i < 2; i++) {
+            final s = _Copied(w.store, []);
+            expect((await w.copy(s)).kept, 1);
+            expect(s.read, 0);
+            expect(s.copied, isNot(contains(partFileName(now, 0))));
+          }
+          // The restore says that the file is not in the mirror.
+          await w.expectRestores({}, w.documents());
+        });
+      }
+
+      test('$where: a file with other bytes in the channel does not make the '
+          'mirror grow with each key change of its content', () async {
+        await begin();
+        var f = await w.bare('f', 1);
+        await w.copy();
+        final twin = await w.bare('twin', 1);
+        await w.edit(twin.objectId);
+        for (var i = 0; i < 4; i++) {
+          f = await w.again(f, 1);
+          await w.copy();
+          await w.month();
+          final run = await w.copy();
+          expect(w.holds(f.objectId), isTrue);
+          expect((run.kept, w.heldBytes), (1, 18000), reason: '$i');
+        }
+      });
+
+      test('$where: an old copy stands for the next one only with the right '
+          'bytes, read once', () async {
+        await begin();
+        final f = await w.bare('f', 1);
+        await w.drop(await w.bare('gone', 1));
+        await w.copy();
+        Future<(UploadedObject, int)> next(UploadedObject o) async {
+          final n = await w.again(o, 1);
+          await w.copy();
+          await w.month();
+          final s = _Copied(w.store, []);
+          await w.copy(s);
+          return (n, s.read);
+        }
+
+        final (n1, _) = await next(f);
+        final (n2, first) = await next(n1);
+        // In a second account the new place is read as well.
+        expect(first, account ? 2 : 1);
+        expect((w.holds(f.objectId), w.holds(n1.objectId)), (true, false));
+        final (n3, second) = await next(n2);
+        expect(second, account ? 1 : 0);
+        expect(w.holds(n2.objectId), isFalse);
+        if (account) return;
+        // The folder was written to by somebody else: read again.
+        w.spoil(f.objectId, sameSize: true);
+        w.fs.files['meta/other'] = Uint8List(1);
+        final (_, third) = await next(n3);
+        expect(third, 1);
+        expect(w.holds(n3.objectId), isTrue);
+        expect(w.a.engine.sql.select('SELECT * FROM mirror_checked'), [
+          containsPair('ok', 0),
+        ]);
+      });
+
+      test('$where: an old copy with other bytes does not stand for the next '
+          'one', () async {
+        await begin();
+        final f = await w.bare('f', 1);
+        await w.drop(await w.bare('gone', 1));
+        await w.copy();
+        w.spoil(f.objectId, sameSize: true);
+        final n = await w.again(f, 1);
+        await w.copy();
+        await w.month();
+        await w.copy();
+        await w.again(n, 1);
+        await w.copy();
+        await w.month();
+        await w.copy();
+        expect(w.holds(n.objectId), isTrue);
+        final s = _Copied(w.store, []);
+        await w.copy(s);
+        expect((w.holds(n.objectId), s.read), (true, 0));
+      });
+
+      for (final text in ['', 'x']) {
+        test('$where: the caption of the copy of the snapshot of '
+            'history.compact is "$text": the journal stays', () async {
+          await begin();
+          await w.bare('x', 1);
+          await w.compactAcrossChange(
+            rotated: false,
+            uploaded: (s) async {
+              await w.bare('y', 2);
+              await w.copy();
+              expect(w.holds(s.objectId), isTrue);
+              await w.captionInMirror(s.objectId, text);
+            },
+          );
+          final before = w.journalCopies;
+          await w.copy();
+          expect(w.journalCopies, greaterThan(before));
+          await w.expectRestores(w.held(), w.documents());
+        });
+      }
+
+      test('$where: a snapshot of the state after a key change, wrapped under '
+          'the old key, does not let the journal go', () async {
+        await begin();
+        await w.bare('x', 1);
+        final keys = (await w.join()).keys;
+        await w.rotate();
+        await w.copy();
+        final e = w.a.engine;
+        final upto = e.appliedUpto;
+        final hash = e.stateHash();
+        final s = await uploadObject(
+          crypto: crypto,
+          keys: keys,
+          channel: w.channel,
+          type: ObjectType.indexSnapshot,
+          data: e.buildSnapshot(sqlite3, appVersion: 't'),
+          mime: 'application/octet-stream',
+          mtimeMs: 0,
+        );
+        await w.ops([
+          KnownOp('checkpoint', {
+            'upto_msg': upto,
+            'rules_version': e.rulesVersion,
+            'state_hash': hash,
+          }),
+          KnownOp('history.compact', {
+            'snapshot_object': s.objectId,
+            'upto_msg': upto,
+            'state_hash': hash,
+          }),
+        ]);
+        await w.reseal(s);
+        final before = w.journalCopies;
+        await w.copy();
+        expect(w.holds(s.objectId), isTrue);
+        expect(w.journalCopies, greaterThan(before));
+        await w.expectRestores(w.held(), w.documents());
+      });
+
+      test('$where: a part whose caption was emptied in the channel is '
+          'restored by the index (SYNC-12.2-c)', () async {
+        await begin();
+        final f = await w.bare('f', 1);
+        await w.channel.editCaption(f.parts.single.msgId, '');
+        await w.copy();
+        await w.expectRestores(w.held(), w.documents());
+      });
+
+      for (final gone in [false, true]) {
+        test('$where: the copy of a repacked container is '
+            '${gone ? 'gone' : 'not readable'}: the limit lets its '
+            'replacement in', () async {
+          await begin(limit: 15000);
+          await w.put(w.a, {
+            for (var i = 0; i < 4; i++) '$i': patternBytes(3000, i),
+          });
+          await w.copy();
+          final box = w.liveFiles().values.first;
+          await w.purge('0');
+          await w.purge('1');
+          await w.month();
+          final now = w.liveFiles().values.first;
+          expect(hexOf(now), isNot(hexOf(box)));
+          gone ? await w.erase(box) : w.spoil(box);
+          await w.copy();
+          expect(w.holds(now), isTrue);
+          if (gone) {
+            expect(
+              w.a.engine.sql.select(
+                'SELECT removed FROM mirror_entries WHERE object_id = ?',
+                [box],
+              ),
+              [
+                {'removed': 1},
+              ],
+            );
+          }
+        });
+      }
+
+      test('$where: a file of `state` 4 with the same content is not a '
+          'place', () async {
+        await begin(limit: 20000);
+        final lost = await w.bare('lost', 1);
+        w.a.engine.sql.exec(
+          'UPDATE objects SET state = 4, part_msg_ids = ? WHERE object_id = ?',
+          [
+            cborEncode([0]),
+            lost.objectId,
+          ],
+        );
+        final f = await w.bare('f', 1);
+        await w.copy();
+        await w.again(f, 1);
+        await w.copy();
+        await w.gc(f);
+        expect((await w.copy()).kept, 0);
+        expect(w.holds(f.objectId), isFalse);
+      });
+
+      test('$where: a proven copy deleted while another was being read keeps '
+          'the old one', () async {
+        await begin();
+        final f = await w.bare('f', 1), g = await w.bare('g', 2);
+        await w.copy();
+        final n = await w.again(f, 1);
+        await w.again(g, 2);
+        await w.copy();
+        await w.gc(f);
+        await w.gc(g);
+        final s = _Copied(w.store, [])
+          ..onRead = (i) async {
+            if (i == 2) await w.erase(n.objectId);
+          };
+        expect((await w.copy(s)).kept, account ? 1 : 0);
+        expect(w.holds(f.objectId), account);
+      });
+
+      if (account) {
+        // Both are places of the content of f.
+        Future<UploadedObject> two() async {
+          await begin();
+          final f = await w.bare('f', 1);
+          await w.bare('twin', 1);
+          await w.copy();
+          await w.again(f, 1);
+          await w.copy();
+          await w.gc(f);
+          return f;
+        }
+
+        for (final error in <ChannelException>[
+          const NetworkError('away'),
+          const FloodWait(30),
+          const AccountRestricted(RestrictionKind.spam),
+        ]) {
+          test('second account: reading the new places is cut by '
+              '${error.runtimeType}: nothing is read twice', () async {
+            final f = await two();
+            final cut = _Copied(w.store, [])
+              ..onRead = (i) async => i >= 2 ? throw error : null;
+            if (error is NetworkError) {
+              expect((await w.copy(cut)).kept, 1);
+            } else {
+              await expectLater(w.copy(cut), throwsA(error));
+            }
+            expect(w.holds(f.objectId), isTrue);
+            // The mirror has a new message, and the process starts again.
+            w.account!.post('hello');
+            final db = w.newDb();
+            await w.dbs.first.backup(db, nPage: -1).drain<void>();
+            final p = await w.open(
+              'A again',
+              await w.join(),
+              db: db,
+              device: w.a.engine.deviceId,
+            );
+            final next = _Copied(w.store, []);
+            expect((await p.runMirror(w.mirror, next)).kept, 0);
+            expect((w.holds(f.objectId), next.read), (false, 1));
+          });
+        }
+
+        test('second account: a database from before the check reads the new '
+            'places', () async {
+          final f = await two();
+          w.a.engine.sql.exec('DROP TABLE mirror_checked');
+          final db = w.newDb();
+          await w.dbs.first.backup(db, nPage: -1).drain<void>();
+          final p = await w.open(
+            'A again',
+            await w.join(),
+            db: db,
+            device: w.a.engine.deviceId,
+          );
+          final s = _Copied(w.store, []);
+          await p.runMirror(w.mirror, s);
+          expect((w.holds(f.objectId), s.read), (false, 2));
+        });
+
+        test('second account: a new copy is read from the server, and no local '
+            'copy of it is left', () async {
+          await two();
+          w.account!.forgotten.clear();
+          await w.copy();
+          final seen = w.account!.forgotten;
+          expect(seen, hasLength(4));
+          expect(seen.toSet(), hasLength(2));
+        });
+
+        test('second account: a false copy that may not be deleted is not read '
+            'again and is no place', () async {
+          await begin();
+          final f = await w.bare('f', 1);
+          await w.copy();
+          final n = await w.again(f, 1);
+          await w.edit(n.objectId);
+          await w.copy();
+          await w.gc(f);
+          w.account!.injectFailure(
+            const ChannelError(400, 'no right'),
+            op: 'delete',
+            times: 9,
+          );
+          for (var i = 0; i < 3; i++) {
+            final s = _Copied(w.store, []);
+            expect((await w.copy(s)).kept, 1);
+            expect((s.read, w.holds(f.objectId)), (i == 0 ? 1 : 0, true));
+          }
+        });
+      }
+
       for (final old in [false, true]) {
         test('$where: a repacked container is read back once, also after a '
             'restart${old ? ' with a database of before' : ''}', () async {
@@ -2462,7 +2839,7 @@ void main() {
       );
       // In every other history messages disappear from the channel.
       var losing = rnd.nextBool();
-      final gone = <String>{};
+      final gone = <String>{}, edited = <String>{};
       // Its keys stay old after a rotation: uploads under the old key.
       final leaked = <KeyRing>[];
       final waiting = <UploadedObject>[];
@@ -2473,7 +2850,12 @@ void main() {
       // Files the mirror ever held; its tables as a database copied then has
       // them, and no tables at all for a device that takes the mirror.
       final ever = <String>{};
-      const tables = ['mirror_entries', 'mirror_blocks', 'mirror_state'];
+      const tables = [
+        'mirror_entries',
+        'mirror_blocks',
+        'mirror_state',
+        'mirror_checked',
+      ];
       final saved = <Map<String, List<List<Object?>>>>[
         {for (final t in tables) t: []},
       ];
@@ -2496,7 +2878,8 @@ void main() {
       }
 
       // The message of a file, or of the last snapshot, is deleted, maybe
-      // with its caption posted again over other bytes.
+      // with its caption posted again over other bytes; or its document is
+      // replaced.
       Future<void> lose() async {
         look();
         final snapshot = w.a.engine.sql.local('compact_snapshot') as List?;
@@ -2510,6 +2893,13 @@ void main() {
             .where((m) => m.fileName == name)
             .firstOrNull;
         if (m == null) return;
+        if (rnd.nextInt(3) == 0) {
+          log.add('edited');
+          gone.add(name);
+          edited.add(name);
+          await w.edit(hexDecode(name.split('.').first));
+          return;
+        }
         final again = rnd.nextBool();
         log.add('lost${again ? ' and repeated' : ''}');
         gone.add(name);
@@ -2734,7 +3124,12 @@ void main() {
         for (final MapEntry(:key, :value) in w.liveFiles().entries)
           if (good.contains(partFileName(value, 0))) key,
       };
-      await w.expectRestores(inside, docs, reason: '$log');
+      await w.expectRestores(
+        inside,
+        docs,
+        edited: account ? edited : const {},
+        reason: '$log',
+      );
       if (account) return; // restored into the mirror channel itself
       w.loseMap();
       await w.expectRestores(inside, docs, reason: 'map lost, $log');
