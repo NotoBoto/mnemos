@@ -1023,6 +1023,35 @@ class MnemosL10nEn extends MnemosL10n {
   String get sResetDontAsk => 'Reset “don’t ask again”';
 
   @override
+  String get askAgainDone => 'Mnemos will warn you again';
+
+  @override
+  String get cwDontAsk => 'Don’t ask again';
+
+  @override
+  String get cwAlwaysTitle => 'Turn on “Always online”?';
+
+  @override
+  String get cwAlwaysBody =>
+      'Changes from your other devices will arrive at once, even while Mnemos is in the background.';
+
+  @override
+  String get cwAlwaysBattery => 'Uses battery';
+
+  @override
+  String get cwAlwaysTraffic => 'Uses data, mobile data too';
+
+  @override
+  String get cwAlwaysNotification =>
+      'A permanent notification. Swipe Mnemos away from recent apps and the connection ends';
+
+  @override
+  String get cwTurnOn => 'Turn on';
+
+  @override
+  String get alwaysOnlineNotification => 'Changes arrive at once';
+
+  @override
   String get sDiagLogSize => 'Error log size';
 
   @override

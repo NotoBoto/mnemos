@@ -1,5 +1,6 @@
 // Writes the Lab's dart-define file from $MNEMOS_SECRETS/test_accounts.json:
-// {"MNEMOS_LAB_USERS": "<id>,<id>", "MNEMOS_LAB_TEST_DC_USERS": "..."}
+// {"MNEMOS_LAB_USERS": "<id>,<id>", "MNEMOS_LAB_TEST_DC_USERS": "...",
+// "MNEMOS_NEVER_USER_IDS": "..."}
 // (accounts with a known user_id). The output goes next to the secrets folder, never into the
 // repository. Usage: dart tools/lab/defines.dart <out.json>
 import 'dart:convert';
@@ -25,6 +26,9 @@ void main(List<String> args) {
     jsonEncode({
       'MNEMOS_LAB_USERS': prod.join(','),
       'MNEMOS_LAB_TEST_DC_USERS': testDc.join(','),
+      // Mnemos itself (tools/battery/meas install) logs these out at once.
+      'MNEMOS_NEVER_USER_IDS':
+          ((accounts['never_user_ids'] as List?) ?? const []).join(','),
     }),
   );
   stdout.writeln(

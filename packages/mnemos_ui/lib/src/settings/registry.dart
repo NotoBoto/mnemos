@@ -1412,7 +1412,7 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     ready: true,
   ),
 
-  // 17. Energy and traffic (behaviour: session 3c) ---------------------------
+  // 17. Energy and traffic («скоро»: stage 5) --------------------------------
   SettingDef(
     key: 'always_online',
     category: _C.energy,
@@ -1420,6 +1420,10 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     title: (l) => l.sAlwaysOnline,
     description: (l) => l.dAlwaysOnline,
     defaultValue: false,
+    // iOS suspends the app: no connection can be kept there.
+    platforms: const {_P.android, _P.desktop},
+    editor: 'always_online',
+    ready: true,
   ),
   SettingDef(
     key: 'bg_sync_hours',
@@ -1453,12 +1457,15 @@ final List<SettingDef> settingsRegistry = List.unmodifiable(<SettingDef>[
     kind: _K.toggle,
     title: (l) => l.sCostWarnings,
     defaultValue: true,
+    ready: true,
   ),
   SettingDef(
     key: 'reset_dont_ask',
     category: _C.energy,
     kind: _K.action,
     title: (l) => l.sResetDontAsk,
+    editor: 'reset_dont_ask',
+    ready: true,
   ),
 
   // 18. Diagnostics and updates (behaviour: session 3c, stage 7c) ------------

@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos/src/app.dart';
+import 'package:mnemos/src/core/always_online.dart';
 import 'package:mnemos/src/core/background_close.dart';
 import 'package:mnemos/src/core/core_providers.dart';
 import 'package:mnemos/src/core/key_vault.dart';
@@ -23,6 +24,7 @@ import 'package:mnemos/src/first_run/first_run_providers.dart';
 import 'package:mnemos/src/first_run/telegram_session.dart';
 import 'package:mnemos/src/lock/app_lock.dart';
 import 'package:mnemos/src/lock/lock_providers.dart';
+import 'package:mnemos/src/providers.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:mnemos_tdlib/mnemos_tdlib.dart' show ConnectionSource;
 import 'package:mnemos_ui/mnemos_ui.dart';
@@ -466,9 +468,11 @@ void main() {
     late Profile p;
     Completer<void>? pause;
     late int skew;
+    late int slept;
 
     setUp(() async {
       pause = null;
+      slept = 0;
       skew = 0;
       opener = FakeOpener(ProfileKeyStore(MemoryKeyVault(), crypto));
       await opener.make();
@@ -476,7 +480,10 @@ void main() {
       host = CoreHost(
         crypto: crypto,
         nowMs: () => DateTime.now().millisecondsSinceEpoch + skew,
-        sleep: (_) async => pause?.future,
+        sleep: (_) async {
+          slept++;
+          await pause?.future;
+        },
       );
       final store = SettingsStore(MemorySettingsFile());
       await store.load();
@@ -545,6 +552,33 @@ void main() {
       expect(opener.open, 1);
       expect(failed, isEmpty);
     });
+
+    test(
+      '«Всегда на связи»: no client closes, idle or without a connection, '
+      'nor one of a profile opened meanwhile; off: closes as before',
+      () async {
+        await sessions.settings.set('always_online', true);
+        sessions.wentAway();
+        await pumpEventQueue();
+        opener.now.setOffline(on: true);
+        await pumpEventQueue();
+        expect(opener.open, 1);
+        opener.now.setOffline(on: false);
+        await sessions.closeProfile(idA);
+        p = await sessions.openProfile(
+          recordOf(idA),
+          await opener.config(recordOf(idA), unattended: false),
+          isDefault: true,
+        );
+        await until(() => p.isIdle);
+        await pumpEventQueue();
+        expect(opener.open, 1);
+        sessions.cameBack();
+        await sessions.settings.set('always_online', false);
+        sessions.wentAway();
+        await until(() => opener.open == 0);
+      },
+    );
 
     test('a task is waited for and the client closes right after it', () async {
       final gate = Completer<void>();
@@ -786,6 +820,33 @@ void main() {
       expect(opener.clients, hasLength(2));
       expect(opener.now.log.where((e) => e == 'checkChannel'), hasLength(1));
       expect(p.channelProblems, [ChannelProblem.public]);
+    });
+
+    test('N1 of PR 176: away again before the check of the new client '
+        'answered: the record that waits for it is not repeated on a closed '
+        'client, stays queued and goes out after the next return', () async {
+      opener.now.setOffline(on: true);
+      p.mkdirs('ждёт');
+      await pumpEventQueue();
+      sessions.wentAway();
+      await until(() => opener.open == 0 && p.isIdle);
+      opener.prepare = (c) => c.checkGate = Completer<void>().future;
+      sessions.cameBack();
+      await until(() => opener.open == 1);
+      // One check of the return, one the record asks for.
+      await until(
+        () => opener.now.log.where((e) => e == 'checkChannel').length == 2,
+      );
+      slept = 0;
+      opener.now.setOffline(on: true);
+      sessions.wentAway();
+      await until(() => opener.open == 0 && p.isIdle);
+      expect(slept, 0);
+      expect(p.engine.pendingOps(), isNotEmpty);
+      opener.prepare = (c) => c.checkGate = null;
+      sessions.cameBack();
+      await until(() => p.engine.pendingOps().isEmpty && p.isIdle);
+      expect(opener.now.log.where((e) => e == 'sendText'), hasLength(1));
     });
 
     test('SYNC-13-g: back sooner than the least time between two checks: a '
@@ -1065,6 +1126,153 @@ void main() {
         at,
       );
       await end(tester);
+    });
+
+    group('«Всегда на связи», the Android service:', () {
+      late List<String> service;
+      setUp(() => service = []);
+
+      Future<void> turn(WidgetTester tester, {required bool on}) async {
+        unawaited(c.read(settingsStoreProvider).set('always_online', on));
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> begin(
+        WidgetTester tester, {
+        bool strict = false,
+        bool pin = false,
+        bool second = false,
+        UiPlatform platform = UiPlatform.android,
+      }) async {
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          alwaysOnlineChannel,
+          (m) async {
+            final a = m.arguments as Map<Object?, Object?>?;
+            service.add([m.method, ?a?['title']].join(' '));
+            return null;
+          },
+        );
+        await start(
+          tester,
+          strict: strict,
+          pin: pin,
+          second: second,
+          platform: platform,
+        );
+        expect(service, isEmpty, reason: 'off by default');
+      }
+
+      const started = 'start Всегда на связи';
+
+      testWidgets('runs while the setting is on; a minute away closes '
+          'nothing; off: stopped once, and the client closes again', (
+        tester,
+      ) async {
+        await begin(tester);
+        await turn(tester, on: true);
+        expect(service.toSet(), {started});
+        hide(tester);
+        await tester.pump(const Duration(minutes: 10));
+        expect(opener.open, 1);
+        show(tester);
+        await tester.pumpAndSettle();
+        expect(opener.clients, hasLength(1));
+        expect(service.toSet(), {started});
+        service.clear();
+        await turn(tester, on: false);
+        await turn(tester, on: false);
+        expect(service, ['stop']);
+        await away(tester);
+        await end(tester);
+      });
+
+      testWidgets('not started from the background: on return', (tester) async {
+        await begin(tester);
+        hide(tester);
+        await turn(tester, on: true);
+        expect(service, isEmpty);
+        show(tester);
+        await tester.pumpAndSettle();
+        expect(service.toSet(), {started});
+        await end(tester);
+      });
+
+      testWidgets('the texts follow the language', (tester) async {
+        await begin(tester);
+        await turn(tester, on: true);
+        unawaited(c.read(settingsStoreProvider).set('language', 'en'));
+        await tester.pumpAndSettle();
+        expect(service.last, 'start Always online');
+        await end(tester);
+      });
+
+      testWidgets('stops with the last open profile (logout, wipe) and with '
+          'the end of the Telegram session', (tester) async {
+        await begin(tester);
+        await turn(tester, on: true);
+        opener.now.endSession();
+        await until(tester, () => service.last == 'stop');
+        await end(tester);
+
+        service.clear();
+        await turn(tester, on: false);
+        expect(service, isEmpty);
+      });
+
+      testWidgets('a switch of the profile: stopped and started, never '
+          'without a profile', (tester) async {
+        await begin(tester, second: true);
+        await turn(tester, on: true);
+        unawaited(c.read(profilesProvider.notifier).setDefault(idB));
+        await until(tester, () => sessions[idB] != null);
+        await tester.pumpAndSettle();
+        expect(service.where((s) => s == 'stop'), hasLength(1));
+        expect(service.last, started);
+        await end(tester);
+        await tester.pumpAndSettle();
+        expect(service.last, 'stop');
+      });
+
+      testWidgets('the app lock: a plain profile stays online, a strict one '
+          'is closed and the service with it', (tester) async {
+        await begin(tester, pin: true);
+        await turn(tester, on: true);
+        hide(tester);
+        c.read(appLockProvider).value!.lock();
+        await tester.pump(const Duration(minutes: 10));
+        expect(service.last, started);
+        expect(opener.open, 1);
+        show(tester);
+        await end(tester);
+      });
+
+      testWidgets('the app lock with a strict profile: stopped, also in the '
+          'background', (tester) async {
+        await begin(tester, strict: true, pin: true);
+        await turn(tester, on: true);
+        hide(tester);
+        c.read(appLockProvider).value!.lock();
+        await until(tester, () => sessions[idA] == null);
+        await tester.pump();
+        expect(service.last, 'stop');
+        show(tester);
+        await end(tester);
+      });
+
+      testWidgets('a PC has none; a minimised window stays online', (
+        tester,
+      ) async {
+        await begin(tester, platform: UiPlatform.windows);
+        await turn(tester, on: true);
+        go(tester, const [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+        ]);
+        await tester.pump(const Duration(minutes: 10));
+        expect(opener.open, 1);
+        expect(service, isEmpty);
+        await end(tester);
+      });
     });
 
     testWidgets('back before the minute is over, again and again: the same '

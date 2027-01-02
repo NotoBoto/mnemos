@@ -3,11 +3,16 @@
 # MNEMOS_REQUIREMENTS.md 3.7-3.8). Modelled on meas.sh of Unison.
 #
 #   tools/battery/meas <scenario> [minutes]
+#   tools/battery/meas install     build Mnemos (profile, arm64, Telegram's test
+#                                  servers, keys from $MNEMOS_SECRETS), install it
 #
 # Scenarios:
 #   cold-start      5 cold starts (am start -W), median TotalTime; frames, memory
-#   idle-app        the app without TDLib (stage-0 screen), in background,
-#                   screen off for <minutes>: wakeups of the app itself
+#   idle-app        Mnemos with an open profile, in background, screen off for
+#                   <minutes>; two rows: idle-app-* the background alone,
+#                   reopen-* the 25 s after the return. *: "always" when the
+#                   service of always online runs, else "closed". Before the
+#                   return the phone is unlocked by hand.
 #   idle-connected  Lab logged in, TDLib stays connected, app in background,
 #                   screen off for <minutes> (default 60)                (19 a, c)
 #   idle-close      same, but TDLib is closed ~1 min after the app is hidden;
@@ -22,12 +27,32 @@
 # need the Mnemos APK (profile); idle-connected and idle-close need the Lab APK
 # (tools/lab/run.sh android-install profile) with a logged-in whitelisted test
 # account. Run from Git Bash.
+#
+# When closing pays off (energy, stage 3): after
+# (reopen-closed - reopen-always) / (idle-app-always - idle-app-closed per hour)
+# hours in the background, for the CPU and for the traffic.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 command -v cygpath >/dev/null && root="$(cygpath -m "$root")"
 adb="${ADB:-${LOCALAPPDATA:-}/Android/Sdk/platform-tools/adb.exe}"
 [ -x "$adb" ] || adb=adb
+if [ "${1:-}" = install ]; then
+  secrets="${MNEMOS_SECRETS:?MNEMOS_SECRETS is not set}"
+  unset MSYS_NO_PATHCONV
+  cd "$root"
+  dart tools/lab/defines.dart "$secrets/lab-defines.json"
+  bash tools/fetch_tdlib.sh android
+  cd app
+  # The APK holds the Telegram keys: it does not stay in the build folder.
+  trap 'rm -rf build/app/outputs/flutter-apk build/app/outputs/apk' EXIT
+  flutter build apk --profile --target-platform android-arm64 \
+    --dart-define-from-file="$secrets/telegram.json" \
+    --dart-define-from-file="$secrets/lab-defines.json" \
+    --dart-define=MNEMOS_USE_TEST_DC=true
+  "$adb" install -r build/app/outputs/flutter-apk/app-profile.apk
+  exit
+fi
 scenario="${1:-}"
 minutes="${2:-60}"
 # cold-start and idle-app measure the Mnemos app itself; idle-connected and
@@ -39,7 +64,7 @@ esac
 activity="$pkg/.MainActivity"
 [ "$scenario" = cold-start ] && minutes="—"
 case "$scenario" in cold-start | idle-app | idle-connected | idle-close) ;; *)
-  sed -n '2,26p' "$0"
+  sed -n '2,33p' "$0"
   exit 2
   ;;
 esac
@@ -51,6 +76,11 @@ trap 'rm -rf "$out"; "$adb" shell dumpsys battery reset >/dev/null 2>&1 || true'
 uid="$("$adb" shell cmd package list packages -U "$pkg" | tr -d '\r' | sed -n 's/.*uid:\([0-9]*\).*/\1/p' | head -1)"
 [ -n "$uid" ] || { echo "app is not installed" >&2; exit 2; }
 commit="$(git -C "$root" rev-parse --short HEAD)"
+
+row() { # $1: dump folder, $2: scenario, $3: minutes, $4: note
+  python "$root/tools/battery/meas_parse.py" "$1" "$uid" "$2" "$3" \
+    "$commit" "$root/docs/measurements.md" "${4:-}"
+}
 
 lab_start() { # $1: extra lab args
   "$adb" shell am start -S -W -n "$activity" --es lab_args "'--lab $1'" >>"$out/start.txt"
@@ -71,14 +101,41 @@ case "$scenario" in
     done
     "$adb" shell dumpsys gfxinfo "$pkg" >"$out/gfxinfo.txt"
     ;;
-  idle-app | idle-connected | idle-close)
-    if [ "$scenario" = idle-app ]; then
-      "$adb" shell am start -S -W -n "$activity" >>"$out/start.txt"
-      sleep 5
-    else
-      lab_start "--lab-param=bg=${scenario#idle-}"
-      sleep 20 # login from the saved session and first sync
-    fi
+  idle-app)
+    "$adb" shell am start -S -W -n "$activity" >>"$out/start.txt"
+    sleep 25 # the profile opens, the first sync
+    state=closed
+    "$adb" shell dumpsys activity services "$pkg" | grep AlwaysOnlineService >/dev/null && state=always
+    "$adb" shell input keyevent KEYCODE_HOME
+    "$adb" shell input keyevent KEYCODE_SLEEP
+    "$adb" shell dumpsys batterystats --reset >/dev/null
+    since=$(date +%s)
+    echo "always online: $state; waiting $minutes min with the screen off..."
+    sleep $((minutes * 60))
+    # Android may have frozen the process before TDLib could close.
+    # First: meminfo thaws it.
+    frozen=no
+    "$adb" shell dumpsys activity processes "$pkg" | grep 'isFrozen=true' >/dev/null && frozen=yes
+    "$adb" shell dumpsys batterystats --checkin >"$out/checkin.txt"
+    "$adb" shell dumpsys meminfo "$pkg" >"$out/meminfo.txt"
+    # A PC that slept makes the wait longer: the real minutes go to the row.
+    minutes=$((($(date +%s) - since) / 60))
+    row "$out" "idle-app-$state" "$minutes" "frozen: $frozen"
+
+    "$adb" shell input keyevent KEYCODE_WAKEUP
+    read -r -p "Unlock the phone, leave it on the home screen, press Enter: "
+    mkdir "$out/reopen"
+    "$adb" shell dumpsys batterystats --reset >/dev/null
+    "$adb" shell am start -n "$activity" >/dev/null
+    sleep 25
+    "$adb" shell dumpsys batterystats --checkin >"$out/reopen/checkin.txt"
+    "$adb" shell dumpsys meminfo "$pkg" >"$out/reopen/meminfo.txt"
+    row "$out/reopen" "reopen-$state" "$minutes"
+    exit
+    ;;
+  idle-connected | idle-close)
+    lab_start "--lab-param=bg=${scenario#idle-}"
+    sleep 20 # login from the saved session and first sync
     "$adb" shell input keyevent KEYCODE_HOME
     "$adb" shell input keyevent KEYCODE_SLEEP
     echo "waiting $minutes min with the screen off..."
@@ -93,5 +150,4 @@ esac
 "$adb" shell dumpsys batterystats --checkin >"$out/checkin.txt"
 "$adb" shell dumpsys meminfo "$pkg" >"$out/meminfo.txt"
 "$adb" logcat -d -s flutter | grep 'MNEMOS_LAB' >"$out/lab.txt" || true
-python "$root/tools/battery/meas_parse.py" "$out" "$uid" "$scenario" "$minutes" \
-  "$commit" "$root/docs/measurements.md"
+row "$out" "$scenario" "$minutes"

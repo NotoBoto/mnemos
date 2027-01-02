@@ -1030,6 +1030,35 @@ class MnemosL10nRu extends MnemosL10n {
   String get sResetDontAsk => 'Сбросить «больше не спрашивать»';
 
   @override
+  String get askAgainDone => 'Mnemos снова будет предупреждать';
+
+  @override
+  String get cwDontAsk => 'Больше не спрашивать';
+
+  @override
+  String get cwAlwaysTitle => 'Включить «Всегда на связи»?';
+
+  @override
+  String get cwAlwaysBody =>
+      'Изменения с других устройств будут приходить сразу, даже когда Mnemos свёрнут.';
+
+  @override
+  String get cwAlwaysBattery => 'Расходует батарею';
+
+  @override
+  String get cwAlwaysTraffic => 'Расходует трафик, в том числе мобильный';
+
+  @override
+  String get cwAlwaysNotification =>
+      'Постоянное уведомление в шторке. Смахнёте Mnemos из недавних — связь прервётся';
+
+  @override
+  String get cwTurnOn => 'Включить';
+
+  @override
+  String get alwaysOnlineNotification => 'Изменения приходят сразу';
+
+  @override
   String get sDiagLogSize => 'Размер журнала ошибок';
 
   @override

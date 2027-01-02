@@ -257,9 +257,13 @@ final class AccountGuard implements ChannelBackend {
   /// Asks the backend for a check now and follows its changes, if it can
   /// check its channel. Errors leave the channel unchecked: the next write
   /// asks again (no timers, INVARIANTS.md #31).
-  Future<void> checkChannel() async {
+  Future<void> checkChannel() => _ask();
+
+  /// [checkChannel]; returns the error for good the client open now gave
+  /// (it is closed, INVARIANTS.md #31), null for any other outcome.
+  Future<ChannelError?> _ask() async {
     final src = _source;
-    if (src == null) return;
+    if (src == null) return null;
     _checks ??= src.channelChecks.listen((c) {
       // A result by an update reads what the client remembers, without
       // asking the server: it is no answered check (SYNC-13-b; review A of
@@ -272,22 +276,30 @@ final class AccountGuard implements ChannelBackend {
     final from = _client;
     try {
       final c = await src.checkChannel();
-      if (from != _client) return; // the client before this one
+      if (from != _client) return null; // the client before this one
       _lookedAtMs = nowMs();
       if (gen == _gen) _setCheck(c);
     } on FloodWait {
       rethrow; // the scheduler waits and asks again (SYNC-13-f)
+    } on ChannelError catch (e) {
+      // Of the client before: the write may ask the new one.
+      if (from == _client) return e;
     } on Object {
       // A network error: the next write or update checks again.
     }
+    return null;
   }
 
   /// Before a write: a channel never checked is checked now; if that
-  /// fails, the write fails as a network error and is sent later.
+  /// fails, the write fails as a network error and is sent later. A closed
+  /// client is no network error: the scheduler would repeat the write, with
+  /// pauses, on a client nobody opens (INVARIANTS.md #31, #32).
   Future<void> _ensureChecked() async {
     if (!_unchecked) return;
-    await checkChannel();
-    if (_unchecked) throw const NetworkError('channel not checked yet');
+    final e = await _ask();
+    if (_unchecked) {
+      throw e ?? const NetworkError('channel not checked yet');
+    }
   }
 
   void _setCheck(ChannelCheck c) {

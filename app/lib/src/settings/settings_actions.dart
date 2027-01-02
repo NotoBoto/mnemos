@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
+import '../core/always_online.dart';
 import '../lock/app_lock_screen.dart';
 import '../lock/outside_app.dart';
 
@@ -46,6 +47,13 @@ void openSettingEditor(
       );
     case 'settings_reset':
       _confirmReset(context, store);
+    case 'always_online':
+      toggleAlwaysOnline(context, store);
+    case 'reset_dont_ask':
+      final done = MnemosL10n.of(context).askAgainDone;
+      store.askAgain();
+      ScaffoldMessenger.of(context)
+          .replaceSnackBar(SnackBar(content: Text(done)));
     case 'report_bug':
       context.go('/more/report');
     default:

@@ -1,6 +1,9 @@
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mnemos/src/app.dart';
+import 'package:mnemos/src/core/always_online.dart';
 import 'package:mnemos_ui/mnemos_ui.dart';
 
 import 'support.dart';
@@ -103,6 +106,97 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('setting-trash_days')));
     await tester.pumpAndSettle();
     expect(find.byType(SimpleDialog), findsNothing);
+  });
+
+  group('«Энергия и трафик»', () {
+    late List<String> calls;
+    final toggle = find.byKey(const ValueKey('setting-always_online'));
+
+    Future<SettingsStore> open(
+      WidgetTester tester, {
+      UiPlatform platform = UiPlatform.android,
+      Object? permission = true,
+    }) async {
+      calls = [];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        alwaysOnlineChannel,
+        (c) async {
+          calls.add(c.method);
+          return permission;
+        },
+      );
+      final store = await pumpApp(tester, platform: platform);
+      final c = ProviderScope.containerOf(
+        tester.element(find.byType(MnemosApp)),
+      );
+      c.read(routerProvider).go('/more/settings/energy');
+      await tester.pumpAndSettle();
+      return store;
+    }
+
+    testWidgets('«Всегда на связи» is turned on only after the warning; off '
+        'at once; the tick is taken back by the reset', (tester) async {
+      final store = await open(tester);
+      expect(store.value('always_online'), false);
+      await tapInList(tester, toggle);
+      await tester.tap(find.byKey(const ValueKey('cost-cancel')));
+      await tester.pumpAndSettle();
+      expect(store.value('always_online'), false);
+      expect(calls, isEmpty);
+
+      await tapInList(tester, toggle);
+      expect(find.textContaining('Постоянное уведомление'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('cost-dont-ask')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('cost-confirm')));
+      await tester.pumpAndSettle();
+      expect(store.value('always_online'), true);
+      // No profile is open: no service.
+      expect(calls, ['askNotifications']);
+
+      await tapInList(tester, toggle);
+      expect(store.value('always_online'), false);
+      await tapInList(tester, toggle);
+      expect(find.byType(CostWarning), findsNothing);
+      expect(store.value('always_online'), true);
+      await tapInList(tester, toggle);
+
+      await tapInList(
+        tester,
+        find.byKey(const ValueKey('setting-reset_dont_ask')),
+      );
+      expect(find.text('Mnemos снова будет предупреждать'), findsOneWidget);
+      await tapInList(tester, toggle);
+      expect(find.byType(CostWarning), findsOneWidget);
+    });
+
+    testWidgets('notifications refused: on all the same', (tester) async {
+      final store = await open(tester, permission: false);
+      await store.set('cost_warnings', false);
+      await tapInList(tester, toggle);
+      expect(store.value('always_online'), true);
+    });
+
+    testWidgets('a PC: no notification is promised or asked for; iOS has no '
+        'such setting, an imported value does nothing', (tester) async {
+      final store = await open(tester, platform: UiPlatform.windows);
+      await tapInList(tester, toggle);
+      expect(find.textContaining('Постоянное уведомление'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('cost-confirm')));
+      await tester.pumpAndSettle();
+      expect(store.value('always_online'), true);
+      expect(alwaysOnlineOf(store), isTrue);
+      expect(calls, isEmpty);
+
+      final ios = await newStore(platform: UiPlatform.ios);
+      await ios.importJson(store.exportJson());
+      expect(ios.value('always_online'), true);
+      expect(alwaysOnlineOf(ios), isFalse);
+      expect(
+        visibleSettings(ios).map((d) => d.key),
+        isNot(contains('always_online')),
+      );
+    });
   });
 
   testWidgets('theme picker: cards of all ten themes, selection is saved', (

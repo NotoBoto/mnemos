@@ -15,6 +15,21 @@ int writes(InMemoryChannelBackend c) =>
     [for (final op in InMemoryChannelBackend.writeOps) c.calls[op] ?? 0]
         .fold(0, (a, b) => a + b);
 
+/// A check held by [checkGate] ends with [cut] (the connection is lost, or
+/// the client closed). Not an error of the gate: that one does not cross
+/// into the error zone of a profile's task.
+final class CutCheck extends InMemoryChannelBackend {
+  ChannelException? cut;
+
+  @override
+  Future<ChannelCheck> checkChannel() async {
+    final held = checkGate != null;
+    final c = await super.checkChannel();
+    if (held && cut != null) throw cut!;
+    return c;
+  }
+}
+
 void main() {
   setUpAll(initCrypto);
 
@@ -752,6 +767,56 @@ void main() {
     await expectLater(fresh.sendText('μj1:x'), throwsA(isA<ChannelUnfit>()));
     await guard.close();
     await fresh.close();
+  });
+
+  // N1 of the review of PR 176 (INVARIANTS.md #31, #32).
+  for (final (error, naps) in <(ChannelException, int)>[
+    (const ChannelError(0, 'client closed'), 0),
+    (const NetworkError('no connection'), 1),
+  ]) {
+    test('SYNC-13-g: a record waits for the check and the check ends with '
+        '${error.runtimeType}: repeated after a pause $naps times, stays '
+        'queued and goes out', () async {
+      channel = CutCheck()..cut = error;
+      final s = await create();
+      final made = writes(channel);
+      final gate = Completer<void>();
+      channel.checkGate = gate.future;
+      final a = await open('A', s);
+      a.mkdirs('Docs');
+      final sent = a.flush();
+      if (naps == 0) {
+        unawaited(expectLater(sent, throwsA(isA<ChannelError>())));
+      }
+      await settle();
+      expect(writes(channel), made);
+      expect(a.engine.pendingOps(), isNotEmpty);
+      slept.clear();
+      gate.complete();
+      channel.checkGate = null;
+      if (naps > 0) await sent;
+      await settle();
+      expect(slept, hasLength(naps));
+      expect(a.engine.pendingOps(), naps == 0 ? isNotEmpty : isEmpty);
+      await a.flush();
+      expect(a.engine.pendingOps(), isEmpty);
+    });
+  }
+
+  test('SYNC-13-g: the check of a client closed meanwhile fails: a write '
+      'over the new client is no failure for good', () async {
+    final guard = AccountGuard(channel, nowMs: () => nowMs);
+    final old = Completer<void>();
+    channel.checkGate = old.future;
+    final write = expectLater(
+      guard.sendPart('a', 0, const Stream.empty(), caption: () async => ''),
+      throwsA(isA<NetworkError>()),
+    );
+    await settle();
+    guard.reopened();
+    old.completeError(const ChannelError(0, 'client closed'));
+    await write;
+    await guard.close();
   });
 
   test('SYNC-13-b: an answer to an older check does not overwrite a newer '

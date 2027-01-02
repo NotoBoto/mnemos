@@ -68,6 +68,27 @@ void main() {
     expect(store.value('theme'), 'mnemosyne');
   });
 
+  test('«больше не спрашивать»: kept in the file, not exported, taken back '
+      'by the reset of the warnings and of the settings', () async {
+    expect(store.asks('a'), isTrue);
+    await store.stopAsking('a');
+    final again = SettingsStore(file);
+    await again.load();
+    expect([again.asks('a'), again.asks('b')], [false, true]);
+    expect('${again.exportJson()}', isNot(contains('dont_ask')));
+    await again.askAgain();
+    expect(again.asks('a'), isTrue);
+    await store.load();
+    expect(store.asks('a'), isTrue);
+    await store.stopAsking('b');
+    await store.resetAll();
+    await again.load();
+    expect(again.asks('b'), isTrue);
+    file.data = {'dont_ask': 'b'};
+    await again.load();
+    expect(again.asks('b'), isTrue);
+  });
+
   test('a broken file means defaults', () async {
     final broken = SettingsStore(_ThrowingFile());
     await broken.load();
