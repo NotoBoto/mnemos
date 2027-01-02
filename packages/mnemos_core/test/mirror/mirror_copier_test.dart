@@ -2526,11 +2526,13 @@ void main() {
         await w.again(n, 1);
         await w.copy();
         await w.month();
-        await w.copy();
-        expect(w.holds(n.objectId), isTrue);
-        final s = _Copied(w.store, []);
-        await w.copy(s);
-        expect((w.holds(n.objectId), s.read), (true, 0));
+        // The bad file on a disk stays, and is not read again.
+        for (var i = 0; i < 2; i++) {
+          final s = _Copied(w.store, []);
+          expect((await w.copy(s)).kept, account ? 1 : 2);
+          expect(w.holds(n.objectId), isTrue);
+          if (i == 1) expect(s.read, 0);
+        }
       });
 
       for (final text in ['', 'x']) {

@@ -212,8 +212,6 @@ final class MirrorCopier {
     }
     var removed = 0, failed = 0, kept = 0;
     if (caughtUp) {
-      // All copies are in the database: a cut below loses nothing of it.
-      _setState('stamp', await store.stamp());
       await _readInside();
       (removed, failed, kept) = await _removeCollected();
     }
