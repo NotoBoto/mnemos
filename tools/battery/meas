@@ -112,13 +112,14 @@ case "$scenario" in
     since=$(date +%s)
     echo "always online: $state; waiting $minutes min with the screen off..."
     sleep $((minutes * 60))
+    # Android may have frozen the process before TDLib could close.
+    # First: meminfo thaws it.
+    frozen=no
+    "$adb" shell dumpsys activity processes "$pkg" | grep 'isFrozen=true' >/dev/null && frozen=yes
     "$adb" shell dumpsys batterystats --checkin >"$out/checkin.txt"
     "$adb" shell dumpsys meminfo "$pkg" >"$out/meminfo.txt"
     # A PC that slept makes the wait longer: the real minutes go to the row.
     minutes=$((($(date +%s) - since) / 60))
-    # Android may have frozen the process before TDLib could close.
-    frozen=no
-    "$adb" shell dumpsys activity processes "$pkg" | grep 'isFrozen=true' >/dev/null && frozen=yes
     row "$out" "idle-app-$state" "$minutes" "frozen: $frozen"
 
     "$adb" shell input keyevent KEYCODE_WAKEUP
