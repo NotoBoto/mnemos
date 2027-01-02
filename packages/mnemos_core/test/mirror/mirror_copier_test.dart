@@ -670,12 +670,15 @@ final class World {
   /// ever had. The bytes of the [edited] ones are not looked at: a second
   /// account gives them as they are until something replaces them
   /// (SYNC-12.1-h).
-  Future<void> expectRestores(
+  /// [into]: the new channel of a mirror on a disk, maybe with what a cut
+  /// restore left there.
+  Future<SwitchResult> expectRestores(
     Set<String> inside,
     Map<String, Uint8List> documents, {
     MirrorStore? from,
     String? reason,
     Set<String> edited = const {},
+    InMemoryChannelBackend? into,
   }) async {
     final store = from ?? this.store;
     final (st, keysBin) = await openMirrorStorage(
@@ -707,8 +710,8 @@ final class World {
     ];
     expect(tree(engine.sql), tree(a.engine.sql), reason: reason);
     final fresh =
-        account ?? InMemoryChannelBackend(random: null, chatId: -1002);
-    await ChannelSwitch(
+        account ?? into ?? InMemoryChannelBackend(random: null, chatId: -1002);
+    final result = await ChannelSwitch(
       engine: engine,
       view: view,
       sqlite: sqlite3,
@@ -736,6 +739,7 @@ final class World {
       expect(fresh.documents[id], documents[name], reason: reason);
     }
     expect(outside.intersection(inside), isEmpty, reason: reason);
+    return result;
   }
 
   Map<String, Uint8List> documents() => {
@@ -2595,7 +2599,19 @@ void main() {
         final f = await w.bare('f', 1);
         await w.channel.editCaption(f.parts.single.msgId, '');
         await w.copy();
-        await w.expectRestores(w.held(), w.documents());
+        if (account) {
+          await w.expectRestores(w.held(), w.documents());
+          return;
+        }
+        final into = InMemoryChannelBackend(random: null, chatId: -1002)
+          ..injectFailure(const NetworkError('cut'), op: 'pinned');
+        await expectLater(
+          w.expectRestores(w.held(), w.documents(), into: into),
+          throwsA(isA<NetworkError>()),
+        );
+        // The part is there: the second attempt finds it.
+        final r = await w.expectRestores(w.held(), w.documents(), into: into);
+        expect(r.uploadedParts, 0);
       });
 
       for (final gone in [false, true]) {
@@ -2713,6 +2729,30 @@ void main() {
           });
         }
 
+        for (final box in [true, false]) {
+          test('second account: a flood pause while '
+              '${box ? 'a container' : 'the snapshot of history.compact'} is '
+              'read ends the run', () async {
+            await begin();
+            await w.put(w.a, {
+              for (var i = 0; i < 4; i++) '$i': patternBytes(3000, i),
+            });
+            await w.copy();
+            if (box) {
+              await w.purge('0');
+              await w.purge('1');
+              await w.month();
+            } else {
+              await w.compactAcrossChange(rotated: false);
+            }
+            w.account!.injectFailure(
+              const FloodWait(30),
+              op: box ? 'download' : 'readRange',
+            );
+            await expectLater(w.copy(), throwsA(isA<FloodWait>()));
+          });
+        }
+
         test('second account: a database from before the check reads the new '
             'places', () async {
           final f = await two();
@@ -2758,7 +2798,11 @@ void main() {
             final s = _Copied(w.store, []);
             expect((await w.copy(s)).kept, 1);
             expect((s.read, w.holds(f.objectId)), (i == 0 ? 1 : 0, true));
+            expect(w.holds(n.objectId), isTrue);
           }
+          w.account!.clearFailures();
+          expect((await w.copy()).kept, 1);
+          expect((w.holds(f.objectId), w.holds(n.objectId)), (true, false));
         });
       }
 

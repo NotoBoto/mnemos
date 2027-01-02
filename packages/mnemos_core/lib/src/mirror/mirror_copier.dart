@@ -438,6 +438,10 @@ final class MirrorCopier {
         });
         read.add(hexOf(id));
         _unread.remove(hexOf(id));
+      } on FloodWait {
+        rethrow; // INVARIANTS.md #23
+      } on AccountProblem {
+        rethrow;
       } on Object catch (e) {
         if (await _gone(loc, e)) {
           _markRemoved(h['orig']! as int);
@@ -1183,9 +1187,8 @@ final class MirrorCopier {
         }
         if (ok) continue;
         all = false;
-        // A wrong copy in a second account must not pass for the file when
-        // the mirror is restored. The [old] file on a disk just stays.
-        if (loc is int ? (await store.remove([loc])).isNotEmpty : old) continue;
+        // [_dropFalse] has the rest. The [old] file on a disk just stays.
+        if (loc is int || old) continue;
       } on FloodWait {
         rethrow; // INVARIANTS.md #23; what was proven is kept
       } on AccountProblem {
@@ -1199,6 +1202,26 @@ final class MirrorCopier {
       _markRemoved(msg);
     }
     return all;
+  }
+
+  /// SYNC-12.1-h: copies in a second account with proven wrong bytes go, or a
+  /// restore would give them for the files. One that could not be deleted is
+  /// tried again in the next run.
+  Future<void> _dropFalse() async {
+    final wrong = {
+      for (final r in _sql.select(
+        'SELECT orig_msg, loc FROM mirror_entries WHERE mirror_id = ? AND loc '
+        'IS NOT NULL AND removed = 0 AND NOT $_notBad',
+        [mirrorId],
+      ))
+        if (cborDecode(r['loc']! as Uint8List) case final int loc)
+          loc: r['orig_msg']! as int,
+    };
+    if (wrong.isEmpty) return;
+    final failed = await store.remove(wrong.keys.toList());
+    wrong.forEach((loc, msg) {
+      if (!failed.contains(loc)) _markRemoved(msg);
+    });
   }
 
   Future<bool> _reachable() async {
@@ -1259,6 +1282,10 @@ final class MirrorCopier {
         } else {
           _wrongBytes(msg, loc);
         }
+      } on FloodWait {
+        rethrow; // INVARIANTS.md #23
+      } on AccountProblem {
+        rethrow;
       } on Object {
         return false; // the journal stays until it can be read
       }
@@ -1283,6 +1310,7 @@ final class MirrorCopier {
     String unit(Map<String, Object?> r) => hexOf(r['id']! as Uint8List);
     final kept = await _kept({for (final r in rows) unit(r)});
     rows.removeWhere((r) => kept.contains(unit(r)));
+    await _dropFalse();
     // One whose last copy was just found gone or false is not there to keep.
     kept.removeWhere(
       (u) => !_sql.exists(

@@ -163,7 +163,7 @@ class InMemoryChannelBackend
     date: m.date,
     text: m.text,
     fileName: m.fileName,
-    caption: m.caption,
+    caption: m.caption == '' ? null : m.caption, // as Telegram gives it
     pinned: pinned.contains(m.id),
     service: serviceMessages.contains(m.id),
   );
