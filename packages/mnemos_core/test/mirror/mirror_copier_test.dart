@@ -541,6 +541,15 @@ final class World {
     return o;
   }
 
+  /// The parts of [o] are not in this channel: `state` 4.
+  void outside(UploadedObject o) => a.engine.sql.exec(
+    'UPDATE objects SET state = 4, part_msg_ids = ? WHERE object_id = ?',
+    [
+      cborEncode([0]),
+      o.objectId,
+    ],
+  );
+
   /// A record too big for one message, its block under [keys].
   Future<UploadedObject> bigRecord(KeyRing keys) async {
     final e = a.engine;
@@ -2653,15 +2662,7 @@ void main() {
             '${live ? 'no longer than another place is missing' : 'while there '
                       'is no other place, and only one'}', () async {
           await begin(limit: 20000);
-          final lost = await w.bare('lost', 1);
-          w.a.engine.sql.exec(
-            'UPDATE objects SET state = 4, part_msg_ids = ? WHERE object_id '
-            '= ?',
-            [
-              cborEncode([0]),
-              lost.objectId,
-            ],
-          );
+          w.outside(await w.bare('lost', 1));
           final f = await w.bare('f', 1);
           await w.copy();
           final n = await w.again(f, 1);
@@ -2674,6 +2675,49 @@ void main() {
           final after = await w.bare('after', 5);
           await w.copy();
           expect(w.holds(after.objectId), isTrue);
+        });
+      }
+
+      for (final cid in [true, false]) {
+        test('$where: a file of the same size is no place instead of one of '
+            '`state` 4, the old copy ${cid ? 'has' : 'has no'} cid', () async {
+          await begin();
+          final f = await w.bare('f', 1, cid: cid);
+          await w.bare('other', 2, cid: !cid);
+          await w.copy();
+          w.outside(await w.again(f, 1));
+          await w.gc(f);
+          expect((await w.copy()).kept, 1);
+          expect(w.holds(f.objectId), isTrue);
+        });
+      }
+
+      for (final harm in ['none', 'erased', 'spoiled']) {
+        test('$where: the place instead of one of `state` 4 is looked at, '
+            'also outside the folders of the mirror: $harm', () async {
+          await begin();
+          final lost = await w.bare('lost', 1), f = await w.bare('f', 1);
+          w.a.move('lost', 'in');
+          w.a.move('f', 'in');
+          await w.a.flush();
+          await w.a.setMirror(
+            mirrorId: w.mirror,
+            kind: account ? MirrorKinds.account : MirrorKinds.disk,
+            enabled: true,
+            filter: MirrorFilter(folders: [w.a.stat('in')!.nodeId]),
+          );
+          w.outside(lost);
+          await w.copy();
+          final n = await w.again(f, 1);
+          await w.copy();
+          expect(w.holds(n.objectId), isTrue);
+          w.a.move('in/f', 'out');
+          await w.a.flush();
+          await w.gc(f);
+          if (harm == 'erased') await w.erase(n.objectId);
+          if (harm == 'spoiled') w.spoil(n.objectId);
+          expect((await w.copy()).kept, harm == 'none' ? 0 : 1);
+          expect(w.holds(f.objectId), harm != 'none');
         });
       }
 

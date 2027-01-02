@@ -502,9 +502,22 @@ final class MirrorCopier {
       for (final p in all)
         if (_passesFilter(hexDecode(p), filter) &&
             !_whole(p) &&
-            !(_outside(p) && all.any(_whole)))
+            !_instead(p, content, all).any(_whole))
           (content, p),
   };
+
+  /// The places of [all] that will do for [place]: none, unless it is in
+  /// `state` 4. The size proves nothing here, only the same `cid`.
+  Iterable<String> _instead(String place, String content, Set<String> all) =>
+      _outside(place)
+      ? all.where(
+          (p) => _sql.exists(
+            'SELECT 1 FROM objects WHERE ?1 IN (object_id, container) AND '
+            'type = 1 AND state <> 3 AND cid = ?2',
+            [hexDecode(p), hexDecode(content)],
+          ),
+        )
+      : const [];
 
   /// The parts of [hex] are not in this channel (`state` 4).
   bool _outside(String hex) => _sql.exists(
@@ -1118,11 +1131,13 @@ final class MirrorCopier {
         // The last look before the copy goes (INVARIANTS.md #17).
         for (final MapEntry(key: content, value: all) in places.entries) {
           for (final p in all) {
-            if (!_outside(p) &&
-                _passesFilter(hexDecode(p), filter) &&
-                !await there(p)) {
-              missing.add((content, p));
+            if (!_passesFilter(hexDecode(p), filter)) continue;
+            var found = await there(p);
+            for (final other in _instead(p, content, all)) {
+              if (found) break;
+              found = await there(other); // the filter may not let it in
             }
+            if (!found) missing.add((content, p));
           }
         }
         if (await waited(missing)) continue;
