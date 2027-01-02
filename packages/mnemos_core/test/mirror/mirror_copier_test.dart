@@ -2681,7 +2681,7 @@ void main() {
       for (final cid in [true, false]) {
         test('$where: a file of the same size is no place instead of one of '
             '`state` 4, the old copy ${cid ? 'has' : 'has no'} cid', () async {
-          await begin();
+          await begin(limit: 20000);
           final f = await w.bare('f', 1, cid: cid);
           await w.bare('other', 2, cid: !cid);
           await w.copy();
@@ -2689,6 +2689,44 @@ void main() {
           await w.gc(f);
           expect((await w.copy()).kept, 1);
           expect(w.holds(f.objectId), isTrue);
+          // Its room is not free. Without a cid `after` may be its heir.
+          if (!cid) return;
+          final after = await w.bare('after', 5);
+          await w.copy();
+          expect(w.holds(after.objectId), isFalse);
+        });
+      }
+
+      for (final collected in [false, true]) {
+        test('$where: a container with the same content is a place instead of '
+            'one of `state` 4${collected ? ', not when that file is '
+                      'collected' : ''}', () async {
+          await begin();
+          await w.put(w.a, {
+            'x': patternBytes(9000, 1),
+            'y': patternBytes(9000, 2),
+          });
+          final x = w.a.stat('x')!.objectId!, y = w.a.stat('y')!.objectId!;
+          final sql = w.a.engine.sql;
+          expect(
+            sql.select(
+              'SELECT DISTINCT container FROM objects WHERE container IS NOT '
+              'NULL AND object_id IN (?, ?)',
+              [x, y],
+            ),
+            hasLength(1),
+          );
+          // Found by its size.
+          sql.exec('UPDATE objects SET cid = NULL WHERE object_id = ?', [y]);
+          final f = await w.bare('f', 1);
+          await w.copy();
+          w.outside(await w.again(f, 1));
+          if (collected) {
+            sql.exec('UPDATE objects SET state = 3 WHERE object_id = ?', [x]);
+          }
+          await w.gc(f);
+          expect((await w.copy()).kept, collected ? 1 : 0);
+          expect(w.holds(f.objectId), collected);
         });
       }
 
