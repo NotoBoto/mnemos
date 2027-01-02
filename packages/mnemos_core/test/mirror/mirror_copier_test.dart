@@ -82,7 +82,7 @@ final class _FullFs implements MirrorFileSystem {
 }
 
 /// [store]; [copied] gets every document and text it is told to copy.
-final class _Copied implements MirrorStore {
+class _Copied implements MirrorStore {
   _Copied(this.store, this.copied);
   final MirrorStore store;
   final List<String> copied;
@@ -127,6 +127,18 @@ final class _Copied implements MirrorStore {
 
   @override
   Future<List<MirrorCopy>> enumerate() => store.enumerate();
+}
+
+/// [store], whose documents cannot be reached now.
+final class _Away extends _Copied {
+  _Away(MirrorStore store) : super(store, []);
+
+  @override
+  Future<int> length(Object loc) =>
+      throw loc is int ? const NetworkError('away') : StateError('away');
+  @override
+  Future<int> stamp() async => _asked++ == 0 ? await store.stamp() : 0;
+  var _asked = 0;
 }
 
 /// [store], the run cut off before its first map batch.
@@ -336,6 +348,18 @@ final class World {
       }
     } else {
       fs.files['objects/${hexOf(id)}/0.mnm'] = junk;
+    }
+  }
+
+  /// Somebody deletes the copies of [id] from the mirror by hand.
+  Future<void> erase(Uint8List id) async {
+    final name = partFileName(id, 0);
+    if (account case final m?) {
+      await m.deleteMessages([
+        for (final e in m.messages.where((e) => e.fileName == name)) e.id,
+      ]);
+    } else {
+      fs.files.remove('objects/${hexOf(id)}/0.mnm');
     }
   }
 
@@ -2200,6 +2224,83 @@ void main() {
         final run = await w.copy();
         expect((w.holds(f.objectId), run.kept), (true, 1));
       });
+
+      test('$where: the copy of the new place was deleted by hand: the old one '
+          'stays until it is made again', () async {
+        await begin(limit: 20000);
+        final f = await w.bare('f', 1);
+        await w.copy();
+        final n = await w.again(f, 1);
+        await w.copy();
+        await w.month();
+        await w.erase(n.objectId);
+        var run = await w.copy();
+        expect((w.holds(f.objectId), run.kept), (true, 1));
+        final again = _Copied(w.store, []), after = _Copied(w.store, []);
+        run = await w.copy(again);
+        expect((w.holds(f.objectId), w.holds(n.objectId)), (false, true));
+        expect((run.kept, w.heldBytes), (0, 9000));
+        await w.copy(after);
+        final name = partFileName(n.objectId, 0);
+        expect(again.copied.where((c) => c == name), hasLength(1));
+        expect(after.copied, isNot(contains(name)));
+        await w.expectRestores(w.held(), w.documents());
+      });
+
+      test('$where: an old copy deleted by hand does not stand for the next '
+          'one', () async {
+        await begin();
+        final f = await w.bare('f', 1);
+        await w.drop(await w.bare('gone', 1));
+        await w.copy();
+        final n = await w.again(f, 1);
+        await w.copy();
+        await w.month();
+        await w.copy();
+        expect(w.holds(f.objectId), isTrue);
+        await w.erase(f.objectId);
+        await w.again(n, 1);
+        await w.copy();
+        await w.month();
+        final run = await w.copy();
+        expect((w.holds(n.objectId), run.kept), (true, 1));
+      });
+
+      test('$where: a new place out of reach now keeps the old copy and is not '
+          'copied twice', () async {
+        await begin();
+        final f = await w.bare('f', 1);
+        await w.copy();
+        final n = await w.again(f, 1);
+        await w.copy();
+        await w.month();
+        final away = _Away(w.store);
+        expect((await w.copy(away)).kept, 1);
+        expect(w.holds(f.objectId), isTrue);
+        final back = _Copied(w.store, []);
+        expect((await w.copy(back)).kept, 0);
+        expect((w.holds(f.objectId), w.holds(n.objectId)), (false, true));
+        expect(back.copied, isNot(contains(partFileName(n.objectId, 0))));
+      });
+
+      if (!account) {
+        test('disk: a new place cut short is not one', () async {
+          await begin();
+          final f = await w.bare('f', 1);
+          await w.copy();
+          final n = await w.again(f, 1);
+          await w.copy();
+          await w.month();
+          final path = 'objects/${hexOf(n.objectId)}/0.mnm';
+          final whole = w.fs.files[path]!;
+          w.fs.files[path] = Uint8List.sublistView(whole, 0, 100);
+          expect((await w.copy()).kept, 1);
+          expect(w.holds(f.objectId), isTrue);
+          await w.copy();
+          expect(w.holds(f.objectId), isFalse);
+          expect(w.fs.files[path], whole);
+        });
+      }
 
       for (final old in [false, true]) {
         test('$where: a repacked container is read back once, also after a '

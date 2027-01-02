@@ -10,10 +10,12 @@ library;
 
 import 'dart:typed_data';
 
+import '../backend/channel_errors.dart';
 import '../backend/storage_channel.dart';
 import '../crypto/bytes.dart';
 import '../crypto/envelope.dart' show EnvelopeFormat;
-import '../crypto/object_cipher.dart' show MemoryPartSource, partHash;
+import '../crypto/object_cipher.dart'
+    show MemoryPartSource, ObjectEncryptor, ObjectLayout, partHash;
 import '../db/sql.dart';
 import '../format/caption.dart' show Caption;
 import '../format/cbor.dart';
@@ -527,8 +529,9 @@ final class MirrorCopier {
     return out;
   }
 
-  /// SYNC-12.1-f: messages put off earlier that an accepted record names, and
-  /// the containers the limit left out that now replace something.
+  /// SYNC-12.1-f: messages put off earlier that an accepted record names, the
+  /// containers the limit left out that now replace something, and the parts of
+  /// live files whose copies are gone from the store ([_there]).
   List<int> _lateParts() => [
     for (final r in _sql.select(
       'SELECT e.orig_msg AS msg, e.part_index AS part, e.kind AS kind, '
@@ -537,6 +540,10 @@ final class MirrorCopier {
       'WHERE e.mirror_id = ?1 AND e.loc IS NULL AND h.state <> 3 AND (e.kind '
       '= 3 OR e.kind = 1 AND ?2 = 0 AND h.type = 7) '
       'AND (?2 OR NOT ${_dead('h')}) UNION ALL '
+      'SELECT e.orig_msg, e.part_index, 3, h.object_id, h.part_msg_ids '
+      'FROM mirror_entries e JOIN objects h ON h.object_id = e.object_id '
+      'WHERE e.mirror_id = ?1 AND e.kind = 1 AND e.removed = 1 AND '
+      'h.type IN (1, 7) AND h.state <> 3 AND NOT ${_dead('h')} UNION ALL '
       'SELECT e.orig_msg, NULL, 3, NULL, NULL FROM mirror_entries e WHERE '
       'e.mirror_id = ?1 AND e.kind = 3 AND e.loc IS NULL AND e.object_id IS '
       'NOT NULL AND e.orig_msg IN (SELECT part_msg FROM journal_blocks) '
@@ -997,18 +1004,31 @@ final class MirrorCopier {
   /// stay: a place where a file of theirs may live now is not in the mirror.
   /// One whole copy of a content is enough to wait for a place, or each key
   /// change would leave one more.
-  Set<String> _kept(Iterable<String> units) {
+  Future<Set<String>> _kept(Iterable<String> units) async {
     final kept = <String>{};
     final waits = <(String, String)>{};
+    final seen = <String, bool>{};
+    Future<bool> there(String hex) async => seen[hex] ??= await _there(hex);
     for (final unit in units) {
       if (_unread.contains(unit)) {
         kept.add(unit);
         continue;
       }
-      final missing = _missing(_placesNow(hexDecode(unit)));
-      if (waits.containsAll(missing)) continue;
+      final places = _placesNow(hexDecode(unit));
+      final missing = _missing(places);
+      if (waits.containsAll(missing)) {
+        // The last look before the copy goes (INVARIANTS.md #17).
+        for (final MapEntry(key: content, value: all) in places.entries) {
+          for (final p in all) {
+            if (_passesFilter(hexDecode(p), filter) && !await there(p)) {
+              missing.add((content, p));
+            }
+          }
+        }
+        if (waits.containsAll(missing)) continue;
+      }
       kept.add(unit);
-      if (_whole(unit)) waits.addAll(missing);
+      if (await there(unit)) waits.addAll(missing);
       for (final (_, place) in missing) {
         // Left out before it replaced anything: the next run judges it again.
         _sql.exec(
@@ -1019,6 +1039,65 @@ final class MirrorCopier {
       }
     }
     return kept;
+  }
+
+  /// SYNC-12.1-g: [hex] is [_whole], and its copies still lie in the store: a
+  /// file somebody deleted or cut short there changes nothing in the database.
+  /// Such a copy is marked as removed, and [_lateParts] makes it again.
+  Future<bool> _there(String hex) async {
+    if (!_whole(hex)) return false;
+    final id = hexDecode(hex);
+    final o = _sql.one('SELECT * FROM objects WHERE object_id = ?', [id])!;
+    final ids = (cborDecode(o['part_msg_ids']! as Uint8List)! as List)
+        .cast<int>();
+    final hashes = (cborDecode(o['part_hashes']! as Uint8List)! as List)
+        .cast<Uint8List>();
+    final layout = ObjectLayout(
+      ObjectEncryptor.totalLengthFor(
+        o['size']! as int,
+        padded: o['type'] == 7 || o['padded'] == 1,
+      ),
+    );
+    var all = true;
+    for (final (i, msg) in ids.indexed) {
+      final loc = cborDecode(
+        _sql.one(
+              'SELECT loc FROM mirror_entries WHERE mirror_id = ? AND '
+              'orig_msg = ?',
+              [mirrorId, msg],
+            )!['loc']!
+            as Uint8List,
+      )!;
+      try {
+        final length = await store.length(loc);
+        // A document in a channel never changes; the size in the index is only
+        // a hint, the hash decides.
+        if (loc is int ||
+            i < layout.partCount && length == layout.partLength(i) ||
+            await partHasHash(engine.crypto, store.stream(loc), hashes[i])) {
+          continue;
+        }
+      } on Object catch (e) {
+        all = false;
+        // Only a copy that is gone is made again, not one out of reach now.
+        if (loc is int ? e is! ChannelNotFound : !await _reachable()) continue;
+      }
+      all = false;
+      _sql.exec(
+        'UPDATE mirror_entries SET removed = 1 WHERE mirror_id = ? AND '
+        'orig_msg = ?',
+        [mirrorId, msg],
+      );
+    }
+    return all;
+  }
+
+  Future<bool> _reachable() async {
+    try {
+      return await store.stamp() != 0;
+    } on Object {
+      return false;
+    }
   }
 
   /// The mirror holds every part of the snapshot [s], each with the hash of
@@ -1076,7 +1155,7 @@ final class MirrorCopier {
       ),
     ];
     String unit(Map<String, Object?> r) => hexOf(r['id']! as Uint8List);
-    final kept = _kept({for (final r in rows) unit(r)});
+    final kept = await _kept({for (final r in rows) unit(r)});
     rows.removeWhere((r) => kept.contains(unit(r)));
     final start = _sql.meta('history_start_msg') as int?;
     final s = start == null ? null : await _compactSnapshot();
