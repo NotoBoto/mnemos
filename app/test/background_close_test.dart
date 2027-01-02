@@ -466,9 +466,11 @@ void main() {
     late Profile p;
     Completer<void>? pause;
     late int skew;
+    late int slept;
 
     setUp(() async {
       pause = null;
+      slept = 0;
       skew = 0;
       opener = FakeOpener(ProfileKeyStore(MemoryKeyVault(), crypto));
       await opener.make();
@@ -476,7 +478,10 @@ void main() {
       host = CoreHost(
         crypto: crypto,
         nowMs: () => DateTime.now().millisecondsSinceEpoch + skew,
-        sleep: (_) async => pause?.future,
+        sleep: (_) async {
+          slept++;
+          await pause?.future;
+        },
       );
       final store = SettingsStore(MemorySettingsFile());
       await store.load();
@@ -786,6 +791,33 @@ void main() {
       expect(opener.clients, hasLength(2));
       expect(opener.now.log.where((e) => e == 'checkChannel'), hasLength(1));
       expect(p.channelProblems, [ChannelProblem.public]);
+    });
+
+    test('N1 of PR 176: away again before the check of the new client '
+        'answered: the record that waits for it is not repeated on a closed '
+        'client, stays queued and goes out after the next return', () async {
+      opener.now.setOffline(on: true);
+      p.mkdirs('ждёт');
+      await pumpEventQueue();
+      sessions.wentAway();
+      await until(() => opener.open == 0 && p.isIdle);
+      opener.prepare = (c) => c.checkGate = Completer<void>().future;
+      sessions.cameBack();
+      await until(() => opener.open == 1);
+      // One check of the return, one the record asks for.
+      await until(
+        () => opener.now.log.where((e) => e == 'checkChannel').length == 2,
+      );
+      slept = 0;
+      opener.now.setOffline(on: true);
+      sessions.wentAway();
+      await until(() => opener.open == 0 && p.isIdle);
+      expect(slept, 0);
+      expect(p.engine.pendingOps(), isNotEmpty);
+      opener.prepare = (c) => c.checkGate = null;
+      sessions.cameBack();
+      await until(() => p.engine.pendingOps().isEmpty && p.isIdle);
+      expect(opener.now.log.where((e) => e == 'sendText'), hasLength(1));
     });
 
     test('SYNC-13-g: back sooner than the least time between two checks: a '
