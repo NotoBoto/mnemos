@@ -166,7 +166,11 @@ Future<RestoredState> restoreFromMirror({
         engine.recordsMissing(view.journalAfter(loadedUpto));
     if (stop == null) {
       final hole =
-          engine.historyGap(c?.objectId, loadedUpto) ||
+          engine.historyGap(
+            c?.objectId,
+            loadedUpto,
+            wholeMap: !missing && !emergency,
+          ) ||
           // Every storage has a record: device.register.
           (c == null && engine.seenOps.isEmpty);
       if (!hole && (!missing || emergency || !compare)) {
@@ -307,8 +311,8 @@ final class ChannelSwitch {
           }
         } else if (e.text == storageNotice && keysId != null) {
           noticeId ??= e.id;
-        } else if (e.fileName != null && e.caption != null) {
-          earlier['${e.fileName}\n${e.caption}'] = e;
+        } else if (e.fileName != null) {
+          earlier['${e.fileName}\n${e.caption ?? ''}'] = e;
         }
       }
       if (noticeId == null) keysId = null;
@@ -393,15 +397,26 @@ final class ChannelSwitch {
       '(1, 3, 6, 7) AND state IN (0, 1, 2) ORDER BY object_id',
     )) {
       final hex = hexOf(r['object_id']! as Uint8List);
-      final count =
-          (cborDecode(r['part_msg_ids']! as Uint8List)! as List).length;
+      final ids = cborDecode(r['part_msg_ids']! as Uint8List)! as List;
       final hashes = cborDecode(r['part_hashes']! as Uint8List)! as List;
-      for (var i = 0; i < count; i++) {
+      for (var i = 0; i < ids.length; i++) {
         final copy = view.partCopy(hex, i);
         if (copy == null) continue;
         final loc = copy.loc;
         if (fromMirrorChannel) {
-          if (loc is int) out['$hex.$i'] = loc;
+          // SYNC-12.1-h: the copy of the message the index names is taken
+          // without a check; any other may hold anything under a genuine
+          // caption.
+          if (loc is int &&
+              (!view.contents.approximate &&
+                      !view.contents.doubtful.contains(loc) &&
+                      view.locOf(ids[i]! as int) == loc ||
+                  await _hasHash(
+                    view.store.stream(loc),
+                    hashes[i]! as Uint8List,
+                  ))) {
+            out['$hex.$i'] = loc;
+          }
           continue;
         }
         final caption = copy.caption;
@@ -418,10 +433,10 @@ final class ChannelSwitch {
           sent = await newChannel.sendPart(
             copy.fileName!,
             length,
-            _checked(view.store.stream(loc), hash),
+            checkedPart(engine.crypto, view.store.stream(loc), hash),
             caption: () async => caption,
           );
-        } on _DamagedPart {
+        } on DamagedPart {
           continue; // nothing was sent
         }
         out['$hex.$i'] = sent.id;
@@ -432,31 +447,15 @@ final class ChannelSwitch {
   }
 
   /// SYNC-12.2-c: whether document [id] an earlier run uploaded is the part
-  /// with [hash]. No upload with another hash ever ends ([_checked]), so the
+  /// with [hash]. No upload with another hash ever ends ([checkedPart]), so the
   /// size of a good copy at [loc] is enough; else it is read itself.
   Future<bool> _isPart(int id, int length, Object loc, Uint8List hash) async =>
       (await newChannel.documentSize(id) == length &&
           await _hasHash(view.store.stream(loc), hash)) ||
       await _hasHash(ChannelMirrorStore(mirror: newChannel).stream(id), hash);
 
-  Future<bool> _hasHash(Stream<List<int>> bytes, Uint8List hash) async =>
-      bytesEqual(await engine.crypto.blake2bStream(bytes), hash);
-
-  /// [bytes], ending with [_DamagedPart] if they do not have [hash]
-  /// (CRYPTO-5.3-c): the upload that reads them then fails too.
-  Stream<List<int>> _checked(Stream<List<int>> bytes, Uint8List hash) async* {
-    final copy = StreamController<List<int>>();
-    final digest = engine.crypto.blake2bStream(copy.stream);
-    try {
-      await for (final chunk in bytes) {
-        copy.add(chunk);
-        yield chunk;
-      }
-    } finally {
-      unawaited(copy.close());
-    }
-    if (!bytesEqual(await digest, hash)) throw const _DamagedPart();
-  }
+  Future<bool> _hasHash(Stream<List<int>> bytes, Uint8List hash) =>
+      partHasHash(engine.crypto, bytes, hash);
 
   int _translate(
     Map<String, int> parts,
@@ -571,11 +570,6 @@ final class ChannelSwitch {
     engine.adoptSeqFromSeen();
     return outside;
   }
-}
-
-/// A copy in the mirror does not have the hash of its part.
-final class _DamagedPart implements Exception {
-  const _DamagedPart();
 }
 
 /// Serves the parts of one object from the mirror by their number.

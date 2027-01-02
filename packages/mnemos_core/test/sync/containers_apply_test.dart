@@ -1,9 +1,11 @@
 // Containers of small files in the index (INDEX_SYNC_SPEC.md 4.4, 4.5,
 // 7.1–7.3; CRYPTO_SPEC.md 4.5, 5.7): `object.add` and `object.reencrypt`
 // with `in`, `container.repack`, references and GC of containers.
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:mnemos_core/mnemos_core.dart';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
 import '../support/crypto_env.dart';
@@ -1359,6 +1361,240 @@ void main() {
         reason: 'collected right after its files, not 30 days later',
       );
     });
+
+    KnownOp reenc(
+      Uint8List from,
+      Uint8List to,
+      Uint8List? into, [
+      int o = o1,
+    ]) => op('object.reencrypt', {
+      'old_object_id': from,
+      'new_object_id': to,
+      'fk': net.bytes(32),
+      'parts': <Object?>[
+        if (into == null) {'msg_id': 5, 'part_hash': net.bytes(32)},
+      ],
+      if (into != null) 'in': {'o': into, 'off': o, 'len': 200},
+    });
+    bool known(Uint8List id) =>
+        a.engine.sql.exists('SELECT 1 FROM objects WHERE object_id = ?', [id]);
+
+    test('a file that is there never moves where the bytes are gone: the '
+        'operation is empty, and a later move works (INVARIANTS.md #14)', () async {
+      final box = net.id(), f = net.id(), g = net.id();
+      final n = net.id(), ng = net.id();
+      await upload(box, [f, g], [n, ng]);
+      await a.run([fileNode(net.id(), null, 'ссылка.txt', f)]);
+      // Collected, and outside the mirror (set here as a move does it).
+      final dead = net.id(), outside = net.id();
+      await a.run([
+        containerAdd(net, dead, size: size),
+        containerAdd(net, outside, size: size),
+      ]);
+      await both();
+      await upload(dead, const [], const []);
+      await a.run([
+        op('object.gc', {'object_id': dead}),
+      ]);
+      await both();
+      for (final d in [a, b]) {
+        d.engine.sql.exec('UPDATE objects SET state = 4 WHERE object_id = ?', [
+          outside,
+        ]);
+        if (objectState(d.engine.sql, dead) != 3) {
+          d.engine.sql.exec(
+            'UPDATE objects SET state = 3 WHERE object_id = ?',
+            [dead],
+          );
+        }
+      }
+      String rows() =>
+          '${[
+            for (final t in ['objects', 'nodes', 'versions', 'thumbs', 'texts', 'media'])
+              for (final r in a.engine.sql.select('SELECT * FROM $t ORDER BY 1, 2')) r.values,
+          ]}';
+      final before = rows();
+      final to = net.id();
+      await a.run([reenc(f, to, dead), reenc(f, to, outside)]);
+      await both();
+      expect(rows(), before);
+      expect(known(to), isFalse);
+      // The same id is still free for a container that is there.
+      final good = net.id();
+      await a.run([containerAdd(net, good, size: size), reenc(f, to, good)]);
+      await both();
+      expect(nodeRow(a.engine.sql, n)!['object_id'], to);
+      expect((state(to), state(f), state(good)), (0, 2, 0));
+
+      // In state 2 its bytes are there too.
+      final still = rows();
+      await a.run([reenc(f, net.id(), dead, o2), reenc(f, net.id(), outside)]);
+      await both();
+      expect(rows(), still);
+
+      // The old bytes are gone as well: registered with the state of its
+      // place, as before.
+      for (final (from, was) in [(g, 3), (g, 4)]) {
+        if (was > 2) {
+          for (final d in [a, b]) {
+            d.engine.sql.exec(
+              'UPDATE objects SET state = ? WHERE object_id = ?',
+              [was, from],
+            );
+          }
+        }
+        for (final (at, expected) in [(dead, 3), (outside, 4)]) {
+          final late = net.id();
+          await a.run([reenc(from, late, at, o2)]);
+          await both();
+          expect(state(late), expected, reason: '$was into $expected');
+        }
+      }
+    });
+
+    test('a file purged by the term, then moved where the bytes are gone: a '
+        'late node.untrash brings it back whole (SYNC-5.3-r)', () async {
+      final box = net.id(), f = net.id(), n = net.id(), dead = net.id();
+      final keep = net.id(), nk = net.id();
+      await upload(box, [f, keep], [n, nk]);
+      await upload(dead, const [], const []);
+      await a.run([
+        op('object.gc', {'object_id': dead}),
+        op('node.trash', {'node_id': n}),
+      ]);
+      await both();
+      expect(state(dead), 3);
+      net.clock += 31 * 24 * 3600;
+      await a.run([
+        op('node.purge', {'node_id': n, 'expired': true}),
+      ]);
+      expect(state(f), 2);
+      final to = net.id();
+      await a.run([reenc(f, to, dead)]);
+      await b.run([
+        op('node.untrash', {'node_id': n}),
+      ]);
+      await both();
+      expect(nodeRow(a.engine.sql, n)!['object_id'], f);
+      expect((state(f), state(box), known(to)), (0, 0, false));
+      // Two moves of one file into containers that are there still converge.
+      final c1 = net.id(), c2 = net.id(), t1 = net.id(), t2 = net.id();
+      await a.run([containerAdd(net, c1, size: size), reenc(f, t1, c1)]);
+      await b.run([containerAdd(net, c2, size: size), reenc(f, t2, c2)]);
+      await both();
+      expect((state(t1), state(f), state(t2)), (0, 2, 2));
+    });
+
+    test('random moves, purges, returns and collections: no content is lost '
+        'by a move, and a device from a snapshot agrees', () async {
+      for (var seed = 1; seed <= 25; seed++) {
+        final rnd = Random(seed);
+        T any<T>(List<T> l) => l[rnd.nextInt(l.length)];
+        final boxes = <Uint8List>[], files = <Uint8List>[];
+        final nodes = <Uint8List>[];
+        for (var i = 0; i < 3; i++) {
+          final f = [net.id(), net.id()], n = [net.id(), net.id()];
+          boxes.add(net.id());
+          await upload(boxes.last, f, n);
+          files.addAll(f);
+          nodes.addAll(n);
+        }
+        boxes.add(net.id());
+        await upload(boxes.last, const [], const []);
+        await both();
+        Map<String, int> gone() => {
+          for (final n in nodes)
+            if (nodeRow(a.engine.sql, n)!['object_id'] case final Uint8List o
+                when state(o) > 2)
+              hexOf(n): state(o),
+        };
+        for (var i = 0; i < 25; i++) {
+          final before = gone();
+          final d = rnd.nextBool() ? a : b;
+          final k = rnd.nextInt(10);
+          switch (k) {
+            case 0:
+              await d.run([
+                op('node.trash', {'node_id': any(nodes)}),
+              ]);
+              net.clock += 31 * 24 * 3600;
+            case 1 || 2:
+              await d.run([
+                op('node.purge', {
+                  'node_id': any(nodes),
+                  if (rnd.nextInt(4) > 0) 'expired': true,
+                }),
+              ]);
+            case 3 || 4:
+              await d.run([
+                op('node.untrash', {'node_id': any(nodes)}),
+              ]);
+            case 5 || 6:
+              await d.run([
+                op('object.gc', {
+                  'object_id': any([...files, ...boxes]),
+                }),
+              ]);
+            default:
+              final from = any(files);
+              files.add(net.id());
+              await d.run([
+                reenc(from, files.last, any(boxes), any([o1, o2, o3])),
+              ]);
+          }
+          await both();
+          if (k > 6) expect(gone(), before, reason: 'seed $seed, step $i');
+        }
+        final c = SimDevice(net, 'c$seed');
+        final snap = openSnapshotFile(
+          sqlite: sqlite3,
+          crypto: crypto,
+          gz: a.engine.buildSnapshot(sqlite3, appVersion: 'test'),
+        );
+        c.engine.loadSnapshot(snap);
+        snap.close();
+        expect(c.hash, a.hash, reason: 'seed $seed');
+        c.dispose();
+      }
+    });
+
+    test('into a container that waits for its collection: an ordinary move, '
+        'the container lives again (SYNC-7.1-r)', () async {
+      final box = net.id(), f = net.id(), n = net.id();
+      await upload(box, [f], [n]);
+      final waits = net.id(), x = net.id(), nx = net.id();
+      await upload(waits, [x], [nx]);
+      await purgeAndCollect(nx, x);
+      expect(state(waits), 2);
+      final to = net.id();
+      await a.run([reenc(f, to, waits, o2)]);
+      await both();
+      expect((state(to), state(waits), state(f)), (0, 0, 2));
+      expect(row(waits)['unref_since_msg'], isNull);
+    });
+
+    test(
+      'without `in`, and with a new id that is registered: as before',
+      () async {
+        final box = net.id(), f = net.id(), n = net.id();
+        await upload(box, [f], [n]);
+        final other = net.id(), to = net.id();
+        await a.run([
+          objectAdd(net, other),
+          fileNode(net.id(), null, 'o', other),
+        ]);
+        await both();
+        final hash = a.hash;
+        await a.run([reenc(f, other, null)]);
+        await both();
+        expect((state(f), state(other)), (0, 0));
+        expect(nodeRow(a.engine.sql, n)!['object_id'], f);
+        expect(a.hash, isNot(hash), reason: 'the record itself is counted');
+        await a.run([reenc(f, to, null)]);
+        await both();
+        expect((state(f), state(to)), (2, 0));
+      },
+    );
 
     test('a nested file re-encrypted on its own has no container', () async {
       final box = net.id(), f = net.id(), n = net.id();

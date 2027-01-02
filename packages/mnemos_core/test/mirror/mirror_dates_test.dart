@@ -515,8 +515,15 @@ final class _Cut implements MirrorStore {
   Future<void> putDates(String name, String text) =>
       at == 'dates' ? throw _Off() : store.putDates(name, text);
   @override
-  Future<List<Object>> copy(List<ChannelEntry> entries) =>
-      at == 'copy' ? throw _Off() : store.copy(entries);
+  Future<int> stamp() => store.stamp();
+  @override
+  Future<List<MirrorCopy>> enumerate() => store.enumerate();
+  @override
+  Future<List<Object?>> copy(
+    List<ChannelEntry> entries, {
+    required Stream<List<int>> Function(ChannelEntry, Stream<List<int>>)
+    checked,
+  }) => at == 'copy' ? throw _Off() : store.copy(entries, checked: checked);
   @override
   Future<void> putMap(List<PartFile> parts) => throw _Off();
 

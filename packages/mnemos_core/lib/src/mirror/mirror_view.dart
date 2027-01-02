@@ -51,6 +51,7 @@ final class MirrorContents {
     this.entries, {
     required this.emergency,
     required this.parts,
+    this.doubtful = const {},
     this.batches = 0,
     this.lost = const [],
     this.shorter,
@@ -67,6 +68,10 @@ final class MirrorContents {
   /// The copy of each part, by object (hex) and number.
   final Map<String, MirrorCopy> parts;
   final int batches;
+
+  /// Locations of copies chosen among several although none has the hash of
+  /// its caption (SYNC-12.1-h).
+  final Set<Object> doubtful;
 
   /// Epoch and original id of the journal records that the readable batches
   /// of the map list and the mirror does not hold (SYNC-12.2-c).
@@ -175,10 +180,11 @@ Future<MirrorContents> readMirror({
     if (mirrorId != null && !bytesEqual(b.mirrorId, mirrorId)) continue;
     batches.putIfAbsent(b.n, () => []).add(b);
   }
+  final doubtful = <Object>{};
   // Read once, after the map: from here on a copy is known to be there or
   // not, and one that cannot be reached is an error (SYNC-12.2-c).
   final listed = await store.enumerate();
-  final parts = _partsOf(crypto, keys, listed);
+  final parts = await _partsOf(crypto, keys, store, listed, doubtful);
   MirrorCopy chosen(MirrorCopy c) => parts[_partKey(c)] ?? c;
   final copies = [
     for (final c in listed)
@@ -216,6 +222,7 @@ Future<MirrorContents> readMirror({
     keys,
     lastKnownDate,
     parts: parts,
+    doubtful: doubtful,
     lost: lost,
     shorter: shorter,
   );
@@ -246,6 +253,7 @@ Future<MirrorContents> readMirror({
     ],
     emergency: false,
     parts: parts,
+    doubtful: doubtful,
     batches: batches.length,
     lost: [...lost, ...unlisted],
   );
@@ -263,18 +271,28 @@ Future<MirrorContents> readMirror({
 }
 
 /// SYNC-12.2-d: of several copies with the name of one part the first whose
-/// caption opens and names it; the first of all if none does.
-Map<String, MirrorCopy> _partsOf(
+/// caption opens and whose bytes have the hash in it; else the first whose
+/// caption opens; the first of all if none does.
+Future<Map<String, MirrorCopy>> _partsOf(
   CryptoPrimitives crypto,
   KeyRing keys,
+  MirrorStore store,
   List<MirrorCopy> copies,
-) {
+  Set<Object> doubtful,
+) async {
   final named = <String, List<MirrorCopy>>{};
   for (final c in copies) {
     if (_partKey(c) case final key?) (named[key] ??= []).add(c);
   }
-  bool opens(MirrorCopy c) =>
-      openPartCaption(
+  final out = <String, MirrorCopy>{};
+  for (final MapEntry(key: name, value: same) in named.entries) {
+    if (same.length == 1) {
+      out[name] = same.single;
+      continue;
+    }
+    MirrorCopy? opens, good;
+    for (final c in same) {
+      final caption = openPartCaption(
         crypto: crypto,
         keys: keys,
         entry: ChannelEntry(
@@ -283,16 +301,18 @@ Map<String, MirrorCopy> _partsOf(
           fileName: c.fileName,
           caption: c.caption,
         ),
-      ) !=
-      null;
-  return named.map(
-    (name, same) => MapEntry(
-      name,
-      same.length == 1
-          ? same.single
-          : same.firstWhere(opens, orElse: () => same.first),
-    ),
-  );
+      )?.caption;
+      if (caption == null) continue;
+      opens ??= c;
+      if (await partHasHash(crypto, store.stream(c.loc), caption.partHash)) {
+        good = c;
+        break;
+      }
+    }
+    out[name] = good ?? opens ?? same.first;
+    if (good == null) doubtful.add(out[name]!.loc);
+  }
+  return out;
 }
 
 /// Object (hex) and number of the part [c] is a copy of; null for the rest.
@@ -317,6 +337,7 @@ MirrorContents _emergency(
   KeyRing keys,
   int lastKnownDate, {
   required Map<String, MirrorCopy> parts,
+  required Set<Object> doubtful,
   required List<(int, int)> lost,
   MirrorContents? shorter,
 }) {
@@ -334,6 +355,7 @@ MirrorContents _emergency(
       out,
       emergency: true,
       parts: parts,
+      doubtful: doubtful,
       lost: lost,
       shorter: shorter,
     );
@@ -371,6 +393,7 @@ MirrorContents _emergency(
     out,
     emergency: true,
     parts: parts,
+    doubtful: doubtful,
     lost: lostToo,
     shorter: shorter,
     undated: [
@@ -381,6 +404,7 @@ MirrorContents _emergency(
       _standIns(copies, const {}, lastKnownDate),
       emergency: true,
       parts: parts,
+      doubtful: doubtful,
       lost: lostToo,
       shorter: shorter,
     ),
@@ -507,6 +531,12 @@ final class MirrorView implements StorageChannel {
       caption: c.caption,
     );
   }
+
+  /// Where the copy of message [id] lies.
+  Object? locOf(int id) => switch (_index[id]) {
+    final i? => entries[i].loc,
+    null => null,
+  };
 
   /// The copy of part [index] of object [objectHex] (the pair is what the
   /// restore translates, SYNC-12.6-b).

@@ -14,7 +14,9 @@ import 'dart:typed_data';
 import '../backend/channel_backend.dart';
 import '../backend/channel_errors.dart';
 import '../backend/storage_channel.dart';
+import '../crypto/bytes.dart';
 import '../crypto/envelope.dart' show EnvelopeFormat;
+import '../crypto/primitives.dart';
 import 'mirror_dates.dart' show mirrorDatesPrefix;
 import 'mirror_map.dart';
 
@@ -62,10 +64,51 @@ final class MirrorCopy {
       (loc is String && (loc as String).startsWith('journal/'));
 }
 
+/// The bytes of a part do not have its hash.
+final class DamagedPart implements Exception {
+  const DamagedPart();
+}
+
+/// [bytes], ending with [DamagedPart] if they do not have [hash]
+/// (CRYPTO-5.3-c): the write that reads them then fails too.
+Stream<List<int>> checkedPart(
+  CryptoPrimitives crypto,
+  Stream<List<int>> bytes,
+  Uint8List hash,
+) async* {
+  final copy = StreamController<List<int>>();
+  final digest = crypto.blake2bStream(copy.stream);
+  try {
+    await for (final chunk in bytes) {
+      copy.add(chunk);
+      yield chunk;
+    }
+  } finally {
+    unawaited(copy.close());
+  }
+  if (!bytesEqual(await digest, hash)) throw const DamagedPart();
+}
+
+Future<bool> partHasHash(
+  CryptoPrimitives crypto,
+  Stream<List<int>> bytes,
+  Uint8List hash,
+) async => bytesEqual(await crypto.blake2bStream(bytes), hash);
+
 abstract interface class MirrorStore {
   /// Copies [entries] of the source channel (ascending). Returns, for each
-  /// of them, where the copy lies.
-  Future<List<Object>> copy(List<ChannelEntry> entries);
+  /// of them, where the copy lies. Where the bytes pass through this device
+  /// a document goes through [checked], and null stands for one whose bytes
+  /// are wrong: nothing was written (SYNC-12.1-h).
+  Future<List<Object?>> copy(
+    List<ChannelEntry> entries, {
+    required Stream<List<int>> Function(ChannelEntry, Stream<List<int>>)
+    checked,
+  });
+
+  /// Changes whenever something was written here (SYNC-12.1-i); 0 while the
+  /// store is empty.
+  Future<int> stamp();
 
   /// Stores a record of dates (SYNC-12.2-d); [path] is
   /// [mirrorDatesPath], for a disk.
@@ -87,6 +130,9 @@ abstract interface class MirrorStore {
   Future<Uint8List> bytes(Object loc);
   Future<int> length(Object loc);
   Stream<List<int>> stream(Object loc);
+
+  /// The caption of a copied part, as it lies here now.
+  Future<String?> caption(Object loc);
 
   /// Every copy and record of dates, in copy order (SYNC-12.2-b). What is not
   /// here is not in the mirror (SYNC-12.2-c).
@@ -180,8 +226,15 @@ final class DiskMirrorStore implements MirrorStore {
   }
 
   @override
-  Future<List<Object>> copy(List<ChannelEntry> entries) async {
-    final out = <Object>[];
+  Future<int> stamp() async => (await fs.list('meta')).length;
+
+  @override
+  Future<List<Object?>> copy(
+    List<ChannelEntry> entries, {
+    required Stream<List<int>> Function(ChannelEntry, Stream<List<int>>)
+    checked,
+  }) async {
+    final out = <Object?>[];
     for (final e in entries) {
       final path = pathFor(e);
       final text = e.text;
@@ -190,7 +243,12 @@ final class DiskMirrorStore implements MirrorStore {
       } else {
         final src = source ?? (throw StateError('no source channel'));
         final size = await src.documentSize(e.id);
-        await fs.write(path, _readDocument(src, e.id, size));
+        try {
+          await fs.write(path, checked(e, _readDocument(src, e.id, size)));
+        } on DamagedPart {
+          out.add(null);
+          continue;
+        }
         if (path.endsWith('.mnm')) {
           await fs.write(
             '$path.cap',
@@ -317,7 +375,7 @@ final class DiskMirrorStore implements MirrorStore {
       return MirrorCopy(
         loc: path,
         fileName: '${o[1]}.${o[2]}.mnm',
-        caption: cap == null || cap.isEmpty ? null : cap,
+        caption: cap, // empty: of a message whose caption is (SYNC-12.2-c)
       );
     }
     final d = RegExp(r'^meta/(\d{1,19})-([A-Za-z0-9._-]{1,100})$')
@@ -336,10 +394,19 @@ final class DiskMirrorStore implements MirrorStore {
   Future<Uint8List> bytes(Object loc) => fs.read(loc as String);
 
   @override
-  Future<int> length(Object loc) => fs.length(loc as String);
+  Future<int> length(Object loc) async {
+    final path = loc as String;
+    // SYNC-12.3-a: a part without its caption is no copy.
+    if (path.endsWith('.mnm')) await fs.length('$path.cap');
+    return fs.length(path);
+  }
 
   @override
   Stream<List<int>> stream(Object loc) => fs.openRead(loc as String);
+
+  @override
+  Future<String?> caption(Object loc) async =>
+      utf8.decode(await fs.read('$loc.cap'), allowMalformed: true);
 
   @override
   Future<List<MirrorCopy>> enumerate() async {
@@ -379,7 +446,14 @@ final class ChannelMirrorStore implements MirrorStore {
   final int? mirrorChatId;
 
   @override
-  Future<List<Object>> copy(List<ChannelEntry> entries) async {
+  Future<int> stamp() => mirror.topMessageId();
+
+  @override
+  Future<List<Object?>> copy(
+    List<ChannelEntry> entries, {
+    required Stream<List<int>> Function(ChannelEntry, Stream<List<int>>)
+    checked,
+  }) async {
     final src = source ?? (throw StateError('no source channel'));
     final ids = await src.copyMessages([
       for (final e in entries) e.id,
@@ -433,15 +507,30 @@ final class ChannelMirrorStore implements MirrorStore {
   @override
   Future<int> length(Object loc) => mirror.documentSize(loc as int);
 
+  /// From the server (SYNC-12.1-h): the local copy is dropped before, and
+  /// after, or the cache would grow to the size of the mirror.
   @override
   Stream<List<int>> stream(Object loc) async* {
     final id = loc as int;
-    final size = await mirror.documentSize(id);
-    for (var at = 0; at < size; at += mirrorChunk) {
-      final n = size - at < mirrorChunk ? size - at : mirrorChunk;
-      yield await mirror.readRange(id, at, n);
+    await mirror.forgetLocalCopy(id);
+    try {
+      final size = await mirror.documentSize(id);
+      for (var at = 0; at < size; at += mirrorChunk) {
+        final n = size - at < mirrorChunk ? size - at : mirrorChunk;
+        yield await mirror.readRange(id, at, n);
+      }
+    } finally {
+      try {
+        await mirror.forgetLocalCopy(id);
+      } on ChannelException {
+        // It takes room until the next read of it.
+      }
     }
   }
+
+  @override
+  Future<String?> caption(Object loc) async =>
+      (await mirror.getMessages([loc as int])).single?.caption;
 
   @override
   Future<List<MirrorCopy>> enumerate() async => [

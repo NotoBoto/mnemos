@@ -475,8 +475,8 @@ final class SyncEngine {
           gap: _gap,
         );
         for (final op in ops.cast<KnownOp>()) {
-          if (r.apply(op, ctx) && op.type == 'object.reencrypt') {
-            _noteMoved(op);
+          if (r.apply(op, ctx)) {
+            if (op.type == 'object.reencrypt') _noteMoved(op);
           }
           _logAction(m, index++, op, record.dev);
           if (rulesVersion != rulesNow) {
@@ -1533,7 +1533,10 @@ final class SyncEngine {
   /// snapshot and never applied those records). Null for anything else.
   /// Records of the current epoch and of the one before (copies kept in a
   /// channel that became the main one) are read: keeping more is harmless.
-  JournalBlockRef? blockRefOf(String text) {
+  JournalBlockRef? blockRefOf(String text) => recordOf(text)?.block;
+
+  /// The journal record in [text], as [blockRefOf] reads it.
+  JournalRecord? recordOf(String text) {
     final int kv;
     try {
       kv = journalKeyVersionOf(text);
@@ -1551,7 +1554,7 @@ final class SyncEngine {
             channelEpoch: epoch,
             minKeyVersion: kv,
           ),
-        ).block;
+        );
       } on MnemosCryptoException {
         continue;
       } on RecordFormatException {
@@ -3230,15 +3233,19 @@ final class SyncEngine {
   /// reach back to the snapshot it was applied to: [loaded] (null:
   /// none), which holds the records up to [upto]. Also true if an authentic
   /// record was skipped because it is of a later key version or epoch than
-  /// the state got to in the end.
-  bool historyGap(Uint8List? loaded, int upto) {
+  /// the state got to in the end. With a [wholeMap], whose every record after
+  /// [upto] is there, the journal before the history start may still be in
+  /// the mirror (SYNC-12.1-b): no gap if no number of any device is missing.
+  bool historyGap(Uint8List? loaded, int upto, {bool wholeMap = false}) {
     final gap = _gap;
     if (gap == null) return false;
     final held = loaded == null ? '' : hexOf(loaded);
     bool missing(String? snapshot, (int, int)? from) =>
         snapshot != held &&
         (from == null || from.$1 != gap.loadedEpoch || from.$2 > upto);
-    return gap.startsFrom.entries.any((e) => missing(e.key, e.value)) ||
+    final whole = wholeMap && !seenOps.hasGapSince(SeenOps());
+    return !whole &&
+            gap.startsFrom.entries.any((e) => missing(e.key, e.value)) ||
         gap.unappliedStarts.any(
           (s) => (s.$1 ?? keyVersion) >= keyVersion && missing(s.$2, s.$3),
         ) ||

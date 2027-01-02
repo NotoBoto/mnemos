@@ -353,6 +353,13 @@ CREATE TABLE IF NOT EXISTS mirror_blocks (
   mirror_id BLOB NOT NULL, record_msg INTEGER NOT NULL,
   part_msg INTEGER NOT NULL, PRIMARY KEY (mirror_id, record_msg, part_msg)
 );
+CREATE TABLE IF NOT EXISTS mirror_inside (
+  unit BLOB NOT NULL, object_id BLOB NOT NULL, PRIMARY KEY (object_id, unit)
+);
+CREATE TABLE IF NOT EXISTS mirror_checked (
+  mirror_id BLOB NOT NULL, orig_msg INTEGER NOT NULL, loc BLOB NOT NULL,
+  ok INTEGER NOT NULL, PRIMARY KEY (mirror_id, orig_msg)
+);
 CREATE TABLE IF NOT EXISTS own_records (
   seq INTEGER PRIMARY KEY, msg_id INTEGER NOT NULL, ops BLOB NOT NULL
 );
@@ -595,5 +602,7 @@ const List<String> channelPositionTables = [
   'own_records',
   'mirror_entries',
   'mirror_blocks',
+  'mirror_inside',
+  'mirror_checked',
   'mirror_state',
 ];
