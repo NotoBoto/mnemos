@@ -2648,25 +2648,34 @@ void main() {
         });
       }
 
-      test('$where: a file of `state` 4 with the same content is not a '
-          'place', () async {
-        await begin(limit: 20000);
-        final lost = await w.bare('lost', 1);
-        w.a.engine.sql.exec(
-          'UPDATE objects SET state = 4, part_msg_ids = ? WHERE object_id = ?',
-          [
-            cborEncode([0]),
-            lost.objectId,
-          ],
-        );
-        final f = await w.bare('f', 1);
-        await w.copy();
-        await w.again(f, 1);
-        await w.copy();
-        await w.gc(f);
-        expect((await w.copy()).kept, 0);
-        expect(w.holds(f.objectId), isFalse);
-      });
+      for (final live in [true, false]) {
+        test('$where: a file of `state` 4 keeps an old copy of its content '
+            '${live ? 'no longer than another place is missing' : 'while there '
+                      'is no other place, and only one'}', () async {
+          await begin(limit: 20000);
+          final lost = await w.bare('lost', 1);
+          w.a.engine.sql.exec(
+            'UPDATE objects SET state = 4, part_msg_ids = ? WHERE object_id '
+            '= ?',
+            [
+              cborEncode([0]),
+              lost.objectId,
+            ],
+          );
+          final f = await w.bare('f', 1);
+          await w.copy();
+          final n = await w.again(f, 1);
+          await w.copy();
+          if (!live) await w.purge('f');
+          await w.gc(f);
+          if (!live) await w.gc(n);
+          expect((await w.copy()).kept, live ? 0 : 1);
+          expect((w.holds(f.objectId), w.holds(n.objectId)), (!live, live));
+          final after = await w.bare('after', 5);
+          await w.copy();
+          expect(w.holds(after.objectId), isTrue);
+        });
+      }
 
       test('$where: a proven copy deleted while another was being read keeps '
           'the old one', () async {

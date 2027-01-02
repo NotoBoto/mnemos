@@ -461,10 +461,9 @@ final class MirrorCopier {
   static const _noCid = '(n.cid IS NULL OR f.cid IS NULL)';
 
   /// The file [o] is alive or may come back (a late `node.untrash`): a file
-  /// without references that has no versions was re-encrypted itself. In
-  /// `state` 4 its parts are not in this channel, so no mirror gets them.
+  /// without references that has no versions was re-encrypted itself.
   static String _mayLive(String o) =>
-      '$o.state NOT IN (3, 4) AND ($o.state <> 2 OR EXISTS (SELECT 1 FROM versions w '
+      '$o.state <> 3 AND ($o.state <> 2 OR EXISTS (SELECT 1 FROM versions w '
       'WHERE w.object_id = $o.object_id))';
 
   /// For each file of the dead [unit] that is not gone: where it lies now.
@@ -496,11 +495,22 @@ final class MirrorCopier {
 
   /// SYNC-12.1-g: of [places], what the mirror should hold and does not:
   /// (content, place). Any of them may be the one that replaced the file.
+  /// A place in `state` 4 never comes: it is missing only while the content
+  /// has no other place that is here, and then the old copy may be the last.
   Set<(String, String)> _missing(Map<String, Set<String>> places) => {
     for (final MapEntry(key: content, value: all) in places.entries)
       for (final p in all)
-        if (_passesFilter(hexDecode(p), filter) && !_whole(p)) (content, p),
+        if (_passesFilter(hexDecode(p), filter) &&
+            !_whole(p) &&
+            !(_outside(p) && all.any(_whole)))
+          (content, p),
   };
+
+  /// The parts of [hex] are not in this channel (`state` 4).
+  bool _outside(String hex) => _sql.exists(
+    'SELECT 1 FROM objects WHERE object_id = ? AND state = 4',
+    [hexDecode(hex)],
+  );
 
   bool _isDead(String hex) => _sql.exists(
     'SELECT 1 FROM objects h WHERE h.object_id = ? AND ${_dead('h')}',
@@ -1108,7 +1118,9 @@ final class MirrorCopier {
         // The last look before the copy goes (INVARIANTS.md #17).
         for (final MapEntry(key: content, value: all) in places.entries) {
           for (final p in all) {
-            if (_passesFilter(hexDecode(p), filter) && !await there(p)) {
+            if (!_outside(p) &&
+                _passesFilter(hexDecode(p), filter) &&
+                !await there(p)) {
               missing.add((content, p));
             }
           }
