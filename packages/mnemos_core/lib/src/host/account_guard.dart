@@ -220,6 +220,40 @@ final class AccountGuard implements ChannelBackend {
     return b is ChannelCheckSource ? b : null;
   }
 
+  // =================================================== a new client (13-g)
+
+  /// Which client of [inner] answers: grows with [reopened].
+  int get client => _client;
+  var _client = 0;
+
+  /// The journal was not read to its end since [reopened] (SYNC-4.1-e).
+  var _behind = false;
+
+  /// The Telegram client of [inner] was closed and a new one opens: as at
+  /// an opening, no write goes out before a check of the new client has
+  /// answered (SYNC-13-b, SYNC-13-g), and no journal record before the
+  /// journal is read to its end ([readToEnd]). What the last check found
+  /// stays on screen until then. Called before anything asks the new client.
+  void reopened() {
+    _client++;
+    _behind = true;
+    _gen++;
+    _lookedAtMs = null;
+    if (_source == null) return;
+    _unchecked = true;
+    // Problems shown until now are told again by the first answer: a mere
+    // [onChannelConfirmed] says «fit».
+    _restored = _check.problems.isNotEmpty;
+  }
+
+  /// The reader of the journal got the empty page after its last message
+  /// from client [from]. False: a new client opened meanwhile, read again.
+  bool readToEnd(int from) {
+    if (from != _client) return false;
+    _behind = false;
+    return true;
+  }
+
   /// Asks the backend for a check now and follows its changes, if it can
   /// check its channel. Errors leave the channel unchecked: the next write
   /// asks again (no timers, INVARIANTS.md #31).
@@ -235,8 +269,10 @@ final class AccountGuard implements ChannelBackend {
       _setCheck(c);
     }, onError: (Object _) {});
     final gen = ++_gen;
+    final from = _client;
     try {
       final c = await src.checkChannel();
+      if (from != _client) return; // the client before this one
       _lookedAtMs = nowMs();
       if (gen == _gen) _setCheck(c);
     } on FloodWait {
@@ -337,8 +373,15 @@ final class AccountGuard implements ChannelBackend {
 
   // ========================================================== requests
 
-  Future<T> _write<T>(Future<T> Function() call) async {
-    await _ensureChecked();
+  Future<T> _write<T>(Future<T> Function() call, {bool journal = false}) async {
+    // No await between the last look and the request: the client may be a
+    // new one after any of them.
+    while (_unchecked) {
+      await _ensureChecked();
+    }
+    if (journal && _behind) {
+      throw const ChannelError(0, 'channel not read yet'); // SYNC-4.1-e
+    }
     // SYNC-13-b: an unfit channel holds every write, without a probe.
     if (channelHeld) throw ChannelUnfit(_check.problems);
     if (_status != AccountStatus.ok) {
@@ -398,7 +441,7 @@ final class AccountGuard implements ChannelBackend {
 
   @override
   Future<SentMessage> sendText(String text) =>
-      _write(() => inner.sendText(text));
+      _write(() => inner.sendText(text), journal: true);
 
   @override
   Future<SentMessage> sendPart(

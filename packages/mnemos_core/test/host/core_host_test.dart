@@ -21,6 +21,9 @@ void main() {
   late InMemoryChannelBackend channel;
   late CoreHost host;
   late int nowMs;
+
+  /// While set, the host's pauses (a FLOOD_WAIT) last until it completes.
+  Completer<void>? paused;
   late Map<String, LocalSource> files;
   late Map<String, MemorySink> sinks;
   final dbs = <Database>[];
@@ -30,7 +33,11 @@ void main() {
   setUp(() {
     channel = InMemoryChannelBackend(random: null);
     nowMs = channel.clock * 1000;
-    host = CoreHost(crypto: crypto, nowMs: () => nowMs, sleep: (_) async {});
+    host = CoreHost(
+      crypto: crypto,
+      nowMs: () => nowMs,
+      sleep: (_) async => paused?.future,
+    );
     files = {};
     sinks = {};
     events.clear();
@@ -1315,6 +1322,168 @@ void main() {
         throwsA(anything),
       );
       expect(a.passwordUnset, isTrue);
+    });
+  });
+
+  // INVARIANTS.md #31: the app closes the Telegram client of a profile in
+  // the background as soon as it has nothing to do.
+  group('whenIdle', () {
+    /// A profile that has settled, its channel then held by [hold].
+    Future<Profile> settled(OpenedStorage s) async {
+      final a = await open('A', s);
+      await a.flush();
+      await pumpEventQueue();
+      expect(a.isIdle, isTrue);
+      return a;
+    }
+
+    /// From now on every request waits for the returned completer.
+    Completer<void> hold() {
+      final gate = Completer<void>();
+      channel
+        ..latency = const Duration(milliseconds: 1)
+        ..sleep = (_) => gate.future;
+      return gate;
+    }
+
+    Future<void> command(Profile a, String name) => switch (name) {
+      'sync' => a.sync(),
+      'folder' => Future(() => a.mkdirs('папка')).then((_) => a.flush()),
+      'transfers' => Future(() {
+        files['k'] = MemorySource(Uint8List(200000));
+        a.putFile('k', 'папка/файл');
+      }).then((_) => a.runTransfers()),
+      'password' => a.changePassword(
+        pw('another good password'),
+        keysService: fastKeys(),
+      ),
+      'check password' => a.checkPassword(pw('correct horse battery')),
+      'check recovery key' => a.checkRecoveryKey(List.filled(24, 'abandon')),
+      'unlock' => a.unlock(
+        password: pw('correct horse battery'),
+        keysService: fastKeys(),
+      ),
+      'reencrypt' => a.reencrypt(),
+      'snapshot' => a.snapshotNow(),
+      'fsck' => a.fsck(),
+      'maintenance' => a.runMaintenance(unmeteredOrPc: true),
+      'compact' => a.compactNow(),
+      'terminate session' => a.terminateSession(1),
+      _ => throw ArgumentError(name),
+    };
+
+    for (final name in [
+      'sync',
+      'folder',
+      'transfers',
+      'password',
+      'check password',
+      'check recovery key',
+      'unlock',
+      'reencrypt',
+      'snapshot',
+      'fsck',
+      'maintenance',
+      'compact',
+      'terminate session',
+    ]) {
+      test(
+        '$name: busy while it runs, several waiters told after it',
+        () async {
+          final s = await create();
+          s.recoveryKey!.dispose();
+          final a = await settled(s);
+          final gate = hold();
+          final work = command(a, name);
+          unawaited(work.then((_) {}, onError: (_) {}));
+          await pumpEventQueue();
+          expect(a.isIdle, isFalse);
+          var told = 0;
+          final waits = [
+            for (var i = 0; i < 3; i++) a.whenIdle().then((_) => told++),
+          ];
+          await pumpEventQueue();
+          expect(told, 0);
+          channel.latency = Duration.zero;
+          gate.complete();
+          // How it ends is not the point (no such session, other words).
+          await work.then((_) {}, onError: (_) {});
+          await Future.wait<void>(waits).timeout(const Duration(seconds: 10));
+          expect(a.isIdle, isTrue);
+        },
+      );
+    }
+
+    test('idle already: at once', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await settled(s);
+      var told = false;
+      unawaited(a.whenIdle().then((_) => told = true));
+      await Future<void>.delayed(Duration.zero);
+      expect(told, isTrue);
+    });
+
+    test('a task that fails ends the wait, without an error', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await settled(s);
+      final gate = hold();
+      final work = a.sync();
+      unawaited(expectLater(work, throwsA(isA<ChannelError>())));
+      await pumpEventQueue();
+      final wait = a.whenIdle();
+      channel.injectFailure(const ChannelError(400, 'no'));
+      channel.latency = Duration.zero;
+      gate.complete();
+      await wait.timeout(const Duration(seconds: 10));
+      expect(a.isIdle, isTrue);
+    });
+
+    test('a closed profile does not leave a wait hanging', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await settled(s);
+      hold();
+      unawaited(a.sync().then((_) {}, onError: (_) {}));
+      await pumpEventQueue();
+      expect(a.isIdle, isFalse);
+      final wait = a.whenIdle();
+      await host.closeProfile('A', keysWait: Duration.zero);
+      await wait.timeout(const Duration(seconds: 5));
+      await a.whenIdle().timeout(const Duration(seconds: 5));
+    });
+
+    test('a hanging check of the channel is not a task', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await settled(s);
+      channel.checkGate = Completer<void>().future;
+      nowMs += Profile.recheckMinMs;
+      a.recheckChannel();
+      await pumpEventQueue();
+      await a.whenIdle().timeout(const Duration(seconds: 5));
+    });
+
+    test('SYNC-13-f: a FLOOD_WAIT pause that begins ends the wait: nothing '
+        'goes out until it is over', () async {
+      final s = await create();
+      s.recoveryKey!.dispose();
+      final a = await settled(s);
+      final gate = hold();
+      unawaited(a.sync().then((_) {}, onError: (_) {}));
+      await pumpEventQueue();
+      final wait = a.whenIdle();
+      paused = Completer<void>();
+      channel.injectFailure(const FloodWait(3600));
+      channel.latency = Duration.zero;
+      gate.complete();
+      await wait.timeout(const Duration(seconds: 5));
+      expect(a.isIdle, isFalse);
+      expect(a.scheduler.floodRemainingMs, greaterThan(0));
+      nowMs += 3600 * 1000;
+      paused!.complete();
+      paused = null;
     });
   });
 

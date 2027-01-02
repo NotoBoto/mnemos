@@ -591,7 +591,15 @@ final class Profile {
   Timer? _flushTimer;
   bool _closed = false;
   int _lastWarnings = 0;
-  int _activeTasks = 0;
+
+  /// Every command and task of the profile counts itself here; each end
+  /// tells [whenIdle].
+  int _active = 0;
+  int get _activeTasks => _active;
+  set _activeTasks(int n) {
+    _active = n;
+    if (isIdle) _wakeIdle();
+  }
 
   int get _nowSeconds => host.nowMs() ~/ 1000;
 
@@ -603,6 +611,34 @@ final class Profile {
   /// see [hasPendingWork].
   bool get isIdle =>
       _syncing == null && _activeTasks == 0 && _flushTimer == null;
+
+  Completer<void>? _idle;
+
+  void _wakeIdle() {
+    _idle?.complete();
+    _idle = null;
+  }
+
+  /// Completes once the profile is [isIdle]: at once when it is already,
+  /// and also when there is nothing to wait for — the profile closed, or a
+  /// FLOOD_WAIT pause began and no request goes out until it ends. Never
+  /// with an error; a caller that no longer waits just drops it. Only a
+  /// signal: the next task may have begun meanwhile, so the caller looks
+  /// at [isIdle] itself (INVARIANTS.md #31).
+  Future<void> whenIdle() {
+    if (isIdle || _closed) return Future.value();
+    return (_idle ??= Completer<void>()).future;
+  }
+
+  /// A command that talks to the channel: a task of the profile.
+  Future<T> _task<T>(Future<T> Function() body) async {
+    _activeTasks++;
+    try {
+      return await body();
+    } finally {
+      _activeTasks--;
+    }
+  }
 
   /// Operations not confirmed yet or transfers still queued: the app
   /// retries them at its next chance (network back, Wi-Fi, a window).
@@ -665,7 +701,8 @@ final class Profile {
   /// made the channel public in Telegram and came back must be told.
   static const recheckMinMs = 10000;
 
-  var _rechecking = false;
+  /// The check by [recheckChannel] under way.
+  Object? _rechecking;
 
   /// SYNC-13-g: checks the storage channel again. The app calls it when it
   /// is back on screen: a public name given to the channel in another app
@@ -677,27 +714,37 @@ final class Profile {
   /// hold a check).
   /// A change comes as [ChannelCheckChanged], as after any check.
   void recheckChannel() {
-    if (_closing || _closed || _rechecking || guard.status.dead) return;
+    if (_closing || _closed || _rechecking != null || guard.status.dead) return;
     final looked = guard.lookedAtMs;
     if (looked != null) {
       final since = host.nowMs() - looked;
       if (since >= 0 && since < recheckMinMs) return;
     }
-    _rechecking = true;
+    final mine = _rechecking = Object();
     // SYNC-13-f: through the scheduler, as the check of the opening.
     _spawn(
       'channel check',
-      () => scheduler
-          .request(guard.checkChannel)
-          .whenComplete(() => _rechecking = false),
+      () => scheduler.request(guard.checkChannel).whenComplete(() {
+        if (identical(_rechecking, mine)) _rechecking = null;
+      }),
       counts: false,
     );
+  }
+
+  /// SYNC-13-g: the backend opens a new client ([ReopeningBackend]): its
+  /// channel is checked first, whatever became of a check the client before
+  /// was still asked for (without network it is held until the closing).
+  void _clientReopened() {
+    guard.reopened();
+    _rechecking = null;
+    recheckChannel();
   }
 
   /// SYNC-13-f: the flood pause outlives the process (local only). An
   /// answer that arrives while the profile closes is stored too; only a
   /// request still running after the database is gone has nowhere to go.
   void _saveFlood() {
+    _wakeIdle();
     if (_dbGone) return;
     engine.sql.setLocal('flood_wait', scheduler.floodToMap());
   }
@@ -736,6 +783,9 @@ final class Profile {
     // SYNC-13-f: re-checks the backend makes on its own are paced too.
     if (config.backend case final PacedChannelChecks p) {
       p.checkPacer = (check) => scheduler.request(check);
+    }
+    if (config.backend case final ReopeningBackend b) {
+      b.onReopen = _clientReopened;
     }
     // SYNC-13-c: a restriction seen before is kept (locally only); the UI
     // learns it again on every opening.
@@ -955,7 +1005,10 @@ final class Profile {
             (_) => null,
             onError: (Object e, StackTrace s) => (e, s),
           )
-          .whenComplete(() => _syncing = null);
+          .whenComplete(() {
+            _syncing = null;
+            if (isIdle) _wakeIdle();
+          });
     }
     final outcome = await f;
     if (outcome != null) Error.throwWithStackTrace(outcome.$1, outcome.$2);
@@ -1288,7 +1341,7 @@ final class Profile {
     Uint8List? password,
     RecoveryKey? recoveryKey,
     KeysService? keysService,
-  }) async {
+  }) => _task(() async {
     if ((password == null) == (recoveryKey == null)) {
       throw ArgumentError('either a password or a recovery key');
     }
@@ -1330,14 +1383,18 @@ final class Profile {
     _passwordAsked = false;
     host._emit(KeysChanged(id));
     await sync();
-  }
+  });
 
   /// Whether [password] is the storage password: it opens the `keys.bin`
   /// the journal announces last. Nothing changes; the app uses it to let
   /// the user reset a forgotten PIN (requirements 8.5). Argon2id runs in
   /// another isolate, so the interface keeps drawing. [password] is zeroed.
   /// [StateError] when the current `keys.bin` is not found.
-  Future<bool> checkPassword(Uint8List password) async {
+  Future<bool> checkPassword(Uint8List password) =>
+      _task(() => _checkPassword(password));
+
+  // Not a closure inside [_task]: the isolate would be sent the profile.
+  Future<bool> _checkPassword(Uint8List password) async {
     final pw = Uint8List.fromList(password);
     password.fillRange(0, password.length, 0);
     try {
@@ -1370,7 +1427,7 @@ final class Profile {
   /// announces last, like [checkPassword]: nothing changes. Words that are
   /// not a recovery key (count, unknown word, checksum) are `false`.
   /// [StateError] when the current `keys.bin` is not found.
-  Future<bool> checkRecoveryKey(List<String> words) async {
+  Future<bool> checkRecoveryKey(List<String> words) => _task(() async {
     final latest = engine.announcedKeysHash ?? engine.acceptedKeys?.hash;
     if (latest == null) throw StateError('no announced keys.bin');
     final found = await _findKeysFile(latest);
@@ -1389,7 +1446,7 @@ final class Profile {
     } finally {
       key.dispose();
     }
-  }
+  });
 
   Future<(int, Uint8List, KeysFile)> _readyForKeys() async {
     await sync();
@@ -2174,7 +2231,7 @@ final class Profile {
   /// re-seals captions of own parts uploaded with the old key after the
   /// rotation (CRYPTO-4.5-f); sends the operations. Returns the number of
   /// objects done.
-  Future<int> reencrypt({int limit = 1 << 30}) async {
+  Future<int> reencrypt({int limit = 1 << 30}) => _task(() async {
     await sync();
     if (engine.writesBlocked) return 0;
     final r = _reencryptor();
@@ -2182,7 +2239,7 @@ final class Profile {
     await r.resealCaptions();
     await flush();
     return n;
-  }
+  });
 
   Reencryptor _reencryptor() => Reencryptor(
     engine: engine,
@@ -2216,7 +2273,7 @@ final class Profile {
     Uint8List? password,
     RecoveryKey? recoveryKey,
     KeysService? keysService,
-  }) async {
+  }) => _task(() async {
     if (!engine.retired) throw StateError('the device is not retired');
     final opened = await openStorage(
       crypto: host.crypto,
@@ -2240,7 +2297,7 @@ final class Profile {
       }),
     );
     return Reconnect(deviceId, opened, kept);
-  }
+  });
 
   /// SYNC-5.5-r (review C3): after the channel is read, the newest record
   /// seen before and after reading and the last own record must still be
@@ -2275,10 +2332,10 @@ final class Profile {
     await sync();
   }
 
-  Future<void> resolveRollback({required bool republish}) async {
+  Future<void> resolveRollback({required bool republish}) => _task(() async {
     if (republish) await snapshots.publish();
     engine.resolveRollback();
-  }
+  });
 
   /// SYNC-6.6-a/c: after a `state_hash` mismatch the state is rebuilt like
   /// a joining device (6.4): the best snapshot not rejected yet, then the
@@ -2401,10 +2458,14 @@ final class Profile {
   /// Ingests every new message; returns the stop, if apply stopped.
   Future<Stopped?> _pull() async {
     while (!_closed) {
+      final client = guard.client;
       final page = await scheduler.request(
         () => backend.history(afterId: engine.appliedUpto),
       );
-      if (page.isEmpty) return null;
+      if (page.isEmpty) {
+        if (guard.readToEnd(client)) return null;
+        continue;
+      }
       for (final e in page) {
         final r = await engine.ingest(ChannelMessage.of(e));
         if (r is Stopped) return r;
@@ -2834,41 +2895,42 @@ final class Profile {
   /// that may be that device (other Mnemos sessions of the account) for
   /// the user to end with [terminateSession], and the advice to rotate
   /// the main key (`CRYPTO_SPEC.md` 4.5). The interface is stages 3–4.
-  Future<LostDeviceReport> reportLostDevice(Uint8List deviceId) async {
-    if (bytesEqual(deviceId, config.deviceId)) {
-      throw ArgumentError('this device cannot retire itself');
-    }
-    _queue([maintenance.retireOp(deviceId)]);
-    var retirePending = false;
-    try {
-      await flush();
-    } on AccountRestricted {
-      retirePending = true; // SYNC-13-c: sessions may still be ended
-    }
-    log?.info(
-      retirePending ? 'device retire held' : 'device retired',
-      const {},
-    );
-    final b = config.backend;
-    final sessions = b is AccountSessions
-        ? [
-            for (final s in await scheduler.request(
-              (b as AccountSessions).activeSessions,
-            ))
-              if (!s.isCurrent &&
-                  s.applicationName.toLowerCase().contains('mnemos'))
-                s,
-          ]
-        : const <AccountSession>[];
-    return LostDeviceReport(
-      sessions: sessions,
-      rotateMainKey: true,
-      retirePending: retirePending,
-    );
-  }
+  Future<LostDeviceReport> reportLostDevice(Uint8List deviceId) =>
+      _task(() async {
+        if (bytesEqual(deviceId, config.deviceId)) {
+          throw ArgumentError('this device cannot retire itself');
+        }
+        _queue([maintenance.retireOp(deviceId)]);
+        var retirePending = false;
+        try {
+          await flush();
+        } on AccountRestricted {
+          retirePending = true; // SYNC-13-c: sessions may still be ended
+        }
+        log?.info(
+          retirePending ? 'device retire held' : 'device retired',
+          const {},
+        );
+        final b = config.backend;
+        final sessions = b is AccountSessions
+            ? [
+                for (final s in await scheduler.request(
+                  (b as AccountSessions).activeSessions,
+                ))
+                  if (!s.isCurrent &&
+                      s.applicationName.toLowerCase().contains('mnemos'))
+                    s,
+              ]
+            : const <AccountSession>[];
+        return LostDeviceReport(
+          sessions: sessions,
+          rotateMainKey: true,
+          retirePending: retirePending,
+        );
+      });
 
   /// Ends a Telegram session chosen by the user (7.5, step 1).
-  Future<void> terminateSession(int sessionId) async {
+  Future<void> terminateSession(int sessionId) => _task(() async {
     final b = config.backend;
     if (b is! AccountSessions) {
       throw StateError('this backend has no account sessions');
@@ -2876,26 +2938,25 @@ final class Profile {
     await scheduler.request(
       () => (b as AccountSessions).terminateSession(sessionId),
     );
-  }
+  });
 
   /// SYNC-12.6-f: before the user confirms a move to [newBackend] (a
   /// channel of a newer epoch): the files that would stay behind — no
   /// local file to upload again. Nothing is written. Throws
   /// [NoNewerEpoch] when [newBackend] is not a newer home of the storage.
-  Future<List<NotMovedFile>> previewChannelMove(
-    ChannelBackend newBackend,
-  ) async {
-    final report = await previewRelocation(
-      engine: engine,
-      channel: _Paced(newBackend, scheduler),
-      sqlite: config.sqlite,
-      nowSeconds: _nowSeconds,
-    );
-    return [
-      for (final f in report.files)
-        if (f.assetKey == null || config.sources(f.assetKey!) == null) f,
-    ];
-  }
+  Future<List<NotMovedFile>> previewChannelMove(ChannelBackend newBackend) =>
+      _task(() async {
+        final report = await previewRelocation(
+          engine: engine,
+          channel: _Paced(newBackend, scheduler),
+          sqlite: config.sqlite,
+          nowSeconds: _nowSeconds,
+        );
+        return [
+          for (final f in report.files)
+            if (f.assetKey == null || config.sources(f.assetKey!) == null) f,
+        ];
+      });
 
   // ============================================================= mirrors
 
@@ -3000,16 +3061,16 @@ final class Profile {
 
   /// Builds, uploads and pins a snapshot now (SYNC-6.1-a); queues its
   /// checkpoint and sends it.
-  Future<void> snapshotNow() async {
+  Future<void> snapshotNow() => _task(() async {
     await sync();
     if (engine.writesBlocked) throw StateError('the profile cannot write now');
     if (guard.writesHeld) throw guard.heldError(); // SYNC-13-b, 13-c
     await snapshots.publish();
     await flush();
-  }
+  });
 
   /// Integrity check (section 10).
-  Future<IntegrityReport> fsck() async {
+  Future<IntegrityReport> fsck() => _task(() async {
     await sync();
     final r =
         await IntegrityChecker(
@@ -3021,7 +3082,7 @@ final class Profile {
           channelTopMsgId: await scheduler.request(backend.topMessageId),
         );
     return r;
-  }
+  });
 
   Future<void> _close(Duration keysWait) async {
     // Stage 3 review, Б3: a running key change ends first, with the
@@ -3046,6 +3107,7 @@ final class Profile {
       }
     }
     _closed = true;
+    _wakeIdle();
     _flushTimer?.cancel();
     // A running sync ends within the same bound (review of PR 102, the
     // ordinary sync): offline its push never ends either, and the lock and
@@ -3067,10 +3129,13 @@ final class Profile {
     await _live?.cancel();
     // The profile owns its backend (INVARIANTS.md #31: closing the profile
     // closes the TDLib client).
-    await backend.close();
-    _dbGone = true;
-    engine.dispose();
-    config.keys.dispose();
+    try {
+      await backend.close();
+    } finally {
+      _dbGone = true;
+      engine.dispose();
+      config.keys.dispose();
+    }
   }
 }
 

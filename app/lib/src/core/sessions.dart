@@ -21,6 +21,7 @@ import 'package:mnemos_ui/mnemos_ui.dart';
 import '../diag/app_diag_store.dart';
 import '../settings/profile_settings.dart';
 import '../transfer_settings.dart';
+import 'parkable_backend.dart';
 import 'profile_keys.dart';
 import 'profiles.dart';
 
@@ -74,6 +75,7 @@ final class ProfileSessions extends ChangeNotifier {
     this.onFlagsChanged,
     this.onChannelCheck,
     this.onChannelLastKnown,
+    this.onWakeFailed,
   });
 
   final CoreHost host;
@@ -126,6 +128,10 @@ final class ProfileSessions extends ChangeNotifier {
   final void Function(String id, List<ChannelProblem> problems)?
   onChannelLastKnown;
 
+  /// The Telegram client of an open profile did not open again when the
+  /// app came back: the start-up path opens the profile anew and says why.
+  final void Function(String id)? onWakeFailed;
+
   /// Changed while being opened: stored once it is open.
   final Set<String> _keysChanged = {};
 
@@ -171,6 +177,93 @@ final class ProfileSessions extends ChangeNotifier {
   void recheckChannels() {
     for (final o in _open.values) {
       o.profile.recheckChannel();
+    }
+  }
+
+  // ======================================== the client in the background
+
+  /// A pause longer than this is not waited out with the client open.
+  static const _longPauseMs = 60000;
+
+  bool _away = false;
+
+  /// Profiles whose client waits for their work to end ([_park]).
+  final Set<String> _parking = {};
+
+  /// Requirements 3.7, INVARIANTS.md #31: the app has been away for a
+  /// minute. The Telegram client of every open profile closes once it has
+  /// nothing to do; so does one of a profile opened from now on.
+  void wentAway() {
+    _away = true;
+    for (final o in _open.values) {
+      unawaited(_park(o));
+    }
+  }
+
+  /// The app is back: closed clients open again, before anything asks.
+  void cameBack() {
+    _away = false;
+    for (final o in _open.values) {
+      if (o.profile.config.backend case final ParkableBackend b when b.parked) {
+        unawaited(_wake(o, b));
+      }
+    }
+  }
+
+  Future<void> _park(OpenProfile o) async {
+    final p = o.profile;
+    final b = p.config.backend;
+    if (b is! ParkableBackend || !_parking.add(o.record.id)) return;
+    try {
+      while (_away && !b.parked && identical(_open[o.record.id], o)) {
+        // Work that cannot go on is not waited for: TDLib holds a request
+        // for as long as there is no connection.
+        if (p.isIdle ||
+            b.offline ||
+            p.scheduler.floodRemainingMs > _longPauseMs) {
+          await b.park();
+          return;
+        }
+        final lost = Completer<void>();
+        final sub = b.offlineChanges.listen((off) {
+          if (off && !lost.isCompleted) lost.complete();
+        });
+        await Future.any([p.whenIdle(), lost.future]);
+        await sub.cancel();
+      }
+    } on Object catch (e) {
+      // The return says it: no new client opens after it ([onWakeFailed]).
+      debugPrint('client of ${o.record.id} not closed: ${e.runtimeType}');
+    } finally {
+      _parking.remove(o.record.id);
+    }
+  }
+
+  Future<void> _wake(OpenProfile o, ParkableBackend b) async {
+    final p = o.profile;
+    try {
+      // SYNC-13-g: the core hears of the new client and checks its channel
+      // first; no write goes out before the answer.
+      await b.wake();
+    } on Object catch (e) {
+      // Away again, or closed meanwhile: nothing failed.
+      if (b.parked || !identical(_open[o.record.id], o)) return;
+      debugPrint('client of ${o.record.id} not opened: ${e.runtimeType}');
+      onWakeFailed?.call(o.record.id);
+      return;
+    }
+    // What came while the client was closed is not in the live stream.
+    // Twice: a sync cut by the closing may still be ending with its error.
+    for (var i = 0; i < 2 && !b.parked; i++) {
+      try {
+        await p.sync();
+        if (identical(_open[o.record.id], o) && p.hasPendingWork) {
+          await p.runTransfers();
+        }
+        return;
+      } on Object catch (e) {
+        debugPrint('sync after return: ${e.runtimeType}');
+      }
     }
   }
 
@@ -242,6 +335,7 @@ final class ProfileSessions extends ChangeNotifier {
       _syncedSeen = _syncedOf(p);
     }
     notifyListeners();
+    if (_away) unawaited(_park(o));
     return p;
   }
 
@@ -278,6 +372,11 @@ final class ProfileSessions extends ChangeNotifier {
     _closing[id] = was;
     try {
       await host.closeProfile(id, keysWait: keysWait);
+      // The keys are wiped by now; a client that was still opening is
+      // closed before another one may start on its folder.
+      if (was.profile.config.backend case final ParkableBackend b) {
+        await b.closed;
+      }
       // Events the closing pass emitted are delivered first; then the
       // stores they started are waited for.
       await Future<void>.delayed(Duration.zero);

@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mnemos_core/mnemos_core.dart';
 import 'package:sodium/sodium_sumo.dart';
@@ -12,7 +13,8 @@ import 'package:sodium/sodium_sumo.dart';
 import '../account/account_state.dart';
 import '../account/channel_notice.dart';
 import '../diag/profile_log.dart';
-import '../first_run/first_run_providers.dart' show supportDirProvider;
+import '../first_run/first_run_providers.dart'
+    show startupProvider, supportDirProvider;
 import '../providers.dart';
 import '../security/storage_unlock_screen.dart'
     show keysCopyStuckProvider, keysNoticesProvider;
@@ -113,14 +115,18 @@ Future<void> rememberPasswordState(
 }
 
 /// Open profiles, connected to the settings and the account banner.
-final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
+final FutureProvider<ProfileSessions> sessionsProvider = FutureProvider((
+  ref,
+) async {
   final host = await ref.watch(coreHostProvider.future);
   final notices = ref.read(accountNoticesProvider.notifier);
   final keysNotices = ref.read(keysNoticesProvider.notifier);
   final copyStuck = ref.read(keysCopyStuckProvider.notifier);
   final channelNotices = ref.read(channelNoticesProvider.notifier);
   final channelChecked = ref.read(channelCheckedProvider.notifier);
-  final s = ProfileSessions(
+  final container = ref.container;
+  late final ProfileSessions s;
+  s = ProfileSessions(
     host: host,
     settings: ref.read(settingsStoreProvider),
     onAccountState: notices.onEvent,
@@ -159,6 +165,17 @@ final sessionsProvider = FutureProvider<ProfileSessions>((ref) async {
     // SYNC-13-b: the banner of the last known check, until a check of
     // this opening answers; it confirms nothing (SYNC-13-e).
     onChannelLastKnown: channelNotices.onCheck,
+    onWakeFailed: (id) => unawaited(
+      s.exclusive(() async {
+        try {
+          await s.closeProfile(id);
+        } on Object catch (e) {
+          debugPrint('profile $id not closed: ${e.runtimeType}');
+        }
+        // In any case: the profile is no longer among the open ones.
+        if (ref.mounted) container.invalidate(startupProvider);
+      }),
+    ),
     // CRYPTO-4.5-b, CRYPTO-4.3-f: the banner and the password screen.
     onKeysNotice: keysNotices.set,
     // CRYPTO-4.4-a (М2): the copy that cannot be confirmed, in the banner.

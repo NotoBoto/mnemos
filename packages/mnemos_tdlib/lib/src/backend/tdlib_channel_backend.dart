@@ -9,6 +9,18 @@ import 'package:mnemos_core/mnemos_core.dart';
 import '../client.dart';
 import 'td_errors.dart';
 
+/// Whether requests can reach the server now (INVARIANTS.md #31): TDLib
+/// holds them for as long as there is no connection, so waiting for the
+/// work to end would keep the client open for nothing.
+abstract interface class ConnectionSource {
+  /// No connection to Telegram: no network, or still connecting. False
+  /// while the client has said nothing yet.
+  bool get offline;
+
+  /// [offline] after each change of the connection.
+  Stream<bool> get offlineChanges;
+}
+
 /// [ChannelBackend] over one TDLib client and one channel (`chat_id` of a
 /// channel supergroup), docs/ARCHITECTURE.md, section 2.
 ///
@@ -19,6 +31,7 @@ import 'td_errors.dart';
 /// and removed afterwards (section 5).
 final class TdlibChannelBackend
     implements
+        ConnectionSource,
         ChannelBackend,
         AccountSessions,
         AccountStatusSource,
@@ -92,6 +105,7 @@ final class TdlibChannelBackend
       await b._updates.cancel();
       await b._new.close();
       await b._signals.close();
+      await b._offline.close();
       await b._checks.close();
       rethrow;
     }
@@ -142,10 +156,32 @@ final class TdlibChannelBackend
 
   var _opened = false;
 
-  /// Removes what an interrupted run left in [tempDir].
-  static Future<void> clearTemp(Directory tempDir) async {
-    if (await tempDir.exists()) await tempDir.delete(recursive: true);
+  /// Removes what an interrupted run left in [tempDir]. What cannot be
+  /// removed stays for the next opening: a part the client before was still
+  /// writing when it closed (Windows keeps an open file) is no reason not
+  /// to open; its writer removes it ([_withTempFile]).
+  static Future<void> clearTemp(Directory tempDir) => _remove(tempDir);
+
+  static Future<void> _remove(Directory dir) async {
+    try {
+      await dir.delete(recursive: true);
+    } on FileSystemException {
+      // Gone already, or in use.
+    }
   }
+
+  final _offline = StreamController<bool>.broadcast();
+
+  @override
+  bool get offline => switch (client.connectionState?['@type']) {
+    'connectionStateWaitingForNetwork' ||
+    'connectionStateConnectingToProxy' ||
+    'connectionStateConnecting' => true,
+    _ => false,
+  };
+
+  @override
+  Stream<bool> get offlineChanges => _offline.stream;
 
   final _signals = StreamController<AccountSignal>.broadcast();
 
@@ -356,6 +392,8 @@ final class TdlibChannelBackend
       case 'updateSupergroup':
         final id = (u['supergroup'] as TdObject?)?['id'];
         if (id != null && id == _supergroupId) _recheck();
+      case 'updateConnectionState':
+        if (!_offline.isClosed) _offline.add(offline);
       case 'updateFreezeState':
         if (!_signals.isClosed) _signals.add(freezeSignalOf(u));
       case 'updateAuthorizationState':
@@ -446,7 +484,7 @@ final class TdlibChannelBackend
     try {
       return await body(File('${dir.path}${Platform.pathSeparator}$fileName'));
     } finally {
-      await dir.delete(recursive: true);
+      await _remove(dir);
     }
   }
 
@@ -809,6 +847,7 @@ final class TdlibChannelBackend
     _sending.clear();
     await _new.close();
     await _signals.close();
+    await _offline.close();
     await _checks.close();
     if (ownsClient) await client.close();
   }

@@ -167,6 +167,42 @@ void main() {
     );
   });
 
+  test('INVARIANTS.md #31: no connection is told; one lost before the '
+      'backend opened is known at once', () async {
+    Future<void> state(String name) async {
+      tg.push({
+        '@type': 'updateConnectionState',
+        'state': {'@type': 'connectionState$name'},
+      });
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    expect(backend.offline, isFalse);
+    final got = <bool>[];
+    final sub = backend.offlineChanges.listen(got.add);
+    for (final s in [
+      'WaitingForNetwork',
+      'ConnectingToProxy',
+      'Connecting',
+      'Updating',
+      'Ready',
+    ]) {
+      await state(s);
+    }
+    expect(got, [true, true, true, false, false]);
+    await sub.cancel();
+
+    await state('WaitingForNetwork');
+    final second = TdlibChannelBackend(
+      client,
+      chatId: tg.chatId,
+      tempDir: backend.tempDir,
+      ownsClient: false,
+    );
+    expect(second.offline, isTrue);
+    await second.close();
+  });
+
   group('SYNC-13-c: account problems (MNEMOS_REQUIREMENTS.md 3.9)', () {
     test('errors: spam restriction, freeze, gone account, ended session; '
         'checked before FLOOD_WAIT; the message keeps only the code', () {
@@ -1184,6 +1220,32 @@ void main() {
   test('clearTemp removes leftovers of an interrupted run', () async {
     final left = File('${backend.tempDir.path}${Platform.pathSeparator}x');
     await left.create(recursive: true);
+    await TdlibChannelBackend.clearTemp(backend.tempDir);
+    expect(backend.tempDir.existsSync(), isFalse);
+  });
+
+  test('a part still being written by the client before does not fail the '
+      'next opening; its folder gone does not fail the writer', () async {
+    final gate = Completer<void>(), begun = Completer<void>();
+    Stream<List<int>> bytes() async* {
+      yield [1, 2, 3];
+      begun.complete();
+      await gate.future;
+    }
+
+    final sent = backend.sendPart(
+      '0123456789abcdef0123456789abcdef.0.mnm',
+      3,
+      bytes(),
+      caption: () async => 'μ1:part',
+    );
+    final ended = expectLater(sent, throwsA(isA<ChannelException>()));
+    await begun.future;
+    await backend.close();
+    await TdlibChannelBackend.clearTemp(backend.tempDir);
+    gate.complete();
+    await ended;
+    // The writer took its file away, where the clearing could not.
     await TdlibChannelBackend.clearTemp(backend.tempDir);
     expect(backend.tempDir.existsSync(), isFalse);
   });

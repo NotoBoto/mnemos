@@ -11,6 +11,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 import '../first_run/telegram_session.dart';
 import 'file_io.dart';
+import 'parkable_backend.dart';
 import 'profile_keys.dart';
 import 'profiles.dart';
 
@@ -219,7 +220,8 @@ final class TdlibProfileOpener implements ProfileOpener {
         id: r.id,
         db: db,
         sqlite: sqlite3,
-        backend: backend,
+        // Its client closes in the background (INVARIANTS.md #31).
+        backend: ParkableBackend(backend, () async => (await _channel(r)).$2),
         keys: ring,
         storageId: r.storageId,
         deviceId: r.deviceId,

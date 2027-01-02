@@ -169,6 +169,9 @@ final class TdClient {
   /// backend may listen; SYNC-13-c).
   TdObject? freezeState;
 
+  /// Last `state` of `updateConnectionState`.
+  TdObject? connectionState;
+
   bool get isClosed => _closed.isCompleted;
 
   /// Sends [request] and completes with TDLib's answer.
@@ -216,6 +219,9 @@ final class TdClient {
       return;
     }
     if (object['@type'] == 'updateFreezeState') freezeState = object;
+    if (object['@type'] == 'updateConnectionState') {
+      connectionState = object['state'] as TdObject;
+    }
     if (extra == null) _updates.add(object);
   }
 
